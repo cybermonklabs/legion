@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { installTextLayout } from "../../__tests__/evals-fixture";
@@ -76,18 +76,50 @@ function Box(): ReactNode {
   return null;
 }
 
-/** The column, read as it is first laid out; then what the page made forgotten. */
-function renderColumn(): BoxLayout {
+/** The column, mounted. */
+function mountColumn(): void {
   render(
     <SectionColumn className="flex flex-col">
       <Box />
     </SectionColumn>
   );
+}
+
+/** The column, read at its observer's first notice of it 800 px wide; then what the page made
+ *  forgotten. */
+function renderColumn(): BoxLayout {
+  mountColumn();
+  act(() => notify?.(800, 0));
   const first = seen.at(-1);
   if (first === undefined || first === null) throw new Error("the column gave no layout");
   made = [];
   return first;
 }
+
+test("the first reading waits for the observer's first notice: the mount reads nothing of the page", () => {
+  mountColumn();
+  // Nothing read as the column mounts: no stand-in, and no layout for its boxes yet.
+  expect(readStyle()).toBe(false);
+  expect(seen.every((layout) => layout === null)).toBe(true);
+  // The notice, after the browser's layout of the frame, says the width, which the column's own
+  // box (800 px, `installTextLayout`) is not read for.
+  act(() => notify?.(640, 0));
+  expect(readStyle()).toBe(true);
+  expect(seen.at(-1)?.width).toBe(640);
+});
+
+test("with no observer, the column is read as it mounts", () => {
+  globalThis.ResizeObserver = undefined as unknown as typeof ResizeObserver;
+  mountColumn();
+  expect(seen.at(-1)?.width).toBe(800);
+  expect(readStyle()).toBe(true);
+});
+
+test("an observer that has not reported by the end of the first frame: the column is read then", async () => {
+  mountColumn();
+  expect(seen.at(-1)).toBeNull();
+  await waitFor(() => expect(seen.at(-1)?.width).toBe(800));
+});
 
 /** Whether the page made a stand-in to read its style by: a control's, a face's or a canvas. */
 const readStyle = () => made.some((tag) => ["button", "span", "canvas"].includes(tag));

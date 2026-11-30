@@ -153,22 +153,55 @@ function rootRem(): number {
   return Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize);
 }
 
+/** Runs `run` once the frame after this one has been drawn: in an animation frame's callback,
+ *  which a browser runs before that frame's layout and its observers' notices, a task that runs
+ *  after them. The function it returns cancels it. */
+function afterFirstFrame(run: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (typeof requestAnimationFrame !== "function") {
+    timer = setTimeout(run, 0);
+    return () => clearTimeout(timer);
+  }
+  const frame = requestAnimationFrame(() => {
+    timer = setTimeout(run, 0);
+  });
+  return () => {
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+  };
+}
+
 /**
  * The tab's column (`className` its classes), which provides what the boxes of its sections are
- * laid out at (`useSectionLayout`): its own width, read as it is first laid out, before the
- * browser paints it, and again whenever it changes, by one `ResizeObserver` on the column and
- * none on any box; and what the page's style gives the boxes (`ColumnStyle`): the root's font
- * size, its parts' faces (`readFonts`) and its controls' sizes (`readControls`). Those are read
- * at the first reading, and again only where one of them can have changed: when the document's
+ * laid out at (`useSectionLayout`): its own width and what the page's style gives the boxes
+ * (`ColumnStyle`): the root's font size, its parts' faces (`readFonts`) and its controls' sizes
+ * (`readControls`).
+ *
+ * The first reading is made at the first notice of one `ResizeObserver`, which a browser sends
+ * after its own layout of the column's first frame and before it paints it, so reading the
+ * column's width and its style forces no layout and no style recalculation of the newly mounted
+ * tab; it draws the boxes in the same task (`flushSync`), so the first painted frame holds them
+ * at that width. Nothing is read in the mount's layout effect, but where there is no observer
+ * (jsdom, an old browser), or the observer has not reported by the end of the first frame (a
+ * column laid out nowhere: a hidden panel, a DOM with no layout): those read the column then, as
+ * a browser with no observer reads it as it mounts. The observer watches a line of no height
+ * beside the column, as wide as it (`data-evals-width`), rather than the column, whose height
+ * grows as each of the tab's views lands and as the first reading draws the boxes: the boxes'
+ * drawing inside the notice moves nothing it watches, so the browser has no notice left
+ * undelivered, which it reports as "ResizeObserver loop completed with undelivered
+ * notifications", unless that drawing makes the page's scrollbar appear and narrows the column
+ * in the same frame, whose notice then comes with the next one.
+ *
+ * The width is read again whenever it changes, by that one observer and none on any box; a
+ * notice at the width already read reads nothing and draws nothing. The style is read at the
+ * first reading, and again only where one of its parts can have changed: when the document's
  * fonts finish loading (`loadingdone`: a face that arrives draws the same family's words at
  * other widths, and a family the page then names is read anew), when the viewport crosses the
  * style sheet's floor on every control (`styles.css`'s `@media (max-width: 1279px)`, the shell's
  * `COMPACT_VIEWPORT_QUERY`: below Tailwind's `xl`), which can change the controls' sizes, or
- * when a new width comes with a new root font size. A notice at the width already read reads
- * nothing and draws nothing: the observer reports the column's every change of size, its height
- * too, which grows as each of the tab's views lands. Each reading of the style makes a new text
- * layout, whose measures are remembered for every box at that width, and draws the boxes again; a
- * new width alone keeps the style's layout. A reading after the first draws the boxes again in
+ * when a new width comes with a new root font size. Each reading of the style makes a new text
+ * layout, whose measures are remembered for every box at that width, and draws the boxes again;
+ * a new width alone keeps the style's layout. A reading after the first draws the boxes again in
  * the same task (`flushSync`), so the frame that lays the column out at its new width or in its
  * new face paints them at their new heights.
  */
@@ -180,18 +213,21 @@ export function SectionColumn({
   className: string;
 }): ReactNode {
   const column = useRef<HTMLDivElement>(null);
+  const line = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<BoxLayout | null>(null);
   useLayoutEffect(() => {
     const element = column.current;
     if (element === null) return;
-    let width = element.getBoundingClientRect().width;
+    let width = 0;
+    // Null until the first reading.
+    let style: ColumnStyle | null = null;
     const restyle = (): ColumnStyle => ({
       controls: readControls(element),
       rem: rootRem(),
       text: measuredIn(element),
     });
-    let style = restyle();
     const publish = () => {
+      if (style === null) return;
       const { controls, rem, text } = style;
       setLayout((held) =>
         held?.width === width &&
@@ -202,12 +238,18 @@ export function SectionColumn({
           : { controls, rem, text, width }
       );
     };
-    publish();
-    const styleChanged = () =>
+    const firstReading = (at: number) => {
+      width = at;
+      style = restyle();
+      publish();
+    };
+    const styleChanged = () => {
+      if (style === null) return;
       flushSync(() => {
         style = restyle();
         publish();
       });
+    };
     const fonts = "fonts" in document ? document.fonts : undefined;
     fonts?.addEventListener("loadingdone", styleChanged);
     const floor =
@@ -220,23 +262,40 @@ export function SectionColumn({
         ? undefined
         : new ResizeObserver((entries) => {
             const entry = entries[entries.length - 1];
-            if (entry === undefined || entry.contentRect.width === width) return;
-            width = entry.contentRect.width;
+            if (entry === undefined) return;
+            const at = entry.contentRect.width;
+            if (style === null) {
+              flushSync(() => firstReading(at));
+              return;
+            }
+            if (at === width) return;
+            width = at;
             // Read after the browser's layout of the frame, so the root's style is read, not
             // recalculated.
             if (rootRem() !== style.rem) styleChanged();
             else flushSync(publish);
           });
-    observer?.observe(element);
+    let cancelFallback: (() => void) | undefined;
+    if (observer === undefined) firstReading(element.getBoundingClientRect().width);
+    else {
+      observer.observe(line.current ?? element);
+      cancelFallback = afterFirstFrame(() => {
+        if (style === null) flushSync(() => firstReading(element.getBoundingClientRect().width));
+      });
+    }
     return () => {
+      cancelFallback?.();
       fonts?.removeEventListener("loadingdone", styleChanged);
       floor?.removeEventListener("change", styleChanged);
       observer?.disconnect();
     };
   }, []);
   return (
-    <div className={className} data-evals-column ref={column}>
-      <ColumnLayout.Provider value={layout}>{children}</ColumnLayout.Provider>
-    </div>
+    <>
+      <div aria-hidden data-evals-width ref={line} style={{ height: 0 }} />
+      <div className={className} data-evals-column ref={column}>
+        <ColumnLayout.Provider value={layout}>{children}</ColumnLayout.Provider>
+      </div>
+    </>
   );
 }
