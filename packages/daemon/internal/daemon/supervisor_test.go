@@ -159,7 +159,7 @@ func TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal(t *test
 	const token = claim.Token("legion-test-legion-1-implementer")
 	const bootToken = "the-pane-boot-token"
 	sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
-	sup.machines[token] = &member{}
+	sup.members.Store(token, &member{})
 	close(sup.restored)
 	store := &flakyClaimStore{claim: supervise.Claim{Token: token, Generation: 1}}
 
@@ -334,7 +334,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 			}
 
 			sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
-			sup.machines[claim.Token("a-claim")] = &member{}
+			sup.members.Store(claim.Token("a-claim"), &member{})
 			const resolveTimeout = 20 * time.Millisecond
 			resolve := sup.helloResolver(tokens, resolveTimeout)
 
@@ -812,11 +812,24 @@ func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) 
 // Readers of supervised range over the machines and append to what they got while Creates add
 // machines: add appends to the list's spare capacity under mu, and supervised hands each reader
 // its list clipped to its length, so neither a read nor a reader's append touches the slot add
-// writes. Each reader sees every machine of its list set. It holds that under the race detector,
-// which the daemon's race legs run this package under.
+// writes. Each reader sees every machine of its list set; the race detector, which the daemon's
+// race legs run this package under, holds that the readers race with no add. The last step holds
+// the clip on every run, with no timing: once add's next append fits in the list's spare capacity,
+// a reader takes its list, the next Create adds a machine into that capacity, and the reader
+// appends to its list. The machine stays at its place, since the reader's append went to a copy.
 func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	create := func(i int) *supervise.Machine {
+		issue := fmt.Sprintf("LEGION-%d", 300+i)
+		token := mustClaimToken(t, issue, claim.RoleImplementer)
+		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+			Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+		if err != nil {
+			t.Errorf("create %s: %v", token, err)
+		}
+		return machine
+	}
 	const claims = 64
 	done := make(chan struct{})
 	var readers sync.WaitGroup
@@ -845,16 +858,33 @@ func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 		}()
 	}
 	for i := range claims {
-		issue := fmt.Sprintf("LEGION-%d", 300+i)
-		token := mustClaimToken(t, issue, claim.RoleImplementer)
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
-			Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
-			t.Errorf("create %s: %v", token, err)
-		}
+		create(i)
 	}
 	close(done)
 	readers.Wait()
 	if got := len(sup.supervised()); got != claims {
-		t.Errorf("supervised() holds %d machines after %d Creates, want %d", got, claims, claims)
+		t.Fatalf("supervised() holds %d machines after %d Creates, want %d", got, claims, claims)
+	}
+
+	added := claims
+	for held := sup.all.Load(); cap(*held) == len(*held); held = sup.all.Load() {
+		create(added)
+		added++
+	}
+	read := sup.supervised()
+	next := create(added)
+	if next == nil {
+		t.Fatal("the Create after the reader took its list made no machine")
+	}
+	if grown := append(read, nil); grown[len(read)] != nil {
+		t.Errorf("a reader's append to supervised() reads %p in the slot it wrote nil to", grown[len(read)])
+	}
+	got := sup.supervised()
+	if len(got) != len(read)+1 {
+		t.Fatalf("supervised() holds %d machines after one more Create than the reader's list of %d, want %d", len(got), len(read), len(read)+1)
+	}
+	if got[len(read)] != next {
+		t.Errorf("after a reader appended to its list of %d, supervised()[%d] = %p, want %p, the machine the next Create added: "+
+			"the reader's append wrote into the capacity add appends to", len(read), len(read), got[len(read)], next)
 	}
 }
