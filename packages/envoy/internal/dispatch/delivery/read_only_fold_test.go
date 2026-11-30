@@ -537,6 +537,10 @@ const (
 	foldDelivery foldWriter = "a delivery"
 	// foldReadThrough is a writer's read-through (StoreCommitPulls).
 	foldReadThrough foldWriter = "a writer's read-through"
+	// foldLegacyRule is no writer's write: it leaves the head's row judged by rule 0, as a row
+	// written before attribution_rule is (stampLegacyAttributionRule), since every insert writes
+	// AttributionRuleVersion.
+	foldLegacyRule foldWriter = "a row of rule 0"
 	// foldAnswered is no writer: an answer the read-only read's request learned from GitHub.
 	foldAnswered foldWriter = "an answer of the request"
 )
@@ -569,10 +573,14 @@ func (q foldQuestion) String() string {
 // The request must hold at most three answers for each run of equal answers (foldAnswerRuns, plan
 // D33).
 //
-// The negative control for the two histories of an answer of the row's own second is the read-only
+// The negative control for the histories "an answer of a merge's own second that says the merged
+// pull request is open" and "an answer of the row's own second at another head" is the read-only
 // laying without the writer's guard and read rule: headWriteApplies alone as its guard, and no
 // headReadConflict. The merged pull request then reads open at the head before its merge, and the
-// row at another head reads stamped where the writer leaves it unread.
+// row at another head reads stamped where the writer leaves it unread. The control for "a run of
+// equal answers whose middle answer alone carries a read time" is HeadAnswers.Add replacing the
+// second answer's read time with the third's none: the request then holds two answers, and every
+// read of the merged row reads it under rule 0 where the writer's path reads AttributionRuleVersion.
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 	for _, history := range foldHistories() {
 		t.Run(history.name, func(t *testing.T) {
@@ -594,71 +602,6 @@ func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestARunWhoseMiddleAnswerAloneIsReadRaisesTheRule replays a run of three equal answers on a merged
-// row a rule older than every other judged (rule 0): no read time, a read time, no read time. The
-// writer's upserts leave the row with no read time and AttributionRuleVersion, since the middle
-// upsert carried a read time (headLaidRules), and the read-only laying must lay the same row from
-// the answers HeadAnswers holds. The row's read time and rule are compared directly, since no read
-// of the results path shows the rule (foldQuestions).
-//
-// The negative control is HeadAnswers.Add replacing the second answer's read time with the third's
-// none, as it did before it held a third answer: the read-only laying then keeps rule 0.
-func TestARunWhoseMiddleAnswerAloneIsReadRaisesTheRule(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedFoldIssues(t, ctx, pool)
-	stored := timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(5), read(10))
-	foldWrite(t, ctx, pool, delivered(stored))
-	if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = 0 where repo = $1 and number = 5`, deliveryRepo); err != nil {
-		t.Fatalf("judge #5 by rule 0: %v", err)
-	}
-	run := []PullRequestHead{
-		timed(stored, at(6), nil),
-		timed(stored, at(6), read(20)),
-		timed(stored, at(6), nil),
-	}
-	var answers HeadAnswers
-	for _, answer := range run {
-		answers.Add(CommitPulls{Heads: []PullRequestHead{answer}, storedUnder: answer.Repo})
-	}
-	if held := len(answers.columns.repo); held != 3 {
-		t.Errorf("the request holds %d answers of the run, want 3: the middle answer's read time raises the rule", held)
-	}
-
-	type laidRow struct {
-		checkedAt *time.Time
-		rule      int
-	}
-	const question = ` select checked_at, attribution_rule from pull_request_heads where repo = $1 and number = 5`
-	var readOnly laidRow
-	if err := pool.QueryRow(ctx, "with recursive "+answeredHeadsRelation(2, "")+question,
-		append([]any{deliveryRepo}, answers.args()...)...).Scan(&readOnly.checkedAt, &readOnly.rule); err != nil {
-		t.Fatalf("read the laid row: %v", err)
-	}
-
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("open the writer's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for index, answer := range run {
-		if _, err := upsertHeadRow(ctx, tx, answer); err != nil {
-			t.Fatalf("the writer's upsert of answer %d: %v", index+1, err)
-		}
-	}
-	var writer laidRow
-	if err := tx.QueryRow(ctx, question[1:], deliveryRepo).Scan(&writer.checkedAt, &writer.rule); err != nil {
-		t.Fatalf("read the writer's row: %v", err)
-	}
-	if writer.checkedAt != nil || writer.rule != AttributionRuleVersion {
-		t.Fatalf("the writer's row is read at %v under rule %d, want no read time and rule %d", writer.checkedAt, writer.rule, AttributionRuleVersion)
-	}
-	if readOnly.checkedAt != nil || readOnly.rule != writer.rule {
-		t.Fatalf("the read-only laying gives read time %v and rule %d, want the writer's: no read time and rule %d",
-			readOnly.checkedAt, readOnly.rule, writer.rule)
 	}
 }
 
@@ -809,15 +752,17 @@ func foldHistories() []foldHistory {
 			delivered(timed(credited(head(5, sha("2")), foldIssue), at(5), read(10))),
 			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(5), read(20))),
 		}},
-		// A run of equal answers carrying no read time, a read time, and none again, as a request
-		// whose read-throughs answer incomplete reads beside a stamped one can hold. The request
-		// holds all three, so the read time in the middle, which raises the row's rule, is not lost
-		// (TestARunWhoseMiddleAnswerAloneIsReadRaisesTheRule).
+		// A merged row a rule older than every other judged, and a run of three equal answers of it:
+		// no read time, a read time, no read time. The writer's upserts leave the row with no read
+		// time and AttributionRuleVersion, since the middle upsert carried a read time
+		// (headLaidRules). The request holds all three answers, so the read-only laying raises the
+		// rule too, which every read of a merged row shows (MergedPullRequest.AttributionRule).
 		{"a run of equal answers whose middle answer alone carries a read time", []foldStep{
-			delivered(timed(credited(head(5, sha("2")), foldIssue), at(5), read(10))),
-			answered(timed(credited(head(5, sha("1")), foldIssue), at(6), nil)),
-			answered(timed(credited(head(5, sha("1")), foldIssue), at(6), read(20))),
-			answered(timed(credited(head(5, sha("1")), foldIssue), at(6), nil)),
+			delivered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(5), read(10))),
+			judgedByRule0(head(5, sha("2"))),
+			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(6), nil)),
+			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(6), read(20))),
+			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(6), nil)),
 		}},
 	}
 }
@@ -957,6 +902,11 @@ func delivered(head PullRequestHead) foldStep {
 	return foldStep{writer: foldDelivery, pulls: CommitPulls{Heads: []PullRequestHead{head}, storedUnder: head.Repo}}
 }
 
+// judgedByRule0 is a step that leaves head's stored row judged by rule 0 (foldLegacyRule).
+func judgedByRule0(head PullRequestHead) foldStep {
+	return foldStep{writer: foldLegacyRule, pulls: CommitPulls{Heads: []PullRequestHead{head}, storedUnder: head.Repo}}
+}
+
 // readThrough is a writer's read-through's step that stores head.
 func readThrough(head PullRequestHead) foldStep {
 	return foldStep{writer: foldReadThrough, pulls: CommitPulls{Heads: []PullRequestHead{head}, storedUnder: head.Repo}}
@@ -1022,6 +972,10 @@ func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldSte
 	case foldReadThrough:
 		if _, err := StoreCommitPulls(ctx, pool, nil, step.pulls); err != nil {
 			t.Fatalf("%s: %v", step.writer, err)
+		}
+	case foldLegacyRule:
+		for _, head := range step.pulls.Heads {
+			stampLegacyAttributionRule(t, ctx, pool, head.Repo, head.Number)
 		}
 	default:
 		t.Fatalf("%s writes nothing", step.writer)
