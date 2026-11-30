@@ -55,6 +55,7 @@ test.describe("inbox search", () => {
     // the server would refuse; the change handler cuts a paste the field takes whole as well
     // (proved by the address row below).
     await expect(box).toHaveAttribute("maxlength", String(SEARCH_QUERY_MAX));
+    await expect(box).toHaveAttribute("title", `At most ${SEARCH_QUERY_MAX} characters`);
 
     // With the assignee popover open both fields are on the page, and they are not the same
     // control: only one of them is the Inbox's searchbox.

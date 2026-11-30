@@ -23,9 +23,8 @@ export interface SearchBoxProps {
   readonly "data-testid"?: string;
   /** The box's accessible name: it carries no visible label of its own. */
   readonly label: string;
-  /** Defaults to what the server accepts, so no reader types a query it would refuse. `null`
-   *  for the one box that lets a reader overrun it: the command bar names the limit instead of
-   *  cutting the words they typed. */
+  /** Defaults to what the server accepts, so no reader types a query it would refuse. Pass `null`
+   *  to leave the field uncapped, as the command bar does so it can report an overlong query. */
   readonly maxLength?: number | null;
   /** For a host that takes what was typed once the reader leaves the box, such as the command
    *  bar's author filter, which no half-typed login may search on. */
@@ -46,7 +45,7 @@ export interface SearchBoxProps {
  * search is the one other `type="search"`, and it belongs to that panel). It carries the focus
  * ring as well as the border, because a page whose shortcut lands the reader here must show
  * them where they are. A query longer than the box ends in an ellipsis while the reader is not in
- * it, with the whole query as its title.
+ * it, with the whole query as its title. When empty, a capped box gives its limit in the title.
  */
 export function SearchBox({
   className,
@@ -86,7 +85,7 @@ export function SearchBox({
       onKeyDown={onKeyDown}
       placeholder={placeholder}
       ref={ref}
-      title={value === "" ? undefined : value}
+      title={value || (maxLength === null ? undefined : `At most ${maxLength} characters`)}
       type="search"
       value={value}
       {...drives}

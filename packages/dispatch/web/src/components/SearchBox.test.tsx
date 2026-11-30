@@ -46,13 +46,12 @@ test("typing reaches onChange as the box's text, under the label's own accessibl
   }
 });
 
-test("the box takes at most as many characters as the server reads", () => {
+test("the empty box tells and enforces the server's character cap", () => {
   const view = render(<Host />);
   try {
-    expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveAttribute(
-      "maxlength",
-      String(SEARCH_QUERY_MAX)
-    );
+    const box = screen.getByRole("searchbox", { name: "Search issues" });
+    expect(box).toHaveAttribute("maxlength", String(SEARCH_QUERY_MAX));
+    expect(box).toHaveAttribute("title", `At most ${SEARCH_QUERY_MAX} characters`);
   } finally {
     view.unmount();
   }
@@ -63,10 +62,9 @@ test("a host's maxLength replaces that default", () => {
     <SearchBox label="Search labels" maxLength={8} onChange={() => undefined} value="" />
   );
   try {
-    expect(screen.getByRole("searchbox", { name: "Search labels" })).toHaveAttribute(
-      "maxlength",
-      "8"
-    );
+    const box = screen.getByRole("searchbox", { name: "Search labels" });
+    expect(box).toHaveAttribute("maxlength", "8");
+    expect(box).toHaveAttribute("title", "At most 8 characters");
   } finally {
     view.unmount();
   }
@@ -79,7 +77,9 @@ test("a null maxLength caps the box at nothing", () => {
     <SearchBox label="Search" maxLength={null} onChange={() => undefined} value="" />
   );
   try {
-    expect(screen.getByRole("searchbox", { name: "Search" })).not.toHaveAttribute("maxlength");
+    const box = screen.getByRole("searchbox", { name: "Search" });
+    expect(box).not.toHaveAttribute("maxlength");
+    expect(box).not.toHaveAttribute("title");
   } finally {
     view.unmount();
   }
