@@ -38,7 +38,15 @@ section can use the words without stopping to explain them.
   child's when the child starts its first step in its tree, so no agent's push is the one that
   creates a branch: GitHub can refuse that push on a large repository. An issue's workspace with
   no branch to start from starts at that default branch too. A pull request or push names its
-  repository, and counts for an issue only in the issue's own.
+  repository, and counts for an issue only in the issue's own, which under `repository_renames`
+  is either name of a configured pair. A pull request's head branch must live in the repository
+  its event names, as GitHub names both at the time. So a fork's pull request on a branch named as
+  the issue's counts for no issue, a fork the organization owns included, and neither does a
+  pull-request event that names no head repository. After a transfer under `repository_renames`,
+  a pull request of the repository it moved to whose head is a repository at the name it moved
+  from counts for no issue either. A repository at a configured pair's old name is still one of
+  the issue's own names, though: a pull request whose base and head are both that repository
+  counts for the issue.
 
 ## Several repositories
 
