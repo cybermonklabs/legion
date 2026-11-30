@@ -474,7 +474,8 @@ func windowReviewer(login string) string {
 
 // ReadWindow answers every open pull_request_heads row of repo whose base_ref is the default
 // branch, whose facts' stack_base_ref is, or whose stack is not known at its head and base, and
-// that has an approval a writers-only read returned (pull_request_reviews.write_access) or is queued;
+// that has an approval a writers-only read returned (pull_request_reviews.write_access), is queued,
+// or has its reviews unread;
 // and every open row a chain from one of those reaches by head_ref, up to the default branch. A
 // chain steps onto one pull request for each head branch, the one windowLayers chooses, which each
 // answer marks SelectedLayer: never a fork's, since a fork's branch of the same name is no layer.
@@ -553,11 +554,13 @@ func windowLayers(all []WindowPullRequest) map[string]int {
 }
 
 // windowSubject is whether an open pull request is one ReadWindow answers for itself: approved
-// at any commit or queued, and landing on the default branch, directly or as its stack's trunk,
-// or with a stack not known at its head and base.
+// at any commit, queued, or with its reviews unread, so a pull request whose writers-only read
+// failed reaches Ready as unknown rather than as one no writer approved; and landing on the
+// default branch, directly or as its stack's trunk, or with a stack not known at its head and base.
 func windowSubject(p WindowPullRequest, repository *WindowRepository) bool {
 	approved := slices.ContainsFunc(p.Reviews, func(r PullRequestReview) bool { return r.State == "APPROVED" })
-	if !approved && (p.Facts == nil || !p.Facts.Queued) {
+	reviewsUnread := p.Facts != nil && slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews)
+	if !approved && !reviewsUnread && (p.Facts == nil || !p.Facts.Queued) {
 		return false
 	}
 	if repository == nil || p.Head.BaseRef == repository.DefaultBranch {

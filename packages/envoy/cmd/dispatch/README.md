@@ -772,7 +772,7 @@ A complete pass measured on 2026-11-29 with `TestWindowReconcileLive` (`DISPATCH
 | cybermonklabs/legion | 170 | 10 | 10 | 13.9 s | 27.8 s | 42.9 s |
 | The deployment repository | 99 | 6 | 6 | 9.2 s | 18.4 s | 28.8 s |
 
-A pass of both takes about 72 seconds, inside the 4 minutes a complete pass must stay within; `TestWindowReconcilePacesWithinThePassBound` holds a pass of 55 queries, at 11.1 seconds per 9 queries, to 204 seconds.
+A pass of both takes about 72 seconds, inside the 4 minutes a complete pass must stay within; `TestAHeavyCompletePassStaysWithinItsBound` holds a pass of 55 queries, at 11.1 seconds per 9 queries, to 204 seconds.
 
 ## CI reconcile
 

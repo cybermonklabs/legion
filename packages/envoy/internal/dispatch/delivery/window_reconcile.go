@@ -176,22 +176,31 @@ const (
 // once. No attempt starts sooner than windowWakeGap after the last one began.
 //
 //   - A complete Pass at start and every WindowReconcileInterval after, under duty.Exclusive with
-//     that period, so one process serves each period.
+//     that period, so one process serves each period. A tick whose pass this process could not
+//     run stays owed until a pass of its own runs or the period's record says another process
+//     served it (duty.PeriodServed): the lease is shared with the refreshes, so a lease held
+//     elsewhere may be a sibling's refresh, which serves no period. While a pass is owed this
+//     process tries the pass again a gap later and makes no refresh, so no refresh of its own
+//     consumes the period either.
 //   - Between them, on each wake (the hub's on MergeWindowRefreshChannel, which a queue move, a
 //     submitted approval and a writers-only read an event fenced off notify, and which the hub
 //     also signals after each LISTEN), one Refresh under the same lease with no period. A wake
 //     during a pass or a refresh is kept, so a move a running read began too early for is read
-//     after it. A complete pass that runs serves every wake before it began, since it reads all a
-//     refresh reads; one another process served, or skipped, is followed by a refresh. A refresh
-//     another process holds the lease for is tried again a gap later, each try writing
-//     duty.Exclusive's skip line, as every leased woken loop's does. A refresh that fails is not
-//     tried again on its own: the next wake or the next complete pass reads again.
+//     after it. A complete pass that succeeds serves every wake before it began, since it reads
+//     all a refresh reads; one that fails, or that another process served, is followed by a
+//     refresh a gap later. An attempt that runs neither, its lease held elsewhere, is tried again
+//     a gap later, each try writing duty.Exclusive's skip line, as every leased woken loop's does.
+//     A refresh selects what is due from the facts rows, so a wake whose refresh did not run is
+//     not lost. A refresh that fails is not tried again on its own: the next wake or the next
+//     complete pass reads again.
 func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	if r == nil || len(r.repos) == 0 {
 		return
 	}
+	var passFailed bool
 	pass := func(ctx context.Context) {
-		if err := r.Pass(ctx); err != nil {
+		err := r.Pass(ctx)
+		if passFailed = err != nil; passFailed {
 			r.logger.Error("dispatch: merge window reconcile", "error", err)
 		}
 	}
@@ -200,27 +209,45 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 			r.logger.Error("dispatch: merge window refresh", "error", err)
 		}
 	}
+	// due is the next tick; owed is the tick of a pass not yet served, the zero time for none.
 	due := time.Now()
+	var owed time.Time
+	retry := func() time.Time {
+		if again := time.Now().Add(duty.Jittered(windowWakeGap)); again.Before(due) {
+			return again
+		}
+		return due
+	}
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake:   wake,
 		MinGap: windowWakeGap,
 		Pass: func(ctx context.Context) time.Time {
 			if now := time.Now(); !now.Before(due) {
-				tick := due
+				owed = due
 				for !due.After(now) {
 					due = due.Add(WindowReconcileInterval)
 				}
-				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, tick, WindowReconcileInterval, pass) {
+			}
+			if !owed.IsZero() {
+				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, WindowReconcileInterval, pass) {
+					owed = time.Time{}
+					if passFailed {
+						return retry()
+					}
 					return due
 				}
+				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, WindowReconcileInterval); err != nil || !served {
+					if err != nil && ctx.Err() == nil {
+						r.logger.Error("dispatch: merge window reconcile: read whether the period was served", "error", err)
+					}
+					return retry()
+				}
+				owed = time.Time{}
 			}
 			if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, time.Time{}, 0, refresh) {
 				return due
 			}
-			if retry := time.Now().Add(duty.Jittered(windowWakeGap)); retry.Before(due) {
-				return retry
-			}
-			return due
+			return retry()
 		},
 	})
 }

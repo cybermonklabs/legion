@@ -5,13 +5,17 @@ package delivery
 
 import (
 	"context"
+	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // windowKeyedCI is a fake of the listener's CI record bucket that keys each record as the bucket
@@ -24,12 +28,15 @@ func (c windowKeyedCI) Head(_ context.Context, owner, repo, number, sha string) 
 }
 
 // A writers-only read GitHub refuses leaves the approval it was to confirm unknown, not absent:
-// #7's reviews are unread. A refresh does not read #7 again while its reviews are unread, and the
+// ReadWindow answers #7 with its reviews unread, and Ready names them rather than finding #7
+// approved by no writer. A refresh does not read #7 again while its reviews are unread, and the
 // next complete pass reads them, after which alice's approval counts. Negative control: a refusal
-// that marks nothing leaves #7's reviews read and the second refresh reading #7 again.
+// that marks nothing, or a ReadWindow that leaves out a pull request with its reviews unread,
+// answers no #7.
 func TestARefusedWritersOnlyReadLeavesTheReviewsUnread(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	recordWindowPayload(t, t.Context(), r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "7", "head_sha": "head-7", "base_ref": "main", "draft": "false"})
 	recordWindowApproval(t, r, "alice", 7, 7)
 	fake.mu.Lock()
 	fake.pulls, fake.direct[7], fake.directRefused = nil, windowTestPull(7, "main"), true
@@ -37,8 +44,10 @@ func TestARefusedWritersOnlyReadLeavesTheReviewsUnread(t *testing.T) {
 	if err := r.Refresh(t.Context()); err == nil {
 		t.Fatal("a refused writers-only read returned no error")
 	}
-	if got := factsRow(t, r, 7); !strings.Contains(got, "reviews") {
-		t.Fatalf("#7's facts after a refused read = %s, want its reviews unread", got)
+	p := windowFactsOf(t, r, 7)
+	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 7, Head: p.Head.HeadSHA, FactsHead: p.Facts.HeadSHA, Unread: p.Facts.Unread}, []string{"ci-ok"})
+	if ready.Ready || ready.Unread != "the reviews of #7" {
+		t.Fatalf("Ready(#7) after a refused read = %+v, want not ready with its reviews unread", ready)
 	}
 	if err := r.Refresh(t.Context()); err != nil {
 		t.Fatalf("a refresh with #7's reviews unread: %v", err)
@@ -56,6 +65,66 @@ func TestARefusedWritersOnlyReadLeavesTheReviewsUnread(t *testing.T) {
 	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED"}; !slices.Equal(got, want) {
 		t.Fatalf("ReadWindow's reviews after the complete pass = %q, want %q", got, want)
 	}
+}
+
+// A complete pass due while another session holds the reconcile's lease, as a sibling replica's
+// refresh holds it, stays owed: once the lease is free this process makes the pass, rather than
+// leaving the period with none. The sibling is a second database session holding the lease's
+// advisory lock, by its two keys (duty's lease namespace and the name's hashtext). Negative
+// control: a Run that moved past the tick when its pass was refused would make no pass until the
+// next period, five minutes on, and the wait below would end first.
+func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
+	t.Parallel()
+	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+	var buffer lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sibling, err := pgx.ConnectConfig(ctx, r.pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sibling.Close(context.Background())
+	const leaseNamespace = int32(0x4C4F4F50)
+	if _, err := sibling.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
+		t.Fatal(err)
+	}
+	leases, err := r.pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := leases.For(windowReconcileLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); r.Run(ctx, lease, nil) }()
+	defer func() { cancel(); <-done }()
+	testwait.Until(t, "a refused attempt at the boot pass", func() (bool, bool) {
+		for _, record := range loggedRecords(&buffer) {
+			if record["msg"] == "dispatch duty: leased pass skipped" {
+				return true, true
+			}
+		}
+		return false, false
+	})
+	passes := func() int {
+		var n int
+		if err := r.pool.QueryRow(ctx, `select count(*) from merge_window_repositories`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := passes(); n != 0 {
+		t.Fatalf("%d repositories read while the sibling held the lease, want none", n)
+	}
+	if _, err := sibling.Exec(ctx, `select pg_advisory_unlock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the owed pass once the sibling let the lease go", func() (int, bool) {
+		n := passes()
+		return n, n > 0
+	})
 }
 
 // An event that reaches #7's facts row while the writers-only read of its approval is in flight
