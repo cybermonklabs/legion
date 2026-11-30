@@ -14,7 +14,7 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { disarm } from "../__tests__/armed-press";
-import { layOutLine } from "../__tests__/chips-line";
+import { layOutBar, layOutLine } from "../__tests__/chips-line";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { jump, realClock, settle } from "../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../__tests__/frames";
@@ -188,7 +188,7 @@ test("ControlRow: an item of More - Mark all read, kept there, and an action the
   const user = userEvent.setup();
   const sizes = installResizeObserver();
   restores.push(() => sizes.restore());
-  restores.push(layOutLine({ width: 0 }, {}, { width: 390 }));
+  restores.push(layOutBar({ width: 390 }));
   draw(<FilterRow names={[]} />);
   for (const name of ["Archive all", "Mark all read"]) {
     const more = screen.getByRole("button", { name: "More" });
@@ -199,7 +199,7 @@ test("ControlRow: an item of More - Mark all read, kept there, and an action the
     await afterFrameAndTasks();
     // The arm is read in the task the click is made in, which user-event's own click waits past.
     expectArms(more, () => fireEvent.click(item));
-    document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    disarm();
   }
 });
 

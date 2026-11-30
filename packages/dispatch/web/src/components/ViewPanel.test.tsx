@@ -3,6 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
+import { CONTROL, controlIn } from "./control-names";
 import { ViewPanel } from "./ViewPanel";
 
 function Host() {
@@ -21,7 +22,7 @@ test("a view panel's trigger sets its own data-control, view-panel, and opens it
     const trigger = screen.getByRole("button", { name: "Save view" });
     expect(trigger).toHaveAttribute("data-control", "view-panel");
     // The row keeps one `panel-trigger`, the one over the narrowings.
-    expect(document.querySelector('[data-control="panel-trigger"]')).toBeNull();
+    expect(controlIn(document, CONTROL.panelTrigger)).toBeNull();
     await user.click(trigger);
     expect(screen.getByRole("dialog", { name: "Save view" })).toHaveTextContent("Name the view.");
   } finally {

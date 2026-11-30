@@ -359,7 +359,7 @@ test("each page draws every shared control its design gives it, and no other @pr
     // pointed at a copy of a control is named here rather than found missing by the act that
     // would have driven it. The chip and the selection bar are not among them: a chip is drawn
     // only under a narrowing and a selection bar only under a selection.
-    const resting = await readLayout();
+    const resting = opened.viewInMore ? await readLayout() : opened;
     for (const wanted of resting.expected) {
       if (wanted === CONTROL.chip || wanted === CONTROL.selectionBar) continue;
       await expect(

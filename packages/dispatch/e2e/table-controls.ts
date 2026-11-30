@@ -171,7 +171,7 @@ export const STRIP_CONTROLS: readonly ControlName[] = [
 /** What the openers need of the seed: the project both project pages read, the issue whose
  *  Artifacts tab is read, the priority whose own page is read, and the query `/delivery` is
  *  opened on, where the caller has one. A scene recorded before the priority was seeded names
- *  none, and its priority page is opened on nothing. */
+ *  none, and `openPriorityPage` throws `the seed named no priority to open` for that scene. */
 export interface SurfaceScene {
   readonly project: string;
   readonly issue: string;
@@ -676,13 +676,6 @@ export async function gapBoxes(root: Locator, top: number, bottom: number): Prom
   );
 }
 
-/** The surface's own display menu, opened unless it is open already: the trigger is found inside
- *  this surface's row, so a drawer over a page that draws one of its own opens the drawer's, and
- *  among **More**'s items where the bar holds it there (`openDisplayMenu`). */
-export async function openDisplay(page: Page, within: Locator | Page): Promise<Locator> {
-  return openDisplayMenu(page, "View", within);
-}
-
 /**
  * Shuts the surface's own filter panel by pressing its trigger again, which is what a reader
  * does and the one way that is safe everywhere: `AnchoredPanel` takes Escape only while the
@@ -770,7 +763,7 @@ async function openInbox(page: Page): Promise<Surface> {
     },
     display: async () => {
       await showPhoneOptions(page);
-      await openDisplay(page, root);
+      await openDisplayMenu(page, "View", root);
     },
     select: async () => {
       await firstRow.getByRole("checkbox").first().click();
@@ -830,7 +823,7 @@ async function openInboxDrawer(page: Page, scene: SurfaceScene): Promise<Surface
       await openFilterPanel(page, root);
     },
     display: async () => {
-      await openDisplay(page, root);
+      await openDisplayMenu(page, "View", root);
     },
     select: async () => {
       await firstRow.getByRole("checkbox").first().click();
@@ -858,7 +851,7 @@ async function openProjectList(page: Page, scene: SurfaceScene): Promise<Surface
       await openFilterPanel(page, root);
     },
     display: async () => {
-      await openDisplay(page, root);
+      await openDisplayMenu(page, "View", root);
     },
     select: async () => {
       await firstRow.getByRole("checkbox").first().click();
@@ -1062,7 +1055,7 @@ async function openPrioritiesPage(page: Page): Promise<Surface> {
       await expect(control(controlRow(table), CONTROL.chip).first()).toBeVisible();
     },
     display: async () => {
-      await openDisplay(page, table);
+      await openDisplayMenu(page, "View", table);
     },
   };
 }
@@ -1090,7 +1083,7 @@ async function openPriorityPage(page: Page, scene: SurfaceScene): Promise<Surfac
       await openFilterPanel(page, root);
     },
     display: async () => {
-      await openDisplay(page, root);
+      await openDisplayMenu(page, "View", root);
     },
     select: async () => {
       await firstRow.getByRole("checkbox").first().click();
@@ -1196,7 +1189,7 @@ async function openPriorityFault(
       await openFilterPanel(page, root);
     },
     display: async () => {
-      await openDisplay(page, root);
+      await openDisplayMenu(page, "View", root);
     },
     select: async () => {
       await firstRow.getByRole("checkbox").first().click();
@@ -1357,7 +1350,7 @@ const SEARCH_BAR_PICKS: readonly ((
 ];
 
 /** A bar's chips: the ones its line draws, each by its remove control, and its `+N more`. */
-function barChips(bar: Locator): { line: Locator; more: Locator } {
+export function barChips(bar: Locator): { line: Locator; more: Locator } {
   return {
     line: bar.locator("[data-chip-strip]").getByRole("button", { name: REMOVE_CHIP }),
     more: bar.getByRole("button", { name: MORE_CHIPS }),
@@ -1626,7 +1619,11 @@ export async function readBar(bar: Locator, readTouch = false): Promise<BarReadi
   return { ...line, ...(await placeholderRoom(bar)) };
 }
 
-function expectControlSizes(controls: readonly BarControl[], where: string, phone: boolean): void {
+export function expectControlSizes(
+  controls: readonly BarControl[],
+  where: string,
+  phone: boolean
+): void {
   const height = phone ? 36 : 28;
   const drawn = (one: BarControl) => `${one.control} "${one.name}": ${one.height}px`;
   const off = controls.filter((one) => Math.abs(one.height - height) > 1).map(drawn);
@@ -2291,7 +2288,7 @@ export async function expectBarDesign(
     `${where}: primary pointer is not ${phone ? "coarse" : "fine"}`
   ).toBe(true);
   if (INBOXES.includes(name)) {
-    const header = surface.root.locator("[data-inbox-header-line]");
+    const header = surface.root.locator(HEADER_LINE);
     await expect(control(header, CONTROL.searchBox)).toBeVisible();
     const search = (await readBar(header, phone)).controls.filter(
       (one) => one.control === CONTROL.searchBox

@@ -10,6 +10,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { expectSameElements } from "../../__tests__/same-elements";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -312,7 +313,7 @@ test("New document's form and a staged file stand under the bar, and the bar off
 
   try {
     await screen.findByText("No artifacts yet.");
-    expect(within(bar()).getAllByRole("button")).toEqual([
+    expectSameElements(within(bar()).getAllByRole("button"), [
       within(bar()).getByRole("button", { name: "New document" }),
       within(bar()).getByRole("button", { name: "Upload" }),
     ]);

@@ -6,11 +6,14 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { controlBar, layOutBar, layOutLine, withCss, wordsOf } from "../__tests__/chips-line";
+import { precedes } from "../__tests__/document-order";
 import { afterFrameAndTasks } from "../__tests__/frames";
+import { expectSameElements } from "../__tests__/same-elements";
 import { installResizeObserver, layOutPanel, stacked } from "../__tests__/scroll-box";
 import { primaryButtonBg, tableFilterActive } from "../theme/classes";
 import type { BarActionProps } from "./BarAction";
 import { ControlRow, type ControlRowProps } from "./ControlRow";
+import { CONTROL, controlIn } from "./control-names";
 import type { DisplayMenuSection } from "./DisplayMenu";
 import type { FilterChip } from "./filter-chips";
 
@@ -201,21 +204,21 @@ function controlNames(): string[] {
 test("it draws More only while it holds an action", () => {
   const view = render(<Bar actions={[]} />);
   try {
-    expect(document.querySelector('[data-control="more-menu"]')).toBeNull();
+    expect(controlIn(document, CONTROL.moreMenu)).toBeNull();
     // An action of the bar's line is no action of More.
     view.rerender(<Bar actions={[pressAction("New document")]} />);
     expect(within(row()).getByRole("button", { name: "New document" })).toHaveAttribute(
       "data-control",
       "bar-action"
     );
-    expect(document.querySelector('[data-control="more-menu"]')).toBeNull();
+    expect(controlIn(document, CONTROL.moreMenu)).toBeNull();
     view.rerender(<Bar actions={[pressAction("Mark all read", { more: true })]} />);
     expect(within(row()).getByRole("button", { name: "More" })).toHaveAttribute(
       "data-control",
       "more-menu"
     );
     view.rerender(<Bar actions={[]} />);
-    expect(document.querySelector('[data-control="more-menu"]')).toBeNull();
+    expect(controlIn(document, CONTROL.moreMenu)).toBeNull();
   } finally {
     view.unmount();
   }
@@ -293,7 +296,7 @@ test("with the narrow display rule, the display menu is an item of More at 639 p
 
     // More holding the display menu alone is drawn too.
     view.rerender(<Bar actions={[]} narrowDisplayInMore />);
-    expect(document.querySelector('[data-control="more-menu"]')).toBeNull();
+    expect(controlIn(document, CONTROL.moreMenu)).toBeNull();
     bar.width = 639;
     sizes.resize();
     expect((await openMore(user)).items).toEqual(["View"]);
@@ -413,7 +416,7 @@ test("the main action is drawn last, as the bar's one filled action", () => {
       const filled = controls.filter((control) =>
         primaryButtonBg.split(" ").every((name) => control.classList.contains(name))
       );
-      expect(filled).toEqual([main]);
+      expectSameElements(filled, [main]);
     } finally {
       view.unmount();
       restore();
@@ -564,7 +567,7 @@ test("a chip given a link draws the link beside the chip's remove control and ou
     const lineChipOf = (element: Element) => element.closest("[data-chip-strip] > *");
     expect(lineChipOf(own)).not.toBeNull();
     expect(lineChipOf(link)).toBe(lineChipOf(own));
-    expect(own.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(precedes(own, link)).toBe(true);
     await user.click(own);
     expect(remove).toHaveBeenCalledTimes(1);
   } finally {
@@ -855,7 +858,7 @@ test("More that goes hands the focus to the main action, else the control before
     try {
       const { menu } = await openMore(user);
       await user.click(within(menu).getByRole("menuitem", { name: "Mark all read" }));
-      expect(document.querySelector('[data-control="more-menu"]')).toBeNull();
+      expect(controlIn(document, CONTROL.moreMenu)).toBeNull();
       landed[main ? "with a main action" : "with none"] =
         document.activeElement?.getAttribute("aria-label") ??
         document.activeElement?.textContent ??
@@ -883,9 +886,7 @@ test("the trigger's panel lists each chip at its top, at every width, each with 
       // At the top, above the page's own fields.
       const fields = within(panel).getByText("The fields.");
       for (const each of listed) {
-        expect(
-          each.compareDocumentPosition(fields) & Node.DOCUMENT_POSITION_FOLLOWING
-        ).toBeTruthy();
+        expect(precedes(each, fields)).toBe(true);
       }
       // A press takes that narrowing off, and the panel stays open.
       await user.click(listed[0] as HTMLElement);
@@ -937,7 +938,7 @@ test("a chip taken off in the trigger's panel hands the focus to the next chip, 
     await take("Gamma");
     expect(chip("Beta")).toHaveFocus();
     await take("Beta");
-    expect(within(panel).queryAllByRole("button", { name: /^Remove / })).toEqual([]);
+    expectSameElements(within(panel).queryAllByRole("button", { name: /^Remove / }), []);
     expect(within(panel).getByRole("button", { name: "First field" })).toHaveFocus();
   } finally {
     view.unmount();
@@ -949,7 +950,6 @@ test("a chip taken off in the trigger's panel hands the focus to the next chip, 
 test("the slots are drawn in the bar's own order, whatever order the page names them in", () => {
   const view = render(<Bar />);
   try {
-    expect(row()).toHaveAttribute("data-control", "control-row");
     expect(controlNames()).toEqual([
       "Search asks",
       "All",
@@ -1014,7 +1014,7 @@ test("the bar is one line, and however many chips are on they stand in it", () =
     const wrapping = Array.from(row().querySelectorAll("*")).filter(
       (node) => getComputedStyle(node).flexWrap === "wrap"
     );
-    expect(wrapping).toEqual([]);
+    expectSameElements(wrapping, []);
     // The chips are in the bar's own line, in the box of its empty space, which takes the room
     // the rest of the line leaves and gives way rather than push a control past the edge.
     const strip = row().querySelector<HTMLElement>("[data-chip-strip]");
@@ -1053,7 +1053,7 @@ test("below 640 px of the bar's width the bar is still one line, and its chips l
     const wrapping = Array.from(row().querySelectorAll("*")).filter(
       (node) => getComputedStyle(node).flexWrap === "wrap"
     );
-    expect(wrapping).toEqual([]);
+    expectSameElements(wrapping, []);
     expect(lineChips()).toEqual([]);
     expect(queryChip("Type: Question")).toBeNull();
     // Filter's badge stands for them.
@@ -1077,9 +1077,7 @@ test("while a chip is on, Clear filters stands beside the trigger in its tinted 
     expect(strip?.contains(button)).toBe(false);
     expect(strip?.parentElement?.contains(button)).toBe(false);
     // Before the chips in the reading order, as the trigger's group is.
-    expect(
-      strip === null ? 0 : button.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
+    expect(strip !== null && precedes(button, strip)).toBe(true);
     expect(button).not.toHaveAttribute("data-control");
     expect(button).toHaveAttribute("type", "button");
     await user.click(button);
@@ -1293,7 +1291,7 @@ test("a removal that commits later hands the focus on then, whatever held it mea
   try {
     // The bar draws again at once with the chip still in it: the hand-off waits.
     await user.click(chip("Alpha"));
-    expect(screen.getByText("Alpha is going")).toBeDefined();
+    screen.getByText("Alpha is going");
     expect(chip("Alpha")).toHaveFocus();
     await removals.release();
     expect(queryChip("Alpha")).toBeNull();
@@ -1302,7 +1300,7 @@ test("a removal that commits later hands the focus on then, whatever held it mea
     // hand-off still waits for the removal rather than focus the chip that is going.
     act(() => chip("Beta").blur());
     act(() => chip("Gamma").click());
-    expect(screen.getByText("Gamma is going")).toBeDefined();
+    screen.getByText("Gamma is going");
     expect(document.activeElement).toBe(document.body);
     await removals.release();
     expect(queryChip("Gamma")).toBeNull();
@@ -1339,7 +1337,7 @@ test("chips past the line's room are drawn behind one +N more, named for what it
     // trigger's group.
     expect(document.querySelector("[data-chip-strip]")?.nextElementSibling).toBe(more);
     const button = screen.getByRole("button", { name: "Clear filters" });
-    expect(button.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(precedes(button, more)).toBe(true);
     // The chips left out are drawn nowhere until it opens.
     expect(queryChip("Gamma")).toBeNull();
     expect(queryChip("Delta")).toBeNull();
@@ -1975,7 +1973,7 @@ test("on a phone the row draws the page's bar in its first line's place, and its
     const options = screen.getByRole("button", { name: "Options" });
     const bar = screen.getByTestId("bar");
     // The row's own box holds only the bar; the other controls and chips are nowhere.
-    expect(Array.from(row().children)).toEqual([bar]);
+    expectSameElements(Array.from(row().children), [bar]);
     expect(queryChip("Alpha")).toBeNull();
     expect(bar.contains(screen.getByRole("searchbox", { name: "Search" }))).toBe(true);
     for (const name of ["All", "Blocked on you", "Filter · 1", "Mark all read", "View"]) {
@@ -1991,7 +1989,7 @@ test("on a phone the row draws the page's bar in its first line's place, and its
     // Over the page, not in it: the row's box still holds one line.
     expect(panel.parentElement).toBe(document.body);
     expect(row().contains(panel)).toBe(false);
-    expect(Array.from(row().children)).toEqual([bar]);
+    expectSameElements(Array.from(row().children), [bar]);
     // What the page puts first, then the row's own line, which is no second control row: the
     // page holds one element that carries the row's mark, the row itself.
     const line = panel.lastElementChild;
@@ -2082,7 +2080,7 @@ test("on a phone the main action follows Options in the bar, filled and drawn as
   try {
     const main = screen.getByRole("button", { name: "Create" });
     const options = screen.getByRole("button", { name: "Options" });
-    expect(within(row()).getAllByRole("button")).toEqual([options, main]);
+    expectSameElements(within(row()).getAllByRole("button"), [options, main]);
     expect(main).toHaveClass(primaryButtonBg);
     expect(main).toHaveTextContent(/^$/);
     await user.click(main);

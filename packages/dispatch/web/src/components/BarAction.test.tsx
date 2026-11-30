@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 import { primaryButtonBg } from "../theme/classes";
 import { BarAction } from "./BarAction";
+import { CONTROL, controlIn } from "./control-names";
 
 const ICON = <svg aria-hidden="true" />;
 
@@ -87,7 +88,7 @@ test("an action given a panel is a view-panel trigger that opens it and tells th
   try {
     const trigger = screen.getByRole("button", { name: "Save view" });
     expect(trigger).toHaveAttribute("data-control", "view-panel");
-    expect(document.querySelector('[data-control="bar-action"]')).toBeNull();
+    expect(controlIn(document, CONTROL.barAction)).toBeNull();
     await user.click(trigger);
     expect(onPress).toHaveBeenCalledTimes(1);
     const panel = screen.getByRole("dialog", { name: "Save view" });

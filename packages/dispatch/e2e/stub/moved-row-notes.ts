@@ -42,7 +42,7 @@ export const newInTheStubbedLayer: Readonly<Record<string, string>> = {
   "layout-rule.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
 };
 
-const newInR8 =
+const newInInfra6781 =
   "new in INFRA-6781: written for R8 in the stubbed layer, with no earlier row that moved";
 
 /** The rows `unchangedByTheMove` is false for, keyed by the spec file and the title the listing
@@ -81,17 +81,17 @@ export const movedRowNotes: Record<string, string> = {
   "table-controls.stub.e2e.ts › the Inbox is rows with their marks and no table, and opening one opens the reading pane at its own width @pr":
     newInInfra3135,
   "table-controls.stub.e2e.ts › k-one-row: the Inbox's header line is one line, its search box after the h1 and before Answered by you @pr":
-    newInR8,
+    newInInfra6781,
   "table-controls.stub.e2e.ts › k-one-row: the drawer's header line is one line, its search box after its title and before its close button @phone @pr":
-    newInR8,
+    newInInfra6781,
   "table-controls.stub.e2e.ts › k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone @pr":
-    newInR8,
+    newInInfra6781,
   "table-controls.stub.e2e.ts › k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone @pr":
-    newInR8,
+    newInInfra6781,
   "table-controls.stub.e2e.ts › k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone @pr":
-    newInR8,
+    newInInfra6781,
   "table-controls.stub.e2e.ts › k-one-row: the phone Inbox keeps its list bar, reading strip and selection to one line @phone @phone-only @pr":
-    newInR8,
+    newInInfra6781,
   "table-controls.stub.e2e.ts › k-bar: the phone Inbox lists its controls in Options and badges three narrowings @phone @phone-only @pr":
-    newInR8,
+    newInInfra6781,
 };

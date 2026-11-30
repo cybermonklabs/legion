@@ -86,6 +86,7 @@ import {
   filterPicker,
   listOf,
   listTrigger,
+  openDisplayMenu,
   openFilterPanel,
   pickFilterOption,
   pickFromList,
@@ -100,6 +101,7 @@ import {
   assigneeOptions,
   closeAssigneeFilter,
   hidePhoneOptions,
+  inboxSearchBox,
   pickAssignee,
   showPhoneOptions,
 } from "./inbox-filter";
@@ -146,6 +148,7 @@ import { hasReadingPane, isPhone } from "./reading-pane";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
+  barChips,
   closeControlPanel,
   drawnControlNames,
   expectBarDesign,
@@ -156,7 +159,6 @@ import {
   INBOX_TOP,
   isPhoneProject,
   MORE_CHIPS,
-  openDisplay,
   openIssuesTab,
   openSurface,
   pickInboxField,
@@ -399,7 +401,7 @@ test("k-inbox-height: the Inbox's first item starts within 203 px of the window 
     await within("with the filter panel open");
     await closeControlPanel(main);
 
-    await openDisplay(page, main);
+    await openDisplayMenu(page, "View", main);
     await within("with the display menu open");
     await page.keyboard.press("Escape");
 
@@ -1468,7 +1470,7 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
     // on the row. Escape is not this case: on a row it steps off the row first. The row in hand
     // is the one the snooze above handed the reader to (R8), which beside the column is also
     // the selected row, the one `x` marks there.
-    const handRow = page.locator(`[data-inbox-row="${afterMarked}"]`);
+    const handRow = inboxRow(page, afterMarked);
     await handRow.focus();
     await page.keyboard.press("x");
     await expect(
@@ -1587,9 +1589,7 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
    *  on `id` hands the reader on to (dispatch://INFRA-2160, R8), or "Inbox empty state", the
    *  name of the list's empty message, where `id` is all the list holds. */
   const handOffFrom = async (id: string) => {
-    const drawn = await rows.evaluateAll((all) =>
-      all.map((row) => row.getAttribute("data-inbox-row") ?? "")
-    );
+    const drawn = await drawnIds(main);
     const at = drawn.indexOf(id);
     return drawn[at + 1] ?? drawn[at - 1] ?? "Inbox empty state";
   };
@@ -2091,7 +2091,7 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
   // reading is the **Show** control's own, not the empty list's: a list that has not drawn yet
   // is empty too, so a count of nothing would pass whatever the address said.
   await page.goto("/?assignee=everyone&show=dismissed");
-  const showing = await openDisplay(page, page.getByTestId("main-content"));
+  const showing = await openDisplayMenu(page, "View", page.getByTestId("main-content"));
   await expect(
     showing.getByRole("group", { name: "Show" }).locator('input[value="dismissed"]'),
     "?show=dismissed does not put the Show control on the dismissed list"
@@ -2418,8 +2418,8 @@ async function barChip(
   row: Locator,
   pick: (chips: Locator) => Locator
 ): Promise<Locator> {
-  const inLine = pick(row.locator("[data-chip-strip]").getByRole("button", { name: REMOVE_CHIP }));
-  const more = row.getByRole("button", { name: MORE_CHIPS });
+  const { line, more } = barChips(row);
+  const inLine = pick(line);
   if (
     (await settledState("the chip", [
       ["line", inLine],
@@ -2531,7 +2531,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   // The six sorts and the seven groupings, worked from the display menu.
   await page.goto("/?assignee=everyone&group=none");
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
-    const menu = await openDisplay(page, main);
+    const menu = await openDisplayMenu(page, "View", main);
     await menu.getByRole("group", { name: "Sort by" }).locator(`input[value="${sort}"]`).click();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     expect(await drawnIds(page), `the ${sort} sort`).toEqual(sortedIds(rows, sort, at));
@@ -2549,7 +2549,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     "waiting-on",
     "none",
   ] as const) {
-    const menu = await openDisplay(page, main);
+    const menu = await openDisplayMenu(page, "View", main);
     await menu.getByRole("group", { name: "Group by" }).locator(`input[value="${group}"]`).click();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     const expected =
@@ -2565,7 +2565,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("Escape");
 
   // The dismissed view and the thread order.
-  const menu = await openDisplay(page, main);
+  const menu = await openDisplayMenu(page, "View", main);
   await menu.getByRole("group", { name: "Show" }).locator('input[value="dismissed"]').click();
   await expect(page).toHaveURL(/show=dismissed/);
   await menu.getByRole("group", { name: "Show" }).locator('input[value="inbox"]').click();
@@ -2641,7 +2641,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     return found;
   };
   const order = await drawnIds(page);
-  const search = page.getByRole("searchbox", { name: "Search asks" });
+  const search = inboxSearchBox(page);
   await page.locator("body").focus();
   await page.keyboard.press("f");
   await expect(search, "the f key").toBeFocused();
@@ -2720,7 +2720,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     .locator("time")
     .first()
     .click();
-  await expect(page.getByTestId("inbox-pane")).toBeVisible();
+  await expect(inboxPane(page)).toBeVisible();
   await rowOf(order[0] ?? "").focus();
   await page.keyboard.press("l");
   await expect(page.getByTestId("inbox-pane-scroller"), "the l key").toBeFocused();
@@ -2781,7 +2781,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await expect(page).toHaveURL(/[?&]size=100/);
 
   // The grouping, from the display menu.
-  const menu = await openDisplay(page, main);
+  const menu = await openDisplayMenu(page, "View", main);
   await menu.getByRole("group", { name: "Group by" }).locator('input[value="status"]').click();
   await expect(page).toHaveURL(/[?&]group=status/);
   await page.keyboard.press("Escape");
@@ -2979,7 +2979,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await expect(rows).toHaveCount(3);
 
   // The grouping, from the display menu.
-  const menu = await openDisplay(page, table);
+  const menu = await openDisplayMenu(page, "View", table);
   await menu.getByRole("group", { name: "Group by" }).locator('input[value="owner"]').click();
   await expect(page).toHaveURL(/[?&]p\.group=owner/);
   await page.keyboard.press("Escape");
@@ -3035,7 +3035,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await statusChip.click();
   await expect(statusChip).toHaveCount(0);
   await expect(workChips, "the Status filter's chip stayed in the bar").toHaveCount(0);
-  const workMenu = await openDisplay(page, main);
+  const workMenu = await openDisplayMenu(page, "View", main);
   await workMenu.getByRole("group", { name: "Group by" }).locator('input[value="status"]').click();
   await expect(page).toHaveURL(/[?&]w\.group=status/);
   await page.keyboard.press("Escape");
@@ -4054,7 +4054,7 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
  *  again and **More**, which stays open under the menu, is shut after it. */
 async function shutDisplay(root: Locator): Promise<void> {
   const trigger = control(controlRow(root), CONTROL.displayMenu);
-  // Every caller opened the display menu with `openDisplay` just before this, which waited for
+  // Every caller opened the display menu with `openDisplayMenu` just before this, which waited for
   // it, so the bar has drawn its trigger in its line or among More's items, as its width gives.
   if ((await trigger.count()) === 0) {
     await shutDisplayMenu(root.page(), root);
@@ -4210,9 +4210,9 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   // The six sorts, under no banding, and the seven groupings. Each sort's order is the client's
   // (`sortRows`, `features/inbox/grouping.ts`), the assignee's as much as the others', which
   // `sortedIds` models from the seed.
-  await displayChoice(await openDisplay(page, peek), "Group by", "none").click();
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
-    const menu = await openDisplay(page, peek);
+    const menu = await openDisplayMenu(page, "View", peek);
     await displayChoice(menu, "Sort by", sort).click();
     await expect(displayChoice(menu, "Sort by", sort)).toBeChecked();
     await expect
@@ -4228,7 +4228,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     "waiting-on",
     "none",
   ] as const) {
-    const menu = await openDisplay(page, peek);
+    const menu = await openDisplayMenu(page, "View", peek);
     await displayChoice(menu, "Group by", group).click();
     const expected =
       group === "none"
@@ -4242,7 +4242,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
       .poll(() => bandHeadings(peek), { message: `the drawer's ${group} grouping` })
       .toEqual(expected);
   }
-  await displayChoice(await openDisplay(page, peek), "Sort by", "newest").click();
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
   await shutDisplay(peek);
   await expect.poll(() => drawnIds(peek)).toEqual(sortedIds(rows, "newest", at));
 
@@ -4373,7 +4373,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     .toEqual([comment.id, message.id].sort());
 
   // The Dismissed view, and Move to Inbox from it.
-  await displayChoice(await openDisplay(page, peek), "Show", "dismissed").click();
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "dismissed").click();
   await shutDisplay(peek);
   await expect
     .poll(async () => (await drawnIds(peek)).sort(), { message: "the Dismissed view" })
@@ -4382,7 +4382,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await bar.getByRole("button", { exact: true, name: "Move to Inbox selected threads" }).click();
   await expect(rowOf(comment.id), "Move to Inbox selected threads").toHaveCount(0);
   await expect.poll(dismissed, { message: "Move to Inbox" }).toEqual([message.id]);
-  await displayChoice(await openDisplay(page, peek), "Show", "inbox").click();
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "inbox").click();
   await shutDisplay(peek);
   await expect(rowOf(comment.id)).toHaveCount(1);
 
@@ -4416,7 +4416,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   const size = page.viewportSize();
   await page.setViewportSize({ height: 900, width: 720 });
   await search.fill("rule");
-  const menu = await openDisplay(page, peek);
+  const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
     ["Sort by", "priority"],
     ["Group by", "type"],
@@ -4433,12 +4433,12 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     "true"
   );
   // The Dismissed view takes the switch's choice off, and no switch is drawn in it.
-  await displayChoice(await openDisplay(page, peek), "Show", "dismissed").click();
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "dismissed").click();
   await shutDisplay(peek);
   await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
   expect(page.url(), "the drawer wrote its choices into the page's address").toBe(address);
   if (size !== null) await page.setViewportSize(size);
-  const kept = await openDisplay(page, peek);
+  const kept = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
     ["Sort by", "priority"],
     ["Group by", "type"],
@@ -4465,7 +4465,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(listed.first()).toBeVisible();
   await expect(p0, "the folded band, after a reload").toHaveAttribute("aria-expanded", "false");
   await expect(
-    displayChoice(await openDisplay(page, peek), "Thread order", "newest"),
+    displayChoice(await openDisplayMenu(page, "View", peek), "Thread order", "newest"),
     "the thread order, after a reload"
   ).toBeChecked();
   await shutDisplay(peek);
@@ -4637,7 +4637,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
     control(bar, CONTROL.panelTrigger),
     "Filter counts Blocked on you"
   ).toHaveAccessibleName("Filter");
-  const view = await openDisplay(page, main);
+  const view = await openDisplayMenu(page, "View", main);
   await expect(
     displayChoice(view, "Show", "inbox"),
     "Blocked on you did not keep the Inbox view"
@@ -13478,6 +13478,14 @@ test("with the agent list refused, the project List's header filters keep each c
   expect(whileOut, whileOut.join("; ")).toEqual([]);
 });
 
+/** The rect of the Inbox row `id` itself, the element R8's landing gives the focus to. */
+function rowRect(page: Page, id: string): Promise<{ bottom: number; top: number }> {
+  return page.evaluate((id) => {
+    const own = document.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
+    return { bottom: own?.bottom ?? Number.NaN, top: own?.top ?? Number.NaN };
+  }, id);
+}
+
 // INFRA-3135, round 28 (the tester's), by the architect's ruling of 2026-11-25 05:3xZ (every
 // landing of the selection bar's return takes the least scroll to its nearest edge, and a landing
 // partly in sight is shown whole). Measured at 5a444912 in builds Job infra-3135-f8-h3-wwf5b and
@@ -13546,12 +13554,6 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
         top: own?.top ?? Number.NaN,
       };
     }, id);
-  /** The rect of the Inbox row `id` itself, the element R8's landing gives the focus to. */
-  const rowRect = (id: string) =>
-    page.evaluate((id) => {
-      const own = document.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
-      return { bottom: own?.bottom ?? Number.NaN, top: own?.top ?? Number.NaN };
-    }, id);
   const landings: { ok: boolean; text: string }[] = [];
   for (const size of [
     { height: 900, width: 1440 },
@@ -13590,7 +13592,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     await settledScrollTop(page.getByTestId("inbox-list"));
     await nextFrames(page);
     const before = await readerSight();
-    const placed = await rowRect(upper);
+    const placed = await rowRect(page, upper);
     const cut = placed.bottom - before.bottom;
     await bar.getByRole("button", { name: /selected threads$/u }).focus();
     await page.keyboard.press("Enter");
@@ -13613,7 +13615,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     // still, so nothing moves the focus or the rows after this.
     const now = await readerSight();
     // Read in the same settled moment as the sight above, so it is where the press left it.
-    const landed = await rowRect(after);
+    const landed = await rowRect(page, after);
     const scrolled = Math.round(now.scroll - before.scroll);
     landings.push({
       ok:
@@ -13805,12 +13807,6 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
         top: own?.top ?? Number.NaN,
       };
     }, id);
-  /** The rect of the Inbox row `id` itself, the element R8's landing gives the focus to. */
-  const rowRect = (id: string) =>
-    page.evaluate((id) => {
-      const own = document.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
-      return { bottom: own?.bottom ?? Number.NaN, top: own?.top ?? Number.NaN };
-    }, id);
   await page.goto("/?group=none");
   await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
   // The rows read once the poll above found the list drawn; they only name the rows marked and
@@ -13834,7 +13830,7 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   await settledScrollTop(list);
   await nextFrames(page);
   const before = await readerSight();
-  const placed = await rowRect(upper);
+  const placed = await rowRect(page, upper);
   const cut = placed.bottom - before.bottom;
   const trigger = listTrigger(bar, "Snooze selected asks");
   await trigger.focus();
@@ -13853,7 +13849,7 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   // focus or the rows after this.
   const now = await readerSight();
   // Read in the same settled moment as the sight above, so it is where the press left it.
-  const landed = await rowRect(after);
+  const landed = await rowRect(page, after);
   // The focus read once, in that same settled moment: nothing moves it after the box holds still.
   const focused = await page.evaluate(
     (id) => ({
@@ -14021,12 +14017,6 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
         top: own?.top ?? Number.NaN,
       };
     }, id);
-  /** The rect of the Inbox row `id` itself, the element R8's landing gives the focus to. */
-  const rowRect = (id: string) =>
-    page.evaluate((id) => {
-      const own = document.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
-      return { bottom: own?.bottom ?? Number.NaN, top: own?.top ?? Number.NaN };
-    }, id);
   await page.goto("/?group=none");
   await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
   // The rows read once the poll above found the list drawn; they only name the rows marked and
@@ -14050,7 +14040,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   await settledScrollTop(list);
   await nextFrames(page);
   const before = await readerSight();
-  const placed = await rowRect(upper);
+  const placed = await rowRect(page, upper);
   const cut = placed.bottom - before.bottom;
   await bar.getByRole("button", { name: /selected threads$/u }).focus();
   await page.keyboard.press("Enter");
@@ -14063,7 +14053,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   // focus or the rows after this.
   const now = await readerSight();
   // Read in the same settled moment as the sight above, so it is where the press left it.
-  const landed = await rowRect(after);
+  const landed = await rowRect(page, after);
   // The focus read once, in that same settled moment: nothing moves it after the box holds still.
   const focused = await page.evaluate(
     (id) => ({
@@ -14211,7 +14201,7 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
 // At 1440 it still overlays the foot, publishing its band under `--inbox-selection-bar-top`
 // for the list's end room, so the last checkbox can take a press.
 // At both widths Snooze removes its own focused control while the bar stays for a marked thread.
-// R4 lands on the next row itself, wholly in sight on the list's side of the bar.
+// The bar's hand-off lands on the next row itself, wholly in sight on the list's side of the bar.
 // SLOW(>=2s): twenty-four asks and a thread seeded, and a snooze written from the bar at each of
 // two widths.
 test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands clear of the bar at 390 and 1440 @phone", async ({

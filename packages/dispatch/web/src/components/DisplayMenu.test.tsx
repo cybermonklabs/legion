@@ -3,6 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
+import { CONTROL, controlIn } from "./control-names";
 import { DisplayMenu, type DisplayMenuSection } from "./DisplayMenu";
 
 const SORT: DisplayMenuSection = {
@@ -40,7 +41,7 @@ test("the panel is drawn only while the menu is open, under the trigger's own co
     expect(trigger).toHaveAttribute("data-control", "display-menu");
     // One name per control: the display menu is found by its own, not by the button it is built
     // from, so a row looking for a page's display menu cannot land on a column filter.
-    expect(document.querySelector('[data-control="panel-trigger"]')).toBeNull();
+    expect(controlIn(document, CONTROL.panelTrigger)).toBeNull();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     await user.click(trigger);

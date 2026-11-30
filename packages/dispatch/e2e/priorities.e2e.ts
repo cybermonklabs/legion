@@ -12,6 +12,7 @@
 import { readFileSync } from "node:fs";
 
 import { PRIORITY_ID_MAX } from "@legion/contracts";
+import { devices } from "@playwright/test";
 
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 
@@ -34,6 +35,7 @@ import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
 import { settledValue } from "./settled";
+import { expectControlSizes, readBar } from "./table-controls";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -2020,7 +2022,7 @@ test("the empty page's first Add puts the keyboard focus on the table's New prio
       await expectRowOrder(table, listed);
       await soft(
         afterAdd,
-        `at ${size.width} px the keyboard focus is still on New priority once the added priority is listed`
+        `at ${size.width} px the keyboard focus is still on New priority or its More trigger once the added priority is listed`
       ).toBeFocused();
     }
   } finally {
@@ -2714,11 +2716,11 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
   }
 });
 
-// The project List keeps the toolbar heights of the priorities work (#4316): 34 px at
-// 1280 px and at least 44 px on a phone. The search box shares the toolbar's one line
-// at 900 px, rather than taking a row of its own.
+// R8: the project List draws 28 px controls with a fine pointer and 36 px controls with a
+// coarse pointer, each with a 44×44 px touch area. At 900 px the search box still shares the
+// toolbar's one line, rather than taking a row of its own.
 // SLOW(>=2s): a project and one issue written, and the tab read at three sizes.
-test("a project's Issues tab draws a 34 px toolbar at 1280, one line at 900, and controls at least 44 px high on a phone", async ({
+test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 36 px controls with 44×44 px touch areas on a phone", async ({
   browser,
 }) => {
   await createProject({ key: "TOOLS", name: "Tools" });
@@ -2753,36 +2755,44 @@ test("a project's Issues tab draws a 34 px toolbar at 1280, one line at 900, and
         })
     );
   const named = ["Search issues", "View", "Columns", "Filters"];
+  const soft = expect.configure({ soft: true });
+  const assertNamed = (controls: readonly { name: string }[], where: string) => {
+    // Each control the check names is drawn, so no clause below passes on a missing one.
+    soft(
+      named.filter((name) => !controls.some((control) => control.name.startsWith(name))),
+      `${where}: the toolbar draws ${named.join(", ")}`
+    ).toEqual([]);
+  };
+  const open = async (page: Page, size: { height: number; width: number }) => {
+    await page.setViewportSize(size);
+    await page.goto("/projects/TOOLS/issues");
+    await expect(page.getByRole("searchbox", { exact: true, name: "Search issues" })).toBeVisible();
+  };
+  const readSizes = async (page: Page, where: string, coarse: boolean) => {
+    const pointer = coarse ? "coarse" : "fine";
+    expect(
+      await page.evaluate((kind) => matchMedia(`(pointer: ${kind})`).matches, pointer),
+      `${where}: primary pointer is not ${pointer}`
+    ).toBe(true);
+    const bar = controlRow(page.getByTestId("main-content")).filter({
+      has: page.getByRole("searchbox", { exact: true, name: "Search issues" }),
+    });
+    const controls = await settledValue(
+      `${where}: the Issues tab's controls`,
+      async () => (await readBar(bar, coarse)).controls
+    );
+    assertNamed(controls, where);
+    expectControlSizes(controls, `${where}: the Issues tab's toolbar`, coarse);
+  };
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const soft = expect.configure({ soft: true });
-    const search = page.getByRole("searchbox", { exact: true, name: "Search issues" });
-    const read = async (size: { height: number; width: number }, where: string) => {
-      await page.setViewportSize(size);
-      await page.goto("/projects/TOOLS/issues");
-      await expect(search).toBeVisible();
-      const controls = await settledValue(`${where}: the Issues tab's toolbar`, () =>
-        toolbar(page)
-      );
-      // Each control the check names is drawn, so no clause below passes on a missing one.
-      soft(
-        named.filter((name) => !controls.some((control) => control.name.startsWith(name))),
-        `${where}: the toolbar draws ${named.join(", ")}`
-      ).toEqual([]);
-      return controls;
-    };
+    await open(page, DESKTOP);
+    await readSizes(page, "at 1280", false);
 
-    // At 1280 by 800, each control 34 px high, to within half a pixel of rounding.
-    const desktop = await read(DESKTOP, "at 1280");
-    soft(
-      desktop
-        .filter((control) => Math.abs(control.height - 34) > 0.5)
-        .map((control) => `${control.name.slice(0, 20)} ${Math.round(control.height)}`),
-      "at 1280 every control of the Issues tab's toolbar is 34 px high"
-    ).toEqual([]);
-
-    const narrow = await read({ height: 800, width: 900 }, "at 900");
+    await open(page, { height: 800, width: 900 });
+    const narrow = await settledValue("at 900: the Issues tab's toolbar", () => toolbar(page));
+    assertNamed(narrow, "at 900");
     const box = narrow.find((control) => control.name === "Search issues");
     if (box === undefined) throw new Error("at 900 the toolbar draws no search box");
     const centre = (box.top + box.bottom) / 2;
@@ -2792,17 +2802,17 @@ test("a project's Issues tab draws a 34 px toolbar at 1280, one line at 900, and
         .map((control) => control.name.slice(0, 20)),
       "at 900 every control shares the search box's line"
     ).toEqual([]);
-
-    // At 390 by 844, each control at least 44 px high.
-    const phone = await read(PHONE, "at 390");
-    soft(
-      phone
-        .filter((control) => control.height < 43.5)
-        .map((control) => `${control.name.slice(0, 20)} ${Math.round(control.height)}`),
-      "at 390 every control of the Issues tab's toolbar is at least 44 px high"
-    ).toEqual([]);
   } finally {
     await context.close();
+  }
+
+  const phoneContext = await asUser(browser, "alice", devices["iPhone 13"]);
+  try {
+    const page = await phoneContext.newPage();
+    await open(page, PHONE);
+    await readSizes(page, "at 390", true);
+  } finally {
+    await phoneContext.close();
   }
 });
 

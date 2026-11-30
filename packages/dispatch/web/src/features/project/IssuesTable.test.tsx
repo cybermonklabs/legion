@@ -669,7 +669,7 @@ test("the List's bar offers Clear filters only while something it sets back diff
   expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
   await user.type(search, "rank");
   const clear = await within(listBar()).findByRole("button", { name: "Clear filters" });
-  expect(within(listBar()).getByRole("button", { name: "Filters" })).toBeDefined();
+  within(listBar()).getByRole("button", { name: "Filters" });
   await user.click(clear);
   await waitFor(() => expect(search).toHaveValue(""));
   expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();

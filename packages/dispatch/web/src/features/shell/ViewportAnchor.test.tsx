@@ -3418,35 +3418,37 @@ async function expectChipsHandOff({
   readonly scrolled: number;
 }): Promise<void> {
   const user = userEvent.setup();
-  // The row, its chips' box and its chip `BAR_WIDTH` px wide, as the bar reads them when it lays
-  // its line out; every other box as the list's layout above gives it.
   const listBoxes = Element.prototype.getBoundingClientRect;
-  Element.prototype.getBoundingClientRect = function (this: Element) {
-    const box = listBoxes.call(this);
-    return this.closest(`[data-control="${CONTROL.controlRow}"]`) === null
-      ? box
-      : new DOMRect(box.x, box.y, BAR_WIDTH, box.height);
-  };
-  const view = render(<NarrowedByControlRow />);
-  // Every scroll into view and every scroll of the window, in order: a scroll into view moves the
-  // window the least that shows the element whole, as `{ block: "nearest" }` does.
-  const moves: unknown[] = [];
-  const scrolls = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-    this: Element,
-    options?: boolean | ScrollIntoViewOptions
-  ) {
-    moves.push({ of: this.textContent, options, scroll: "into view" });
-    const box = this.getBoundingClientRect();
-    if (box.top < 0) setScrollY(window.scrollY + box.top);
-    else if (box.bottom > VIEWPORT_HEIGHT)
-      setScrollY(window.scrollY + box.bottom - VIEWPORT_HEIGHT);
-  });
-  const scrollBy = window.scrollBy;
-  window.scrollBy = ((x: number | ScrollToOptions, y?: number) => {
-    moves.push({ by: typeof x === "number" ? y : x.top, scroll: "window" });
-    scrollBy(x as number, y as number);
-  }) as typeof window.scrollBy;
+  let unmount: (() => void) | undefined;
+  let restoreScrolls: (() => void) | undefined;
   try {
+    // The row, its chips' box and its chip `BAR_WIDTH` px wide, as the bar reads them when it lays
+    // its line out; every other box as the list's layout above gives it.
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const box = listBoxes.call(this);
+      return this.closest(`[data-control="${CONTROL.controlRow}"]`) === null
+        ? box
+        : new DOMRect(box.x, box.y, BAR_WIDTH, box.height);
+    };
+    unmount = render(<NarrowedByControlRow />).unmount;
+    // Every scroll into view and every scroll of the window, in order: a scroll into view moves the
+    // window the least that shows the element whole, as `{ block: "nearest" }` does.
+    const moves: unknown[] = [];
+    const scrolls = spyOn(Element.prototype, "scrollIntoView");
+    restoreScrolls = () => scrolls.mockRestore();
+    scrolls.mockImplementation(function (this: Element, options?: boolean | ScrollIntoViewOptions) {
+      moves.push({ of: this.textContent, options, scroll: "into view" });
+      const box = this.getBoundingClientRect();
+      if (box.top < 0) setScrollY(window.scrollY + box.top);
+      else if (box.bottom > VIEWPORT_HEIGHT)
+        setScrollY(window.scrollY + box.bottom - VIEWPORT_HEIGHT);
+    });
+    const scrollBy = window.scrollBy;
+    window.scrollBy = ((x: number | ScrollToOptions, y?: number) => {
+      moves.push({ by: typeof x === "number" ? y : x.top, scroll: "window" });
+      scrollBy(x as number, y as number);
+    }) as typeof window.scrollBy;
+
     const row = document.querySelector(`[data-control="${CONTROL.controlRow}"]`);
     const filter = screen.getByRole("button", { name: /^Filter\b/ });
     if (row === null) throw new Error("no control row is drawn");
@@ -3460,10 +3462,10 @@ async function expectChipsHandOff({
     expect(moves).toEqual(expected);
     expect(filter.getBoundingClientRect().top).toBe(0);
   } finally {
-    scrolls.mockRestore();
+    restoreScrolls?.();
     Element.prototype.getBoundingClientRect = listBoxes;
     disarm();
-    view.unmount();
+    unmount?.();
   }
 }
 

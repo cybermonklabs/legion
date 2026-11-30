@@ -7,6 +7,7 @@ import { disarm } from "../__tests__/armed-press";
 import { tableFilterActive } from "../theme/classes";
 import type { BarLook } from "./bar-look";
 import { ControlRow } from "./ControlRow";
+import { CONTROL, controlIn } from "./control-names";
 import { holdHandOff } from "./focus-place";
 import { MultiSelect } from "./MultiSelect";
 import { PanelTrigger } from "./PanelTrigger";
@@ -178,7 +179,7 @@ test("a trigger given a control of its own carries that name, and the panel stay
       "data-control",
       "column-filter"
     );
-    expect(document.querySelector('[data-control="panel-trigger"]')).toBeNull();
+    expect(controlIn(document, CONTROL.panelTrigger)).toBeNull();
   } finally {
     view.unmount();
   }

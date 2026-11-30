@@ -11,6 +11,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -47,7 +48,6 @@ import type {
   UserAgentStates,
 } from "../../api/types";
 import { AuthGate } from "../../app";
-import { CONTROL } from "../../components/control-names";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields } from "./delivery-fixture";
 // The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
@@ -5137,13 +5137,6 @@ function deployerAgent(): Agent {
 /** The three filters of the row, by the concept each picks from. */
 const FILTER_LABELS = { group: "Group", machine: "Machine", role: "Role" } as const;
 
-/** The one row the page's controls sit in, by the mark every such row carries. */
-function controlRow(region: HTMLElement): HTMLElement {
-  const row = region.querySelector<HTMLElement>(`[data-control="${CONTROL.controlRow}"]`);
-  if (row === null) throw new Error("the Agents page drew no control row");
-  return row;
-}
-
 /** A narrowing's control, in the panel the row's one trigger opens: that panel is portalled out
  *  of the page, so its controls are found in the document rather than in the row. */
 async function filterTrigger(
@@ -5185,7 +5178,7 @@ test("the machine filter is a searchable multi-select that keeps the rows of eve
         .map((heading) => heading.textContent);
     // No dropdown in the row: its search box, its one filter trigger and its chips are all it
     // draws, and the three filters are buttons over panels inside that trigger's panel.
-    const row = controlRow(region);
+    const row = controlBar("the Agents page", region);
     expect(within(row).queryAllByRole("combobox").length).toBe(0);
 
     const machine = await filterTrigger(user, region, "machine");

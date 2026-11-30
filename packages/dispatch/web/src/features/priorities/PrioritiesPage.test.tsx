@@ -24,6 +24,7 @@ import {
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { controlBar, layOutBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
+import { precedes } from "../../__tests__/document-order";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
@@ -36,7 +37,6 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { DisplayTree, IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
-import { CONTROL, controlIn } from "../../components/control-names";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -739,8 +739,10 @@ function emptyNewPriority(): HTMLElement {
 
 /** The New priority the priorities table's control row draws. */
 function tableNewPriority(): HTMLElement {
-  const row = controlIn(screen.getByRole("region", { name: "Priorities" }), CONTROL.controlRow);
-  if (row === null) throw new Error("the priorities table draws no control row");
+  const row = controlBar(
+    "the priorities table",
+    screen.getByRole("region", { name: "Priorities" })
+  );
   return within(row).getByRole("button", { name: "New priority" });
 }
 
@@ -828,9 +830,7 @@ test("the first priority added from the empty page leaves the keyboard focus on 
   );
   await screen.findByRole("row", { name: "#1 First" });
   expect(screen.queryByText("No priority has been written yet.")).toBeNull();
-  const row = controlIn(screen.getByRole("region", { name: "Priorities" }), CONTROL.controlRow);
-  if (row === null) throw new Error("the priorities table draws no control row");
-  expect(document.activeElement).toBe(within(row).getByRole("button", { name: "New priority" }));
+  expect(document.activeElement).toBe(tableNewPriority());
 });
 
 // Rule cases 5 and 7. Dispatch's refusal of the first priority keeps the empty state, so the
@@ -1482,7 +1482,7 @@ test("a person who may write adds a priority from the bar's New priority, whose 
   await user.click(action);
   const form = screen.getByRole("form", { name: "New priority" });
   expect(bar.contains(form)).toBe(false);
-  expect(bar.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(precedes(bar, form)).toBe(true);
   await user.type(
     screen.getByRole("textbox", { name: "Title of the new priority" }),
     "Spend ruthlessly"
