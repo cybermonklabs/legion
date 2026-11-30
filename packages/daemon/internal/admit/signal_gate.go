@@ -70,19 +70,23 @@ func (g passGate) asEvent() passGate {
 }
 
 // startsBelowP0 says whether the pass that read g may start an issue below P0 that takes one of
-// the cap's slots, g being nil for a writer that runs no pass (signalFactMoved), which starts
-// nothing. It is the one test of which writer replaces a committed deadline that is due
-// (commitDeadline). Every pass may but a tick's that decides by signals (bySignals): capHold hands
-// each such start to the rule's half of admission by signals (record.SlotRule.SignalsLet), where
-// signals.Decide holds every start below P0 at a tick (signals.HeldByTick) in every mode but
-// signals.Off, and capHold records it as record.PassedTick. A pass that does not decide by signals
-// starts an entry below P0 under the cap alone, at a tick as at every other pass. It reads
-// bySignals as a mode other than signals.Off, which holds wherever it is asked of a gate:
-// commitDeadline is handed one only by afterSignalPass, which reaches it only where admission
-// keeps the live signals (UseLiveSignals), the daemon's. Their reader is the gate's and answers
-// signals.Ceiling whenever it answers bySignals (LiveReading.Snapshot), and a rule decides by
-// that snapshot's mode where it names none of its own, as the daemon's own rule names none
-// (SignalsLet).
+// the cap's slots, by signals.StartsBelowP0 in the mode the pass decides such a start in, g being
+// nil for a writer that runs no pass (signalFactMoved), which starts nothing. A pass that does not
+// decide by signals (bySignals false) starts such an entry under the cap alone, as under
+// signals.Off. One that does decides it by the rule's half of admission by signals
+// (record.SlotRule.SignalsLet, from capHold) in the rule's mode, or the snapshot's where the rule
+// names none, so it hands signals.StartsBelowP0 the snapshot's mode: commitDeadline, its one
+// caller, is handed a gate only by afterSignalPass, which reaches it only where admission keeps the
+// live signals (UseLiveSignals), whose reader answers signals.Ceiling whenever it answers
+// bySignals (LiveReading.Snapshot), and a rule's own mode differs from it only as one mode other
+// than signals.Off from another. commitDeadline states the rule it serves.
 func (g *passGate) startsBelowP0() bool {
-	return g != nil && !(g.bySignals && g.kind == signals.PassTick)
+	if g == nil {
+		return false
+	}
+	mode := signals.Off
+	if g.bySignals {
+		mode = g.snapshot.Mode
+	}
+	return signals.StartsBelowP0(mode, g.kind)
 }

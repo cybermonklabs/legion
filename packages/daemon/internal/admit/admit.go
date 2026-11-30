@@ -180,7 +180,7 @@ type Admission struct {
 	signalRead func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)
 
 	// live is the daemon's live signals and armDeadline the arming of the project's one deadline
-	// once a fact that changed it commits (UseLiveSignals): nil in a replay and in a test that
+	// (UseLiveSignals; commitDeadline states when it arms): nil in a replay and in a test that
 	// registers no live signals, where a pass keeps no marks and no deadline, and every firing of a
 	// deadline runs its pass.
 	live        *LiveSignals
@@ -396,8 +396,8 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // wrote nothing runs none (promoteWritten). Each keep of a signal's input marks its write where
 // it changed a row, so it runs the pass; a report of model requests and a turn edge mark it only
 // where the series-moved pass rule finds a series moved (signalFactMoved). A firing of the signal
-// deadline (intake.SignalDeadline) runs its pass only where it is the committed deadline and due
-// (deadlineRuns); an early one is left unspent, so its timer applies it again.
+// deadline (intake.SignalDeadline) runs its pass only where deadlineRuns says so; commitDeadline
+// states the rule.
 //
 // The block rule, which endPass and queueAdmissionBlock refer to. A fact judges the admission
 // block where it took a pass's read or a judgement of the line (last, which every pass that runs
@@ -3032,9 +3032,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	if a.cap <= 0 {
-		// A cap that admits nothing starts nothing, and the pass still records what it read of
-		// each series and computes the deadline again, which commitDeadline writes by its one rule,
-		// as every pass of a project not paused does (S6).
+		// A cap that admits nothing starts nothing, and the pass still keeps what it read of each
+		// series and hands its reading to commitDeadline (afterSignalPass), as the pass below does
+		// (S6).
 		if err := a.afterSignalPass(ctx, tx, gate, &moves); err != nil {
 			return 0, released, err
 		}
@@ -3411,8 +3411,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// of its own — a merger's READY the dropped step refused — went with READY: the merger merges
 	// the head it read and no gate refuses a completion (dispatch://INFRA-714 R2).
 	// What the pass held for a signal is logged, what it recorded of each series is kept, and the
-	// deadline the inputs give once it is done is written by commitDeadline's one rule, in its
-	// transaction (afterSignalPass).
+	// inputs as it leaves them are handed to commitDeadline in its transaction (afterSignalPass).
 	if err := a.afterSignalPass(ctx, tx, gate, &moves); err != nil {
 		return admitted, released, err
 	}

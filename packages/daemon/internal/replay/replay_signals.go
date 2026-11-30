@@ -19,13 +19,14 @@ import (
 // slot holders: the states its pass observer reads over the newest pass's view and the stub's
 // claims. The approvals come from the replay's copy of Dispatch. The provider's headroom, the kills
 // and the merge queue come from the load models, read at the replay's own work in flight, segment
-// starts and queue entries as the run goes (ModelReader). After every pass, at
-// each moment a modelled signal's input changes with no pass, and at each turn's start and end that
-// moves the idle share, the run computes the project's one deadline: the earliest crossing of the
-// signals with a limit, and under the back-off the allowance's next rise. It keeps one
-// intake.SignalDeadline item at that moment (recomputeDeadline), and each fire runs a deadline's
-// pass. The daemon's timer lives in its memory. So no deadline fires while the daemon is down, a
-// boot drops the one that stands, and the boot's first pass computes it again.
+// starts and queue entries as the run goes (ModelReader). After every pass, at each moment a
+// modelled signal's input changes with no pass, and at each turn's start and end that moves the
+// idle share, the run computes the project's one deadline (recomputeDeadline), by the daemon's
+// rule (signals.KeepsDue; admit's commitDeadline states it): the earliest crossing of the signals
+// with a limit, and under the back-off the allowance's next rise. It keeps one
+// intake.SignalDeadline item at that moment, and each fire runs a deadline's pass. The daemon's
+// timer lives in its memory. So no deadline fires while the daemon is down, a boot drops the one
+// that stands, and the boot's first pass computes it again.
 
 // SlotPass is one slot a pass gave out or took back, as run.json's slotPasses gives it: the
 // issue, the pass's moment, take or give, and the kind of the fact whose pass it is.
@@ -346,18 +347,24 @@ func (d *driver) waitingApprovals(at time.Time) int {
 }
 
 // recomputeDeadline computes the project's deadline at the clock's instant, under a rule that
-// admits by signals, once a pass of the daemon process now running has armed its timer. The
-// deadline is the earliest crossing (signals.Earliest) of each signal with a limit in force, and
-// under the back-off the allowance's next rise (signals.NextRise). A deadline at a new moment
-// replaces the one that stands. One that is no longer due is dropped. The run records each change.
-// It then keeps the item of the next moment a modelled signal's input changes with no pass
-// (scheduleInput).
-func (d *driver) recomputeDeadline() error {
+// admits by signals, once a pass of the daemon process now running has armed its timer: the
+// earliest crossing (signals.Earliest) of each signal with a limit in force, and under the
+// back-off the allowance's next rise (signals.NextRise). startsBelowP0 says whether its writer may
+// start an issue below P0: signals.StartsBelowP0 of the kind of a fact's pass (apply), and false
+// for a writer that runs no pass (scheduleInput's item, idleMoved). It leaves the deadline that
+// stands where signals.KeepsDue says so (admit's commitDeadline states the rule), and otherwise
+// sets, moves or drops it, the run recording each change. Either way it then keeps the item of the
+// next moment a modelled signal's input changes with no pass (scheduleInput).
+func (d *driver) recomputeDeadline(startsBelowP0 bool) error {
 	s := d.sig
 	if s.mode == signals.Off || !s.armed {
 		return nil
 	}
 	at := d.clock.Instant()
+	if standing := s.deadline; standing != nil && signals.KeepsDue(standing.due, true, at, startsBelowP0) {
+		d.scheduleInput(at)
+		return nil
+	}
 	var crossings []signals.Crossing
 	for _, name := range signals.Names() {
 		if limit, set := s.inForce[name]; set {
@@ -405,8 +412,9 @@ func (d *driver) pushDeadline(crossing signals.Crossing) *standingDeadline {
 // scheduleInput keeps the item of the first moment after at at which a modelled signal the run
 // reads changes with no pass, as the models stand: a kill, where the run limits the kills or backs
 // off on them; and a pull request entering or leaving the merge queue, where it limits the queue.
-// At that moment the run computes its deadline again and runs no pass: the replay leaves each
-// memory kill's fact out (assumption 31), as it leaves every other modelled event.
+// At that moment the run computes its deadline again as a writer that runs no pass
+// (recomputeDeadline; admit's commitDeadline states the rule): the replay leaves each memory kill's
+// fact out (assumption 31), as it leaves every other modelled event.
 func (d *driver) scheduleInput(at time.Time) {
 	s := d.sig
 	var next time.Time
@@ -436,17 +444,18 @@ func (d *driver) scheduleInput(at time.Time) {
 	}
 	s.input = d.push(&item{at: next, class: classWake, rec: next, order: 1, timer: true, run: func() error {
 		d.sig.input = nil
-		return d.recomputeDeadline()
+		return d.recomputeDeadline(false)
 	}})
 }
 
-// idleMoved computes the deadline again where a turn of the replay's stub starts or ends with no
-// pass, which moves the idle share where the run limits it.
+// idleMoved computes the deadline again as a writer that runs no pass (recomputeDeadline; admit's
+// commitDeadline states the rule) where a turn of the replay's stub starts or ends with no pass,
+// which moves the idle share where the run limits it.
 func (d *driver) idleMoved() error {
 	if _, idle := d.sig.inForce[SignalIdle]; !idle {
 		return nil
 	}
-	return d.recomputeDeadline()
+	return d.recomputeDeadline(false)
 }
 
 // bootDropsTimer is the boot of a new daemon process: the timer the old process kept in memory is

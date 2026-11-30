@@ -893,18 +893,15 @@ type ProjectResumed struct{}
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 
-// SignalDeadline is the moment a signal that admission by signals reads would cross its limit with
-// no event, applied as a synthetic fact and never decoded from an event: the one admission pass
-// that a project's one timer asks for at the next such moment. At is that moment, and Fence the
-// fence of the committed deadline the timer was armed for (record.SignalDeadline), which rises at
-// each change of the deadline. Admission promotes on it as a pass of kind deadline
-// (signals.PassDeadline), which starts below P0 where a tick's pass does not; the workflow engine
-// and the blockers mirror do nothing for it. Where the daemon keeps the deadline
-// (admit.Admission.UseLiveSignals), a firing whose fence and moment are not the committed
-// deadline's is stale, and one before its moment early, and neither runs a pass; the daemon
-// applies it under an event id that names the project and the fence (daemon's
-// signalDeadlineEventID), so each deadline fires once. A replay of a recorded window emits none
-// until it supplies the signals to the pass.
+// SignalDeadline is the firing of a project's one deadline of admission by signals, the moment a
+// signal that admission by signals reads would cross its limit with no event, applied as a
+// synthetic fact and never decoded from an event. At is that moment, and Fence the fence of the
+// committed deadline the timer was armed for (record.SignalDeadline). Admission promotes on it as a
+// pass of kind deadline (signals.PassDeadline); the workflow engine and the blockers mirror do
+// nothing for it. The daemon applies it under an event id that names the project and the fence
+// (daemon's signalDeadlineEventID). admit's commitDeadline states when the deadline is written and
+// the timer armed, and which firing runs its pass. A replay of a recorded window applies one at
+// each deadline of its run (replay's pushDeadline).
 type SignalDeadline struct {
 	At    time.Time
 	Fence int64
@@ -924,10 +921,9 @@ func (SignalDeadline) namedIssue() (string, bool) { return "", false }
 // Admission keeps nothing of it, since the claim is the record, and, where the claim's issue holds
 // a slot and the project is not paused, runs its pass only where the series-moved pass rule finds a
 // series moved against the last committed pass (admit's signalsMoved), the idle share alone while
-// admission by signals is off. While it is on and the project is not paused, a slot holder's edge
-// sets the project's deadline again either way: by the pass it runs, or where it runs none by
-// itself, which leaves a committed deadline that is due to its firing's pass (admit's
-// commitDeadline). The workflow does nothing with it.
+// admission by signals is off. Where such an edge runs none while admission by signals is on,
+// admission hands the deadline to admit's commitDeadline as a writer that runs no pass (admit's
+// signalFactMoved); commitDeadline states the rule. The workflow does nothing with it.
 type TurnEdge struct {
 	Claim claim.Token
 	Issue string

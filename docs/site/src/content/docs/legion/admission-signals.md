@@ -36,9 +36,17 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
   Without such a change, a pass would decide what the pass before it decided.
   While the rule is off every hold is 0, so a report runs no pass, and a turn's start or end runs one only where it moves the idle share by its step.
   A turn of an issue that holds no slot runs no pass, since the idle share counts the slot holders alone.
-  While the rule is on, where a signal would cross its limit with no event, as when a kill leaves its hour, the daemon keeps one timer for the project, set to the next moment at which a signal with a limit would cross it.
-  Each event of a project that is not paused sets the timer again, and its firing runs a pass.
-  It never fires on a period.
+
+- While the rule is on, the daemon keeps one timer for the project, set to the next moment at which a signal with a limit would cross it with no event, as when a kill leaves its hour.
+  At that moment the timer fires and runs an admission pass, which can start the issues below P0 that the crossing lets start.
+  Each pass of a project that is not paused sets the timer again, and so does a report or a turn's start or end that runs no pass.
+  A crossing's firing runs its pass even where a tick, or a report or a turn's start or end that runs no pass, comes between the crossing's moment and the firing: none of them can start an issue below P0, so none of them sets the timer again once its moment has come.
+  A pass that can start an issue below P0 at or after that moment, such as an event's, takes the firing's place: it starts those issues itself and sets the timer for the next crossing, and the firing it replaced runs no pass.
+  The daemon sets the timer again at each boot from the moment it stored, and for the same moment where a firing comes before it.
+  The timer never fires on a period.
+  While the project is paused, no pass, report or turn sets the timer, a firing starts nothing, and the resume's own pass sets the timer again.
+  When the rule is turned off, the next pass of a project that is not paused clears the timer.
+  `legion replay` keeps its deadline by the same rules.
 
 - While the rule is on, the controller's tick does everything it did before, except start an issue below P0.
 

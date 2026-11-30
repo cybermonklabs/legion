@@ -2232,7 +2232,7 @@ The daemon's own rule admits by signals in the same way once its caller supplies
 The kind of the pass is an event for every fact but two: the controller's tick, and the signal deadline, `intake.SignalDeadline`, which is the moment at which a signal would cross its limit with no event.
 At the pass of a tick, the rule gives back each slot that `main` gives back, applies the P0 bound and starts each P0 issue that R10 starts, and starts no issue below P0 and returns none to a slot.
 At the pass of an event or of a deadline, it starts the next issue below P0 as the paragraph above says.
-No daemon emits the deadline fact in this version.
+The daemon applies the deadline fact when its timer fires ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does)).
 A replay supplies the signals to the passes of a run under either rule (`legion replay run --limit`), from its own course and never from the record.
 The idle share comes from the replay's own slot holders: the states that its pass observer reads over the newest pass's view and the stub's claims, with the moment each holder has stood idle since.
 The replay's course up to the window's start is the record's, so a holder stands idle no earlier than the newest end of a turn of its issue that the record shows before the start.
@@ -2252,7 +2252,9 @@ It does so again at each moment that a modelled input changes with no pass: a ki
 It also does so at each turn that starts or ends with no pass, where the idle share has a limit.
 A kill runs no pass: the replay leaves the kill's fact out (assumption 31), and only computes the deadline again.
 The run keeps one deadline, as the daemon keeps one timer.
-A new moment replaces the deadline that stands (`moved`), a deadline no longer due is `dropped`, and at its moment the deadline applies `intake.SignalDeadline`, whose pass is a deadline's (`fired`).
+A new moment replaces the deadline that stands (`moved`), and a deadline no longer due is `dropped`.
+A deadline whose moment has come is kept or replaced by the daemon's rule ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does), `signals.KeepsDue`), with each kill, change of the merge queue and turn of the stub as a writer that runs no pass.
+At its moment the deadline applies `intake.SignalDeadline`, whose pass is a deadline's (`fired`).
 The timer is the daemon's memory, so a deadline that falls while the daemon is down does not fire.
 A boot drops the deadline that stands, and the boot's first pass computes it again.
 `run.json` gives each change of the deadline under `deadlines`, and each slot each pass gave out or took back, with the kind of its pass, under `slotPasses`.
@@ -3514,7 +3516,7 @@ It enters each recorded `supervise: claim failed` line at its offset in the segm
 The trace also keeps the logged cause and time of each process death or refused start it can read.
 These observations do not apply a fact, spend a launch budget, or change the schedule.
 The replay leaves each memory kill's fact out under every rule, the rules that admit by signals among them.
-At the moment of each kill that the kill model gives, a run under such a rule computes the project's deadline again and runs no pass, so a kill holds back a start only through the kills signal that a later pass reads, and never moves an issue.
+At the moment of each kill that the kill model gives, a run under such a rule computes the project's deadline again as a writer that runs no pass ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does)), so a kill holds back a start only through the kills signal that a later pass reads, and never moves an issue.
 
 **If it is wrong.**
 If faults come more often when more issues run at once, the replay moves the measures so for a rule that runs more issues at once.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -341,6 +342,58 @@ func TestTheReplaysTicksAreTickPasses(t *testing.T) {
 	}
 	if len(free.Deadlines) != 0 {
 		t.Errorf("with no limit the run kept the deadlines %+v, want none", free.Deadlines)
+	}
+}
+
+// A tick and a turn's end of the stub at a deadline's very instant leave the deadline as it
+// stands (spec R11, S4), as the daemon's commitDeadline does, by the one rule signals.KeepsDue:
+// both run before the deadline's own item at one instant (itemQueue), and neither starts an issue
+// below P0, a tick's pass holding each such start under signals and a turn's end running no pass.
+// On signal-crosses-with-no-event under signals with a limit of 2 kills, the 10:31 tick sets the
+// deadline for 10:40, when 09:40's kill leaves the hour, and it still fires at 10:40 and gives
+// ACME-3 its slot at the deadline's pass: with a tick added at 10:40, and with a turn's end of
+// ACME-1's implementer recorded at 10:40 under a limit on the idle share too, which computes the
+// deadline again at each turn's start and end (idleMoved) and binds nothing, the window holding no
+// record of it. Computed again at 10:40, the crossing has passed, since signals.FirstChange answers
+// only moments after the instant, so no deadline would be due there and the run would drop it.
+func TestATickOrATurnsEndAtADeadlinesInstantLeavesItsPass(t *testing.T) {
+	t.Parallel()
+	due := clock(10, 40)
+	turnEnd := jsonLine(t, due, slog.LevelInfo, turnEndedLine, "claim", "legion-acme-acme-1-implementer", "generation", 1, "delivery", "outbox:3")
+	pass := func(issue string, at time.Time, action string, kind signals.PassKind) SlotPass {
+		return SlotPass{Issue: issue, At: at, Action: action, PassKind: kind}
+	}
+	for _, row := range []struct {
+		name   string
+		limits map[string]float64
+		ticks  []time.Time
+		lines  []json.RawMessage
+	}{
+		{"a tick at the deadline's instant", map[string]float64{SignalKills: 2}, []time.Time{due}, nil},
+		{"a turn's end at the deadline's instant", map[string]float64{SignalKills: 2, SignalIdle: 0.5}, nil, []json.RawMessage{turnEnd}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w, _ := readFixture(t, "signal-crosses-with-no-event")
+			w.Log = append(w.Log, row.lines...)
+			in, err := newWindowInputs(w)
+			if err != nil {
+				t.Fatalf("read the window's inputs: %v", err)
+			}
+			in.trace.Ticks = append(in.trace.Ticks, row.ticks...)
+			result := signalRunWith(t, RunConfig{Window: w, Rule: replayedRule(t, "signals"), Limits: row.limits,
+				inputs: func() (*windowInputs, error) { return in, nil }})
+			tick := clock(10, 31)
+			if want := []SlotPass{pass("ACME-1", tick, slotTake, signals.PassTick), pass("ACME-2", tick, slotGive, signals.PassTick),
+				pass("ACME-3", due, slotGive, signals.PassDeadline)}; !reflect.DeepEqual(result.SlotPasses, want) {
+				t.Errorf("the slots moved %+v, want %+v", result.SlotPasses, want)
+			}
+			if want := []DeadlineEntry{
+				{Action: deadlineSet, At: tick, Due: due, Signal: SignalKills},
+				{Action: deadlineFired, At: due, Due: due, Signal: SignalKills},
+			}; !reflect.DeepEqual(result.Deadlines, want) {
+				t.Errorf("the deadlines are %+v, want %+v", result.Deadlines, want)
+			}
+		})
 	}
 }
 

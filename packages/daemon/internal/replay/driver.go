@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -589,7 +590,10 @@ func (r replayRepositories) ResolveRepository(resolved string) (workflow.Resolut
 
 // apply applies fact as source's eventID through the chain, on the simulated clock, reads what the
 // daemon's lines say it did, and, the pass having run, computes the project's deadline again
-// (recomputeDeadline), which the pass arms once the daemon process now running has served one.
+// (recomputeDeadline), which the pass arms once the daemon process now running has served one. Its
+// writer is the fact's pass, of a tick's kind for intake.ControllerTick and of an event's for every
+// other fact (signals.StartsBelowP0; admit's commitDeadline states the rule). The deadline's own
+// item takes the deadline down before its fact.
 func (d *driver) apply(source, eventID string, fact intake.Fact) (intake.Result, error) {
 	began := time.Now()
 	d.released = false
@@ -608,7 +612,11 @@ func (d *driver) apply(source, eventID string, fact intake.Fact) (intake.Result,
 		}
 	}
 	d.sig.armed = true
-	return result, d.recomputeDeadline()
+	kind := signals.PassEvent
+	if _, tick := fact.(intake.ControllerTick); tick {
+		kind = signals.PassTick
+	}
+	return result, d.recomputeDeadline(signals.StartsBelowP0(d.sig.mode, kind))
 }
 
 // factID names one of the replay's own facts uniquely in its run.

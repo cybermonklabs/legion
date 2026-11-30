@@ -75,10 +75,10 @@ type workflowRuntime struct {
 	// signals is the project's live signals, which each pass admits by and the state reads at each
 	// read (admit.LiveSignals.State).
 	signals *admit.LiveSignals
-	// signalTimer is the project's one timer of its deadline of admission by signals, which
-	// admission arms once each fact that changed the deadline commits (admit.UseLiveSignals), and
-	// signalDue hands each deadline it fires to the runtime's loop that applies it
-	// (runSignalDeadline), the newest one in place of one not yet applied.
+	// signalTimer is the project's one timer of its deadline of admission by signals, which the
+	// admission arms (admit's commitDeadline states when), and signalDue hands each deadline it
+	// fires to the runtime's loop that applies it (runSignalDeadline), the newest one in place of
+	// one not yet applied.
 	signalTimer *admit.DeadlineTimer
 	signalDue   chan record.SignalDeadline
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
@@ -1378,8 +1378,8 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 }
 
 // workflowAdmission is the workflow's admission over records and engine, as openWorkflow builds it
-// from cfg, on the daemon's one clock, and the live signals it admits by, whose deadline it hands
-// to armSignalDeadline once the fact that changed it commits (admit.UseLiveSignals). The state's
+// from cfg, on the daemon's one clock, and the live signals it admits by, which hand their deadline
+// to armSignalDeadline (admit.UseLiveSignals; admit's commitDeadline states when). The state's
 // architect-stalled arms are this admission's reading (source.architectStalls), and its reading of
 // admission by signals is these live signals' (source.signals), so the state fixtures build theirs
 // with it too (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds). It fails where the
@@ -3203,9 +3203,8 @@ func (w *workflowRuntime) tickController(ctx context.Context) {
 }
 
 // signalDeadlineSource is the source the timer's firings of the signal deadline apply under, and
-// signalDeadlineEventID their event: the project and the deadline's fence, which rises at each
-// change of the deadline (admit's nextDeadline), so each deadline fires once, and a firing of an
-// earlier one is a fact of its own that admission finds stale.
+// signalDeadlineEventID their event: the project and the deadline's fence, so the firing of each
+// fence is a fact of its own (admit's commitDeadline states the fence and a stale firing).
 const signalDeadlineSource = "signals"
 
 func signalDeadlineEventID(project string, fence int64) string {
@@ -3239,12 +3238,7 @@ func (w *workflowRuntime) signalDeadlineDue(deadline record.SignalDeadline) {
 // boot it reads the deadline the store holds, retrying a failed read on the boot's backoff, each
 // failure logged at ERROR, until it succeeds, and arms the timer for it; then it applies each
 // deadline the timer fires (applySignalDeadline), and stops the timer when ctx ends, the daemon's
-// stop, which ends the retries too. The boot's passes arm only a deadline they changed, and after
-// a restart the deadline is often the one committed before it, since a kill's hour, a queue's wait
-// and an idle hour end at moments of their own, so the timer is armed for it by this read alone.
-// The timer is armed again only when a fact that changed the deadline commits
-// (admit.UseLiveSignals), or when a firing is early, which arms the same deadline again
-// (applySignalDeadline), never on a period.
+// stop, which ends the retries too. admit's commitDeadline states when the timer is armed.
 func (w *workflowRuntime) runSignalDeadline(ctx context.Context) {
 	defer w.signalTimer.Stop()
 	var committed record.SignalDeadline
@@ -3272,11 +3266,11 @@ func (w *workflowRuntime) runSignalDeadline(ctx context.Context) {
 	}
 }
 
-// applySignalDeadline applies the firing of deadline (intake.SignalDeadline), whose pass admission
-// runs only where it is still the committed deadline and due. A firing whose transaction fails
-// leaves the committed deadline and the timer as they stood, and is tried again, the wait doubling
-// up to signalDeadlineRetryMax, until it applies or ctx ends; one admission leaves unspent, early,
-// is armed again for its moment.
+// applySignalDeadline applies the firing of deadline (intake.SignalDeadline); admit's
+// commitDeadline states when its pass runs. A firing whose transaction fails leaves the committed
+// deadline and the timer as they stood, and is tried again, the wait doubling up to
+// signalDeadlineRetryMax, until it applies or ctx ends; one admission leaves unspent
+// (intake.Result.Unspent) is armed again for its moment.
 func (w *workflowRuntime) applySignalDeadline(ctx context.Context, deadline record.SignalDeadline) {
 	retryUntilApplied(ctx, signalDeadlineRetryFirst, signalDeadlineRetryMax, func(ctx context.Context, _ int) error {
 		result, err := intake.ApplyFact(ctx, w.pool, signalDeadlineSource, signalDeadlineEventID(w.dispatchProject, deadline.Fence),

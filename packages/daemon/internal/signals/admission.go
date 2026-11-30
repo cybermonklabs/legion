@@ -139,6 +139,13 @@ func Decide(mode Mode, kind PassKind, s Snapshot, capped, ceiling int) Verdict {
 	}
 }
 
+// StartsBelowP0 says whether a pass of kind in mode may start an entry below P0 that takes a slot
+// of the cap, as Decide decides it: every pass under Off, and every pass but a tick's in another
+// mode. admit's commitDeadline states the rule it serves (KeepsDue).
+func StartsBelowP0(mode Mode, kind PassKind) bool {
+	return mode == Off || kind != PassTick
+}
+
 // Allowance is the back-off's allowance at at: it starts at ceiling, is multiplied by 90% in
 // integers, rounded down and at least 1, at each setback of setbacks up to at, and rises by 1 for
 // each whole hour since the last setback with none between, up to ceiling. setbacks are in time

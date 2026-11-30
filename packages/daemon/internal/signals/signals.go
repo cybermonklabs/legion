@@ -86,6 +86,13 @@ func FirstChange(at time.Time, moments []time.Time, binds func(time.Time) bool) 
 	return time.Time{}, false
 }
 
+// KeepsDue says whether a writer of a project's deadline at at leaves the committed deadline, due
+// at due (set false for none), as it stands, startsBelowP0 saying whether the writer may start an
+// issue below P0 (StartsBelowP0). admit's commitDeadline states the rule.
+func KeepsDue(due time.Time, set bool, at time.Time, startsBelowP0 bool) bool {
+	return set && !at.Before(due) && !startsBelowP0
+}
+
 // upTo is how many of the moments ts, in order, are at or before at.
 func upTo(ts []time.Time, at time.Time) int {
 	return sort.Search(len(ts), func(i int) bool { return ts[i].After(at) })

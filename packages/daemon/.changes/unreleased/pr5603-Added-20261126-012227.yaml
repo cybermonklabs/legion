@@ -101,15 +101,10 @@ body: |-
   brought again runs none. A report of model requests and the start or end of a slot holder's turn
   (a new supervision fact, `TurnEdge`) run the pass only where a series' hold moved against the last
   committed pass's, or a series but the headroom moved by its step against the last value a pass
-  recorded. While the rule is on, each project has one timer: after each pass, report and turn edge
-  of a project not paused, the earliest moment a series with a limit would cross it with no new
-  event is written under a rising fence and armed once the fact commits, and the daemon arms it
-  again from the store at each boot and stops it at its stop. Its firing applies `SignalDeadline`
-  with the fence, and a firing that is not the committed deadline's, or comes early, runs no pass.
-  A committed moment that has come is written over only by a pass that can start an issue below
-  P0, such as the firing's own, so neither the tick nor a report or turn edge that runs no pass
-  takes away the pass the crossing is owed. A migration adds `signal_deadlines`; its header
-  carries the way back.
+  recorded. While the rule is on, each project has one timer that runs an admission pass at the
+  next moment a series with a limit would cross it with no new event, and `legion replay` keeps its
+  deadline by the same rules; the page "Admission by signals" of the docs says when the timer is
+  set, kept and fired. A migration adds `signal_deadlines`; its header carries the way back.
 
   A person turns admission by signals on or off and sets or clears each signal's limit while the
   daemon runs: `legion project signals on|off --reason …`, `set-limit --signal … [--part …] --limit
