@@ -1088,16 +1088,18 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		logMessage(spec.Logger, slog.LevelWarn, unnamedMergeGroupLine, message, "event_id", decoded.EventID, "repository", group.repo,
 			"head_ref", group.ref, "head_sha", group.sha)
 	}
-	// A pull request on an issue's branch whose head is not in the event's repository decodes to no
-	// fact and is acknowledged below, so this line is all that is left of it: at INFO when it names
-	// another repository, a fork; at WARN when it names none, which is a deleted fork or a listener
-	// before legion-envoy-v29.1.0, whose every pull-request event the daemon drops.
+	// A pull request on an issue's branch whose head is not in the event's repository is no issue's,
+	// so this line is all the issue's workflow gets of it: at INFO when it names another repository,
+	// a fork; at WARN when it names none, which is a deleted fork or a listener before
+	// legion-envoy-v29.1.0, of whose pull-request events no issue gets any. Its fact, where it has
+	// one, is the fork's sighting (OutsidePullRequest), which a verdict repository records alone
+	// (outsideFact).
 	if foreign := decoded.ForeignHead; foreign != nil {
 		level := slog.LevelInfo
 		if foreign.headRepo == "" {
 			level = slog.LevelWarn
 		}
-		logMessage(spec.Logger, level, "intake: a pull request on an issue's branch was dropped: its head is not in the event's repository", message,
+		logMessage(spec.Logger, level, "intake: a pull request on an issue's branch is no issue's: its head is not in the event's repository", message,
 			"event_id", decoded.EventID, "branch", foreign.branch, "head_repo", foreign.headRepo)
 	}
 	if decoded.LegacyName {

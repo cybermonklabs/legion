@@ -51,8 +51,7 @@ type sweptReview struct {
 
 // latestOpinionated is each author's last approval or request for changes of reviews, as GitHub's
 // latestOpinionatedReviews lists them: an author whose last such review GitHub dismissed is not
-// listed at all (grafana/grafana#139020 read 2026-11-30: an author's approval and its dismissal
-// after it, and no row of that author's).
+// listed at all.
 func latestOpinionated(reviews []sweptReview) []sweptReview {
 	var latest []sweptReview
 	for _, review := range reviews {

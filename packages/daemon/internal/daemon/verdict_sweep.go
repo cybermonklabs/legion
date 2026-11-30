@@ -764,12 +764,11 @@ func lostDismissals(recorded []store.VerdictReview, dismissed []int64, now time.
 
 // recordClosed records the closing of each outside pull request of entry's repository that the
 // record holds open and listing, its open pull requests as the pass read them, does not show: one
-// whose closing webhook was lost, or a fork's on an issue's branch, of whose events intake makes no
-// fact. The closing is sighted at the head the record holds, with that sighting's clock, so a
-// later sighting by GitHub's clock stands over it. A pull request whose newest sighting was
-// recorded once the pass's read began (began), which the listing may not show yet, is left to the
-// next pass, and so is every one where GitHub answered a pull request of the listing as null,
-// which names none.
+// whose closing webhook was lost. The closing is sighted at the head the record holds, with that
+// sighting's clock, so a later sighting by GitHub's clock stands over it. A pull request whose
+// newest sighting was recorded once the pass's read began (began), which the listing may not show
+// yet, is left to the next pass, and so is every one where GitHub answered a pull request of the
+// listing as null, which names none.
 func (w *workflowRuntime) recordClosed(ctx context.Context, entry config.VerdictRepository, listing sweptListing, began time.Time) error {
 	if listing.nulled > 0 {
 		return nil
