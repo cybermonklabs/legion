@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# .github/actions/install-elan/install.sh <elan home>
+#
+# The action beside this script runs it in CI with $RUNNER_TEMP/elan.
+# To install elan yourself, pass a directory of your choice.
+# This script installs nothing if <elan home>/bin/elan already exists.
+# Otherwise it fetches the elan row of .github/ci-tools.yaml (elan-aarch64 on arm64) through ci_tools_fetch.
+# It runs elan-init without a default toolchain, so lake installs the project's toolchain on its first build.
+set -euo pipefail
+
+if [[ $# != 1 || -z $1 ]]; then
+  echo 'usage: install.sh <elan home>' >&2
+  exit 2
+fi
+elan_home=$1
+if [ -x "$elan_home/bin/elan" ]; then
+  exit 0
+fi
+
+machine=$(uname -m)
+case "$machine" in
+  x86_64) row=elan ;;
+  aarch64 | arm64) row=elan-aarch64 ;;
+  *)
+    echo "::error::install-elan: .github/ci-tools.yaml holds no elan row for a $machine runner" >&2
+    exit 1
+    ;;
+esac
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/ci-tools.sh
+source "$script_dir/../../scripts/ci-tools.sh"
+stage=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/elan-init.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+tarball="$stage/$(basename "$(ci_tools_field "$row" primary)")"
+ci_tools_fetch "$row" "$tarball"
+tar -xzf "$tarball" -C "$stage" elan-init
+ELAN_HOME="$elan_home" "$stage/elan-init" -y --no-modify-path --default-toolchain none
+"$elan_home/bin/elan" --version

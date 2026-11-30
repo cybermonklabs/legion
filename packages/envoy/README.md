@@ -143,6 +143,11 @@ the repository root show how CI runs each.
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
 skip, except where `CI` is set, where they fail.
 
+`internal/modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`.
+From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`.
+Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
+The tests fail if Quint or its evaluator is missing.
+
 ## Merge window conflict worker
 
 `cmd/merge-window` (`internal/dispatch/mergewindow/conflicts`) answers the merge window's
