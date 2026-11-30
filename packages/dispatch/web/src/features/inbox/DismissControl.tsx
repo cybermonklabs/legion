@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useRef } from "react";
 
 import type { MyReplyRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
@@ -14,6 +14,8 @@ export interface RowDismiss {
    *  back into it. The row carries what the page drew in it, which the control reads off the row
    *  it is drawn on, so a press names what the reader was shown. */
   dismiss: (row: InboxDismissRow) => void;
+  /** Lets the reading view finish its focus hand-off once the next Dismiss is drawn. */
+  onControlDrawn?: ((control: HTMLButtonElement) => void) | undefined;
   /** The row ids whose own press is still out. */
   pending: ReadonlySet<string>;
   /** Which view the row is drawn in, which is what its control is called. */
@@ -56,6 +58,11 @@ export function DismissControl({
   thread: MyReplyRow;
 }): ReactNode {
   const dismiss = useContext(RowDismissContext);
+  const control = useRef<HTMLButtonElement>(null);
+  const onControlDrawn = dismiss?.onControlDrawn;
+  useEffect(() => {
+    if (control.current !== null) onControlDrawn?.(control.current);
+  }, [onControlDrawn]);
   if (dismiss === undefined) return null;
   const named = dismissThreadRow(thread);
   const restoring = dismiss.show === "dismissed";
@@ -79,6 +86,7 @@ export function DismissControl({
           }`}
           data-inbox-dismiss={named.id}
           {...heldPress(live, () => dismiss.dismiss(named))}
+          ref={control}
           type="button"
         >
           {label}

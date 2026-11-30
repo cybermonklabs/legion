@@ -17,7 +17,14 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { ARM_ON_PRESS, inSightNow, useFocusPlace } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  armHandOff,
+  causedByReader,
+  inSightNow,
+  landNearest,
+  useFocusPlace,
+} from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
@@ -855,11 +862,11 @@ export function Inbox({
   };
   /** Acts on `element` once the reader can see it: on a phone the head's controls are under the
    *  reading view's More, which shows them first (`PhoneMore.reach`). */
-  const reach = (element: HTMLElement, act: (element: HTMLElement) => void) => {
+  const reach = useCallback((element: HTMLElement, act: (element: HTMLElement) => void) => {
     const more = phoneMore.current;
     if (more === null) act(element);
     else more.reach(element, act);
-  };
+  }, []);
   const agentText = useAgentText();
   /** The asks the reader wrote to from this list - a snooze, Assign to me, a hand-on, a bulk
    *  snooze - by the render their write ended after, `null` while it is out. A row such a write
@@ -1217,14 +1224,69 @@ export function Inbox({
   };
   const rows = () => [...(listRef.current?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])];
   const dismissedAt = useRef(-1);
+  const dismissSelector = "[data-inbox-dismiss]";
+  const readingDismiss = useRef<{ origin: HTMLElement; next?: string } | null>(null);
+  const readingDismissFallback = (container: Element) => {
+    const handoff = readingDismiss.current;
+    // The optimistic removal commit has no reading view. Remember the next button only
+    // when the shared hand-off is answering the loss of the pressed button.
+    if (handoff?.origin === container) {
+      const next = paneSelection.nextAfterSelected();
+      readingDismiss.current =
+        next !== undefined && byId.get(next)?.kind === "thread"
+          ? { origin: handoff.origin, next }
+          : null;
+    }
+    return inboxRef.current;
+  };
+  const finishReadingDismiss = useCallback(
+    (control: HTMLButtonElement) => {
+      const handoff = readingDismiss.current;
+      if (handoff?.next === undefined || handoff.next !== control.dataset.inboxDismiss) return;
+      const canFinish = () =>
+        readingDismiss.current === handoff &&
+        document.activeElement === inboxRef.current &&
+        paneRef.current?.contains(control) &&
+        causedByReader(handoff.origin);
+      if (!canFinish()) return;
+      // On a phone, reach opens More before calling back to focus its button.
+      reach(control, (target) => {
+        if (!canFinish()) return;
+        readingDismiss.current = null;
+        landNearest(target);
+      });
+    },
+    [reach]
+  );
+  const dismissThread = (named: InboxDismissRow, keyTarget?: EventTarget | null) => {
+    dismissedAt.current = rows().findIndex((row) => row.dataset.inboxRow === named.id);
+    const root = inboxRef.current;
+    if (keyTarget instanceof Element && root?.contains(keyTarget)) {
+      armHandOff(keyTarget, root);
+    }
+    const active = document.activeElement;
+    readingDismiss.current =
+      mode === "reading" &&
+      active instanceof HTMLElement &&
+      active.dataset.inboxDismiss === named.id &&
+      paneRef.current?.contains(active)
+        ? { origin: active }
+        : null;
+    dismissRows([named]);
+  };
   const noteDismissFocus = useFocusPlace(
     (element) => {
-      if (!element.matches("[data-inbox-dismiss]")) return null;
-      return paneRef.current?.contains(element) ? paneRef.current : rowAround(element);
+      if (element.matches(dismissSelector)) {
+        // In the reading view the replacement Dismiss is the only destination in the pane.
+        if (mode === "reading" && paneRef.current?.contains(element)) return element;
+        return paneRef.current?.contains(element) ? paneRef.current : rowAround(element);
+      }
+      return element.matches(ROW_SELECTOR) && element.querySelector(dismissSelector) !== null
+        ? element
+        : null;
     },
-    () => {
-      // The reading view can replace its thread on the next commit and hide the list again.
-      if (mode === "reading") return inboxRef.current;
+    (container) => {
+      if (mode === "reading") return readingDismissFallback(container);
       const remaining = rows();
       const clips = new Map<Element, boolean>();
       const start = Math.min(Math.max(dismissedAt.current, 0), remaining.length - 1);
@@ -1344,6 +1406,11 @@ export function Inbox({
     const dropWhereFocusLands = () => {
       // `focusin` fires once the focus has landed, so the document already names where.
       if (paneRef.current?.contains(document.activeElement) !== true) paneReturn.current = null;
+      const handoff = readingDismiss.current;
+      if (handoff !== null) {
+        const expected = handoff.next === undefined ? handoff.origin : inboxRef.current;
+        if (document.activeElement !== expected) readingDismiss.current = null;
+      }
     };
     document.addEventListener("focusin", dropWhereFocusLands);
     return () => document.removeEventListener("focusin", dropWhereFocusLands);
@@ -1681,9 +1748,9 @@ export function Inbox({
       label: showDismissed
         ? `Move the ${acted} thread back to the Inbox`
         : `Dismiss the ${acted} thread`,
-      run: () => {
+      run: (event) => {
         const named = dismissableRow();
-        if (named !== undefined) dismissRows([named]);
+        if (named !== undefined) dismissThread(named, event.target);
       },
       // Not from inside an ask the reader is answering, the rule `h` holds to: the card's own
       // controls are not the list's, and a typed `e` belongs to whatever holds the focus.
@@ -2088,10 +2155,8 @@ export function Inbox({
             the drawer - draws its own Dismiss from here (`DismissControl`). */}
         <RowDismissContext
           value={{
-            dismiss: (named) => {
-              dismissedAt.current = rows().findIndex((row) => row.dataset.inboxRow === named.id);
-              dismissRows([named]);
-            },
+            dismiss: dismissThread,
+            onControlDrawn: mode === "reading" ? finishReadingDismiss : undefined,
             pending: dismissWrite.pending,
             show,
           }}
