@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheReplacedAccountsApprovalPageEndsWithTheRevoke: when another Google account takes ada's
@@ -124,11 +125,27 @@ func TestTheReplacedAccountsApprovalPageEndsWithTheRevoke(t *testing.T) {
 //
 // Controls: make store.HoldBrowserSessionTx take no lock, or ignore the session it reads, and
 // rounds fail with the record approved after the revoke.
+//
+// The rounds make a statistical claim: with the code changed as either control says, at least one
+// round fails in one run of the test with probability at least 1 − α, α = 10⁻⁶. The rounds come in
+// blocks of four, one round at each head start of 0 to 3 ms (decisionHeadStart), and a block
+// misses only when each of its four rounds misses, so blocks = ⌈ln α / ln m⌉, with
+// m = ∏ₖ(1 − pₖ) over the four head starts and pₖ the Wilson 95 % lower bound of the control's
+// catch rate at head start k, read on the worst of five runs; rounds = 4 × blocks. The
+// measurement, on 2026-11-30, by race-measure.sh of dispatch://INFRA-6811 in a build Job of 4 CPUs
+// with CI's Postgres image (five runs of 1000 rounds, 250 at each head start):
+//
+//   - store.HoldBrowserSessionTx taking no lock caught [139 2 1 0], [138 2 1 0], [95 9 3 6],
+//     [153 3 0 2] and [160 1 0 0] of 250 at head starts 0/1/2/3 ms: worst m = 0.655, 33 blocks,
+//     132 rounds. The rounds are this control's, the larger.
+//   - store.HoldBrowserSessionTx ignoring the session it reads caught at least [250 0 0 0]:
+//     m = 0.015, 4 blocks, 16 rounds.
+//   - The unchanged code caught nothing in 5000 rounds.
 func TestARevokeAndAPageDecisionOfTheReplacedAccountNeverLeaveADecisionAfterIt(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	enrollmentID, key := r.benSession(t, "ben-box")
-	const rounds = 200
+	const rounds = 132
 	// lifetime is the grant each round asks for. An approved round leaves a live grant, which an
 	// ask of the same lifetime would be handed back instead of a record (requests.Machine.Create
 	// reuses it), so the round after asks for a second more; a round that decided nothing leaves
@@ -174,10 +191,7 @@ func TestARevokeAndAPageDecisionOfTheReplacedAccountNeverLeaveADecisionAfterIt(t
 		go func() {
 			defer wg.Done()
 			<-start
-			// The decision reads its form and checks its token before its transaction starts, so
-			// a revoke started with it nearly always takes the lock first; a head start of up to
-			// three milliseconds, by round, lets the decision take it first in some rounds too.
-			time.Sleep(time.Duration(i%4) * time.Millisecond)
+			decisionHeadStart(i)
 			if _, revokeErr = r.enrollments.RevokePersonSubject(ctx, ada, r.issuer.URL(), replaced, holder, 1); revokeErr != nil {
 				return
 			}
@@ -206,4 +220,13 @@ func TestARevokeAndAPageDecisionOfTheReplacedAccountNeverLeaveADecisionAfterIt(t
 		}
 	}
 	t.Logf("%d rounds: the decision committed first in %d and decided nothing in %d", rounds, decidedFirst, refused)
+}
+
+// decisionHeadStart holds back the revoke of round i by i%4 milliseconds, the decision's head
+// start. The decision reads its form and checks its token before its transaction starts, so a
+// revoke started with it nearly always takes the person's lock first; the head start lets the
+// decision take the lock first in some rounds, so the order of the two is not the same in every
+// round. The test's rounds come in blocks of four, one round at each head start.
+func decisionHeadStart(i int) {
+	testwait.Pause(time.Duration(i%4) * time.Millisecond)
 }

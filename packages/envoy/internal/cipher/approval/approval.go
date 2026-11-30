@@ -109,8 +109,10 @@ type Config struct {
 	// again (hold.Gate.Decide). Nil is a broker with no Dispatch to ask, which holds nobody.
 	Hold *hold.Gate
 	// Clock is what the sign-in spaces two failed reads of the provider's discovery document on
-	// (oidc.CodeFlow.SpaceFailuresOn); nil is the wall clock, as cmd/cipherd leaves it, and a test
-	// hands it a clocktest.Fake it moves past that wait.
+	// (oidc.CodeFlow.SpaceFailuresOn), and what the page bounds its read of whether the signed-in
+	// person may decide secret requests on (projectaccess.RelayedReadBound, in mayShowRecords and
+	// restrictedDecider); nil is the wall clock, as cmd/cipherd leaves it. A test hands it a
+	// clocktest.Fake it moves past that wait, or to that bound rather than waiting the bound out.
 	Clock clock.Clock
 }
 
@@ -149,6 +151,16 @@ func New(cfg Config) (*Page, error) {
 		cfg: cfg, origin: originOf(u), redirectURL: strings.TrimRight(cfg.PublicURL, "/") + "/signin/callback",
 		signIn: signIn,
 	}, nil
+}
+
+// pageClock is Config.Clock, or the wall clock when it is nil: what the page bounds its
+// member-kind read on (mayShowRecords, restrictedDecider). The sign-in takes Config.Clock in New,
+// and keeps the wall clock of its own when it is nil.
+func (p *Page) pageClock() clock.Clock {
+	if p.cfg.Clock == nil {
+		return clock.Real()
+	}
+	return p.cfg.Clock
 }
 
 // originOf is u's origin as a browser serializes it: lowercase scheme and host, and the port only
