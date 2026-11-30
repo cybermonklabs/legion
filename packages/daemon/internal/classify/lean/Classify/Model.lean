@@ -879,9 +879,12 @@ def applyPushDropping (pr : PR) (push : Push) : PR × Dropped :=
 /-- `ApplyPush`. -/
 def applyPush (pr : PR) (push : Push) : PR := (applyPushDropping pr push).1
 
-/-- `Reopen`. -/
+/-- `MovesBy`. -/
+def movesBy (pr : PR) (head : String) : Bool := head != "" && head != pr.ci.head
+
+/-- `Reopen`: a reopen that names no head moves none (`MovesBy`). -/
 def reopen (pr : PR) (head : String) : PR :=
-  let pr := if head != pr.ci.head then advancePullRequestHead pr noArrival head else pr
+  let pr := if movesBy pr head then advancePullRequestHead pr noArrival head else pr
   withStep pr reopenStep
 
 /-- `sameSettlement`. -/
@@ -890,16 +893,14 @@ def sameSettlement (a b : Settlement) : Bool :=
     a.checkRuns.getD [] == b.checkRuns.getD [] && a.failing == b.failing && a.cancelled == b.cancelled &&
     a.statuses == b.statuses
 
-def redundantRev (s : Settlement) : List RunStep → Bool
-  | [] => false
-  | held :: rest =>
-    if held.head != "" || held.reopened then false
-    else match held.settlement with
-      | some h => if sameSettlement h s then true else redundantRev s rest
-      | none => redundantRev s rest
-
-/-- `redundantSettlement`: the steps read newest first. -/
-def redundantSettlement (steps : List RunStep) (s : Settlement) : Bool := redundantRev s steps.reverse
+/-- `redundantSettlement`: an exact copy of the settlement is a step of the record's open run
+(`slices.ContainsFunc`), and the settlement changes nothing of the record (`settle`'s answer is
+false). -/
+def redundantSettlement (pr : PR) (run : HeadRun) (s : Settlement) : Bool :=
+  run.steps.any (fun held => match held.settlement with
+    | some h => sameSettlement h s
+    | none => false) &&
+    !(settle pr.ci s).2
 
 /-- `JudgementChanged`. -/
 def judgementChanged (b a : PR) : Bool :=
@@ -914,7 +915,7 @@ def applyCheckSettlement (pr : PR) (c : Settlement) : PR × Bool :=
   | none => match settle pr.ci c with
     | (ci, ok) => ({ pr with ci := ci }, ok)
   | some run =>
-    if redundantSettlement run.steps c then (pr, false)
+    if redundantSettlement pr run c then (pr, false)
     else
       let r := runStep pr (settlementStep c)
       (r, judgementChanged pr r)
@@ -945,9 +946,6 @@ def approvalSetAside (pr : PR) (reviewed : String) : Bool :=
 
 /-- `HeadPushKnown`. -/
 def headPushKnown (pr : PR) (head : String) : Bool := pr.pushes.any (fun p => p.sha == head)
-
-/-- `MovesBy`. -/
-def movesBy (pr : PR) (head : String) : Bool := head != "" && head != pr.ci.head
 
 /-! ## The workflow's use of the fold (workflow/pullrequest.go), as the harness drives it -/
 

@@ -1,6 +1,7 @@
 package classify
 
 import (
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -149,10 +150,14 @@ func withStep(pr record.PullRequest, s record.RunStep) record.PullRequest {
 
 // Reopen is the pull request a reopen at head leaves: moved to head as a synchronize would move it
 // (AdvancePullRequestHead), its check fence emptied, and the head's next settlement weighed
-// against the fence the pull request remembers for it (SettlementFor). While a head run is open
-// the reopen is a step of it.
+// against the fence the pull request remembers for it (SettlementFor). A reopen that names no head
+// moves none (MovesBy), as a close or a merge that names none leaves the recorded head (workflow's
+// closed and merged): a move to no head would chain by a push that names none either when no head
+// run is open, and replay as nothing inside one (applyStep reads a step with no head as no
+// arrival), so where that push fell would decide the head. While a head run is open the reopen is
+// a step of it.
 func Reopen(pr record.PullRequest, head string) record.PullRequest {
-	if head != pr.HeadSHA {
+	if MovesBy(pr, head) {
 		pr = AdvancePullRequestHead(pr, Arrival{}, head)
 	}
 	return withStep(pr, record.RunStep{Reopened: true})
@@ -161,10 +166,10 @@ func Reopen(pr record.PullRequest, head string) record.PullRequest {
 // ApplyCheckSettlement applies a CI settlement to the pull request when it stands for the head and
 // is newer than the fence it is weighed against, or shows a reset head's remembered fence again
 // (settle), and says whether the judgement changed. While a head run is open the settlement is a
-// step of it, recorded whether it stands or not: a push the run is waiting for can make it stand.
-// The pull request then changed either way, and the judgement changed when the replay with it
-// differs. A redelivery is no new step (redundantSettlement), so the listener's redeliveries do
-// not use up the run's bound (maxRunSteps).
+// step of it, recorded whether it stands or not, and the pull request then changed either way:
+// the judgement changed when the replay with it differs. A redelivery that changes nothing is no
+// new step (redundantSettlement), so the listener's redeliveries do not use up the run's bound
+// (maxRunSteps).
 func ApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) (record.PullRequest, bool) {
 	if pr.Run == nil {
 		return settle(pr, candidate)
@@ -172,30 +177,36 @@ func ApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) 
 	step := record.Settlement{Head: candidate.Head, CheckRuns: clone(candidate.CheckRuns), Generation: candidate.Generation,
 		Snapshot: candidate.Snapshot, Failing: clone(candidate.Failing), Cancelled: clone(candidate.Cancelled),
 		Statuses: clone(candidate.Statuses)}
-	if redundantSettlement(pr.Run.Steps, step) {
+	if redundantSettlement(pr, step) {
 		return pr, false
 	}
 	replayed := runStep(pr, record.RunStep{Settlement: &step})
 	return replayed, JudgementChanged(pr, replayed)
 }
 
-// redundantSettlement is whether settlement, appended to steps, would replay as nothing in every
-// order of the pushes still to come: an exact copy of it is a step, and no head arrived and no
-// reopen emptied the fence after that copy. The copy then meets the same head and the same pushes
-// as the redelivery would: where the copy stands and is applied, or shows the head's remembered
-// fence again, the redelivery meets that fence and is not newer; where it does not, neither does
-// the redelivery. A copy before a head's arrival is no such copy - a settlement of a head that had
-// not arrived stands once it has - so the redelivery is a step of its own.
-func redundantSettlement(steps []record.RunStep, settlement record.Settlement) bool {
-	for i := len(steps) - 1; i >= 0; i-- {
-		switch held := steps[i]; {
-		case held.Head != "" || held.Reopened:
-			return false
-		case held.Settlement != nil && sameSettlement(*held.Settlement, settlement):
-			return true
-		}
+// redundantSettlement is whether settlement is the listener's redelivery of a step of pr's open
+// head run - an exact copy of it is one of the steps - that changes nothing of the pull request
+// (settle). Such a redelivery would replay as nothing in every order of the pushes still to come:
+// the CI part of a replay reads no push - a head step moves the head to its own, whatever pushes it
+// waits for (advance), and a settlement or a reopen step reads the CI part alone (applyStep) - so
+// every replay meets the redelivery, at the end of the steps, with the fence the pull request holds
+// now, which is what the replay of those steps left (replayRun).
+//
+// A redelivery that changes the fence is a step of its own, wherever its copy stands: one that
+// comes after a settlement of its head that a renumbered listener record sent - a record the
+// bucket's TTL removed and the reconcile wrote again numbers its settlements afresh, so it can
+// report more checks at a lower generation - has the same runs as that one at a higher generation,
+// and is newer than it (ClassifySettlement), as it is with no run open. Dropping it because a copy
+// came before made the settlement that stands depend on whether the push came before its head.
+func redundantSettlement(pr record.PullRequest, settlement record.Settlement) bool {
+	copied := slices.ContainsFunc(pr.Run.Steps, func(held record.RunStep) bool {
+		return held.Settlement != nil && sameSettlement(*held.Settlement, settlement)
+	})
+	if !copied {
+		return false
 	}
-	return false
+	_, changes := settle(pr, candidateOf(settlement))
+	return !changes
 }
 
 // sameSettlement is whether a and b are the same report of the same settlement: every field of

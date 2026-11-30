@@ -813,7 +813,9 @@ func spikeSeeds() map[string][]byte {
 	add("settle", (&seedBuilder{}).start("h1").settle(cur, false, red, []string{"A"}, nil, 1, "s1", []seedStatus{{"x", record.CommitStatusFailure, 1e9}}))
 	add("reopen", (&seedBuilder{}).start("h1").settle(cur, false, red, []string{"A"}, nil, 1, "s1", nil).reopen("h1").redeliverSettle(0))
 	add("read", (&seedBuilder{}).start("h1").read(record.MergeabilityMergeable, record.MergeStateClean, 2e9).sync("h2", "h1", "a", 3e9))
-	// The counterexample to the push-order independence of the CI judgement (redundantSettlement).
+	// The two histories that made the CI judgement depend on where a push fell before INFRA-6661:
+	// a settlement delivered again after a renumbered one (redundantSettlement), and a reopen that
+	// names no head where a push names none either (Reopen).
 	gen5 := []seedRun{{"A", 1}}
 	gen3 := []seedRun{{"A", 1}, {"B", 1}}
 	add("redelivery-push-first", (&seedBuilder{}).start("h1").push("h2", "h1", "a", false).sync("h2", "h1", "a", 2e9).
@@ -821,6 +823,10 @@ func spikeSeeds() map[string][]byte {
 	add("redelivery-push-last", (&seedBuilder{}).start("h1").sync("h2", "h1", "a", 2e9).
 		settle(cur, false, gen5, nil, nil, 5, "s3", nil).settle(cur, false, gen3, nil, nil, 3, "s1", nil).redeliverSettle(0).
 		push("h2", "h1", "a", false))
+	add("empty-reopen-push-first", (&seedBuilder{}).start("h1").push("h2", "h1", "a", false).close("h2", 0).
+		push("", "h2", "a", false).reopen(""))
+	add("empty-reopen-push-last", (&seedBuilder{}).start("h1").push("h2", "h1", "a", false).close("h2", 0).
+		reopen("").push("", "h2", "a", false))
 	// Late synchronizes naming the moves they skipped (NameMove, gapPath's timed branch).
 	add("named-gap", (&seedBuilder{}).start("h1").push("h2", "h1", "a", false).push("h3", "h2", "b", false).
 		sync("h3", "h2", "b", 3e9).sync("h2", "h1", "a", 2e9).push("h4", "h3", "a", false).sync("h4", "h3", "a", 3e9))

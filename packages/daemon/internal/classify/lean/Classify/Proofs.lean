@@ -448,11 +448,11 @@ theorem applySettlement_stamped (f : Fence) (c : Settlement) (hf : FenceStamped 
         · exact hf.1 x hx
         · rw [stampedRuns_head hx, hh]
       by_cases hc : (c.head == f.checkedHead) = true
-      · rw [if_pos hc]
+      · rw [ite_eq_left hc]
         refine ⟨⟨runs, ?_⟩, rfl⟩
         intro s hs
         rw [mergedStatuses_head _ c _ s hs, hh]
-      · rw [if_neg hc]
+      · rw [ite_eq_right hc]
         exact ⟨⟨runs, hf.2⟩, rfl⟩
 
 theorem fenceEntry_stamped (f : Fence) (h : FenceStamped f) : EntryStamped (fenceEntry f) := h
@@ -609,7 +609,7 @@ theorem withStep_kind (pr : PR) (s : RunStep) :
 
 theorem applyCheckSettlement_kind (pr : PR) (c : Settlement) :
     Direct pr (applyCheckSettlement pr c).1 (fun ci => (settle ci c).1) ∨
-      (∃ r, pr.run = some r ∧ redundantSettlement r.steps c = true ∧ Same pr (applyCheckSettlement pr c).1) ∨
+      (∃ r, pr.run = some r ∧ redundantSettlement pr r c = true ∧ Same pr (applyCheckSettlement pr c).1) ∨
       ReplayOf pr (applyCheckSettlement pr c).1 [settlementStep c] := by
   unfold applyCheckSettlement
   cases hr : pr.run with
@@ -626,17 +626,13 @@ theorem applyCheckSettlement_kind (pr : PR) (c : Settlement) :
     · right; right
       exact runStep_kind pr r hr _
 
-/-! ## The three invariants and their preservation -/
+/-! ## The two invariants and their preservation -/
 
 /-- The record's CI part is its run's replay. -/
 def Inv1 (pr : PR) : Prop := ∀ r, pr.run = some r → pr.ci = r.steps.foldl ciStep (anchorCI r)
 
 /-- The fence, every remembered fence, and the run's anchor are stamped. -/
 def Inv2 (pr : PR) : Prop := Stamped pr.ci ∧ ∀ r, pr.run = some r → Stamped (anchorCI r)
-
-/-- Every settlement step of the run is one of `past`. -/
-def Inv3 (past : List Settlement) (pr : PR) : Prop :=
-  ∀ r, pr.run = some r → ∀ st ∈ r.steps, ∀ x, st.settlement = some x → x ∈ past
 
 theorem inv1_base (pr : PR) (h : Inv1 pr) : (baseOf pr).2.foldl ciStep (baseOf pr).1 = pr.ci := by
   unfold baseOf
@@ -650,21 +646,11 @@ theorem inv2_base (pr : PR) (h : Inv2 pr) : Stamped (baseOf pr).1 := by
   | none => exact h.1
   | some r => exact h.2 r hr
 
-theorem inv3_base (past : List Settlement) (pr : PR) (h : Inv3 past pr) :
-    ∀ st ∈ (baseOf pr).2, ∀ x, st.settlement = some x → x ∈ past := by
-  unfold baseOf
-  cases hr : pr.run with
-  | none => simp
-  | some r => exact h r hr
-
 theorem same_inv1 {pr res : PR} (hs : Same pr res) (h : Inv1 pr) : Inv1 res := by
   intro r hr; rw [hs.1]; exact h r (hs.2.1 ▸ hr)
 
 theorem same_inv2 {pr res : PR} (hs : Same pr res) (h : Inv2 pr) : Inv2 res :=
   ⟨hs.1 ▸ h.1, fun r hr => h.2 r (hs.2.1 ▸ hr)⟩
-
-theorem same_inv3 {past : List Settlement} {pr res : PR} (hs : Same pr res) (h : Inv3 past pr) : Inv3 past res :=
-  fun r hr => h r (hs.2.1 ▸ hr)
 
 theorem replayOf_inv1 {pr res : PR} {extra : List RunStep} (hp : ReplayOf pr res extra) : Inv1 res := by
   obtain ⟨q, r, hq, _, _, hci, hrun, _⟩ := hp
@@ -690,22 +676,6 @@ theorem replayOf_inv2 {pr res : PR} {extra : List RunStep} (hp : ReplayOf pr res
     · rw [hs'] at hr'; cases hr'
       rw [hanc]; exact foldl_stamped _ _ hb
 
-theorem replayOf_inv3 {past : List Settlement} {pr res : PR} {extra : List RunStep} (hp : ReplayOf pr res extra)
-    (h : Inv3 past pr) (hx : ∀ st ∈ extra, ∀ x, st.settlement = some x → x ∈ past) : Inv3 past res := by
-  obtain ⟨q, r, hq, _, hs, _, hrun, _⟩ := hp
-  obtain ⟨_, _, hr⟩ := replayRun_shape q r hq
-  intro r' hr' st hst x hxs
-  rw [hrun] at hr'
-  rcases hr with hn | ⟨w, r'', _, hs', hsteps, _⟩
-  · rw [hn] at hr'; cases hr'
-  · rw [hs'] at hr'; cases hr'
-    rw [hsteps] at hst
-    have hst' := List.mem_of_mem_drop hst
-    rw [hs, List.mem_append] at hst'
-    rcases hst' with hb | he
-    · exact inv3_base past pr h st hb x hxs
-    · exact hx st he x hxs
-
 theorem direct_inv1 {pr res : PR} {f : CI → CI} (hd : Direct pr res f) : Inv1 res := by
   intro r hr; rw [hd.2.1] at hr; cases hr
 
@@ -715,9 +685,6 @@ theorem direct_inv2 {pr res : PR} {f : CI → CI} (hd : Direct pr res f) (h : In
   · rw [hd.2.2.1]; exact hf _ h.1
   · intro r hr; rw [hd.2.1] at hr; cases hr
 
-theorem direct_inv3 {past : List Settlement} {pr res : PR} {f : CI → CI} (hd : Direct pr res f) : Inv3 past res := by
-  intro r hr; rw [hd.2.1] at hr; cases hr
-
 theorem setHead_stamped (ci : CI) (h : String) (hs : Stamped ci) : Stamped (setHead ci h) := hs
 
 
@@ -725,10 +692,6 @@ theorem replayOf_clock {pr res : PR} {extra : List RunStep} (hp : ReplayOf pr re
     res.headUpdatedAt = pr.headUpdatedAt := by
   obtain ⟨_, _, _, _, _, _, _, h⟩ := hp
   exact h
-
-theorem inv3_mono {past past' : List Settlement} {pr : PR} (h : Inv3 past pr) (hs : ∀ x ∈ past, x ∈ past') :
-    Inv3 past' pr :=
-  fun r hr st hst x hx => hs x (h r hr st hst x hx)
 
 /-! ### The step functions, one at a time -/
 
@@ -741,12 +704,6 @@ theorem adv_inv2 (pr : PR) (a : Arrival) (h : String) (hi : Inv2 pr) : Inv2 (adv
   rcases advancePullRequestHead_kind pr a h with hk | hk
   · exact replayOf_inv2 hk hi
   · exact direct_inv2 hk hi (fun ci hs => setHead_stamped ci h hs)
-
-theorem adv_inv3 (past : List Settlement) (pr : PR) (a : Arrival) (h : String) (hi : Inv3 past pr) :
-    Inv3 past (advancePullRequestHead pr a h) := by
-  rcases advancePullRequestHead_kind pr a h with hk | hk
-  · exact replayOf_inv3 hk hi (by intro st hst x hx; simp [headStep] at hst; subst hst; simp at hx)
-  · exact direct_inv3 hk
 
 theorem adv_clock (pr : PR) (a : Arrival) (h : String) :
     (advancePullRequestHead pr a h).headUpdatedAt = pr.headUpdatedAt := by
@@ -768,78 +725,66 @@ theorem nameMove_inv2 (pr : PR) (n : Named) (hi : Inv2 pr) : Inv2 (nameMove pr n
   · exact same_inv2 hk hi
   · exact replayOf_inv2 hk hi
 
-theorem nameMove_inv3 (past : List Settlement) (pr : PR) (n : Named) (hi : Inv3 past pr) :
-    Inv3 past (nameMove pr n) := by
-  rcases nameMove_kind pr n with hk | hk
-  · exact same_inv3 hk hi
-  · exact replayOf_inv3 hk hi (by simp)
-
 theorem nameMove_proj (pr : PR) (n : Named) (hi : Inv1 pr) :
     (nameMove pr n).ci = pr.ci ∧ (nameMove pr n).headUpdatedAt = pr.headUpdatedAt := by
   rcases nameMove_kind pr n with hk | hk
   · exact ⟨hk.1, hk.2.2⟩
   · exact ⟨by rw [replayOf_ci hk hi]; rfl, replayOf_clock hk⟩
 
-theorem push_inv (past : List Settlement) (pr : PR) (p : Push) :
+theorem push_inv (pr : PR) (p : Push) :
     (Inv1 pr → Inv1 (applyPush pr p)) ∧ (Inv2 pr → Inv2 (applyPush pr p)) ∧
-    (Inv3 past pr → Inv3 past (applyPush pr p)) ∧
     (Inv1 pr → (applyPush pr p).ci = pr.ci ∧ (applyPush pr p).headUpdatedAt = pr.headUpdatedAt) := by
   unfold applyPush
   rcases applyPushDropping_kind pr p with ⟨_, hk⟩ | hk
-  · exact ⟨same_inv1 hk, same_inv2 hk, same_inv3 hk, fun _ => ⟨hk.1, hk.2.2⟩⟩
-  · exact ⟨fun _ => replayOf_inv1 hk, replayOf_inv2 hk, fun h => replayOf_inv3 hk h (by simp),
-      fun h => ⟨by rw [replayOf_ci hk h]; rfl, replayOf_clock hk⟩⟩
+  · exact ⟨same_inv1 hk, same_inv2 hk, fun _ => ⟨hk.1, hk.2.2⟩⟩
+  · exact ⟨fun _ => replayOf_inv1 hk, replayOf_inv2 hk, fun h => ⟨by rw [replayOf_ci hk h]; rfl, replayOf_clock hk⟩⟩
 
-theorem withStep_inv (past : List Settlement) (pr : PR) (s : RunStep) (hs : s.settlement = none) :
+theorem withStep_inv (pr : PR) (s : RunStep) :
     (Inv1 (withStep pr s)) ∧ (Inv2 pr → Inv2 (withStep pr s)) ∧
-    (Inv3 past pr → Inv3 past (withStep pr s)) ∧
     (Inv1 pr → (withStep pr s).ci = ciStep pr.ci s ∧ (withStep pr s).headUpdatedAt = pr.headUpdatedAt) := by
   rcases withStep_kind pr s with hk | hk
-  · refine ⟨replayOf_inv1 hk, replayOf_inv2 hk, fun h => replayOf_inv3 hk h ?_,
-      fun h => ⟨by rw [replayOf_ci hk h]; rfl, replayOf_clock hk⟩⟩
-    intro st hst x hx; simp at hst; subst hst; rw [hs] at hx; cases hx
-  · exact ⟨direct_inv1 hk, fun h => direct_inv2 hk h (fun ci hc => ciStep_stamped ci s hc), fun _ => direct_inv3 hk,
-      fun _ => ⟨hk.2.2.1, hk.2.2.2⟩⟩
+  · exact ⟨replayOf_inv1 hk, replayOf_inv2 hk, fun h => ⟨by rw [replayOf_ci hk h]; rfl, replayOf_clock hk⟩⟩
+  · exact ⟨direct_inv1 hk, fun h => direct_inv2 hk h (fun ci hc => ciStep_stamped ci s hc), fun _ => ⟨hk.2.2.1, hk.2.2.2⟩⟩
 
-theorem redundantRev_spec (s : Settlement) : ∀ (l : List RunStep), redundantRev s l = true →
-    ∃ st ∈ l, ∃ x, st.settlement = some x ∧ sameSettlement x s = true
-  | [], h => by simp [redundantRev] at h
-  | held :: rest, h => by
-    unfold redundantRev at h
-    split at h
-    · cases h
-    · split at h
-      · rename_i x hx
-        split at h
-        · rename_i hsame
-          exact ⟨held, by simp, x, hx, hsame⟩
-        · obtain ⟨st, hst, y, hy, hsy⟩ := redundantRev_spec s rest h
-          exact ⟨st, by simp [hst], y, hy, hsy⟩
-      · obtain ⟨st, hst, y, hy, hsy⟩ := redundantRev_spec s rest h
-        exact ⟨st, by simp [hst], y, hy, hsy⟩
+/-- A settlement `settle` says is not applied leaves the CI part as it was: every branch of
+`settle` that answers false answers the CI part it was given. -/
+theorem settle_unapplied (ci : CI) (c : Settlement) (h : (settle ci c).2 = false) : (settle ci c).1 = ci := by
+  unfold settle at h ⊢
+  split
+  · rfl
+  · rename_i stood heq
+    rw [heq] at h
+    simp only at h
+    split
+    · rename_i f' heq2
+      rw [heq2] at h
+      cases h
+    · rename_i heq2
+      rw [heq2] at h
+      simp only at h ⊢
+      split
+      · rename_i hc
+        simp only [hc, ite_true] at h
+        cases h
+      · rfl
 
-theorem settle_step_inv (past : List Settlement) (pr : PR) (c : Settlement) :
+/-- A settlement `redundantSettlement` drops changes nothing of the CI part: it is one `settle`
+does not apply. -/
+theorem redundant_unapplied (pr : PR) (r : HeadRun) (c : Settlement) (h : redundantSettlement pr r c = true) :
+    (settle pr.ci c).1 = pr.ci := by
+  unfold redundantSettlement at h
+  rw [Bool.and_eq_true] at h
+  exact settle_unapplied pr.ci c (by simpa using h.2)
+
+theorem settle_step_inv (pr : PR) (c : Settlement) :
     (Inv1 pr → Inv1 (applyCheckSettlement pr c).1) ∧ (Inv2 pr → Inv2 (applyCheckSettlement pr c).1) ∧
-    (Inv3 past pr → Inv3 (past ++ [c]) (applyCheckSettlement pr c).1) ∧
-    (Inv1 pr → Inv3 past pr → (∀ p ∈ past, sameSettlement p c = false) →
-      (applyCheckSettlement pr c).1.ci = (settle pr.ci c).1 ∧
+    (Inv1 pr → (applyCheckSettlement pr c).1.ci = (settle pr.ci c).1 ∧
       (applyCheckSettlement pr c).1.headUpdatedAt = pr.headUpdatedAt) := by
-  have sub : ∀ x ∈ past, x ∈ past ++ [c] := fun x hx => List.mem_append_left _ hx
-  rcases applyCheckSettlement_kind pr c with hk | ⟨r, hr, hred, hk⟩ | hk
+  rcases applyCheckSettlement_kind pr c with hk | ⟨r, _, hred, hk⟩ | hk
   · exact ⟨fun _ => direct_inv1 hk, fun h => direct_inv2 hk h (fun ci hs => settle_stamped ci c hs),
-      fun _ => direct_inv3 hk, fun _ _ _ => ⟨hk.2.2.1, hk.2.2.2⟩⟩
-  · refine ⟨same_inv1 hk, same_inv2 hk, fun h => inv3_mono (same_inv3 hk h) sub, ?_⟩
-    intro _ h3 hnew
-    unfold redundantSettlement at hred
-    obtain ⟨st, hst, x, hx, hsame⟩ := redundantRev_spec c _ hred
-    have := hnew x (h3 r hr st (List.mem_reverse.mp hst) x hx)
-    rw [hsame] at this
-    cases this
-  · refine ⟨fun _ => replayOf_inv1 hk, replayOf_inv2 hk, fun h => replayOf_inv3 hk (inv3_mono h sub) ?_, ?_⟩
-    · intro st hst x hx
-      simp [settlementStep] at hst; subst hst; simp at hx; subst hx; simp
-    · intro h1 _ _
-      refine ⟨by rw [replayOf_ci hk h1]; rfl, replayOf_clock hk⟩
+      fun _ => ⟨hk.2.2.1, hk.2.2.2⟩⟩
+  · exact ⟨same_inv1 hk, same_inv2 hk, fun _ => ⟨by rw [hk.1, redundant_unapplied pr r c hred], hk.2.2⟩⟩
+  · exact ⟨fun _ => replayOf_inv1 hk, replayOf_inv2 hk, fun h1 => ⟨by rw [replayOf_ci hk h1]; rfl, replayOf_clock hk⟩⟩
 
 /-! ### One input of the fold -/
 
@@ -858,12 +803,8 @@ def ciEv (w : CI × Time) : Input → CI × Time
     else ((if movesCI w.1 h then setHead w.1 h else w.1), latestClock w.2 t)
   | .close h t => ((if movesCI w.1 h then setHead w.1 h else w.1), latestClock w.2 t)
   | .settle c => ((settle w.1 c).1, w.2)
-  | .reopen h => ({ (if h != w.1.head then setHead w.1 h else w.1) with fence := emptyFence }, w.2)
+  | .reopen h => ({ (if movesCI w.1 h then setHead w.1 h else w.1) with fence := emptyFence }, w.2)
   | .read _ => w
-
-def settleOf : Input → List Settlement
-  | .settle c => [c]
-  | _ => []
 
 theorem synchronize_late (pr : PR) (h b s : String) (t : Time) (hl : lateLifecycle t pr.headUpdatedAt = true) :
     synchronize pr h b s t = nameMove pr { before := b, sha := h, sender := s, time := t } := by
@@ -895,11 +836,11 @@ theorem closeAt_stays (pr : PR) (h : String) (t : Time) (hm : movesCI pr.ci h = 
   simp [closeAt, hm]
 
 theorem reopen_eq (pr : PR) (h : String) :
-    reopen pr h = withStep (if (h != pr.ci.head) = true then advancePullRequestHead pr noArrival h else pr) reopenStep := rfl
+    reopen pr h = withStep (if movesBy pr h = true then advancePullRequestHead pr noArrival h else pr) reopenStep := rfl
 
 theorem step_inv1 (pr : PR) (x : Input) (hi : Inv1 pr) : Inv1 (step pr x) := by
   cases x with
-  | push p => exact (push_inv [] pr p).1 hi
+  | push p => exact (push_inv pr p).1 hi
   | sync h b s t =>
     simp only [step, synchronize]
     split
@@ -914,15 +855,15 @@ theorem step_inv1 (pr : PR) (x : Input) (hi : Inv1 pr) : Inv1 (step pr x) := by
     split
     · exact adv_inv1 _ _ _
     · exact hi
-  | settle c => exact (settle_step_inv [] pr c).1 hi
+  | settle c => exact (settle_step_inv pr c).1 hi
   | reopen h =>
     simp only [step, reopen]
-    exact (withStep_inv [] _ reopenStep rfl).1
+    exact (withStep_inv _ reopenStep).1
   | read v => exact hi
 
 theorem step_inv2 (pr : PR) (x : Input) (hi : Inv2 pr) : Inv2 (step pr x) := by
   cases x with
-  | push p => exact (push_inv [] pr p).2.1 hi
+  | push p => exact (push_inv pr p).2.1 hi
   | sync h b s t =>
     simp only [step, synchronize]
     split
@@ -937,53 +878,20 @@ theorem step_inv2 (pr : PR) (x : Input) (hi : Inv2 pr) : Inv2 (step pr x) := by
     split
     · exact adv_inv2 _ _ _ hi
     · exact hi
-  | settle c => exact (settle_step_inv [] pr c).2.1 hi
+  | settle c => exact (settle_step_inv pr c).2.1 hi
   | reopen h =>
     simp only [step, reopen]
-    apply (withStep_inv [] _ reopenStep rfl).2.1
+    apply (withStep_inv _ reopenStep).2.1
     split
     · exact adv_inv2 _ _ _ hi
     · exact hi
   | read v => exact hi
 
-theorem step_inv3 (past : List Settlement) (pr : PR) (x : Input) (hi : Inv3 past pr) :
-    Inv3 (past ++ settleOf x) (step pr x) := by
-  have sub : ∀ y ∈ past, y ∈ past ++ settleOf x := fun y hy => List.mem_append_left _ hy
-  cases x with
-  | push p => exact inv3_mono ((push_inv past pr p).2.2.1 hi) sub
-  | sync h b s t =>
-    apply inv3_mono _ sub
-    simp only [step, synchronize]
-    split
-    · exact nameMove_inv3 past pr _ hi
-    · show Inv3 past (if movesBy pr h then _ else _)
-      split
-      · exact adv_inv3 past _ _ _ hi
-      · exact nameMove_inv3 past pr _ hi
-  | close h t =>
-    apply inv3_mono _ sub
-    simp only [step, closeAt]
-    show Inv3 past (if (h != "" && h != pr.ci.head) = true then _ else _)
-    split
-    · exact adv_inv3 past _ _ _ hi
-    · exact hi
-  | settle c => exact (settle_step_inv past pr c).2.2.1 hi
-  | reopen h =>
-    apply inv3_mono _ sub
-    simp only [step, reopen]
-    apply (withStep_inv past _ reopenStep rfl).2.2.1
-    split
-    · exact adv_inv3 past _ _ _ hi
-    · exact hi
-  | read v => exact inv3_mono hi sub
-
-theorem step_proj (past : List Settlement) (pr : PR) (x : Input) (h1 : Inv1 pr) (h3 : Inv3 past pr)
-    (hnew : ∀ c, x = .settle c → ∀ p ∈ past, sameSettlement p c = false)
-    (hreopen : ∀ h, x = .reopen h → h ≠ "") :
+theorem step_proj (pr : PR) (x : Input) (h1 : Inv1 pr) :
     proj (step pr x) = ciEv (proj pr) x := by
   cases x with
   | push p =>
-    obtain ⟨hc, hk⟩ := (push_inv past pr p).2.2.2 h1
+    obtain ⟨hc, hk⟩ := (push_inv pr p).2.2 h1
     simp only [proj, step, ciEv, hc, hk]
   | sync h b s t =>
     show proj (synchronize pr h b s t) = ciEv (pr.ci, pr.headUpdatedAt) (.sync h b s t)
@@ -1022,26 +930,30 @@ theorem step_proj (past : List Settlement) (pr : PR) (x : Input) (h1 : Inv1 pr) 
       rw [closeAt_stays pr h t hm]
       simp only [proj, ciEv, hm, Bool.false_eq_true, ite_false]
   | settle c =>
-    obtain ⟨hc, hk⟩ := (settle_step_inv past pr c).2.2.2 h1 h3 (hnew c rfl)
+    obtain ⟨hc, hk⟩ := (settle_step_inv pr c).2.2 h1
     simp only [proj, step, ciEv, hc, hk]
   | reopen h =>
-    have hh := hreopen h rfl
     show proj (reopen pr h) = ciEv (pr.ci, pr.headUpdatedAt) (.reopen h)
     rw [reopen_eq]
-    generalize hp1 : (if (h != pr.ci.head) = true then advancePullRequestHead pr noArrival h else pr) = pr1
+    have hmv : movesBy pr h = movesCI pr.ci h := rfl
+    generalize hp1 : (if movesBy pr h = true then advancePullRequestHead pr noArrival h else pr) = pr1
     have h1' : Inv1 pr1 := by
       rw [← hp1]; split
       · exact adv_inv1 _ _ _
       · exact h1
-    have hci1 : pr1.ci = (if (h != pr.ci.head) = true then setHead pr.ci h else pr.ci) := by
-      rw [← hp1]; split
-      · exact adv_ci pr _ h h1 hh
-      · rfl
+    have hci1 : pr1.ci = (if movesCI pr.ci h = true then setHead pr.ci h else pr.ci) := by
+      rw [← hp1, ← hmv]
+      by_cases hm : movesBy pr h = true
+      · have hh : h ≠ "" := by
+          simp only [movesBy, Bool.and_eq_true, bne_iff_ne, ne_eq] at hm; exact hm.1
+        simp only [hm, ite_true]
+        exact adv_ci pr _ h h1 hh
+      · simp only [hm, Bool.false_eq_true, ite_false]
     have hcl1 : pr1.headUpdatedAt = pr.headUpdatedAt := by
       rw [← hp1]; split
       · exact adv_clock _ _ _
       · rfl
-    obtain ⟨hc, hk⟩ := (withStep_inv past pr1 reopenStep rfl).2.2.2 h1'
+    obtain ⟨hc, hk⟩ := (withStep_inv pr1 reopenStep).2.2 h1'
     simp only [proj, ciEv]
     rw [hc, hk, hcl1, hci1]
     simp [ciStep, reopenStep]
@@ -1049,51 +961,24 @@ theorem step_proj (past : List Settlement) (pr : PR) (x : Input) (h1 : Inv1 pr) 
 
 /-! ## Theorem T1: the CI judgement does not depend on the pushes -/
 
-def settleInputs : List Input → List Settlement
-  | [] => []
-  | x :: xs => settleOf x ++ settleInputs xs
-
-/-- No settlement is delivered twice: no two settlement inputs are the same report
-(`sameSettlement`). -/
-def NoRedelivery (xs : List Input) : Prop := (settleInputs xs).Pairwise (fun a b => sameSettlement a b = false)
-
-/-- No reopen names the empty head. -/
-def NoEmptyReopen (xs : List Input) : Prop := ∀ h, Input.reopen h ∈ xs → h ≠ ""
-
-theorem main_proj : ∀ (xs : List Input) (pr : PR) (past : List Settlement),
-    Inv1 pr → Inv3 past pr → (∀ c ∈ settleInputs xs, ∀ p ∈ past, sameSettlement p c = false) →
-    NoRedelivery xs → NoEmptyReopen xs → proj (runFrom pr xs) = xs.foldl ciEv (proj pr)
-  | [], _, _, _, _, _, _, _ => rfl
-  | x :: xs, pr, past, h1, h3, hpast, hn, he => by
+theorem main_proj : ∀ (xs : List Input) (pr : PR), Inv1 pr → proj (runFrom pr xs) = xs.foldl ciEv (proj pr)
+  | [], _, _ => rfl
+  | x :: xs, pr, h1 => by
     simp only [runFrom, List.foldl_cons]
-    have hn' : NoRedelivery xs := by
-      unfold NoRedelivery settleInputs at hn
-      exact (List.pairwise_append.mp hn).2.1
-    have he' : NoEmptyReopen xs := fun h hm => he h (List.mem_cons_of_mem _ hm)
-    have hstep := step_proj past pr x h1 h3
-      (by intro c hc p hp; subst hc; exact hpast c (by simp [settleInputs, settleOf]) p hp)
-      (by intro h hx; subst hx; exact he h (by simp))
-    rw [← hstep]
-    apply main_proj xs (step pr x) (past ++ settleOf x) (step_inv1 pr x h1) (step_inv3 past pr x h3) _ hn' he'
-    intro c hc p hp
-    rcases List.mem_append.mp hp with hp | hp
-    · exact hpast c (by simp [settleInputs, hc]) p hp
-    · unfold NoRedelivery settleInputs at hn
-      exact (List.pairwise_append.mp hn).2.2 p hp c hc
+    rw [← step_proj pr x h1]
+    exact main_proj xs (step pr x) (step_inv1 pr x h1)
 
 theorem emptyPR_inv1 (h : String) : Inv1 (emptyPR h) := fun _ hr => by cases hr
-theorem emptyPR_inv3 (h : String) : Inv3 [] (emptyPR h) := fun _ hr => by cases hr
 theorem emptyPR_inv2 (h : String) : Inv2 (emptyPR h) :=
   ⟨⟨⟨by simp [emptyPR, emptyFence], by simp [emptyPR, emptyFence]⟩, by simp [emptyPR]⟩, fun _ hr => by cases hr⟩
 
 /-- **T1** (#2379, "every order of a pull request's pushes gives the pushes-first judgement", for
 the CI judgement): from a new pull request, the CI part (head, fence, remembered fences) and the
-clock after any input sequence are a function of its non-push inputs alone, given that no
-settlement is delivered twice and no reopen names the empty head. -/
-theorem ci_is_a_function_of_the_ci_inputs (h : String) (xs : List Input)
-    (hn : NoRedelivery xs) (he : NoEmptyReopen xs) :
+clock after any input sequence are a function of its non-push inputs alone: any settlement
+delivered any number of times, a reopen at any head, the empty one too. -/
+theorem ci_is_a_function_of_the_ci_inputs (h : String) (xs : List Input) :
     proj (runFrom (emptyPR h) xs) = xs.foldl ciEv (proj (emptyPR h)) :=
-  main_proj xs (emptyPR h) [] (emptyPR_inv1 h) (emptyPR_inv3 h) (by simp) hn he
+  main_proj xs (emptyPR h) (emptyPR_inv1 h)
 
 /-- The inputs the CI judgement reads: every input but a push and a read of GitHub's verdict. -/
 def ciInputs : List Input → List Input
@@ -1110,11 +995,10 @@ theorem foldl_ciEv_ciInputs : ∀ (xs : List Input) (w : CI × Time), xs.foldl c
 /-- **T1, corollary**: two input sequences with the same non-push inputs in the same order give
 the same CI judgement, wherever their pushes fall, in whatever order, delivered twice or lost. -/
 theorem push_order_never_changes_the_ci_judgement (h : String) (xs ys : List Input)
-    (hxn : NoRedelivery xs) (hxe : NoEmptyReopen xs) (hyn : NoRedelivery ys) (hye : NoEmptyReopen ys)
     (hsame : ciInputs xs = ciInputs ys) :
     (runFrom (emptyPR h) xs).ci = (runFrom (emptyPR h) ys).ci := by
-  have hx := ci_is_a_function_of_the_ci_inputs h xs hxn hxe
-  have hy := ci_is_a_function_of_the_ci_inputs h ys hyn hye
+  have hx := ci_is_a_function_of_the_ci_inputs h xs
+  have hy := ci_is_a_function_of_the_ci_inputs h ys
   rw [foldl_ciEv_ciInputs, hsame, ← foldl_ciEv_ciInputs] at hx
   have := hx.trans hy.symm
   exact congrArg Prod.fst this
