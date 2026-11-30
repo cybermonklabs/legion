@@ -77,19 +77,17 @@ type ToldAgent struct {
 // that opens the tree's gate for the first time (workflow's putGateTold), or the hand-over of a
 // gate to a re-admitted root (admit's readmit).
 //
-// For the holder audience it is the fresh agent's rule (spec v8 R12 of dispatch://INFRA-4113),
-// at the entry of a step of agent (workflow's Engine.enter and the start of an accepting step). An
-// agent whose record was written for its session, or before its session was known, keeps its
-// record, which then names agent.Session where it named none: an agent that comes back to its task
-// is owed what its own record lacks. An agent is fresh when it has no record, or its record was
-// written for another session (a name NameAgents gives to a new session; a keyed agent whose
-// session was lost), and its record is then written, replaced where it stands, from the record of
-// the agent of its task's step that ran last before it (agent.Before); where its task ran none, or
-// that agent has no record, from the issue's own record (agent "", DesignTold.Agent); and where
-// there is none either, from the approved versions root's gate holds now, as the architect's is. So
-// a name a new session takes never inherits what the old session took, and a fresh agent starts
-// from what the agent before it on its task took, as a new holder of an issue's phase does on the
-// release before.
+// For the holder audience it is the fresh agent's rule, at the entry of a step of agent (workflow's
+// Engine.enter and the start of an accepting step). An agent whose record was written for its
+// session, or before its session was known, keeps its record, which then names agent.Session where
+// it named none: an agent that comes back to its task is owed what its own record lacks. An agent
+// is fresh when it has no record, or its record was written for another session (a name NameAgents
+// gives to a new session; a keyed agent whose session was lost), and its record is then written,
+// replaced where it stands, from the record of the agent of its task's step that ran last before it
+// (agent.Before); where its task ran none, or that agent has no record, from the issue's own record
+// (agent "", DesignTold.Agent); and where there is none either, from the approved versions root's
+// gate holds now, as the architect's is. So a name a new session takes never inherits what the old
+// session took, and a fresh agent starts from what the agent before it on its task took.
 //
 // The record it starts from is taken as it stands: its versions, the credits it keeps waiting and
 // its opening, as stored, and each credit of a confirmed delivery whose turn has not run that counts

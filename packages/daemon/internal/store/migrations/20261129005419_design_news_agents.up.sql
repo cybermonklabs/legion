@@ -1,6 +1,5 @@
 -- 20261129005419_design_news_agents.up.sql — each agent that holds a step of an issue owns its own
--- record of what it took of the approved design (dispatch://INFRA-5760, spec v8 R12 of
--- dispatch://INFRA-4113).
+-- record of what it took of the approved design.
 --
 -- Until this migration design_news_told held one `holder` row for each issue, which every session
 -- that held the issue's phase read and credited: a delivery to the reviewer cleared what the
@@ -73,8 +72,10 @@
 -- of them took, owing the opening where any of them owed it, at the highest opening number, and
 -- with no credit waiting (unreached): the one row the release before reads for every holder of the
 -- issue, as it read it before this release, so an agent whose record took less than another's is
--- read as having taken the other's version until the roll-forward. It then drops the key and the
--- two columns, drops each function this migration creates
+-- read as having taken the other's version, and is never told what it did not take: the
+-- roll-forward gives that row to the agent that holds the issue's phase, and every other agent's
+-- record starts from it or from the approved versions, so the loss is permanent. The way back then
+-- drops the key and the two columns, drops each function this migration creates
 -- and creates each function it replaced as 20261119203047 wrote it, and deletes this migration's
 -- row, which the roll-forward needs to run this file again. A delivery's items and openings keep
 -- their `agent`, which the release before does not read, and the roll-forward names each item by its

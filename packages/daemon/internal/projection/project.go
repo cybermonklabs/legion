@@ -803,9 +803,8 @@ func (l listedIssue) shows(token claim.Token) bool {
 // observeStoppedSteps puts on listed the step role Dispatch observes of each issue of issues its
 // stopped task holds from step: the role of the step the stop ended, read in tx from the plan rows
 // (record.Store.StoppedStep), since a stopped task's step is no running step and ObservationOf
-// reads the running steps alone. It is what the served `stepRole` named before the running steps
-// replaced the one role the issue read, and what PutIssue's observed_step_role holds of such an
-// issue (record's stepRoleObserved).
+// reads the running steps alone. It is what PutIssue's observed_step_role holds of such an issue
+// (record's stepRoleObserved).
 func observeStoppedSteps(ctx context.Context, store record.Store, tx pgx.Tx, issues []record.Issue, listed map[string]listedIssue) error {
 	for _, issue := range issues {
 		if !record.HeldFor(issue, record.HoldTaskStopped) || issue.Hold.From != phase.Step {

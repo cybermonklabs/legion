@@ -257,10 +257,10 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 				// The child's told row stays with it, as the gate copy does: the carry clears no
 				// generation, and the phase the promotion starts again inherits what its holder took
 				// rather than taking the carried gate's version as a new baseline. That phase's agent,
-				// the role the promotion starts, owns its own record (spec v8 R12 of
-				// dispatch://INFRA-4113), which its start writes by the fresh agent's rule from the
-				// issue's row, its task having run no step in the new generation. The new tree's
-				// architect takes the carried gate as its own baseline, at its approved version 2.
+				// the role the promotion starts, owns its own record, which its start writes by the
+				// fresh agent's rule from the issue's row, its task having run no step in the new
+				// generation. The new tree's architect takes the carried gate as its own baseline, at
+				// its approved version 2.
 				told, err := records.TreeTold(context.Background(), tx, child)
 				want := []record.DesignTold{
 					{Issue: child, Audience: record.AudienceArchitect, Versions: map[record.DesignStep]int{record.DesignStepSpec: 2}},

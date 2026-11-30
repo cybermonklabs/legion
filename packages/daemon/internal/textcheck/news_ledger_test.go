@@ -7,14 +7,14 @@ import (
 )
 
 // newsLedgerUses is each reader and writer of the record of what each agent took of the approved
-// design (design_news_told, spec v8 R12 of dispatch://INFRA-4113, dispatch://INFRA-5760), by the
-// package that declares it: the store's writes and its one read, the one rule of what each agent is
-// owed, the holder of an agent's step, what a start carries to a claim, what a send tells, and the
-// fold of a confirmed delivery's credit.
+// design (design_news_told), by the package that declares it: the store's writes and its one read,
+// the one rule of what each agent is owed, the holder of an agent's step, what a start carries to a
+// claim, what a send tells, and the fold of a confirmed delivery's credit and of each copy of it a
+// fresh agent's record inherited.
 var newsLedgerUses = map[string][]string{
 	modulePath + "/internal/record": {"BaselineTold", "RaiseTold", "FillTold", "SettleOpening", "CloseOpenings", "TreeTold", "OwedNews"},
 	modulePath + "/internal/daemon": {"phaseHolder", "owedToClaim", "readNewsAtSend"},
-	modulePath + "/internal/store":  {"foldDesignNews"},
+	modulePath + "/internal/store":  {"foldDesignNews", "foldInheritedNews"},
 }
 
 // newsLedgerReaders is every non-test function of the daemon that calls one of newsLedgerUses, with
@@ -48,8 +48,9 @@ var newsLedgerReaders = map[roleForSite]roleForReader{
 		"TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend"}},
 	{file: "internal/record/design_news_store.go", fn: "TreeNewsFacts"}: {calls: 1, tests: []string{
 		"TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
-	{file: "internal/store/design_news_told.go", fn: "settleDesignNews"}: {calls: 1, tests: []string{
-		"TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent", "TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent"}},
+	{file: "internal/store/design_news_told.go", fn: "settleDesignNews"}: {calls: 2, tests: []string{
+		"TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent", "TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent",
+		"TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask"}},
 	{file: "internal/workflow/engine.go", fn: "Engine.queueMovedNews"}: {calls: 1, tests: []string{
 		"TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 3, tests: []string{

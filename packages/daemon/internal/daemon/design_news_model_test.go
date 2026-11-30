@@ -61,11 +61,11 @@ import (
 // and renders its news again under the narrowed text; the architect takes that task to its result.
 //
 // The test injects every failure itself, so the model knows what each step did. Each agent owns its
-// own record of what it took (spec v8 R12 of dispatch://INFRA-4113, record.DesignTold.Agent), so the
-// model follows each record of two told rows: of the child's holder row the reviewer's record, the
-// tester's, and the issue's own, which an agent whose entry wrote it no record of its own in the run
-// reads and credits (record.ToldRow); and the root's architect row, credited by the root's
-// architect. For each claim it follows what its agent was given, read from each prompt's own text,
+// own record of what it took (record.DesignTold.Agent), so the model follows each record of two
+// told rows: of the child's holder row the reviewer's record, the tester's, and the issue's own,
+// which an agent whose entry wrote it no record of its own in the run reads and credits
+// (record.ToldRow); and the root's architect row, credited by the root's architect. For each claim
+// it follows what its agent was given, read from each prompt's own text,
 // which record each prompt told, and which of those prompts it read; and what the claim store
 // credits each record with, read from the writes the store let through (newsModelStore): a confirmed
 // copy whose turn's result landed is final, the copy a confirmed delivery holds stands until then,

@@ -560,13 +560,12 @@ func (r *toldRig) agentRecord(agent claim.Agent) (read, stored int) {
 	return read, stored
 }
 
-// Each agent owns its own record (spec v8 R12 of dispatch://INFRA-4113, dispatch://INFRA-5760).
-// Agents p and q hold steps of the rig's child, each with a record at version 3 of the spec. A task
-// on p's claim tells p version 5 and a task on q's claim tells q version 4, each item naming its own
-// agent (record.DeliveryNewsItem.Agent). Each confirmation's standing credit raises its own agent's
-// record, a take-back of q's puts q's record back and leaves p's, and each turn's result folds its
-// credit into its own agent's row. The fold grouped by issue and audience, as the release before
-// folds, lands both credits on one row and raises neither agent's own.
+// Each agent owns its own record. Agents p and q hold steps of the rig's child, each with a record
+// at version 3 of the spec. A task on p's claim tells p version 5 and a task on q's claim tells q
+// version 4, each item naming its own agent (record.DeliveryNewsItem.Agent). Each confirmation's
+// standing credit raises its own agent's record, a take-back of q's puts q's record back and leaves
+// p's, and each turn's result folds its credit into its own agent's row. The fold grouped by issue
+// and audience lands both credits on one row and raises neither agent's own.
 func TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)

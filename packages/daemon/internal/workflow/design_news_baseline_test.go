@@ -170,8 +170,7 @@ func owedNewsOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, tree string) r
 // approved since, so a second entry that wrote the gate's version again would hide that news from
 // the very holder it is owed to. The member here is a child, whose baseline is its tree root's gate,
 // which is the gate its work stands on. The later entry's agent, the tester, is fresh, so its own
-// record is written from the implementer's, which is read here (spec v8 R12 of
-// dispatch://INFRA-4113: each agent owns its own record).
+// record is written from the implementer's, which is read here.
 func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

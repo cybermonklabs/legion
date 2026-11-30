@@ -20,12 +20,10 @@ import (
 )
 
 // The cases of an agent's own record of the approved design that moves, comes back, is named
-// again or is started again (spec v8 R3, R4 and R6 of dispatch://INFRA-4113, dispatch://INFRA-5760;
-// the checks p3-news-move, p3-news-return, p3-news-new-session and p3-news-two-agents). The engine
-// cannot walk a plan of two tasks in this release (record.StoredPlan.Task refuses one), so a case
-// of two tasks writes each step's place and each agent's entry itself, the entry as the engine's
-// writes it (record.Store.BaselineTold), and reads what a start carries as the start's executor
-// reads it (outbox.newsForStart).
+// again or is started again. The engine cannot walk a plan of two tasks in this release
+// (record.StoredPlan.Task refuses one), so a case of two tasks writes each step's place and each
+// agent's entry itself, the entry as the engine's writes it (record.Store.BaselineTold), and reads
+// what a start carries as the start's executor reads it (outbox.newsForStart).
 
 // agentStep is one step of a task of a plan these cases seed: the role that works it and its agent.
 type agentStep struct {
@@ -161,12 +159,12 @@ func (r *newsReconcileRig) wantRecord(when, issue string, agent claim.Agent, ver
 	}
 }
 
-// An agent that moves to another task before it is told its news is told it there (spec v8 R3 of
-// dispatch://INFRA-4113; the check p3-news-move). Agent q works task b's step and is owed the spec
-// from 4 to 5, and agent p, at task a, takes it. q's step in b ends and its next step is task a's
-// second: its entry there keeps its own record, written for its session, so its start hands it
-// version 5 since version 4, and p's record stays as p took it. With one record for each task, q
-// would start from what task a's agent took and be handed nothing.
+// An agent that moves to another task before it is told its news is told it there. Agent q works
+// task b's step and is owed the spec from 4 to 5, and agent p, at task a, takes it. q's step in b
+// ends and its next step is task a's second: its entry there keeps its own record, written for its
+// session, so its start hands it version 5 since version 4, and p's record stays as p took it.
+// With one record for each task, q would start from what task a's agent took and be handed
+// nothing.
 func TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -192,16 +190,15 @@ func TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere(t *testing.T) {
 	r.wantRecord("after q moved to task a", reconcileRoot, "q", 4)
 }
 
-// An agent that comes back to its task is told an approved change it never took (spec v8 R3 and R6
-// of dispatch://INFRA-4113; the check p3-news-return). In the first row two tasks run: q leaves task
-// b's first step owing version 5, p takes 5 at b's review and requests changes, and q's step of b
-// comes back; q's entry keeps its own record, written for its session, so it is handed 4 to 5. In
-// the second, an issue of one task, through the engine: its implementer leaves owing version 5, the
-// reviewer, a fresh agent starting from the tester's record at 4, takes 5 by its phase task and
-// requests changes, and the implementer's step comes back: its entry keeps its record, so it is
-// handed 4 to 5. That is the one change from main that spec v8 names: there the reviewer's credit
-// raised the issue's one row, which the implementer read. With one record for each task, neither q
-// nor the implementer would be handed it.
+// An agent that comes back to its task is told an approved change it never took. In the first row
+// two tasks run: q leaves task b's first step owing version 5, p takes 5 at b's review and
+// requests changes, and q's step of b comes back; q's entry keeps its own record, written for its
+// session, so it is handed 4 to 5. In the second, an issue of one task, through the engine: its
+// implementer leaves owing version 5, the reviewer, a fresh agent starting from the tester's record
+// at 4, takes 5 by its phase task and requests changes, and the implementer's step comes back: its
+// entry keeps its record, so it is handed 4 to 5. With one record for the issue, the reviewer's
+// credit would raise the row the implementer reads, and the implementer would be handed nothing.
+// With one record for each task, neither q nor the implementer would be handed it.
 func TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook(t *testing.T) {
 	t.Parallel()
 	t.Run("two tasks", func(t *testing.T) {
@@ -298,13 +295,12 @@ func (r *newsPathRig) requestChanges(key string) {
 	}
 }
 
-// A name given to a new session starts as a fresh agent (spec v8 R4 of dispatch://INFRA-4113; the
-// check p3-news-new-session). Agent name n took version 5 in its session at task a. Task a is done,
-// and task b's next step is n's, the name now given to a new session (as NameAgents gives it), whose
-// record was written for the old one: its entry writes it afresh from what m, the agent of b's step
-// before it, took, version 4, so its start hands it 4 to 5, and m's record stays as m took it. With
-// a record keyed by the name alone, the new session would keep the old one's version 5 and be handed
-// nothing.
+// A name given to a new session starts as a fresh agent. Agent name n took version 5 in its
+// session at task a. Task a is done, and task b's next step is n's, the name now given to a new
+// session (as NameAgents gives it), whose record was written for the old one: its entry writes it
+// afresh from what m, the agent of b's step before it, took, version 4, so its start hands it 4 to
+// 5, and m's record stays as m took it. With a record keyed by the name alone, the new session
+// would keep the old one's version 5 and be handed nothing.
 func TestANameGivenToANewSessionStartsAsAFreshAgent(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -329,12 +325,12 @@ func TestANameGivenToANewSessionStartsAsAFreshAgent(t *testing.T) {
 	r.wantRecord("after n's new session started", reconcileRoot, "m", 4)
 }
 
-// A stopped task's agent that a later version starts again is told what its record lacks (spec v8
-// R3 of dispatch://INFRA-4113; the check p3-news-two-agents). Agents p, at task a, and q, at task b,
-// each started at version 4 of the spec. The owner stops task a before p is told version 5, and q
-// takes it. A later version starts task a again at p's step: p's entry keeps its own record, so its
-// start hands it 4 to 5, and q's record stays as q took it. With one record for the issue, as the
-// release before keeps, q's credit would raise the record p reads, and p would be handed nothing.
+// A stopped task's agent that a later version starts again is told what its record lacks. Agents
+// p, at task a, and q, at task b, each started at version 4 of the spec. The owner stops task a
+// before p is told version 5, and q takes it. A later version starts task a again at p's step: p's
+// entry keeps its own record, so its start hands it 4 to 5, and q's record stays as q took it.
+// With one record for the issue, q's credit would raise the record p reads, and p would be handed
+// nothing.
 func TestAnAgentStartedAgainIsToldWhatItsRecordLacks(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -357,14 +353,13 @@ func TestAnAgentStartedAgainIsToldWhatItsRecordLacks(t *testing.T) {
 	r.wantRecord("after task a ran again", reconcileRoot, "q", 5)
 }
 
-// A retried agent carries its news (spec v8 R3 of dispatch://INFRA-4113; the check
-// p3-news-two-agents). Agents p, at task a, and q, at task b, each started at version 4 of the spec
-// and are each owed version 5: the reconcile queues a news-only start for each, and each is handed
-// its task. q's turn takes its task, which raises q's record alone. p's claim fails before its turn
-// takes its task and is retried in the session its record names: the retry's entry keeps p's record,
-// and the send of p's task again tells it version 5 since version 4 on p's record. With one record
-// for the issue, as the release before keeps, q's credit would raise the record p's task is weighed
-// on, and its send again would tell p nothing.
+// A retried agent carries its news. Agents p, at task a, and q, at task b, each started at version
+// 4 of the spec and are each owed version 5: the reconcile queues a news-only start for each, and
+// each is handed its task. q's turn takes its task, which raises q's record alone. p's claim fails
+// before its turn takes its task and is retried in the session its record names: the retry's entry
+// keeps p's record, and the send of p's task again tells it version 5 since version 4 on p's
+// record. With one record for the issue, q's credit would raise the record p's task is weighed on,
+// and its send again would tell p nothing.
 func TestARetriedAgentCarriesItsNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -419,14 +414,13 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 	r.wantRecord("after p's retry", reconcileRoot, "q", 5)
 }
 
-// The news of an accepting member is credited to the record of its accepting step's agent alone
-// (spec v8 R5 of dispatch://INFRA-4113; the check p3-news-two-agents). A child of the root stands in
-// accepting, which the root's architect holds in the holder form, and two agents of the child have
-// records of their own at version 4 of the spec: its reviewer, whose step ran before, and the agent
-// of its accepting step. The root architect's news-only start carries the child's news on the
-// accepting step's agent's record, and its turn takes it, which raises that record to 5 and leaves
-// the reviewer's at 4. With one record for the issue, as the release before keeps, the architect's
-// credit would raise the record the reviewer reads too.
+// The news of an accepting member is credited to the record of its accepting step's agent alone.
+// A child of the root stands in accepting, which the root's architect holds in the holder form, and
+// two agents of the child have records of their own at version 4 of the spec: its reviewer, whose
+// step ran before, and the agent of its accepting step. The root architect's news-only start
+// carries the child's news on the accepting step's agent's record, and its turn takes it, which
+// raises that record to 5 and leaves the reviewer's at 4. With one record for the issue, the
+// architect's credit would raise the record the reviewer reads too.
 func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

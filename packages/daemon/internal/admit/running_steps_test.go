@@ -63,7 +63,7 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 //
 // The promotion is held at its selection here: its start of a step composes the task's work from
 // the walk of the issue, which reads the one task of a plan, so a promotion of a member of two
-// running tasks runs only once each task has a walk of its own (part P4 of dispatch://INFRA-4113).
+// running tasks runs only once each task has a walk of its own.
 //
 // The fault it catches is a promotion that starts one running step of several (its control: the
 // owners read as the single role of the member's phase, which brings back the implementer alone).

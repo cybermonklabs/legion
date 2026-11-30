@@ -316,11 +316,11 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 // the start of a parent's retro once nothing beneath it is in the workflow (StartHeldRetro), for
 // a parent walking `implementer reviewer`. Each is crossed with its control, a holder that took
 // the approved version, which is owed nothing and queues no reconcile. The holder each release
-// starts is the implementer, and what it took is its own record (spec v8 R12 of
-// dispatch://INFRA-4113): the restart and the retro bring it back to its task, where it keeps the
-// record its first entry wrote and is owed what that record lacks, and the retry, with no record
-// of its own, starts from the issue's. The deployment gates the spec of each root, and no
-// reconcile stands queued before the release, so the count is the release's own.
+// starts is the implementer, and what it took is its own record: the restart and the retro bring it
+// back to its task, where it keeps the record its first entry wrote and is owed what that record
+// lacks, and the retry, with no record of its own, starts from the issue's. The deployment gates
+// the spec of each root, and no reconcile stands queued before the release, so the count is the
+// release's own.
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
 	for _, release := range []struct {

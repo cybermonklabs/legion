@@ -459,13 +459,13 @@ func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 
 // baselineTold writes, at the start of the step at place on w, the walk of issue's run, the
 // record of what that step's agent took of the approved design by the fresh agent's rule
-// (record.Store.BaselineTold, spec v8 R12 of dispatch://INFRA-4113): a phase worker's entry
-// (enter) and the start of an accepting step, whose architect holds the issue in the holder form
-// (startStandingStep). token is the claim of the step's agent, "" where none is named (a record key
-// that is no issue key). The agent's record stays where it was written for the session that claim
-// records now, or for none: an agent that comes back to its task keeps what it took, and is owed
-// what its own record lacks. Otherwise the agent is fresh, and its record is written from what the
-// agent of its task's step that ran last before it took.
+// (record.Store.BaselineTold): a phase worker's entry (enter) and the start of an accepting step,
+// whose architect holds the issue in the holder form (startStandingStep). token is the claim of the
+// step's agent, "" where none is named (a record key that is no issue key). The agent's record
+// stays where it was written for the session that claim records now, or for none: an agent that
+// comes back to its task keeps what it took, and is owed what its own record lacks. Otherwise the
+// agent is fresh, and its record is written from what the agent of its task's step that ran last
+// before it took.
 //
 // The session is the one token's claim records (record.Store.ClaimSession), and none where the
 // step's agent leaves it (record.PlanStep.LeaveSession): a name NameAgents gave to a new agent runs

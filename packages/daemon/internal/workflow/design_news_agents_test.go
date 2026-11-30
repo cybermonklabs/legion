@@ -64,18 +64,17 @@ func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T)
 	}
 }
 
-// Each open step settles the opening of its own agent (spec v8 R3 of dispatch://INFRA-4113; the
-// check p3-news-two-agents). LEGION-208, the root of its tree, runs task a at the implementer's step
-// 1, worked by implementer-a, and task b at the reviewer's step 2, worked by reviewer-b
-// (twoRunningTasks). The issue's own record took version 2 of the spec, each agent's entry wrote its
-// own record from it, and reviewer-b's record has since taken version 3, which the gate stands
-// approved at. The gate's opening of version 3 reaches each open step's agent on that agent's own
-// record (tellGateMoved): implementer-a, owed 2 to 3, is told the opening by the task that carries
-// that news, so its record owes the opening and it is sent no role message; reviewer-b, owed
-// nothing, is sent the opened message, and its record owes none. Each record takes the next opening
-// number of its own and keeps its own versions. With one record for the issue, as the release
-// before keeps, both settlements land on one row the two agents read alike, and the implementer's
-// record could not owe the opening while the reviewer's owes none.
+// Each open step settles the opening of its own agent. LEGION-208, the root of its tree, runs task
+// a at the implementer's step 1, worked by implementer-a, and task b at the reviewer's step 2,
+// worked by reviewer-b (twoRunningTasks). The issue's own record took version 2 of the spec, each
+// agent's entry wrote its own record from it, and reviewer-b's record has since taken version 3,
+// which the gate stands approved at. The gate's opening of version 3 reaches each open step's agent
+// on that agent's own record (tellGateMoved): implementer-a, owed 2 to 3, is told the opening by the
+// task that carries that news, so its record owes the opening and it is sent no role message;
+// reviewer-b, owed nothing, is sent the opened message, and its record owes none. Each record takes
+// the next opening number of its own and keeps its own versions. With one record for the issue,
+// both settlements land on one row the two agents read alike, and the implementer's record could
+// not owe the opening while the reviewer's owes none.
 func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	const implementer, reviewer = claim.Agent("implementer-a"), claim.Agent("reviewer-b")

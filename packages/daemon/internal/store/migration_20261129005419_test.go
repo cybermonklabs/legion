@@ -16,15 +16,14 @@ const designNewsAgentsVersion = 20261129005419
 // failure to read that block names it.
 const designNewsAgentsRelease = "the release that keys each holder record of the design news by its agent"
 
-// 20261129005419 keys each holder record of design_news_told by its agent (spec v8 R12 of
-// dispatch://INFRA-4113, dispatch://INFRA-5760), on a database the release before wrote, whose
-// newest migration is 20261128145838_idle_decline_claim. LEGION-1 stands in reviewing, its holder
-// row at version 4 of the spec, and its tester, whose phase is over, holds a delivery confirmed
-// with the spec from 4 to 5 whose turn has not ended: a standing credit. LEGION-2 waits in
-// awaiting_children with its holder row at version 4, and LEGION-1's architect row stands at 5.
-// LEGION-3 stands in accepting with its holder row at version 4, and the tree's architect, which
-// holds it there, holds a delivery confirmed with LEGION-3's spec from 4 to 5 in the holder form
-// whose turn has not ended.
+// 20261129005419 keys each holder record of design_news_told by its agent, on a database the
+// release before wrote, whose newest migration is 20261128145838_idle_decline_claim. LEGION-1
+// stands in reviewing, its holder row at version 4 of the spec, and its tester, whose phase is
+// over, holds a delivery confirmed with the spec from 4 to 5 whose turn has not ended: a standing
+// credit. LEGION-2 waits in awaiting_children with its holder row at version 4, and LEGION-1's
+// architect row stands at 5. LEGION-3 stands in accepting with its holder row at version 4, and the
+// tree's architect, which holds it there, holds a delivery confirmed with LEGION-3's spec from 4 to
+// 5 in the holder form whose turn has not ended.
 //
 // After the migration LEGION-1's row is the record of the reviewer, the agent that holds its phase,
 // with the session of the reviewer's claim. The pending item names the tester's agent, and the

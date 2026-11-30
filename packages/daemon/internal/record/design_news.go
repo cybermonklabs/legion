@@ -14,7 +14,7 @@ type DesignAudience string
 const (
 	// AudienceHolder is an agent that holds a step of an issue: each such agent owns its own row,
 	// the record of what it took (DesignTold.Agent), so a delivery to one agent clears what that
-	// agent is owed and no other's (dispatch://INFRA-5760).
+	// agent is owed and no other's.
 	AudienceHolder DesignAudience = "holder"
 	// AudienceArchitect is a tree root's architect, for the whole tree.
 	AudienceArchitect DesignAudience = "architect"
@@ -363,10 +363,9 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 }
 
 // OwedNews is the one rule for what a tree owes of its approved design. Each agent of a member is
-// owed what its own record lacks (spec v8 R12 of dispatch://INFRA-4113, dispatch://INFRA-5760):
-// the agent of each of the member's running steps (newsAgents), each weighed on its own record
-// (ToldRow), and a member that runs no step on the issue's own record. An agent of a member is owed
-// news of a step only when every one of these holds:
+// owed what its own record lacks: the agent of each of the member's running steps (newsAgents),
+// each weighed on its own record (ToldRow), and a member that runs no step on the issue's own
+// record. An agent of a member is owed news of a step only when every one of these holds:
 //
 //   - the tree is gated on the step (TreeSteps): the deployment gates it, or the root registered
 //     criteria beside a deployment that gates spec and not criteria;

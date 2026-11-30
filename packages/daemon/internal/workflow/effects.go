@@ -1224,17 +1224,16 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 // it, so a raise that names no wait clears the one an earlier entry's resume left.
 //
 // It also writes the record of what the step's agent knows of the approved design, by the fresh
-// agent's rule (baselineTold, record.Store.BaselineTold, spec v8 R12 of dispatch://INFRA-4113):
-// each agent of the issue owns its own record (record.DesignTold.Agent). An agent with a record of
-// the session its claim runs keeps it, so an agent that comes back to its task is owed what it
-// never took (record.OwedNews). An agent with none, or with one of another session, is fresh: its
-// record is written from what the agent of its task's step that ran last before it took, so a fresh
-// agent inherits what the agent before it took and is owed what was approved since, as the release
-// before's next holder inherited the issue's one row; where the task ran no step of another agent,
-// from the issue's own record; and where there is none either — the first working phase of the
-// issue's generation, since the records go with the generation (record.Store.ClearGeneration) —
-// at the versions its tree's gate stands approved at now. Its work starts from those versions, so
-// nothing of them is news to it, and a member released after an approval is owed nothing of it.
+// agent's rule (baselineTold, record.Store.BaselineTold): each agent of the issue owns its own
+// record (record.DesignTold.Agent). An agent with a record of the session its claim runs keeps it,
+// so an agent that comes back to its task is owed what it never took (record.OwedNews). An agent
+// with none, or with one of another session, is fresh: its record is written from what the agent
+// of its task's step that ran last before it took, so a fresh agent inherits what the agent before
+// it took and is owed what was approved since; where the task ran no step of another agent, from
+// the issue's own record; and where there is none either — the first working phase of the issue's
+// generation, since the records go with the generation (record.Store.ClearGeneration) — at the
+// versions its tree's gate stands approved at now. Its work starts from those versions, so nothing
+// of them is news to it, and a member released after an approval is owed nothing of it.
 //
 // A root architect's entry (EnterArchitect) takes no such baseline. It is no working phase of its
 // root: the root's holder is the worker of its first phase past admitted, which the news holds to

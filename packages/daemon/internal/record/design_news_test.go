@@ -299,12 +299,11 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 	}
 }
 
-// Each agent that holds a step of a member is owed what its own record lacks (spec v8 R12 of
-// dispatch://INFRA-4113, dispatch://INFRA-5760): a member whose two running tasks are worked by
-// agents p and q, each with a holder record of its own, the spec approved at version 5, p's record
-// at version 4 and q's at 5, owes one entry, p's, from 4 to 5, and q, which took 5, nothing. Read as
-// one row for each issue and audience, as the release before keeps them, the row the later credit
-// wrote stands at 5 and the member owes nothing, so p is never told.
+// Each agent that holds a step of a member is owed what its own record lacks: a member whose two
+// running tasks are worked by agents p and q, each with a holder record of its own, the spec
+// approved at version 5, p's record at version 4 and q's at 5, owes one entry, p's, from 4 to 5,
+// and q, which took 5, nothing. Read as one row for each issue and audience, the row the later
+// credit wrote stands at 5 and the member owes nothing, so p is never told.
 func TestOwedNewsOwesEachAgentWhatItHasNotTaken(t *testing.T) {
 	member := newsMember(newsRoot, phase.Step)
 	member.Running = []RunningStep{

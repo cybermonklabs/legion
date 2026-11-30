@@ -3622,7 +3622,8 @@ The reconcile fills the row from the version a person approved before it (`Appro
 The release before it writes a told row under the key `(issue, audience)` and calls the functions as `20261119203047_design_news` wrote them, so a rollback past it runs its way back first, the last paragraph of the migration's header, with every daemon of the database stopped, through `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 The way back drops `design_news_inherited`, whose credits still stand on their deliveries, and folds the records of each issue and audience into one row at the highest version of each document any of them took, owing the opening where any of them owed it, at the highest opening number, with no credit waiting.
 It then drops the key and the two columns, drops each function the migration creates, creates each function the migration replaced as `20261119203047_design_news` wrote it, and deletes the migration's version row.
-So after a rollback an agent whose record took less than another agent of its issue reads the other's version, as the release before reads its one row: that agent may be told less than it is owed until the roll forward.
+So after a rollback an agent whose record took less than another agent of its issue reads the other's version, as the release before reads its one row, and is never told what it did not take.
+The roll forward does not give it back: it gives the folded row to the agent that holds the issue's phase, and every other agent's record starts from that row or from the approved versions, so the loss is permanent.
 A delivery's items and openings keep their `agent`, which the release before does not read, and the roll forward names each by its delivery's claim again, and an architect's by none.
 
 **Every daemon sharing the database moves together.**
