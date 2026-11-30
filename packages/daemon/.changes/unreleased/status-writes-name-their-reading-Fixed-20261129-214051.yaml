@@ -11,7 +11,10 @@ body: |-
     before any Dispatch read or write and any write of the daemon's record. Each status write
     leaves one log line that names its caller, and a failed write's answer and log line name its
     cause. The operator's `legion issue status <issue> <status>` now requires
-    `--sequence <last_seq>`, and exits 2 without it. The daemon API contract entry 20261129202346
+    `--sequence <last_seq>`, and exits 2 without it. The refusal line an operator command prints
+    now names a coded refusal's code beside its status, as in `the daemon answered 409 Conflict
+    (ISSUE_CHANGED): …`, so a script retries on the code and not on the sentence's words. The
+    daemon API contract entry 20261129202346
     (status-writes-name-their-reading) pairs the daemon, the plugin and the worker image: an
     operator-launched controller needs this release's pi-legion, since the daemon refuses its
     grant on an older contract.

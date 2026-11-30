@@ -422,18 +422,18 @@ pass
 begin status-from-an-operator-shell
 # This rig has no Dispatch, so no issue has a last_seq to read: each call passes the fixed
 # --sequence 1, a whole number from 1 as the command and the route require. The route that took
-# the minted grant answers 500 naming the missing Dispatch: the bearer minted a grant and the
-# status request reached the Dispatch client, before any write the sequence would fence. The
-# status write itself is the full-tree proof's (stage4b-sandbox-tree.sh, controller), against a
-# real Dispatch.
+# the minted grant answers 500 DISPATCH_UNAVAILABLE: the bearer minted a grant and the status
+# request reached the Dispatch client, before any write the sequence would fence. The status
+# write itself is the full-tree proof's (stage4b-sandbox-tree.sh, controller), against a real
+# Dispatch. Both refusals are coded, so the command prints each one's code beside its status.
 st=0
 out=$(legion issue status "$project-1" backlog --sequence 1 --operator-token-file "$work/operator-token" --port "$daemon_port" 2>&1) || st=$?
-grep -qF 'the daemon answered 500 Internal Server Error: Dispatch is unavailable' <<<"$out" || fail "exit $st: $out"
+grep -qF 'the daemon answered 500 Internal Server Error (DISPATCH_UNAVAILABLE): Dispatch is unavailable' <<<"$out" || fail "exit $st: $out"
 note "operator bearer → controller grant → status route reached Dispatch (this rig has none): exit $st: $out"
 printf 'not-the-operator-token\n' >"$work/wrong-token" && chmod 600 "$work/wrong-token"
 st=0
 out=$(legion issue status "$project-1" backlog --sequence 1 --operator-token-file "$work/wrong-token" --port "$daemon_port" 2>&1) || st=$?
-if [ "$st" != 1 ] || ! grep -qF 'the daemon answered 403 Forbidden: Invalid operator token' <<<"$out"; then fail "wrong token: exit $st: $out"; fi
+if [ "$st" != 1 ] || ! grep -qF 'the daemon answered 403 Forbidden (INVALID_OPERATOR_TOKEN): Invalid operator token' <<<"$out"; then fail "wrong token: exit $st: $out"; fi
 note "wrong bearer: exit $st: $out"
 pass
 

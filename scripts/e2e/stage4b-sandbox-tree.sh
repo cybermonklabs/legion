@@ -870,29 +870,9 @@ claims_on_handed_addresses() {
 }
 # operator_backlog ISSUE moves ISSUE to backlog from the operator shell, over the operator bearer:
 # `legion issue status ISSUE backlog` at the issue's last_seq, read from Dispatch right before each
-# attempt (--sequence, the reading the daemon fences the write on). On a 409 ISSUE_CHANGED refusal
-# (an event moved last_seq between the read and the write), it reads last_seq again and writes
-# again, up to 5 attempts; any other failure or hitting the bound fails naming the last answer.
-operator_backlog() {
-  local sequence out attempt max_attempts=5
-  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
-    sequence=$(dispatch_get "issues/$1" | jq -er .last_seq) || fail "$1 could not be read from Dispatch for its last_seq"
-    if out=$("$work/legion" issue status "$1" backlog --sequence "$sequence" --operator-token-file "$work/operator-token" --config "$work/legion.yaml" 2>&1); then
-      return 0
-    fi
-    case "$out" in
-      *ISSUE_CHANGED* | *"409 Conflict:"*"last_seq in Dispatch"*)
-        if [ "$attempt" -eq "$max_attempts" ]; then
-          fail "legion issue status $1 backlog --sequence $sequence from the operator shell failed after $max_attempts attempts: $out"
-        fi
-        note "legion issue status $1 backlog --sequence $sequence refused ISSUE_CHANGED (attempt $attempt/$max_attempts); rereading last_seq"
-        ;;
-      *)
-        fail "legion issue status $1 backlog --sequence $sequence from the operator shell: $out"
-        ;;
-    esac
-  done
-}
+# attempt, retried up to 5 times on the ISSUE_CHANGED code alone (operator_status, lib/workflow.sh).
+# Any other answer, or a fifth ISSUE_CHANGED, fails the check naming the last answer.
+operator_backlog() { operator_status "$1" backlog; }
 # take_out ISSUE moves the tree ISSUE roots to backlog from the operator shell (operator_backlog),
 # and waits for Dispatch to show it and for the tree's pods to be gone.
 take_out() {

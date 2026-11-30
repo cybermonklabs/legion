@@ -511,18 +511,10 @@ p0_rc=0
   --bound 0 --reason "stage 1 floor check" >"$work/p0-bound-out.log" 2>"$work/p0-bound-err.log" || p0_rc=$?
 [ "$p0_rc" = 1 ] ||
   fail "legion project set-p0-bound --bound 0 exited $p0_rc, want 1 (stderr: $(cat "$work/p0-bound-err.log"))"
-grep -q '400' "$work/p0-bound-err.log" ||
-  fail "legion project set-p0-bound --bound 0 stderr did not name the daemon's 400: $(cat "$work/p0-bound-err.log")"
-# The CLI prints the refusal's sentence without its code; read the code off the same operator route
-# with the bearer in a 0600 curl config file, never on curl's command line.
-(umask 077 && printf 'header = "Authorization: Bearer %s"\n' "$(<"$work/operator-token")" >"$work/p0-bound-curl.cfg")
-p0_http=$(curl -sS -K "$work/p0-bound-curl.cfg" -o "$work/p0-bound-refusal.json" -w '%{http_code}' \
-  -H 'Content-Type: application/json' -X POST \
-  -d '{"bound":0,"reason":"stage 1 floor check"}' \
-  "http://127.0.0.1:$port/legion/v1/operator/project/p0-bound")
-if [ "$p0_http" != 400 ] || ! jq -e '.code == "INVALID_P0_BOUND"' "$work/p0-bound-refusal.json" >/dev/null; then
-  fail "POST /legion/v1/operator/project/p0-bound with bound 0 answered $p0_http $(cat "$work/p0-bound-refusal.json"), want 400 INVALID_P0_BOUND"
-fi
+# The CLI prints a coded refusal's code beside its status: `the daemon answered 400 Bad Request
+# (INVALID_P0_BOUND): …`.
+grep -qF 'the daemon answered 400 Bad Request (INVALID_P0_BOUND): ' "$work/p0-bound-err.log" ||
+  fail "legion project set-p0-bound --bound 0 stderr did not name the daemon's 400 INVALID_P0_BOUND: $(cat "$work/p0-bound-err.log")"
 "$work/legion" legions --json |
   jq -e --arg p "$project" --argjson port "$port" 'map(select(.team == $p and .port == $port)) | length == 1' || {
   echo "the legions registry does not carry exactly one entry for $project on $port"

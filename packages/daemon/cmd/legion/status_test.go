@@ -102,14 +102,15 @@ func TestStatusWithTheOperatorTokenFileFindsTheDaemonFromTheConfiguration(t *tes
 	}
 }
 
-// The wrong bearer is the daemon's refusal, printed as every operator command prints one; no
-// status request follows.
+// The wrong bearer is the daemon's refusal, printed as every operator command prints one: the
+// grants route's refusal is coded, so its code stands beside the status. No status request
+// follows.
 func TestStatusWithAWrongOperatorTokenIsRefusedAndSetsNothing(t *testing.T) {
 	t.Parallel()
 	d := newControllerDaemon(t)
 	tokenFile := writeFile(t, "operator-token", "not-the-operator-token\n")
 	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
-	if code != 1 || errb != "legion issue status: the daemon answered 403 Forbidden: Invalid operator token\n" {
+	if code != 1 || errb != "legion issue status: the daemon answered 403 Forbidden (INVALID_OPERATOR_TOKEN): Invalid operator token\n" {
 		t.Fatalf("legion issue status = %d, stderr %q; want the 403 refusal", code, errb)
 	}
 	if requests := d.requests(); len(requests) != 1 || requests[0].path != "/legion/v1/grants" {
@@ -117,6 +118,52 @@ func TestStatusWithAWrongOperatorTokenIsRefusedAndSetsNothing(t *testing.T) {
 	}
 	if len(d.dispatch.writes) != 0 {
 		t.Fatalf("Dispatch was asked for %v", d.dispatch.writes)
+	}
+}
+
+// A status write fenced on a reading that a later event overtook is refused, and the line the
+// command prints names the refusal's code beside its status, as it names every coded refusal's: the
+// issue stands at last_seq 8 and the operator read it at 7, so Dispatch refuses the write
+// ISSUE_CHANGED, the route answers 409 ISSUE_CHANGED naming the issue and the sequence, and
+// nothing is written. A script that reads last_seq again and writes again on that refusal reads
+// `(ISSUE_CHANGED)` here, and not the sentence, whose words are the route's to change.
+func TestIssueStatusAtAnOvertakenSequencePrintsTheRefusalsCode(t *testing.T) {
+	t.Parallel()
+	d := newControllerDaemon(t)
+	d.dispatch.standsAt("LEGSMOKE-3", 8)
+	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
+	code, out, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "7")
+	want := "legion issue status: the daemon answered 409 Conflict (ISSUE_CHANGED): Dispatch refused the status write of LEGSMOKE-3 at sequence 7: "
+	if code != 1 || out != "" || !strings.HasPrefix(errb, want) || strings.Count(errb, "\n") != 1 || !strings.HasSuffix(errb, "\n") {
+		t.Fatalf("legion issue status --sequence 7 = %d, stdout %q, stderr %q; want 1 and one line starting %q", code, out, errb, want)
+	}
+	if requests := d.requests(); len(requests) != 2 || requests[1].path != "/legion/v1/issues/status" || requests[1].status != http.StatusConflict {
+		t.Fatalf("requests = %+v, want the grant and the refused status request", requests)
+	}
+	if len(d.dispatch.writes) != 0 {
+		t.Fatalf("Dispatch took the writes %v, want none", d.dispatch.writes)
+	}
+}
+
+// refusal names a code only where the body carries one: a coded body prints its code beside the
+// status, and a sentence-only body, a body that is not JSON, one whose members are not the coded
+// shape's and an empty one print as they did before codes were read.
+func TestRefusalNamesTheCodeOfACodedBodyAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"coded", `{"code":"ISSUE_CHANGED","error":"Dispatch refused the status write"}`, "the daemon answered 409 Conflict (ISSUE_CHANGED): Dispatch refused the status write"},
+		{"sentence only", `{"error":"resume refused: the claim is launching"}`, "the daemon answered 409 Conflict: resume refused: the claim is launching"},
+		{"not JSON", "upstream connect error\n", "the daemon answered 409 Conflict: upstream connect error"},
+		{"not the coded shape", `{"code":"ISSUE_CHANGED","error":7}`, `the daemon answered 409 Conflict: {"code":"ISSUE_CHANGED","error":7}`},
+		{"empty", "", "the daemon answered 409 Conflict"},
+	} {
+		if got := refusal(http.StatusConflict, []byte(row.body)); got != row.want {
+			t.Errorf("%s: refusal(409, %q) = %q, want %q", row.name, row.body, got, row.want)
+		}
 	}
 }
 
