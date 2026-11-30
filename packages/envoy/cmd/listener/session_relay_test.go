@@ -1539,10 +1539,6 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 // with the kept pull still subscribed had that message delivered into the pull it then stopped,
 // and the session was sent it only once the ack wait had passed.
 //
-// It must not run in parallel: the restart holds its calls to sessionConsumerCallTimeout (5 s) and
-// the server holds the old pull request for the 30 s a pull request lasts, both across the row's
-// waits.
-//
 // The row holds the client's order, and the server's order holds only within a bound. The server
 // drops a waiting pull request whose reply subject has no interest when it next runs its waiting
 // requests (nats-server v2.15.1 consumer.go:5144-5159): at that request's heartbeat tick, 15 s
@@ -1554,6 +1550,9 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 // after it. The row therefore stores the message only within 15 s of the registration: a run that
 // took longer fails as one that did not hold the order, rather than passing a control.
 func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait(t *testing.T) {
+	// Not parallel: the restart holds its calls to sessionConsumerCallTimeout (5 s) and the server
+	// holds the old pull request for the 30 s a pull request lasts, both across the row's waits, and
+	// the row must store its second message within 15 s of the registration.
 	url := testnats.URL(t)
 	// The main connection and the session-consumer connection each go through a proxy of their
 	// own. The session's stand-in, the row's view of the consumers and the row's own stores reach
