@@ -188,7 +188,8 @@ which no run reads back. Tools it fetched are kept in
 `${XDG_CACHE_HOME:-~/.cache}/legion-quality/tools`. A checkout's tree, with its own Go module
 cache and `node_modules`, takes about 27 GB; remove it with
 `chmod -R u+w ~/.local/state/legion/quality-prepush && rm -rf ~/.local/state/legion/quality-prepush`,
-since the module cache is read-only. Each run's step logs stay in `$TMPDIR/quality-prepush-*`.
+since the module cache is read-only. Each run's step logs stay beside the tree, in its `runs/`
+directory, never in `$TMPDIR`, which a pod can hold in memory.
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role

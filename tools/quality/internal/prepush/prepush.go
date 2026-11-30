@@ -144,7 +144,14 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	if err != nil {
 		return run.CIResult{}, err
 	}
-	inv, err := os.MkdirTemp("", "quality-prepush-*")
+	// The run's files (each job's runner temp, logs, artifacts) live beside the tree, on its disk:
+	// a pod's TMPDIR can be memory (gVisor's root filesystem), where a cross-compile's build cache
+	// alone would take two gigabytes of the pod's memory limit.
+	runs := filepath.Join(filepath.Dir(tree.Dir), "runs")
+	if err := os.MkdirAll(runs, 0o755); err != nil {
+		return run.CIResult{}, err
+	}
+	inv, err := os.MkdirTemp(runs, "run-*")
 	if err != nil {
 		return run.CIResult{}, err
 	}

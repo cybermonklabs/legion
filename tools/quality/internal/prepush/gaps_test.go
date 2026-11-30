@@ -330,3 +330,22 @@ func TestMovedHeadReasonPrintsNoNil(t *testing.T) {
 		t.Fatalf("the reason %q names no read error", got)
 	}
 }
+
+// A run's logs and scratch live beside its execution tree, on the tree's disk, not in TMPDIR: a
+// pod's TMPDIR can be memory (gVisor's root filesystem), where a run's caches count against the
+// pod's memory limit.
+func TestARunKeepsItsFilesBesideTheTree(t *testing.T) {
+	co := runCheckout(t, "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: test \"${RUNNER_TEMP#$TMPDIR}\" = \"$RUNNER_TEMP\"\n")
+	var stdout, stderr bytes.Buffer
+	res, err := Run(context.Background(), runOptions(t, co, ""), &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := os.Getenv("XDG_STATE_HOME")
+	if !strings.HasPrefix(res.Logs, state+string(filepath.Separator)) {
+		t.Fatalf("the run's files are at %s, not under the state home %s", res.Logs, state)
+	}
+	if r := result(t, res, "Lint"); r.Status != run.StepPassed {
+		t.Fatalf("RUNNER_TEMP is under TMPDIR: %+v", r)
+	}
+}
