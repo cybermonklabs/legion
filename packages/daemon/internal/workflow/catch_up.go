@@ -69,6 +69,9 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, fact); err != nil {
+		return intake.Result{}, err
+	}
 	if fact.Role != claim.RoleArchitect {
 		if err := e.askAgainAtLaunch(ctx, tx, *issue, fact); err != nil {
 			return intake.Result{}, err
@@ -96,7 +99,10 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if fact.Paced {
 		hold = e.cfg.HoldCatchUp
 	}
-	return intake.Result{}, queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold)
+	if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
 }
 
 // QueueCatchUp is the one composer of an architect's catch-up, which both the ready (claimReady)
@@ -126,20 +132,21 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 // machine sends that tells the same record (supervise's confirm, Delivery.message), which the
 // outbox's publish of this notice does not see.
 //
-// A catch-up an earlier launch never had delivered is dropped first (DropCatchUps, at the caller's
-// now, which is the clock a lane's lease is written from), so the agent is given one catch-up,
-// computed now. A root's names again the decisions the dropped one named — the drop releases them
-// in this transaction — with any kept since. A catch-up that carries kept decisions is not dropped
-// while any row of its telling — itself, the row it copies, or a re-held copy of either — is under
-// a live lease: that row may be publishing now, and the decisions the catch-up claims are that
-// telling's to settle, so this one names only what nobody claims. A child's names no decision: what
+// A catch-up an earlier launch never had delivered is dropped first (DropCatchUps), so the agent is
+// given one catch-up, computed now. A root's names again the decisions the dropped one named — the
+// drop releases them in this transaction — with any kept since. A catch-up that carries kept
+// decisions is not dropped while any row of its telling — itself, the row it copies, or a re-held
+// copy of either — holds a claim (a lease token), whatever its lease_until says: that row may still
+// be running or publishing past its lease, and the decisions the catch-up claims are that telling's
+// to settle, so this one names only what nobody claims. A child's names no decision: what
 // a person decided while nobody could hear it is kept for the tree (ParkedDecisionTask keys it by
 // tree) and stays the root architect's, so a child's catch-up carries no Decided and no Kept. The
 // notice goes through the outbox like any other, so it is held and re-held as they are.
 //
 // The catch-up is due now. The one the wake pacing holds is the paced ready's alone (claimReady,
 // queueCatchUp): every other caller writes one no pacing holds (CatchUpTheTreesOwed for
-// HandOverKept).
+// HandOverKept). Each writer of a catch-up tells the owner its owed acceptance after it by the
+// ready's one rule (tellOwedAfterCatchUp): claimReady and Engine.CatchUpTheTreesOwed.
 func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64, relaunch string, now time.Time) error {
 	return queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil)
 }
@@ -160,7 +167,7 @@ func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 		return err
 	}
 	catchUp := record.CatchUp{Generation: issue.Generation, Launch: launch, Relaunch: relaunch, CatchUpTree: tree}
-	if _, err := records.DropCatchUps(ctx, tx, issue.Key, now); err != nil {
+	if _, err := records.DropCatchUps(ctx, tx, issue.Key); err != nil {
 		return err
 	}
 	var kept *record.KeptDecisions
@@ -169,8 +176,10 @@ func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 		// architect claim had ended, before this relaunch), and one a start or catch-up that
 		// reached no architect handed over, are told here. The catch-up names only what no other
 		// start or catch-up claims (a start still queued keeps its own), and claims what it names
-		// in this transaction; its publish forgets those rows (the outbox's notice), and a
-		// catch-up a newer one supersedes hands them to a fresh catch-up (HandOverKept).
+		// in this transaction; its publish forgets those rows (the outbox's notice), but for a kept
+		// approval that the told standing alone withholds from the text it is delivered with, which
+		// stays KEPT (KeptApprovalWithheld), and a catch-up a newer one supersedes hands them to a
+		// fresh catch-up (HandOverKept).
 		var decided string
 		if decided, kept, err = ParkedDecisionTask(ctx, tx, records, steps, issue); err != nil {
 			return err
@@ -426,7 +435,9 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 		for _, step := range required {
 			stated := record.CatchUpGate{Step: step, Gated: slices.Contains(gated, step)}
 			if recorded, ok := gates[step]; ok {
-				stated.Artifact, stated.Version, stated.Open = recorded.ArtifactID, recorded.LatestVersion, classify.DesignGateOpen(recorded)
+				// Whether the step is open is the standing the tree was last told
+				// (record.ToldStanding), as every text says it (dispatch://INFRA-6065).
+				stated.Artifact, stated.Version, stated.Open = recorded.ArtifactID, recorded.LatestVersion, record.ToldStanding(recorded)
 				// A step open on an ancestor's approval holds the version the root registered as
 				// its ApprovedVersion, which no person approved, so it states no approved version:
 				// the basis beside it is what opened the step (dispatch://INFRA-3320, R2).
