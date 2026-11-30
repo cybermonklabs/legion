@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/slot"
 )
 
 // formRequestedTokenType is the request's requested_token_type (RFC 8693 Section 2.1), which the
@@ -109,7 +110,7 @@ func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.Exchang
 		oauthwire.ExtraGrantID: ApproveWord + ":" + grant.ID,
 		oauthwire.ExtraProxy: oauthwire.AirlockRelease{
 			ProxyURL: p.approve.ProxyURL, CACertificate: p.approve.proxyRoots(), ProxyPassword: held,
-			Names: map[string]oauthwire.AirlockName{ApproveName: {Value: held, Slots: map[string]string{"value": held}, Hosts: []string{p.approve.Host}}},
+			Names: map[string]oauthwire.AirlockName{ApproveName: {Value: held, Slots: map[string]string{slot.Value: held}, Hosts: []string{p.approve.Host}}},
 		},
 	}, nil
 }
