@@ -279,9 +279,9 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRu
 //
 // The test does not hold the take-over: it relies on the order a take-over that replays a message
 // takes, in which the intake keys 12 while the database write that records the subject is under
-// way. At 8d354c25 the take-over's callback, which runs after that write, started the counts again
-// once 12 was keyed, so 12 was counted in none: 31 waited on the runner as the 16th message, 32
-// held the gap read, and INFRA held stateMaxWaiting+2 messages of the window.
+// way. A take-over that started the counts in its callback, after that write, would count 12 in
+// none: 31 would wait on the runner as the 16th message, 32 would hold the gap read, and INFRA
+// would hold stateMaxWaiting+2 messages of the window.
 func TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap(t *testing.T) {
 	// left is what is left of the gap read's minute when the messages past the cap arrive.
 	const left = 5 * time.Second
