@@ -1290,22 +1290,12 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 // made no call.
 func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
 	held := sent
-	held.Task = heldText(sent.Task, stored.Task)
-	held.Kind = heldText(sent.Kind, stored.Kind)
-	held.Role = heldText(sent.Role, stored.Role)
-	held.Type = heldText(sent.Type, stored.Type)
-	held.Agent = heldText(sent.Agent, stored.Agent)
+	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
 	held.Session = heldText(sent.Session, stored.Session)
 	held.Model = heldText(sent.Model, stored.Model)
 	held.SetModel = heldText(sent.SetModel, stored.SetModel)
 	held.Result = heldText(sent.Result, stored.Result)
 	held.Report = heldText(sent.Report, stored.Report)
-	if sent.Step != nil {
-		held.Step = &stored.Place
-	}
-	if sent.Generation != nil {
-		held.Generation = &stored.Generation
-	}
 	if sent.StartedAt != nil {
 		held.StartedAt = stored.StartedAt
 	}
@@ -1328,7 +1318,26 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 	return held
 }
 
-// heldText is a text member of a step body as the record stored holds it (stepHeld,
+// identityHeld is the run's identity stored, in the type every step body names it in, for the
+// members sent states alone (stepHeld, commitsHeld): a member sent leaves out, or sends null or
+// "", states nothing and stands as sent, and so does its actor, which is no field of the record.
+func identityHeld(sent stepIdentityInput, stored workflowstore.StepRead) stepIdentityInput {
+	held := sent
+	held.Task = heldText(sent.Task, stored.Task)
+	held.Kind = heldText(sent.Kind, stored.Kind)
+	held.Role = heldText(sent.Role, stored.Role)
+	held.Type = heldText(sent.Type, stored.Type)
+	held.Agent = heldText(sent.Agent, stored.Agent)
+	if sent.Step != nil {
+		held.Step = &stored.Place
+	}
+	if sent.Generation != nil {
+		held.Generation = &stored.Generation
+	}
+	return held
+}
+
+// heldText is a text member of a step body as the record stored holds it (identityHeld, stepHeld,
 // commitsHeld): a member the body leaves out, or sends null or "", states nothing and stands as
 // sent, and any other stands as value, the record's.
 func heldText(member *string, value string) *string {
@@ -1395,25 +1404,15 @@ func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) ste
 }
 
 // commitsHeld is the record stored in the commits body's own type, as stepHeld writes a step body,
-// for the no-op rule of the commits row at both its paths (putIssueStepCommits): each member sent
-// states, the commits, the fix_check and the run's identity, as the record holds it, and each other
-// member and the actor, which is no field of the record, as sent.
+// for the no-op rule of the commits row at both its paths (putIssueStepCommits): the run's
+// identity as identityHeld holds it, and each of the commits and the fix_check sent states as the
+// record holds it.
 func commitsHeld(sent stepCommitsInput, stored workflowstore.StepRead) stepCommitsInput {
 	held := sent
+	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
 	held.StartCommit = heldText(sent.StartCommit, stored.StartCommit)
 	held.EndCommit = heldText(sent.EndCommit, stored.EndCommit)
 	held.FixCheck = heldText(sent.FixCheck, stored.FixCheck)
-	held.Task = heldText(sent.Task, stored.Task)
-	held.Kind = heldText(sent.Kind, stored.Kind)
-	held.Role = heldText(sent.Role, stored.Role)
-	held.Type = heldText(sent.Type, stored.Type)
-	held.Agent = heldText(sent.Agent, stored.Agent)
-	if sent.Step != nil {
-		held.Step = &stored.Place
-	}
-	if sent.Generation != nil {
-		held.Generation = &stored.Generation
-	}
 	return held
 }
 

@@ -274,7 +274,7 @@ function TaskSection({ task: { needs, planned, rows, task } }: { task: StepTaskR
 function Commits({ commits }: { commits: StepCommits | null }): ReactNode {
   if (commits === null) return NONE;
   return (
-    <span className="font-mono" title={`${commits.start ?? NONE}..${commits.end ?? NONE}`}>
+    <span title={`${commits.start ?? NONE}..${commits.end ?? NONE}`}>
       <span className="whitespace-nowrap">
         {commits.start === null ? NONE : shortCommit(commits.start)}..
       </span>
@@ -344,7 +344,7 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
               <TableCell mono tone="secondary" top>
                 <Answered text={row.answered} />
               </TableCell>
-              <TableCell tone="secondary" top>
+              <TableCell mono tone="secondary" top>
                 <Commits commits={row.commits} />
               </TableCell>
             </TableRow>

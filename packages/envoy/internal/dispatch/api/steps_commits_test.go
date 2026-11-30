@@ -52,17 +52,9 @@ func putCommitsOK(t *testing.T, handler http.Handler, version, issue, id string,
 	return decodeBody[model.StepRecord](t, response)
 }
 
-// held is the text a nullable member of a record holds, "null" for none, so a check prints both.
-func held(value *string) string {
-	if value == nil {
-		return "null"
-	}
-	return *value
-}
-
-// commitsOf is a record's start_commit, end_commit and fix_check, each as held prints it.
+// commitsOf is a record's start_commit, end_commit and fix_check, each as ptrText prints it.
 func commitsOf(record model.StepRecord) string {
-	return strings.Join([]string{held(record.StartCommit), held(record.EndCommit), held(record.FixCheck)}, " ")
+	return strings.Join([]string{ptrText(record.StartCommit), ptrText(record.EndCommit), ptrText(record.FixCheck)}, " ")
 }
 
 // v2StepsOf is GET /api/v2/issues/{key}/steps's runs of issue, read whole.
@@ -93,12 +85,12 @@ func TestTheCommitsRouteWritesEachFieldOnce(t *testing.T) {
 
 			putStepOK(t, handler, issue, first, implementerStart(daemon))
 			started := putCommitsOK(t, handler, version, issue, first, withFields(stepIdentity(daemon), map[string]any{"start_commit": headX}))
-			if held(started.StartCommit) != headX || started.EndCommit != nil || started.StartedAt == nil {
+			if ptrText(started.StartCommit) != headX || started.EndCommit != nil || started.StartedAt == nil {
 				t.Fatalf("the start commit answers %s, want start_commit %s beside the run's start and no end_commit", asJSON(t, started), headX)
 			}
 			putStepOK(t, handler, issue, first, implementerEnd(daemon, "failed", stepEnd))
 			ended := putCommitsOK(t, handler, version, issue, first, withFields(stepIdentity(daemon), map[string]any{"end_commit": headY}))
-			if held(ended.StartCommit) != headX || held(ended.EndCommit) != headY || ended.Result != "failed" {
+			if ptrText(ended.StartCommit) != headX || ptrText(ended.EndCommit) != headY || ended.Result != "failed" {
 				t.Fatalf("the end commit answers %s, want %s to %s beside the run's result", asJSON(t, ended), headX, headY)
 			}
 			for _, again := range []struct {
@@ -109,14 +101,14 @@ func TestTheCommitsRouteWritesEachFieldOnce(t *testing.T) {
 				{"the same commits again", map[string]any{"start_commit": headX, "end_commit": headY}},
 			} {
 				answer := putCommitsOK(t, handler, version, issue, first, withFields(stepIdentity(daemon), again.body))
-				if held(answer.StartCommit) != headX || held(answer.EndCommit) != headY {
+				if ptrText(answer.StartCommit) != headX || ptrText(answer.EndCommit) != headY {
 					t.Fatalf("%s answers %s, want the first, %s to %s", again.name, asJSON(t, answer), headX, headY)
 				}
 			}
 
 			putStepOK(t, handler, issue, fix, withFields(implementerStart(daemon), map[string]any{"started_at": stepEnd}))
 			fixed := putCommitsOK(t, handler, version, issue, fix, withFields(stepIdentity(daemon), map[string]any{"start_commit": headY, "fix_check": "k-ci"}))
-			if held(fixed.FixCheck) != "k-ci" || held(fixed.StartCommit) != headY || fixed.Attempt != 2 {
+			if ptrText(fixed.FixCheck) != "k-ci" || ptrText(fixed.StartCommit) != headY || fixed.Attempt != 2 {
 				t.Fatalf("the fix's commits answer %s, want the step's second run, a fix of k-ci started at %s", asJSON(t, fixed), headY)
 			}
 			unwritten := putStepOK(t, handler, issue, tester, withFields(implementerStart(daemon), map[string]any{
@@ -242,7 +234,7 @@ func TestACommitsWriteRefusesItsBadValues(t *testing.T) {
 				t.Fatalf("the write in its forms answers %s, want each value as written", asJSON(t, landed))
 			}
 			retroStarted := putCommitsOK(t, handler, version, issue, retro, map[string]any{"actor": daemon, "start_commit": headX})
-			if held(retroStarted.StartCommit) != headX || retroStarted.Kind != "retro" {
+			if ptrText(retroStarted.StartCommit) != headX || retroStarted.Kind != "retro" {
 				t.Fatalf("a retro's commit answers %s, want the retro started at %s: any run takes its commits", asJSON(t, retroStarted), headX)
 			}
 		})
@@ -277,7 +269,7 @@ func TestTheCommitsRouteRefusesAnotherWriter(t *testing.T) {
 			}
 
 			written := putCommitsOK(t, handler, version, issue, recorded, withFields(stepIdentity(daemonSessionOf("LEG")), commits))
-			if held(written.StartCommit) != headX || held(written.FixCheck) != "k-ci" {
+			if ptrText(written.StartCommit) != headX || ptrText(written.FixCheck) != "k-ci" {
 				t.Fatalf("the daemon's write answers %s, want start_commit %s and fix_check k-ci", asJSON(t, written), headX)
 			}
 		})

@@ -9,7 +9,11 @@ body: |-
   space, a line break or a character that shows nothing prints as the id Dispatch holds. A record
   from a Dispatch that holds neither ends at its models, as before. `dispatch plans` prints each
   finished issue's count of fixes, `fixes <n>`, after its counts against the set model and before
-  its variant, and leaves the pair out where an older Dispatch sends no count.
+  its variant, and leaves the pair out where an older Dispatch sends no count. A retro's reason in
+  `dispatch plans` now writes DEL, each C1 control, each format character (such as a bidi override
+  or a zero-width joiner) and the `[` of a `##[` as its `\u` escape too, as it already wrote
+  U+0085, U+2028 and U+2029, so a reason can neither show the rest of its line in another order
+  nor start a workflow command in a runner's log; it still reads back as the same JSON string.
 time: 2026-11-30T08:57:17Z
 custom:
   Issue: step-readers

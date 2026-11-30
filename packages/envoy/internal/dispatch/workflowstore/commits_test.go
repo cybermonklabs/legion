@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -39,20 +38,6 @@ func commitsOf(identity StepWrite, start, end, check string) StepWrite {
 	return identity
 }
 
-// tuplesOf counts the tuples of the log whose kind is one of kinds.
-func tuplesOf(t *testing.T, pool *store.Pool, kinds ...string) int {
-	t.Helper()
-	count := 0
-	for _, tuple := range wholeLog(t, pool) {
-		for _, kind := range kinds {
-			if tuple.kind == kind {
-				count++
-			}
-		}
-	}
-	return count
-}
-
 // A run's record takes the commit it started at and the commit it ended at, each once: the start
 // at X and the end at Y land beside the run's own start and end, and a second end at Z changes
 // nothing, appends nothing, and the read lists X and Y.
@@ -72,8 +57,10 @@ func TestAStepRecordTakesItsCommitsOnce(t *testing.T) {
 		t.Fatalf("the end commit's write answers start %q end %q result %q, want %s, %s and the run's result kept",
 			ended.StartCommit, ended.EndCommit, ended.Result, commitX, commitY)
 	}
-	if commits := tuplesOf(t, pool, AttributeStartCommit, AttributeEndCommit); commits != 2 {
-		t.Fatalf("the log holds %d tuples of the commits, want one for the start and one for the end", commits)
+	for _, field := range []string{AttributeStartCommit, AttributeEndCommit} {
+		if commits := valueTuples(t, pool, id, field); commits != 1 {
+			t.Fatalf("the log holds %d %s tuples of the run, want one", commits, field)
+		}
 	}
 
 	before := wholeLog(t, pool)
