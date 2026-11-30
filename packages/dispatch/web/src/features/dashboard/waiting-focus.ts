@@ -93,9 +93,9 @@ export function useWaitingFocus(heading: RefObject<HTMLElement | null>): {
     });
   }, []);
   // Every commit of the list: the commit that takes an item out, the reads that make it, and the
-  // number of items it draws. React hands no handler the focus events that a commit's own changes
-  // fire, as when the ask body's form hands the focus to the item as it leaves (`handOffFocus`),
-  // so the focus is read here as well.
+  // number of items it draws. React hands no handler the focus events fired while it writes a
+  // commit's changes to the page, as when the ask body's form hands the focus to the item as it
+  // leaves (`handOffFocus`, in a ref's cleanup), so the focus is read here as well.
   useLayoutEffect(() => {
     const now = held.current;
     if (now === undefined) return;
@@ -121,6 +121,9 @@ export function useWaitingFocus(heading: RefObject<HTMLElement | null>): {
       return;
     }
     held.current = undefined;
+    // A focus made here, after React has written the commit's changes, reaches `onFocus`, which
+    // notes the control the hand-on focused and its item before this effect returns: a second act
+    // on that control, with no focus between, hands the focus on again.
     if (lost) handOn(now, heading.current);
   });
   return { onBlur, onFocus };

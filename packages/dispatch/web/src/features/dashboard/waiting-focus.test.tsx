@@ -514,4 +514,35 @@ for (const [page, where] of PAGES) {
       view.unmount();
     }
   });
+
+  test(`a second act, a Hand on made at once on the picker the focus was handed to, also hands the focus on, ${where}`, async () => {
+    const store = questions(3);
+    serveWrites(store);
+    const { client, user, view } = draw(store, page);
+    try {
+      await expectDrawn(["q-2", "q-1", "q-0"]);
+      await answerByKeyboard(user, item("q-1"));
+      await expectGone("q-1");
+      const picker = within(item("q-0")).getByRole("combobox", {
+        name: ASK_HAND_ON_WORDS.hand_to,
+      });
+      expect(
+        picker,
+        "the control the focus is handed to is not the next item's picker, whose act this case makes"
+      ).toBe(firstControl(item("q-0")));
+      expect(document.activeElement, "the first Answer did not hand the focus on").toBe(picker);
+      // The reader hands that question on at once, on the picker that holds the focus: nothing
+      // moves the focus between the two acts.
+      await waitFor(() => expect(within(picker).getByRole("option", { name: "bob" })).toBeTruthy());
+      await user.selectOptions(picker, "bob");
+      await expectGone("q-0");
+      expect(
+        document.activeElement,
+        "the focus is not on the first control of the item before the second item's place"
+      ).toBe(firstControl(item("q-2")));
+      await settled(client);
+    } finally {
+      view.unmount();
+    }
+  });
 }

@@ -170,7 +170,7 @@ async function answered(client: QueryClient, reads: readonly (keyof typeof READS
 }
 
 /** Holds every answer of the route `path` with `body` until the case lets it go. */
-function holdRoute(path: string, body: unknown): PromiseWithResolvers<void> {
+function holdRoute(path: string, body: unknown) {
   const gate = Promise.withResolvers<void>();
   answerRequests(
     http.get(path, async () => {
