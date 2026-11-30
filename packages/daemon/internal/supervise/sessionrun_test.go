@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // controllerStart is the task the controller keeper hands every launch of the controller at its
@@ -283,9 +284,11 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 // A replacement under R1 is logged, and the fresh session is told (dispatch://INFRA-2045 R4): one
 // Warn line names the claim, the old session, the reason and how each of the two launches ended;
 // one line at the fresh session's ready names the old and the new session; and the fresh
-// session's first prompt names the old session and the reason, and says that messages sent to the
-// old session may be lost, before the start message. The replacement under R3 is
-// replaceAgedSession's; agedsession_test.go and internal/daemon's test of the same name read it.
+// session's first prompt opens with the abandoned-session note, whose session is the old one and
+// whose why names the reason, before the start message. The controller's prompt says in its words
+// on that note that the old session was replaced and that Envoy messages sent to it may be lost.
+// The replacement under R3 is replaceAgedSession's; agedsession_test.go and internal/daemon's test
+// of the same name read it.
 // The control: on main no replacement of this kind exists, so none of the three is written.
 func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	h := controllerUp(t)
@@ -327,12 +330,16 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	base := len(h.prompts())
 	h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
 	first := h.wantPrompts(base + 1)[base].Message
-	for _, want := range []string{
-		strconv.Quote(session), "was replaced", "ended before it finished a turn", "died before the controller was ready",
-		"Envoy messages sent to that session may be lost",
-	} {
-		if !strings.Contains(first, want) {
-			t.Errorf("the fresh session's first prompt does not say %q:\n%s", want, first)
+	if got := noteFieldOf(t, first, "kind"); got != string(texts.AbandonedSessionNote) {
+		t.Errorf("the fresh session's first prompt opens with a note of kind %q, want %s:\n%s", got, texts.AbandonedSessionNote, first)
+	}
+	if got := noteFieldOf(t, first, "session"); got != session {
+		t.Errorf("the fresh session's first prompt gives session %q, want the replaced %q:\n%s", got, session, first)
+	}
+	why := noteFieldOf(t, first, "why")
+	for _, want := range []string{"ended before it finished a turn", "died before the controller was ready"} {
+		if !strings.Contains(why, want) {
+			t.Errorf("the fresh session's first prompt gives why %q, want it to say %q:\n%s", why, want, first)
 		}
 	}
 	if !strings.HasSuffix(first, "\n\n"+controllerStart) {
@@ -362,4 +369,27 @@ func TestAToldReplacementAnEarlierReleaseRecordedNamesNoFreshSession(t *testing.
 	if ready := h.records.of(freshSessionReadyLine); len(ready) != 0 {
 		t.Fatalf("the ready of a controller whose replacement was told before this release wrote %+v, want no line", ready)
 	}
+}
+
+// noteFieldOf is the value of the field key in the note at the head of prompt, a text the daemon
+// rendered from its kind's record (texts.Render): the rest of the line `key: value`, unquoted where
+// the encoder quotes it. It fails the test where the prompt has no such field.
+func noteFieldOf(t *testing.T, prompt, key string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(prompt, "\n") {
+		value, ok := strings.CutPrefix(line, key+": ")
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(value, `"`) {
+			unquoted, err := strconv.Unquote(value)
+			if err != nil {
+				t.Fatalf("the prompt gives %s as %s, which is no quoted string: %v", key, value, err)
+			}
+			value = unquoted
+		}
+		return value
+	}
+	t.Fatalf("the prompt gives no %s field:\n%s", key, prompt)
+	return ""
 }

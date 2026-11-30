@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // controllerSessionFile is the transcript every kept controller of these tests records.
@@ -433,8 +434,10 @@ func TestTheStartMessageDoesNotUndoAnOperatorsSuspension(t *testing.T) {
 
 // dispatch://INFRA-2045 R4 for a replacement under R3: one Warn line names the claim, the old
 // session and the reason; one line at the fresh session's ready names the old and the new session;
-// and the fresh session's first prompt, the keeper's start message, names the old session and the
-// reason and says that messages sent to the old session may be lost, before the start message.
+// and the fresh session's first prompt, the keeper's start message, opens with the abandoned-session
+// note, whose session is the old one and whose why names the reason, before the start message. The
+// controller's prompt says in its words on that note that the old session was replaced and that
+// Envoy messages sent to it may be lost.
 // internal/supervise's test of the same name holds the replacement under R1. The control: on main
 // no relaunch replaces a session for its age, so none of the three is written.
 func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
@@ -483,10 +486,12 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 		t.Fatalf("the fresh controller was prompted %d times, want the start message once", len(prompts))
 	}
 	first := prompts[0].Message
-	for _, want := range []string{strconv.Quote(old), "was replaced", "older than controller_session_max_age_hours", "Envoy messages sent to that session may be lost"} {
-		if !strings.Contains(first, want) {
-			t.Errorf("the fresh session's first prompt does not say %q:\n%s", want, first)
-		}
+	fields := taskFieldsOf(first)
+	if fields["kind"] != string(texts.AbandonedSessionNote) || fields["session"] != old {
+		t.Errorf("the fresh session's first prompt gives kind %q and session %q, want an %s of %s:\n%s", fields["kind"], fields["session"], texts.AbandonedSessionNote, old, first)
+	}
+	if why, err := strconv.Unquote(fields["why"]); err != nil || !strings.Contains(why, "older than controller_session_max_age_hours") {
+		t.Errorf("the fresh session's first prompt gives why %s (%v), want a quoted reason that names the age bound:\n%s", fields["why"], err, first)
 	}
 	if !strings.HasSuffix(first, "\n\n"+ControllerStartMessage) {
 		t.Errorf("the fresh session's first prompt is %q, want the replacement told before the start message", first)
