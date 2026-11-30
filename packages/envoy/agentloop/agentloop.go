@@ -279,7 +279,11 @@ type Request struct {
 	// last reply as it would with no check, its Value set and no fault, so the caller's own
 	// refusal of that value stands. A nil Check, or an AskAgain of zero, asks nothing again
 	// and changes nothing the run sends. A Check without a Final is a request the loop cannot
-	// run.
+	// run. A refusal that is a CallOneOf (errors.As) also names the tools the call answering it
+	// must call one of: that ask's first call offers those tools alone, of the ones Tools
+	// offers, with a tool choice that requires one of them, unless it is the run's last call,
+	// which offers none; every later call is sent as without it. A refusal that names no tool
+	// Tools offers is sent as any other refusal is.
 	Check    func(value json.RawMessage) error
 	AskAgain int
 	// LastCall is the caller's sentence for the run's last call, the one that offers no
@@ -324,6 +328,17 @@ type Request struct {
 	// slog.Default() whatever Log is. A nil Log logs to slog.Default().
 	Log *slog.Logger
 }
+
+// CallOneOf is a Check refusal that names the tools the call answering it must call one of:
+// Sentence is what the run sends the model, as any refusal's text is, and Tools the names of
+// tools of Request.Tools, in the order they are given. It is an error whose text is Sentence.
+type CallOneOf struct {
+	Sentence string
+	Tools    []string
+}
+
+// Error is the refusal's sentence.
+func (c CallOneOf) Error() string { return c.Sentence }
 
 // Usage is what one model call, or a whole run, consumed and what it cost.
 type Usage struct {

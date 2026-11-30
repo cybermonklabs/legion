@@ -240,6 +240,13 @@
 // between two tool calls, so a reply's thinking and its signature, or its reasoning item, go
 // back as they came.
 //
+// A refusal can also require a tool call: a CallOneOf names the tools the call answering it must
+// call one of, so a model asked to read before it answers cannot answer without the read. That
+// call offers those tools alone and sends the provider's own tool choice that requires one (on
+// Chat Completions, tool_choice naming the function, or "required" for several); the SDK ends the
+// run with an error where a reply calls none of them. The call after it, and the run's last call,
+// which offers no tool, are sent as with any other refusal.
+//
 // An ask again is no new run. Bounds.Calls counts every model call of the run, and the run's last
 // call offers no tool, and carries Request.LastCall, whichever ask it falls in;
 // Bounds.Time is the one deadline of the whole run, and no ask is made again once it has passed;

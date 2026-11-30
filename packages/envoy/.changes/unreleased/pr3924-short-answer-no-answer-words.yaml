@@ -15,25 +15,31 @@ body: |-
   before the run made any read that fills one. Whatever the words ask for, an answer that says
   Dispatch holds no answer beside no block the server draws, written before the run called any
   read, is asked to call the read the question needs and answer from it, where the run may call
-  one. Where the words ask for a chart, a table, a metric
-  or a progress block, or for a count, an answer that writes a whole number that is none of the
-  counts and totals the reads the run made returned is refused, whatever block it draws: a number
-  no read returned, or one worked out from them, such as a difference of two counts. A number
-  inside an issue key, a date, a time, a priority such as P1 or a link is no such number, nor is
-  one the words themselves write, such as the 7 of "closed in the last 7 days". Where the words
-  ask for a chart or a table, so is an answer that names a chart, a graph, a plot or a table
-  beside no block the server draws. Each of these two is asked to make a read that returns the
-  counts the words ask for where the run can still make one, and otherwise to answer without such
-  a number and without naming a chart or a table. The model is asked for a refused answer once
-  more. The short answer to words
-  that ask for a chart, a table, a metric, a progress block or a count reaches the reader whole once
-  its reply is checked, so a refused reply of such words reaches no reader. Every other short
-  answer, but one that opens with "Dispatch holds no answer", streams as the model writes it;
+  one. An answer that says Dispatch holds no answer beside no block the server draws, after a read
+  whose rows name an issue the words name by its key, such as DEMO-7, is asked to answer from
+  those rows. Where the words ask for a chart, a table, a metric or a progress block, or for a
+  count, an answer that writes a whole number that is none of the counts and totals the reads the
+  run made returned is refused, whatever block it draws: a number no read returned, or one worked
+  out from them, such as a difference of two counts. A number inside an issue key, a date, a time,
+  a priority such as P1 or a link is no such number, nor is one the words themselves write, such
+  as the 7 of "closed in the last 7 days". Where the words ask for a chart or a table, so is an
+  answer that names a chart, a graph, a plot or a table beside no block the server draws. Each of
+  these two is asked to make a read that returns the counts the words ask for where the run can
+  still make one, and otherwise to answer without such a number and without naming a chart or a
+  table. The model is asked for a refused answer once more. Where that refusal asks it to call a
+  read and the run has made none of the reads it names, the call that answers is offered those
+  reads alone and must call one of them, so the answer cannot skip the read. The short answer to
+  words that ask for a chart, a table, a metric, a progress block or a count reaches the reader
+  whole once its reply is checked, so a refused reply of such words reaches no reader. Every
+  other short answer, but one that opens with "Dispatch holds no answer", streams as the model
+  writes it;
   where the check refuses one some of whose words had already streamed, the stream carries a
   `replace` frame before the answer the model is asked for again, which voids every text, item,
   cut, changed and none frame before it, and the bar's card then shows that answer alone with the
   line "Dispatch checked the first answer and replaced it." Each short answer writes one log line,
   `going: the short answer's steps`, with each step's start and end in milliseconds from the
   run's start - the seeding search, each model call, each tool call by its tool's name and the
-  quota's wait - and the run's total, its model calls and reads, whether it asked again, and how
-  it ended, with no word of the question or the answer.
+  quota's wait - with the tokens the quota drew for each model call and the tokens the call spent,
+  and the run's total, its model calls and reads, the tokens drawn and spent in all, the quota's
+  share of tokens a minute where the run is paced, whether it asked again, and how it ended, with
+  no word of the question or the answer.

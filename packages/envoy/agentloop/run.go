@@ -189,16 +189,36 @@ func (r *run) ask(ctx context.Context, model provider.LanguageModel, opts []aisd
 // it does where the last reply answered with a value, Request.Check refuses that value, and the
 // run has an ask, a model call and time left; the call after a dropped reply out of form is the
 // run's last, so it leaves none. A run that does not ask again returns its last reply as it
-// stands.
+// stands. A CallOneOf refusal also names the tools the ask that answers it must first call one of
+// (prepareStep); any other refusal clears them.
 func (r *run) refusal(ctx context.Context, result Result) (string, bool) {
 	if r.req.Check == nil || result.Fault != "" || result.Value == nil || r.asked >= r.req.AskAgain ||
 		len(result.Steps) >= r.bound || ctx.Err() != nil {
 		return "", false
 	}
 	if err := r.req.Check(result.Value); err != nil {
+		r.required = nil
+		var one CallOneOf
+		if errors.As(err, &one) {
+			r.required = r.offered(one.Tools)
+			// askedAgain moves before to every call made so far: the ask that answers
+			// starts there.
+			r.requiredAt = len(result.Steps)
+		}
 		return err.Error(), true
 	}
 	return "", false
+}
+
+// offered is the names of tools the request offers, in the order names gives them, each once.
+func (r *run) offered(names []string) []string {
+	var offered []string
+	for _, name := range names {
+		if !slices.Contains(offered, name) && slices.ContainsFunc(r.req.Tools, func(tool Tool) bool { return tool.Name == name }) {
+			offered = append(offered, name)
+		}
+	}
+	return offered
 }
 
 // callAgain is whether the run makes its last model call again: it does where the provider cut
@@ -383,6 +403,11 @@ type run struct {
 	// until a dropped reply out of form makes the next call the last (outOfForm). All four
 	// change only between two asks, before the stream that reads them starts.
 	before, asked, cut, bound int
+	// required is the tools the first call of the ask that answers a CallOneOf refusal must
+	// call one of, of those the request offers, and requiredAt the before of that ask; set by
+	// refusal between two asks, like the counts above, and read by prepareStep.
+	required   []string
+	requiredAt int
 
 	mu sync.Mutex
 	// steps are the model calls that finished, in order; text and reason are the last of
@@ -565,12 +590,23 @@ func (r *run) failure() error {
 // cache write nothing reads, and without one the call's marks and its cached prefix are the ones
 // it would have without the sentence. No later step takes the override on, and no Step holds it:
 // the SDK builds a step's response messages from the step's own output.
+//
+// The first call of the ask that answers a CallOneOf refusal (refusal), where it is not the run's
+// last, offers the tools that refusal named alone and requires one of them: the one by its name,
+// or any of several. No other call is changed by it, a later call of the same ask included.
 func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResult, error) {
 	r.order.forget()
 	result := &aisdk.PrepareStepResult{}
 	last := r.before+state.StepNumber == r.bound-1
-	if last {
+	switch {
+	case last:
 		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceNone}
+	case state.StepNumber == 0 && r.before == r.requiredAt && len(r.required) == 1:
+		result.ActiveTools = r.required
+		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: r.required[0]}
+	case state.StepNumber == 0 && r.before == r.requiredAt && len(r.required) > 1:
+		result.ActiveTools = r.required
+		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceRequired}
 	}
 	messages := state.Messages
 	if anthropicKind(r.kind) && !r.req.NoCache && len(messages) > 0 {

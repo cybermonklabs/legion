@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1139,6 +1140,108 @@ func TestACheckWithNoModelCallLeftReturnsTheLastReply(t *testing.T) {
 	}
 	if n := len(s.requests()); n != 2 {
 		t.Errorf("%d model calls, want the 2 the bound allows", n)
+	}
+}
+
+// A CallOneOf refusal names the tools the call answering it must call one of: on Chat
+// Completions that call offers those tools alone, of the ones the request offers, with
+// tool_choice naming the one, or "required" for several; the call before it and the call after
+// it, in the same ask, offer every tool with tool_choice auto, as a refusal naming no tool the
+// request offers leaves every call; and the run's last call still offers none.
+func TestACheckRefusalNamingToolsRequiresOneOfThemOnTheCallAnsweringIt(t *testing.T) {
+	t.Parallel()
+	const other = "write"
+	// readCall is a Chat Completions reply that calls the read tool, so the ask goes on to a call
+	// after it.
+	readCall := func() reply {
+		var w sseWriter
+		w.event("chunk", chatChunk(chatDelta(map[string]any{"role": "assistant", "content": ""}, nil), nil))
+		w.event("chunk", chatChunk(chatDelta(map[string]any{"tool_calls": []any{map[string]any{
+			"index": 0, "id": "call_1", "type": "function",
+			"function": map[string]any{"name": toolName, "arguments": `{"path":"note.txt"}`},
+		}}}, nil), nil))
+		w.event("chunk", chatChunk(chatDelta(map[string]any{}, "tool_calls"), nil))
+		w.event("chunk", chatChunk([]any{}, chatUsage{Prompt: 1, Completion: 1}.object()))
+		fmt.Fprint(&w, "data: [DONE]\n\n")
+		return reply{body: w.Bytes()}
+	}
+	every := []string{"list", toolName, other}
+	for _, c := range []struct {
+		name  string
+		tools []string
+		calls int
+		// choice is the answering call's tool_choice, and offered its tools.
+		choice  any
+		offered []string
+	}{
+		{name: "one tool", tools: []string{toolName}, calls: 4,
+			choice: map[string]any{"type": "function", "function": map[string]any{"name": toolName}}, offered: []string{toolName}},
+		{name: "two tools", tools: []string{other, toolName, other}, calls: 4, choice: "required", offered: []string{toolName, other}},
+		{name: "a tool the request does not offer", tools: []string{"delete"}, calls: 4, choice: "auto", offered: every},
+		{name: "the run's last call", tools: []string{toolName}, calls: 2, choice: "none", offered: every},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			replies := []reply{chatStream("stop", chatUsage{Prompt: 1, Completion: 1}, refusedAnswer)}
+			if c.calls > 2 {
+				replies = append(replies, readCall())
+			}
+			replies = append(replies, chatStream("stop", chatUsage{Prompt: 1, Completion: 1}, finalAnswer))
+			s := newStandIn(t, replies...)
+			f := newFixture(t, s, OpenAIChat, c.calls)
+			for _, name := range []string{other, "list"} {
+				f.req.Tools = append(f.req.Tools, Tool{
+					Name: name, Description: "Touch a file.",
+					Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
+					Run:    func(context.Context, ToolCall) (string, bool) { return "done", false },
+				})
+			}
+			refused := false
+			f.req.Final, f.req.AskAgain = json.RawMessage(finalSchema), 1
+			f.req.Check = func(json.RawMessage) error {
+				if refused {
+					return nil
+				}
+				refused = true
+				return CallOneOf{Sentence: askAgainSentence, Tools: c.tools}
+			}
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Fault != "" || string(result.Value) != finalAnswer || len(result.Steps) != len(replies) || result.Steps[0].AskedAgain != askAgainSentence {
+				t.Fatalf("result %+v, want the answer of the last call, the first asked again with the sentence", result)
+			}
+			got := s.requests()
+			if len(got) != len(replies) {
+				t.Fatalf("%d model calls, want %d", len(got), len(replies))
+			}
+			names := func(body map[string]any) []string {
+				var out []string
+				tools, _ := body["tools"].([]any)
+				for _, tool := range tools {
+					function, _ := tool.(map[string]any)["function"].(map[string]any)
+					name, _ := function["name"].(string)
+					out = append(out, name)
+				}
+				// The SDK writes a call's tools sorted by name.
+				slices.Sort(out)
+				return out
+			}
+			for i, r := range got {
+				body := r.decoded(t)
+				offered, choice := every, any("auto")
+				if i == 1 {
+					offered, choice = c.offered, c.choice
+				}
+				if tools := names(body); !reflect.DeepEqual(tools, offered) {
+					t.Errorf("call %d offered %v, want %v", i+1, tools, offered)
+				}
+				if !reflect.DeepEqual(body["tool_choice"], choice) {
+					t.Errorf("call %d's tool_choice %#v, want %#v", i+1, body["tool_choice"], choice)
+				}
+			}
+		})
 	}
 }
 

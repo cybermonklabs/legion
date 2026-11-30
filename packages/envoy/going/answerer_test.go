@@ -1120,13 +1120,14 @@ func TestTheShortAnswerReplacesAStreamedAnswerTheCheckRefused(t *testing.T) {
 // So an answer that says Dispatch holds no answer, beside no block the server draws, written
 // before the run called any read while the request holds one, is asked for once more, with a
 // sentence that names every read the request holds, in the order a call offers them, and asks for
-// the one the question needs; and so is the same answer to words that name a kind no read the
-// request holds fills, beside a block of a read it does not hold. The model then makes the read
-// and answers from it, and the reader is shown that answer alone: a refused answer that opens with
-// the no-answer words was withheld, and one that streamed is voided by a replace frame. The same
-// answer is accepted at once where the request holds no read, and once the run has made a read;
-// an answer that says anything else is never asked again. Each run stays inside its one ask again
-// and contracts.GoingModelCallMax calls.
+// the one the question needs, on a call that offers those reads alone and requires one; and so is
+// the same answer to words that name a kind no read the request holds fills, beside a block of a
+// read it does not hold. The model then makes the read and answers from it, and the reader is
+// shown that answer alone: a refused answer that opens with the no-answer words was withheld, and
+// one that streamed is voided by a replace frame. The same answer is accepted at once where the
+// request holds no read, and once the run has made a read; an answer that says anything else is
+// never asked again. Each run stays inside its one ask again and contracts.GoingModelCallMax
+// calls.
 func TestTheShortAnswerOfNoAnswerBeforeAnyReadIsAskedToRead(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1239,12 +1240,29 @@ func TestTheShortAnswerOfNoAnswerBeforeAnyReadIsAskedToRead(t *testing.T) {
 			if len(requests) != len(c.replies) || len(requests) > contracts.GoingModelCallMax {
 				t.Fatalf("model served %d calls, want %d within %d", len(requests), len(c.replies), contracts.GoingModelCallMax)
 			}
-			// The call that asks again ends with the refusal, and no other call ends with one.
+			// The call that asks again ends with the refusal, and no other call ends with one. It
+			// offers the two reads the refusal names alone, and requires the model to call one;
+			// every other call leaves the tool to the model.
 			for i, request := range requests {
 				last := request.Messages[len(request.Messages)-1]
 				refusal := last.Role == "user" && strings.HasPrefix(last.Content, "Your answer")
-				if want := c.asked && i == 1; refusal != want || (want && last.Content != asked) {
+				want := c.asked && i == 1
+				if refusal != want || (want && last.Content != asked) {
 					t.Errorf("call %d ends with the %s message %q; want the user message %q on the call that asks again alone (asked again: %t)", i+1, last.Role, last.Content, asked, c.asked)
+				}
+				var sent struct {
+					ToolChoice any `json:"tool_choice"`
+				}
+				if err := json.Unmarshal(request.Body, &sent); err != nil {
+					t.Fatalf("call %d's body: %v", i+1, err)
+				}
+				offered := make([]string, len(request.Tools))
+				for j, tool := range request.Tools {
+					offered[j] = tool.Name
+				}
+				required := sent.ToolChoice == "required"
+				if named := slices.Sorted(slices.Values(offered)); want != required || (want && !slices.Equal(named, []string{going.ReadProgress, going.ReadRoster})) {
+					t.Errorf("call %d offered %v with tool_choice %v; want the two named reads alone, one of them required, on the call that asks again alone (asked again: %t)", i+1, named, sent.ToolChoice, c.asked)
 				}
 			}
 			if reads != c.reads {
@@ -1269,6 +1287,98 @@ func TestTheShortAnswerOfNoAnswerBeforeAnyReadIsAskedToRead(t *testing.T) {
 			}
 			if got, want := shown.String(), strings.ReplaceAll(c.answer, ".", `\.`); got != want {
 				t.Errorf("the reader was shown %q, want the reply the run accepted alone, %q", got, want)
+			}
+			outcome := stream.reported(t)
+			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.answer {
+				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, c.answer)
+			}
+		})
+	}
+}
+
+// TestTheShortAnswerOfNoAnswerBesideRowsThatNameTheIssueIsAskedAgain: an answer that says Dispatch
+// holds no answer, beside no block the server draws, after a read whose rows name an issue the
+// words name by its key, is asked for once more, with a sentence that names that read and that
+// key and asks for the answer from those rows, and the answer from the rows is accepted. The same
+// answer passes where no row names the key the words write, a key that only begins with it
+// included, and where the words write no key.
+func TestTheShortAnswerOfNoAnswerBesideRowsThatNameTheIssueIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	const (
+		noAnswer = "Dispatch holds no answer to the question."
+		fromRows = "The planner session-planner-01 holds the claim on DEMO-7 and is live."
+		asked    = "Your answer says Dispatch holds no answer, but the read you made in this run, read_roster with {}, returned rows that name DEMO-7: write the answer from what those rows hold."
+	)
+	roster := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_roster", Name: going.ReadRoster, Arguments: `{}`}}}
+	reply := func(answer string) goingtest.Reply {
+		return goingtest.Reply{Final: &goingtest.Final{Answer: answer}, Chunk: 5}
+	}
+	for _, c := range []struct {
+		name, words, claims string
+		replies             []goingtest.Reply
+		asked               bool
+		answer              string
+	}{
+		{
+			name:    "rows that name the key the words write are asked to be answered from",
+			words:   "what is the planner doing on DEMO-7",
+			claims:  "DEMO-7",
+			replies: []goingtest.Reply{roster, reply(noAnswer), reply(fromRows)},
+			asked:   true,
+			answer:  fromRows,
+		},
+		{
+			name:    "rows that name another issue pass",
+			words:   "what is the planner doing on DEMO-7",
+			claims:  "DEMO-8",
+			replies: []goingtest.Reply{roster, reply(noAnswer)},
+			answer:  noAnswer,
+		},
+		{
+			name:    "rows that name a key that begins with the words' key pass",
+			words:   "what is the planner doing on DEMO-7",
+			claims:  "DEMO-70",
+			replies: []goingtest.Reply{roster, reply(noAnswer)},
+			answer:  noAnswer,
+		},
+		{
+			name:    "words that write no key pass",
+			words:   "what is the planner doing on DEMO",
+			claims:  "DEMO-7",
+			replies: []goingtest.Reply{roster, reply(noAnswer)},
+			answer:  noAnswer,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			model := goingtest.NewModel(t, c.replies...)
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			request := testReads().request(c.words, stream)
+			request.Reads = map[string]going.ReadFunc{
+				going.ReadRoster: func(context.Context, json.RawMessage) (going.Read, error) {
+					return going.Read{Tables: map[string][]map[string]any{"sessions": {
+						{"session_id": "session-planner-01", "title": "DEMO planner", "state": "live", "claims": c.claims},
+					}}}, nil
+				},
+			}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			stream.ended(t)
+			requests := model.Requests()
+			if len(requests) != len(c.replies) {
+				t.Fatalf("model served %d calls, want %d", len(requests), len(c.replies))
+			}
+			// The call that asks again, the third, ends with the refusal, and no other call ends
+			// with one.
+			for i, request := range requests {
+				last := request.Messages[len(request.Messages)-1]
+				refusal := last.Role == "user" && strings.HasPrefix(last.Content, "Your answer")
+				if want := c.asked && i == 2; refusal != want || (want && last.Content != asked) {
+					t.Errorf("call %d ends with the %s message %q; want the user message %q on the call that asks again alone (asked again: %t)", i+1, last.Role, last.Content, asked, c.asked)
+				}
 			}
 			outcome := stream.reported(t)
 			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.answer {

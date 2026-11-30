@@ -100,6 +100,11 @@ func (p *Pacer) draws(tokens int) int {
 	return min(tokens, p.limiter.Burst())
 }
 
+// perMinute is the pacer's share of tokens a minute, the limiter's burst (NewPacer).
+func (p *Pacer) perMinute() int {
+	return p.limiter.Burst()
+}
+
 // delay reserves tokens at now, at most a minute's share, and answers how long the call waits for
 // them; false where no wait serves them. A call estimated past a minute's whole share reserves
 // the share: it waits for a minute's share and is made, rather than being refused for a cost no
