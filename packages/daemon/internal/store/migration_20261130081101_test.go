@@ -272,17 +272,13 @@ func TestAReleaseLeavesEachClosedIssueClosed(t *testing.T) {
 // A delivery's design-news item at a root's new generation counts after the migration. A daemon of
 // the release before re-admits the root, which raises its generation and leaves tree_generation as
 // it was, and a delivery rendered then names the root's new generation. design_news_credits reads
-// generation, which the functions this migration leaves as main defines them, so the item counts.
-//
-// At 8f2e2712ed58 the migration rewrote design_news_current to read the root's tree_generation,
-// which the release before leaves behind the generation, so the item went uncounted and this test
-// failed.
+// generation, since this migration leaves the functions as main defines them, so the item counts.
 func TestADesignNewsItemAtARootsNewGenerationCounts(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
 	execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "admitted", "todo", 1, 1))
-	// The release before re-admits the root with a next change: its generation rises and
-	// tree_generation stays where the migration left it.
+	// The release before re-admits the root: its generation rises and tree_generation stays where
+	// the migration left it.
 	execAll(t, store, `update issues set generation = generation + 1 where key = 'ACME-1'`)
 	carried := `{"items": [{"issue": "ACME-1", "audience": "architect", "step": "spec", "from": null, "to": 2, "generation": 2, "tree_generation": 2}]}`
 	counted := rowsAsText(t, store, fmt.Sprintf(`select issue || ' ' || audience from design_news_credits('%s'::jsonb)`, carried))

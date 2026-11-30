@@ -1,7 +1,7 @@
 -- 20261130081101_done_by_checks.up.sql — the phase verifying, in which an issue whose work merged
 -- waits until the checks of its goal pass, and the schema of that wait: the columns of issues it
--- reads, two tables, two outbox kinds, two columns of production_checks, one of
--- pending_task_deliveries, and the four SQL functions it rewrites.
+-- reads, two tables, two outbox kinds, two columns of production_checks and one of
+-- pending_task_deliveries.
 --
 -- issues_phase_check takes verifying, the phase of an issue whose pull request merged and whose
 -- close waits: for a check of its Verification document that Dispatch does not compute as a pass,
@@ -29,12 +29,12 @@
 -- whose start of the working copy at the issue's branch has run, 0 for none. Every row the upgrade
 -- finds reads 0: no start at the branch ran before this release.
 --
--- tree_generation is the tree's run. The upgrade gives each row its own generation, which on a root
--- is the tree's run, since until now the root's generation was the tree's run, and a root's next
--- change raises the root's generation alone, where only a rerun of the whole tree raises the tree's
--- run. Its default, 1, is the generation a root is first recorded at, for an insert that names none:
--- the daemon's own insert (PutIssue) always names it, and writes each row's tree_generation as its
--- generation.
+-- tree_generation holds each row's own generation, which only on a root is the tree's run. The
+-- upgrade gives each row its generation. Its default, 1, is the generation a root is first recorded
+-- at, for an insert that names none: the daemon's own insert (PutIssue) always names it, and writes
+-- each row's tree_generation as its generation. Nothing in this release reads the column. A daemon
+-- of the release before names no tree_generation, so its writes leave the column behind
+-- generation: the change that first reads the column must first set it again on those rows.
 --
 -- production_checks.relook_seq is the Dispatch sequence of the event that opened the newest look
 -- after a close not_run, so a redelivery opens no second one. production_checks.generation is the

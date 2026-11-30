@@ -1109,8 +1109,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261114031356, the role-holders publication's 20261116165926, the step record's
 // 20261117000528, the plan record's 20261117023932, dispatch://INFRA-4374's 20261119003157
 // (conflict_confirm and merge_forward), dispatch://INFRA-175's 20261119203047 (design_changes),
-// dispatch://INFRA-3320's 20261122154643 (the two basis seeds), cybermonklabs/legion#4065's
-// 20261126110259 (merge_holds_changed), dispatch://INFRA-3931's state events' 20261126163320
+// dispatch://INFRA-3320's 20261122154643 (the two basis seeds), 20261126110259
+// (merge_holds_changed), dispatch://INFRA-3931's state events' 20261126163320
 // (state_change, state_admission and state_boot), dispatch://INFRA-5602's 20261126164240
 // (retro_bound) and the done-by-checks migration's 20261130081101 (close_read and
 // close_wait_publish) do: the case of a database
@@ -1132,8 +1132,7 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // above the removal of the merge holds' 20261129041016, the run retros' 20261126164240, the state
 // events' 20261126163320, the merge holds' 20261126110259, main's 20261122154643, the design
 // news's 20261119203047 and main's 20261119003157, which write it too, and main's 20261111090000,
-// 20261111091500, 20261116144907 and 20261123212127 write none. 20261130081101 also replaces the
-// design news's design_news_current, which it could not drop before 20261119203047 made it. The cache
+// 20261111091500, 20261116144907 and 20261123212127 write none. The cache
 // trimmer's two, 20261111090000 and 20261111091500, read no column a version of the list adds
 // either, so neither is in the list, and nor are the four of main's cybermonklabs/legion#3712
 // (20261112012123, 20261112215432, 20261118073048 and 20261122212816): none writes

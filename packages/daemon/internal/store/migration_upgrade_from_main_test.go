@@ -215,7 +215,7 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // one deletes the controller notices of two kinds the daemon no longer writes, and 20261126110259
 // rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
 // state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240), the removal
-// of the merge holds (20261129041016) and this change's done-by-checks migration 20261130081101,
+// of the merge holds (20261129041016) and the done-by-checks migration 20261130081101,
 // whose list is the last word of the check. Main has recorded none of the seven, and the upgrade
 // applies all of them whatever main's newest version is: Store.apply asks each migration whether
 // its own version is recorded.

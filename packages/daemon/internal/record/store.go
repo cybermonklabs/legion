@@ -397,8 +397,10 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 	// four columns: its write of a later answer leaves them as they were, and the read
 	// (issueColumns) takes the document only while that moment is the answer's now standing. A
 	// zero version and an empty document or step are written as null, as the migration leaves them.
-	// tree_generation holds the tree's run on every row the daemon writes: the issue's generation,
-	// which for a root is the tree's run, so a later reader finds it right without a backfill.
+	// tree_generation holds the row's own generation, which only on a root is the tree's run.
+	// Nothing in this release reads it. A daemon of the release before names no tree_generation, so
+	// its writes leave the column behind generation: the change that first reads the column must
+	// first set it again on the rows that daemon wrote.
 	const statement = `insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
 		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
 		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
