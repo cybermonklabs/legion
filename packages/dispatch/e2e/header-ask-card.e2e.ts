@@ -63,7 +63,9 @@ async function at(page: Page, width: number): Promise<void> {
 async function openInboxAt(page: Page, askId: string, opened: Locator): Promise<void> {
   await page.goto(`/?item=${askId}&assignee=everyone`);
   const row = page.locator(`[data-inbox-row="${askId}"]`).first();
-  await expect(row).toBeVisible();
+  // Below the reading column's width the address may open the item in place of the list, so
+  // either stands first.
+  await expect(row.or(opened).first()).toBeVisible();
   await page.waitForLoadState("networkidle");
   if (!(await opened.isVisible())) await row.locator("time").first().click();
   await expect(opened).toBeVisible();

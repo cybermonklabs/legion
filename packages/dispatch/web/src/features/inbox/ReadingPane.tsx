@@ -223,6 +223,10 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): number {
   return marked;
 }
 
+/** The approval a shown document is marked against: its version, and who approved it where the
+ *  request names them. */
+type MarkedAgainst = { by?: NonNullable<AskApproval["approved"]>["by"]; version: number };
+
 /** The line over an approval's document that says what is marked in it (dispatch://INFRA-6758;
  *  the design's Part 2, 9.6 row 3): how many blocks changed since the version a person last
  *  approved, and who approved it where the request names them, or that nothing is marked
@@ -232,7 +236,7 @@ function MarkingLine({
   marked,
   name,
 }: {
-  approved: { by?: NonNullable<AskApproval["approved"]>["by"]; version: number } | undefined;
+  approved: MarkedAgainst | undefined;
   marked: number;
   name: string;
 }): ReactNode {
@@ -327,10 +331,10 @@ function ApprovalBody({
   // approval the request follows; for another, the document's own approval where a person
   // approved it.
   const shownApproval = artifactQuery.data?.approval;
-  const approvedMark =
+  const approvedMark: MarkedAgainst | undefined =
     artifactId === firstArtifactId
       ? approval.approved
-      : shownApproval?.state === "approved"
+      : shownApproval?.state === "approved" && typeof shownApproval.version === "number"
         ? { version: shownApproval.version }
         : undefined;
   const approvedVersion = approvedMark?.version;
