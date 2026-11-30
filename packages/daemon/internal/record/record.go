@@ -3359,9 +3359,9 @@ type Store interface {
 	// the version names that giver already.
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
 	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
-	// carried, each task where it stands, with its branch and the needs whose join conflicted, and
-	// every name from gave a task; without, each task waiting at no act with its counts at 0 and no
-	// branch. Neither carries a task's held start. It writes nothing where from has no plan rows.
+	// carried, each task where it stands, with its branch, the needs whose join conflicted and its
+	// held start, and every name from gave a task; without, each task waiting at no act with its
+	// counts at 0, no branch and no held start. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error

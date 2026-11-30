@@ -54,10 +54,10 @@ func promotedStart(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 // (record.SuperviseRequest.Claim, startRequest), whatever the plan's count of tasks: the
 // transition's start of the next step, the retry of a held step, the restart of a stopped task at
 // its first step, the promotion's start of a mid-phase worker and the send of an owed entry, each
-// of task a's step, of a plan of one task and of a plan of two. The claim is the one the step's
-// entry wrote on the role's phases row (workerClaim), so the retry and the owed entry run after a
-// promoted start that raised that entry. A start that names no claim reaches the claim its role's
-// row names when it runs.
+// of a step of the plan's last task, of a plan of one task and of a plan of two. The claim is the
+// one the step's entry wrote on the role's phases row (workerClaim), so the retry and the owed
+// entry run after a promoted start that raised that entry. A start that names no claim reaches the
+// claim its role's row names when it runs.
 //
 // The fault it catches is a start built on the bare issue, which names no claim: its controls are
 // startRequest answering no claim for a planned scope, which fails every row, and one door handed

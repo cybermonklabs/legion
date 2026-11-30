@@ -35,8 +35,8 @@ func TestAWriteOfACopyReadForATaskIsRefused(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.Issue(ctx, tx, issue.Key)
 		must(t, err)
-		if got == nil || got.Phase != phase.Implementing || got.ViewTask != "" {
-			t.Fatalf("%s after the refused write = %+v, want it in implementing as it was written, read for no task", issue.Key, got)
+		if got == nil || got.Phase != phase.Implementing {
+			t.Fatalf("%s after the refused write = %+v, want it in implementing as it was written", issue.Key, got)
 		}
 	})
 

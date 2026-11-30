@@ -3,7 +3,6 @@ package record
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -95,28 +94,28 @@ func TestACarriedPlanHoldsEveryColumnOfItsSteps(t *testing.T) {
 
 // The rest of a carried plan is the same census over its other two tables (wantEveryColumnCarried):
 // CarryPlan copies each version with every column but the generation, and so each task where the
-// hand-over carries its run (carried), its hold, its branch and the needs whose join conflicted
-// among them. A plan carried from its start (not carried) starts each task again, so it copies
-// every column of plan_tasks but the ones that say where the task stands, what it counted and the
-// branch it took, which it writes as a task that waits at no act with no hold, every count 0, no
-// branch and no conflicted join. Neither copies the start of a task that a wait on children held
-// (record.PlanTask.HeldStart), which it writes as none: a new generation starts its tasks again.
-// Those are the one list the census leaves out of each copy, so a column added to either table is
-// copied or the test fails. Task b is stopped, on a branch of its own with a conflicted join, task c
-// held as escalated, and task d running with a start of reviewing that a wait on children holds, so
-// each column of plan_tasks holds a value other than its default in some row.
+// hand-over carries its run (carried), its hold, its branch, the needs whose join conflicted and
+// the start a wait on children held of it (record.PlanTask.HeldStart) among them, since the
+// carried run keeps its wait and its return sends each task's held start. A plan carried from its
+// start (not carried) starts each task again, so it copies every column of plan_tasks but the ones
+// that say where the task stands, the start a wait held of it, what it counted and the branch it
+// took, which it writes as a task that waits at no act with no hold and no held start, every count
+// 0, no branch and no conflicted join. Those are the one list the census leaves out of that copy,
+// so a column added to either table is copied or the test fails. Task b is stopped, on a branch of
+// its own with a conflicted join, task c held as escalated, and task d running with a start of
+// reviewing that a wait on children holds, so each column of plan_tasks holds a value other than
+// its default in some row.
+//
+// The fault it catches is a carried run that loses the starts its tasks hold, whose return then
+// sends the issue's one wait alone (its control: the carried copy writing no held start, under
+// which d's held start is not carried).
 func TestACarriedPlanHoldsEveryColumnOfItsVersionsAndTasks(t *testing.T) {
-	// unheld is every column of plan_tasks that each copy writes anew, with the value each holds
-	// then: a new generation starts its tasks again, so no task of it holds the start a wait on
-	// children held of it in the generation it is carried from.
-	unheld := []struct{ column, value string }{
-		{"children_wait_start", ""}, {"children_wait_task", ""}, {"children_wait_reason", ""},
-	}
-	// restarted is every other column of plan_tasks a plan carried from its start writes anew,
-	// with the value each holds then.
+	// restarted is every column of plan_tasks a plan carried from its start writes anew, with the
+	// value each holds then.
 	restarted := []struct{ column, value string }{
 		{"state", "waiting"}, {"stopped_reason", ""}, {"hold_reason", ""}, {"running_kind", ""}, {"position", "0"}, {"pass", "0"},
 		{"rounds", "0"}, {"conflict_rounds", "0"}, {"backward_moves", "{}"}, {"cap_told", "0"}, {"branch", ""}, {"join_conflicts", "{}"},
+		{"children_wait_start", ""}, {"children_wait_task", ""}, {"children_wait_reason", ""},
 	}
 	for _, tc := range []struct {
 		name    string
@@ -151,9 +150,10 @@ func TestACarriedPlanHoldsEveryColumnOfItsVersionsAndTasks(t *testing.T) {
 				}
 				must(t, NewStore().CarryPlan(ctx, tx, "LEGION-208", 1, 2, tc.carried))
 				wantEveryColumnCarried(t, tx, "issue_plans", 6)
-				anew, minimum := unheld, 18
+				var anew []struct{ column, value string }
+				minimum := 21
 				if !tc.carried {
-					anew, minimum = append(slices.Clip(anew), restarted...), 9
+					anew, minimum = restarted, 9
 				}
 				columns := make([]string, len(anew))
 				for i, r := range anew {
@@ -165,7 +165,7 @@ func TestACarriedPlanHoldsEveryColumnOfItsVersionsAndTasks(t *testing.T) {
 					must(t, tx.QueryRow(ctx, fmt.Sprintf(`select count(*) from plan_tasks where issue = 'LEGION-208' and generation = 2 and %s::text <> $1`, r.column),
 						r.value).Scan(&other))
 					if other != 0 {
-						t.Fatalf("%d tasks carried hold %s other than %q: each holds no start a wait on children held, and a task carried from its start waits at no act with no hold, every count 0 and no branch",
+						t.Fatalf("%d tasks carried from their start hold %s other than %q: each waits at no act with no hold and no held start, every count 0 and no branch",
 							other, r.column, r.value)
 					}
 				}

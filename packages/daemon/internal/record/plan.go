@@ -858,14 +858,14 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers, every task and every step. carried is a hand-over that carries its run, whose tasks go
 // on where they stood, so each task keeps its state, its hold's reason, its place, its counts, its
-// branch and the needs whose join conflicted, and to keeps every name from gave a task
-// (AssignTaskBranch), since the run goes on in those branches. Without carried, the plan starts
-// from its start: each task waits at no act with no hold, every count 0 and no branch, and to has
-// given no name yet, so the first of its tasks to start takes the issue's branch. Neither copies a
-// count of starts, which step_starts keeps by place alone, nor a task's held start (HeldStart): a
-// new generation starts its tasks again, and the start a wait on children held of a task is no
-// start of it there. Where from has no plan rows it writes nothing, so an issue that ran before
-// plans goes on as it did; a generation to that holds a plan already is refused.
+// branch, the needs whose join conflicted and the start a wait on children holds of it (HeldStart),
+// since the carried run keeps its phase and its wait (Issue.ChildrenWait), whose return sends each
+// task's held start; and to keeps every name from gave a task (AssignTaskBranch), since the run
+// goes on in those branches. Without carried, the plan starts from its start: each task waits at no
+// act with no hold and no held start, every count 0 and no branch, and to has given no name yet, so
+// the first of its tasks to start takes the issue's branch. Neither copies a count of starts, which
+// step_starts keeps by place alone. Where from has no plan rows it writes nothing, so an issue that
+// ran before plans goes on as it did; a generation to that holds a plan already is refused.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
 	describe := fmt.Sprintf("carry the plan of %s from generation %d to %d", issue, from, to)
 	if from == to {
@@ -890,10 +890,10 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if carried {
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
 			steps_by_default, state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
-			cap_told, branch, join_conflicts)
+			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason)
 			select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default,
 			state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
-			cap_told, branch, join_conflicts
+			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}

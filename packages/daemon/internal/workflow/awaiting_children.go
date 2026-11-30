@@ -546,10 +546,13 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		return false, nil
 	}
 	// The task whose step the stop holds is the one that stands where the issue stands
-	// (standingScope), and the pull request and the entry R9's exemption reads are that task's:
-	// its pull request's row alone among each task's (pullRequestOfTaskIn), the issue's own for a
-	// plan of one task and a run with no plan rows, and the entry of its step's role
-	// (samePhaseExempt).
+	// (standingScope), and the pull request, the entry R9's exemption reads and the role whose step
+	// the stop ends are that task's: its pull request's row alone among each task's
+	// (pullRequestOfTaskIn), the issue's own for a plan of one task and a run with no plan rows, the
+	// entry of its step's role (samePhaseExempt), and that role (Walk.endingRole), which the
+	// undelivered start, the retirement, the stopped worker's claim and the phase-ended message
+	// each name. The first step that runs at the issue's phase (workerAt) can be another task's,
+	// held, which the scope passes over.
 	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return false, err
@@ -566,7 +569,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || exempt {
 		return false, err
 	}
-	role := workerAt(issue, issue.Phase)
+	role := s.walk.endingRole(issue.Phase)
 	w := s.walk
 	at, err := e.standingPart(ctx, tx, s)
 	if err != nil {
@@ -585,7 +588,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		hold.Task, hold.Cause = task(issue, at, report, pr, ""), "the head the step before accepting passed waited in accepting for the architect's sign-off"
 	} else {
 		hold.Task = entryWork(issue, entry, at)
-		if undeliveredStart(issue, owed) {
+		if undeliveredStart(issue, role, owed) {
 			hold.Cause = fmt.Sprintf("its start of %s was written and had not reached the %s", issue.Phase, role)
 		} else {
 			// The stopped worker is read once, before anything of the move is written, and both rows
@@ -641,14 +644,15 @@ func (e *Engine) holdPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		Cause: fmt.Sprintf("the re-admitted tree's first run brought the %s's %s phase back", role, issue.Phase)})
 }
 
-// undeliveredStart says whether owed holds a start of the phase issue stands in that it owes that
-// phase's worker at its own generation: a start written and not yet delivered, which
-// StopForChildren finishes undelivered with every start the parent owes, names in the held start's
-// cause, and tells no worker of. The held task is the one the role's phases row keeps
-// (entryWork), as for a phase stopped in its middle, and never the start row's own.
-func undeliveredStart(issue record.Issue, owed []record.OwedStart) bool {
+// undeliveredStart says whether owed holds a start of the phase issue stands in that it owes role,
+// the worker of the step the stop holds (StopForChildren), at its own generation: a start written
+// and not yet delivered, which StopForChildren finishes undelivered with every start the parent
+// owes, names in the held start's cause, and tells no worker of. The held task is the one the
+// role's phases row keeps (entryWork), as for a phase stopped in its middle, and never the start
+// row's own.
+func undeliveredStart(issue record.Issue, role claim.Role, owed []record.OwedStart) bool {
 	for _, start := range owed {
-		if start.Phase == issue.Phase && start.Generation == issue.Generation && start.Role == workerAt(issue, issue.Phase) {
+		if start.Phase == issue.Phase && start.Generation == issue.Generation && start.Role == role {
 			return true
 		}
 	}

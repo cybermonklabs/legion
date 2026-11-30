@@ -125,19 +125,20 @@ func TestAnIssueOfOneTaskStandsWhereItsTaskStands(t *testing.T) {
 				w := standsAt("a", s.state, place, s.reason)
 				want := record.PhaseAt(w.Line, place, s.state)
 				got, hold := issuePhaseOfTasks([]Walk{w})
+				wantPhase := want
 				var wantHold *record.Hold
 				switch s.state {
 				case record.TaskHeld:
-					wantHold = &record.Hold{From: want, Reason: s.reason}
+					wantPhase, wantHold = phase.Held, &record.Hold{From: want, Reason: s.reason}
 				case record.TaskStopped:
-					wantHold = &record.Hold{From: want, Reason: record.HoldTaskStopped}
+					wantPhase, wantHold = phase.Held, &record.Hold{From: want, Reason: record.HoldTaskStopped}
 				}
 				if stands := record.StandsAt(record.Issue{Phase: got, Hold: hold}); stands != want || !reflect.DeepEqual(hold, wantHold) {
 					t.Fatalf("the issue of task a %s at %+v stands in %s (phase %s, hold %+v), want %s with hold %+v",
 						s.state, place, stands, got, hold, want, wantHold)
 				}
-				if wantHold == nil && got != want {
-					t.Fatalf("the issue of task a %s at %+v is in %s, want %s", s.state, place, got, want)
+				if got != wantPhase {
+					t.Fatalf("the issue of task a %s at %+v is in %s, want %s", s.state, place, got, wantPhase)
 				}
 			})
 		}

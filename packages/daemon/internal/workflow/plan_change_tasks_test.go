@@ -328,8 +328,7 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 // adds d, which needs c, would make d the task that merges and end c's line at its last step. It is
 // refused with the one reason of c, which names d, and writes nothing: the plan holds no d, and a
 // and c stand as they stood. The same holds while c is held at its step, which is read as a running
-// task. The twin: while a runs and c waits, the same version is taken, d waits for c, and c, which
-// has not started, starts later on the plan that version gave.
+// task. The twin: while a runs and c waits, the same version is taken, and d waits for c.
 //
 // The fault it catches is a version that gives the merge of a running task to another task (its
 // control: compareVersion comparing only the blocks of the running tasks, under which the version

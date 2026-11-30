@@ -138,17 +138,21 @@ func TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn(t *testing.T) {
 		t.Fatalf("%s with a and b held stands in %s (hold %+v), want held from reviewing: no task runs", root.Key, issue.Phase, issue.Hold)
 	}
 
-	before := len(startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing))
-	mustSpend(t, "a retry that names no claim", apply("retry-each", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try both again"}))
+	// The last retry's reason is carried by its own starts alone, so the start an earlier retry
+	// left, which a retry that starts no agent again would leave in place, answers none of it.
+	const lastRetry = "try both again"
+	mustSpend(t, "a retry that names no claim", apply("retry-each", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry}))
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertRuns(t, tasks, "a", atStep(2))
 	assertRuns(t, tasks, "b", atStep(2))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
 		t.Fatalf("%s after the retry of each held task stands in %s (hold %+v), want reviewing with no hold", root.Key, issue.Phase, issue.Hold)
 	}
-	retries := startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing)
-	if !retriedBy(t, retries, root.Key, "reviewer", "42") || !retriedBy(t, retries, root.Key, "reviewer-2", "45") || len(retries) < before {
-		t.Fatalf("the reviewer's starts of %s in reviewing = %+v, want the retry of a's agent reviewer told #42 and of b's agent reviewer-2 told #45", root.Key, retries)
+	retries := slices.DeleteFunc(startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing), func(start record.SuperviseRequest) bool {
+		return !strings.Contains(start.Task, lastRetry)
+	})
+	if !retriedBy(t, retries, root.Key, "reviewer", "42") || !retriedBy(t, retries, root.Key, "reviewer-2", "45") {
+		t.Fatalf("the reviewer's starts of %s in reviewing that carry the last retry's reason = %+v, want the retry of a's agent reviewer told #42 and of b's agent reviewer-2 told #45", root.Key, retries)
 	}
 }
 

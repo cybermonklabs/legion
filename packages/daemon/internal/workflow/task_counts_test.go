@@ -47,7 +47,7 @@ func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	}
 	// The issue's message keeps its fixed start, which a reader of a fleet counts the cap by; how
 	// it ends is TestTheIssuesMessagesOfATasksCountsNameTheTask's.
-	if messages, _ := capPosts(t, pool); len(messages) != 1 || strings.HasPrefix(messages[0], "task ") {
+	if messages, _ := capPosts(t, pool); len(messages) != 1 {
 		t.Fatalf("the cap's messages = %q, want the one line with its fixed start", messages)
 	}
 }

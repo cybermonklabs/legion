@@ -73,7 +73,8 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // of a plan of one always wrote them; a gate that starts no task writes neither, as the move of a
 // plan of one into a lost role never did. Each task's scope is read on stored as the writes before
 // it left it (TaskScope.plan), so a ready start reads the plan twice: where the start gives the
-// task its branch (startTaskCopy) and where it writes the issue (putScope).
+// task its branch (startTaskCopy) and where it writes the issue and its status (arrive's
+// tasksStanding).
 func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind) (record.Issue, error) {
 	if stored == nil {
 		return issue, nil

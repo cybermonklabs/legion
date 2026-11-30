@@ -3839,16 +3839,19 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 }
 
 // arrive writes the move of s's task into to on trigger, on s's walk, in the caller's
-// transaction, and answers the phase the copy moved from and the issue as written (putScope): the
-// Dispatch status (Engine.status, with reason, the move's own, where moveReason posts one), the end
-// of the step the copy stood in (nameMoveEnd, on the copy as it stood: before the phase write, and
-// before the start that follows ends that run and begins its own), the task's move with the copy's
-// phase (moveTask), and the issue's write and its mark of movement. A hold, where one is given,
-// overlays the phase the task's new place derives, which its From names, and holds the task too
-// (holdTask), whose hold the issue's derivation reads, for every run with plan rows. s's copy is
-// left standing where its task now stands, and the issue is written where its tasks put it
-// (putScope). The status written is the one of the phase the issue arrives in (arrivedPhase),
-// carrying the move's reason, in one row, whatever the plan's count of tasks.
+// transaction, and answers the phase the copy moved from and the issue as written: the end of the
+// step the copy stood in (nameMoveEnd, on the copy as it stood: before the phase write, and before
+// the start that follows ends that run and begins its own), the task's move with the copy's phase
+// (moveTask), the Dispatch status (Engine.status, with reason, the move's own, where moveReason
+// posts one), and the issue's write and its mark of movement. A hold, where one is given, overlays
+// the phase the task's new place derives, which its From names, and holds the task too (holdTask),
+// whose hold the issue's derivation reads, for every run with plan rows. s's copy is left standing
+// where its task now stands. The status written is the one of the phase the issue's write puts it
+// in, read once on the copy and the tasks as the move leaves them (tasksStanding), carrying the
+// move's reason, in one row, whatever the plan's count of tasks; the write (putStanding) then
+// writes none of its own. So a move of one task of a parent that waits on its children over
+// another task's held start writes no status: the issue stays in awaiting_children. For a plan of
+// one task and a run with no plan rows that phase is to, or held where a hold is given.
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk
@@ -3856,10 +3859,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if to == phase.Done {
 		state = record.TaskDone
 	}
-	status := PhaseStatus(arrivedPhase(*s, to, place, state, hold))
-	if err := e.status(ctx, tx, *issue, status, moveReason(trigger, issue.Phase, to, w.endingRole(issue.Phase), reason)); err != nil {
-		return "", record.Issue{}, err
-	}
+	said := moveReason(trigger, issue.Phase, to, w.endingRole(issue.Phase), reason)
 	if err := e.nameMoveEnd(ctx, *w, *issue, trigger, placeNamed(place, to), handoff); err != nil {
 		return "", record.Issue{}, err
 	}
@@ -3888,10 +3888,18 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if issue.CarriesRun() {
 		issue.TakenBack = true
 	}
+	at, held, stored, err := e.tasksStanding(ctx, tx, *s)
+	if err != nil {
+		return "", record.Issue{}, err
+	}
+	status := PhaseStatus(at)
+	if err := e.status(ctx, tx, *issue, status, said); err != nil {
+		return "", record.Issue{}, err
+	}
 	if status != "" {
 		issue.Status = status
 	}
-	written, err := e.putScope(ctx, tx, s)
+	written, err := e.putStanding(ctx, tx, s, at, held, stored)
 	if err != nil {
 		return "", record.Issue{}, err
 	}
@@ -3917,30 +3925,6 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 			"status", written.Status, "issuePhase", written.Phase)
 	}
 	return from, written, nil
-}
-
-// arrivedPhase is the phase the issue of s stands in once s's task stands at place in state, held
-// where hold is given: the phase its tasks put it in then (issuePhaseOfTasks, with s's task's walk
-// moved there), and for a run with no plan rows to, or held where hold is given.
-func arrivedPhase(s TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState, hold *record.Hold) phase.Phase {
-	if s.plan == nil {
-		if hold != nil {
-			return phase.Held
-		}
-		return to
-	}
-	walks := walksOf(s.issue.Key, s.plan)
-	for i := range walks {
-		if walks[i].Task != s.walk.Task {
-			continue
-		}
-		walks[i].Place, walks[i].State = place, state
-		if hold != nil {
-			walks[i].State, walks[i].HoldReason = record.TaskHeld, hold.Reason
-		}
-	}
-	at, _ := issuePhaseOfTasks(walks)
-	return at
 }
 
 // markRunStarted records that issue's run started now, at its own first phase: the run of issue

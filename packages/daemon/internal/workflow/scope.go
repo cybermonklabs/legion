@@ -649,14 +649,22 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 // phase carries a run. s's copy keeps standing where its task stands, takes the status and the
 // mark the write gave the issue, and its plan is the one read.
 func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.Issue, error) {
+	at, hold, stored, err := e.tasksStanding(ctx, tx, *s)
+	if err != nil {
+		return record.Issue{}, err
+	}
+	return e.putStanding(ctx, tx, s, at, hold, stored)
+}
+
+// putStanding is putScope's write of the issue once its standing is read (tasksStanding): at and
+// hold where its tasks put it, and stored the plan they were read from. A caller that writes a
+// status of its own from that standing before the write (arrive) reads it once and hands it here,
+// so the write reads the plan no second time.
+func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan) (record.Issue, error) {
 	written := s.issue
 	written.ViewTask = ""
 	if s.plan == nil {
 		return written, e.store.PutIssue(ctx, tx, written)
-	}
-	at, hold, stored, err := e.tasksStanding(ctx, tx, *s)
-	if err != nil {
-		return record.Issue{}, err
 	}
 	written.Phase, written.Hold = at, hold
 	if written.Phase != s.issue.Phase {
@@ -680,8 +688,9 @@ func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.
 // tasksStanding is where the issue s's copy was read from stands for its tasks as tx holds them now
 // (derivedStanding, over the plan read again, which holds every write of a task the caller made
 // before), with that plan: the phase and the hold putScope writes it in. A run with no plan rows
-// stands where its copy does, with no plan. The return out of awaiting_children reads it before
-// its write, for the one status of the phase its tasks put the issue in (ReturnFromChildren).
+// stands where its copy does, with no plan. The return out of awaiting_children
+// (ReturnFromChildren) and the move of a task (arrive) read it before their write, for the one
+// status of the phase its tasks put the issue in.
 func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (phase.Phase, *record.Hold, *record.StoredPlan, error) {
 	if s.plan == nil {
 		return s.issue.Phase, s.issue.Hold, nil, nil
