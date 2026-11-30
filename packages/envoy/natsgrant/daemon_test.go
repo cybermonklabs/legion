@@ -40,28 +40,23 @@ func tableEntries(t *testing.T, project string) (info, creates, next, acks []str
 // and one too long.
 var notProjectKeys = []string{"priv", "*", ">", "_", "PRIV.X", "PRIV X", "", "P", "ABCDEFGHIJK"}
 
-// The daemon's table names exactly seven consumers for PRIV, each with its own filter.
-// Each project key yields unique one-token consumer names and exactly one probe per Dispatch consumer.
-// Each private filter names its own project, and each split names a consumer listed before it.
-// No two filters overlap, and neither another project's private messages nor its merge holds match any filter.
+// The table lists five durables, each with a distinct filter and a one-token name.
+// Each Dispatch consumer has one probe. A private filter names only its own project.
 // The table rejects invalid project keys and names them in the error.
 func TestEveryDaemonConsumerHasOneFilterAndOneTokenName(t *testing.T) {
 	priv := daemonTable(t, "PRIV")
 	require.Equal(t, []natsgrant.DaemonConsumer{
 		{Name: "legion-go-PRIV-dispatch", Filter: "notifications.dispatch.issue.>", Dispatch: true, Probe: "legion-go-PRIV-dispatch-probe"},
-		{Name: "legion-go-PRIV-merge-holds", Filter: "notifications.dispatch.document.PRIV.merge-holds-md.>", Dispatch: true, Probe: "legion-go-PRIV-merge-holds-probe", SplitFrom: "legion-go-PRIV-dispatch"},
 		{Name: "legion-go-PRIV-github", Filter: "notifications.github.>"},
 		{Name: "legion-go-PRIV-wake", Filter: "notifications.legion.wake"},
 		{Name: "legion-go-PRIV-private-dispatch", Filter: "private.PRIV.notifications.dispatch.issue.>", Dispatch: true, Private: true, Probe: "legion-go-PRIV-private-dispatch-probe"},
-		{Name: "legion-go-PRIV-private-merge-holds", Filter: "private.PRIV.notifications.dispatch.document.PRIV.merge-holds-md.>", Dispatch: true, Private: true, Probe: "legion-go-PRIV-private-merge-holds-probe"},
 		{Name: "legion-go-PRIV-private-wake", Filter: "private.PRIV.notifications.legion.wake", Private: true},
 	}, priv)
-	require.Equal(t, "merge-holds-md", natsgrant.MergeHoldsDocument)
 	require.Equal(t, contracts.DeliveryDuplicateWindow, natsgrant.NotificationStreamMaxAge)
 
 	for _, project := range []string{"PRIV", "A0", "ABCDEFGHIJ"} {
 		consumers := daemonTable(t, project)
-		require.Len(t, consumers, 7, project)
+		require.Len(t, consumers, 5, project)
 		names := map[string]bool{}
 		for _, consumer := range consumers {
 			require.True(t, natsgrant.SessionToken(consumer.Name), "%s's consumer %q is not one subject token", project, consumer.Name)
@@ -82,9 +77,6 @@ func TestEveryDaemonConsumerHasOneFilterAndOneTokenName(t *testing.T) {
 			if !consumer.Private {
 				require.True(t, strings.HasPrefix(consumer.Filter, "notifications."), "%s's public filter %q", consumer.Name, consumer.Filter)
 			}
-			if consumer.SplitFrom != "" {
-				require.True(t, names[consumer.SplitFrom], "%s splits from %q, which no consumer before it is", consumer.Name, consumer.SplitFrom)
-			}
 			names[consumer.Name] = true
 		}
 		for i, a := range consumers {
@@ -95,20 +87,18 @@ func TestEveryDaemonConsumerHasOneFilterAndOneTokenName(t *testing.T) {
 	}
 
 	for subject, holder := range map[string]string{
-		"notifications.dispatch.issue.PRIV-1.updated":                              "legion-go-PRIV-dispatch",
-		"notifications.dispatch.issue.OTHER-1.updated":                             "legion-go-PRIV-dispatch",
-		"notifications.dispatch.issue.PRIV.>":                                      "legion-go-PRIV-dispatch",
-		"notifications.dispatch.document.PRIV.merge-holds-md.updated":              "legion-go-PRIV-merge-holds",
-		"notifications.github.o.r.push":                                            "legion-go-PRIV-github",
-		"notifications.legion.wake":                                                "legion-go-PRIV-wake",
-		"private.PRIV.notifications.dispatch.issue.PRIV-1.updated":                 "legion-go-PRIV-private-dispatch",
-		"private.PRIV.notifications.dispatch.document.PRIV.merge-holds-md.updated": "legion-go-PRIV-private-merge-holds",
-		"private.PRIV.notifications.legion.wake":                                   "legion-go-PRIV-private-wake",
-		"notifications.dispatch.document.OTHER.merge-holds-md.updated":             "",
-		"notifications.dispatch.document.PRIV.design-md.updated":                   "",
-		"notifications.dispatch.>":                                                 "",
-		"private.OTHER.notifications.dispatch.issue.OTHER-1.updated":               "",
-		"private.PRIV.notifications.github.o.r.push":                               "",
+		"notifications.dispatch.issue.PRIV-1.updated":                         "legion-go-PRIV-dispatch",
+		"notifications.dispatch.issue.OTHER-1.updated":                        "legion-go-PRIV-dispatch",
+		"notifications.dispatch.issue.PRIV.>":                                 "legion-go-PRIV-dispatch",
+		"notifications.github.o.r.push":                                       "legion-go-PRIV-github",
+		"notifications.legion.wake":                                           "legion-go-PRIV-wake",
+		"private.PRIV.notifications.dispatch.issue.PRIV-1.updated":            "legion-go-PRIV-private-dispatch",
+		"private.PRIV.notifications.dispatch.document.PRIV.design-md.updated": "",
+		"private.PRIV.notifications.legion.wake":                              "legion-go-PRIV-private-wake",
+		"notifications.dispatch.document.PRIV.design-md.updated":              "",
+		"notifications.dispatch.>":                                            "",
+		"private.OTHER.notifications.dispatch.issue.OTHER-1.updated":          "",
+		"private.PRIV.notifications.github.o.r.push":                          "",
 	} {
 		var holders []string
 		for _, consumer := range priv {
@@ -146,8 +136,8 @@ func TestEachPublicDaemonConsumerHasItsPrivateTwin(t *testing.T) {
 				public = append(public, consumer)
 			}
 		}
-		require.Len(t, public, 4, project)
-		require.Len(t, private, 3, project)
+		require.Len(t, public, 3, project)
+		require.Len(t, private, 2, project)
 		twinned := map[string]bool{}
 		for _, consumer := range public {
 			var twins []natsgrant.DaemonConsumer
@@ -373,9 +363,8 @@ func TestWithinProjectsReadsProjectsAsASet(t *testing.T) {
 
 	otherInfo, otherCreates, otherNext, otherAcks := tableEntries(t, "OTHER")
 	privInfo, privCreates, privNext, privAcks := tableEntries(t, "PRIV")
-	split := func(creates []string) (consumers, probes []string) { return creates[:7], creates[7:] }
-	otherConsumers, otherProbes := split(otherCreates)
-	privConsumers, privProbes := split(privCreates)
+	otherConsumers, otherProbes := otherCreates[:len(otherInfo)], otherCreates[len(otherInfo):]
+	privConsumers, privProbes := privCreates[:len(privInfo)], privCreates[len(privInfo):]
 	require.Equal(t, natsgrant.Permissions{
 		Publish: slices.Concat(otherInfo, privInfo, otherConsumers, privConsumers, otherProbes, privProbes, otherNext, privNext, otherAcks, privAcks, []string{
 			heldDelete + "legion-go-OTHER-dispatch-server",

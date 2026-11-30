@@ -240,8 +240,8 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 // (natsauth.DaemonCredential) is the connection's (chooseNATSConnection), and workflow.connect
 // dials it through natsauth.ConnectService: the auth service is given the file's token at every
 // CONNECT and admits it as daemon/<account>, under the name the daemon's connection carries
-// (natsauth.ConnectionName). On that connection the workflow creates the project's seven durable
-// consumers. natsauth.SubscribeRoleExceptions, given the project and the connect's reading that it
+// (natsauth.ConnectionName). The workflow uses that connection to open the project's five
+// durables. natsauth.SubscribeRoleExceptions, given the project and the connect's reading that it
 // presents the service token, receives the admin's role-lane exception in the public form and in
 // the project's private form. The daemon and server logs name no refused permission but the
 // earlier consumer's delete, which the unscoped answer does not grant.

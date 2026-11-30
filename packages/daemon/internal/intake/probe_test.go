@@ -387,7 +387,7 @@ func TestAProbeAnswerThatIsNotThisCreatesReadsAsUnconfirmed(t *testing.T) {
 		}},
 		{name: "another filter", answer: func(t *testing.T, _ context.Context, request probeRequest) (*nats.Msg, error) {
 			return answerFixture(t, stored, request, func(fields map[string]any) {
-				configOf(fields)["filter_subject"] = "notifications.dispatch.document.CAPTURE.merge-holds-md.>"
+				configOf(fields)["filter_subject"] = tableRow("CAPTURE", "private-dispatch").Filter
 			}), nil
 		}},
 		{name: "another deliver policy", answer: func(t *testing.T, _ context.Context, request probeRequest) (*nats.Msg, error) {
@@ -469,7 +469,7 @@ func TestAProbeAskedForDuringACreateReadsFromTheNextCreate(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		row := tableRow("CAPTURE", "dispatch")
-		other := tableRow("CAPTURE", "merge-holds")
+		other := tableRow("CAPTURE", "private-dispatch")
 		otherErr := errors.New("the other probe's response")
 		release := make(chan struct{})
 		stand := &probeFixtureConn{answer: func(ctx context.Context, request probeRequest) (*nats.Msg, error) {

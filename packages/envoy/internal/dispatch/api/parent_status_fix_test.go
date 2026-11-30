@@ -193,7 +193,7 @@ func (rig fixRig) fix(t *testing.T) {
 // fixThrough is fix with the lease pool leases.
 func (rig fixRig) fixThrough(t *testing.T, leases duty.Leases) {
 	t.Helper()
-	rule, err := RunParentStatusFixAtBoot(loopContext(t.Context()), rig.deps, leases, true)
+	rule, err := RunParentStatusFixAtBoot(store.WithSystemWork(t.Context()), rig.deps, leases, true)
 	if err != nil || !rule.On() {
 		t.Fatalf("the fix with the setting on answered the rule on=%t and %v, want the rule on and no error", rule.On(), err)
 	}
@@ -458,7 +458,7 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 		deps.Store, deps.System = testDeps(t, traced).Store, traced
 		leases := storetest.Leases(t, traced.Pool)
 		sent := counter.Count()
-		rule, err := RunParentStatusFixAtBoot(loopContext(t.Context()), deps, leases, false)
+		rule, err := RunParentStatusFixAtBoot(store.WithSystemWork(t.Context()), deps, leases, false)
 		if err != nil || rule.On() {
 			t.Fatalf("the fix with the setting off answered the rule on=%t and %v, want the rule off and no error", rule.On(), err)
 		}
@@ -470,7 +470,7 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 	})
 
 	t.Run("on", func(t *testing.T) {
-		rule, err := RunParentStatusFixAtBoot(loopContext(t.Context()), rig.deps, storetest.Leases(t, rig.database.Pool), true)
+		rule, err := RunParentStatusFixAtBoot(store.WithSystemWork(t.Context()), rig.deps, storetest.Leases(t, rig.database.Pool), true)
 		if err != nil || !rule.On() {
 			t.Fatalf("the fix with the setting on answered the rule on=%t and %v, want the rule on and no error", rule.On(), err)
 		}
@@ -554,7 +554,7 @@ func TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess(t *testing.T) {
 		pool := storetest.Leases(t, process.deps.System.Pool)
 		booted.Go(func() {
 			<-start
-			rule, err := RunParentStatusFixAtBoot(loopContext(t.Context()), process.deps, pool, true)
+			rule, err := RunParentStatusFixAtBoot(store.WithSystemWork(t.Context()), process.deps, pool, true)
 			process.on, process.err = rule.On(), err
 			// What the process reads the moment it answers: the record is there.
 			process.recorded, process.err = readRecorded(process.deps.System, process.err)

@@ -14,6 +14,7 @@ import (
 )
 
 func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
+	t.Parallel()
 	const (
 		admin   = "admin@example.com"
 		owner   = "owner@example.com"

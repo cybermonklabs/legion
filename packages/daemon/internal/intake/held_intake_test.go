@@ -325,9 +325,7 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 		publish(subject, "public-"+id, data)
 		return publish(subjectforms.PrivateSubject(spec.Project, subject), "private-"+id, data)
 	}
-	publishBoth(heldIssueSubject, "issue", issue)
-	mergeHolds := publishBoth(intake.GrantDocumentSubject(spec.Project, record.MergeHoldsDocument, "artifact.version"), "merge-holds",
-		intake.GrantDocumentEnvelope(t, spec.Project, "artifact.version", true))
+	lastIssue := publishBoth(heldIssueSubject, "issue", issue)
 	publish("notifications.github.sjawhar.legion.pr.42", "github", intake.GrantGitHubEnvelope(t, "pr-opened.json"))
 	publishBoth(intake.GrantWakeSubject, "wake", wakeEnvelope("wake"))
 	for _, row := range table {
@@ -343,8 +341,8 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 		}
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(mergeHolds.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v; want the last Dispatch event at %d, not the later wakes", target, err, mergeHolds.Sequence)
+	if err != nil || target != int64(lastIssue.Sequence) {
+		t.Fatalf("DispatchTarget = %d, %v; want the last Dispatch event at %d, not the later wakes", target, err, lastIssue.Sequence)
 	}
 	behind, err := consumers.ReconcilePosition(ctx)
 	if err != nil || behind.Reached(target) {
@@ -359,7 +357,7 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 	var githubFailed bool // Only the one GitHub consumer calls this branch, once at a time.
 	stop := intake.GrantRun(t, consumers, intake.GrantHandler(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 		switch fact.(type) {
-		case intake.DispatchIssue, intake.MergeHoldsChanged, intake.ListenerWake:
+		case intake.DispatchIssue, intake.ListenerWake:
 		case intake.PullRequestOpened:
 			if !githubFailed {
 				githubFailed = true

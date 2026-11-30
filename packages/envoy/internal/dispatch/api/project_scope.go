@@ -350,16 +350,17 @@ func projectVisibility(ctx context.Context, q queryer, key string) (private, fou
 }
 
 // ownerProject reads, with statement and its one argument, the project a write's target belongs
-// to and whether that project is private, as the owner (store.AsOwner, in q's transaction or in one
-// of its own on a pool), and answers a project that the request's viewer does not see (viewerSees)
-// as no project: every resolver tells a hidden target from a missing one only to answer both alike
-// (spec v7 R3, plan D5). A target that does not resolve - no such row, or a value Postgres will not
-// read as a uuid (unaddressed) - is no project either, rather than an error.
+// to and whether that project is private, as the owner (store.AsOwnerIn, in q's transaction or in
+// one of its own on a pool), and answers a project that the request's viewer does not see
+// (viewerSees) as no project: every resolver tells a hidden target from a missing one only to
+// answer both alike (spec v7 R3, plan D5). A target that does not resolve (no such row, or a
+// value Postgres will not read as a uuid, unaddressed, which it reports as it binds the parameter)
+// is no project either, rather than an error: those are the ids a handler answers 404 or 400 for,
+// and withinProjectScope refuses them to a project-scoped caller rather than letting that answer
+// out.
 func ownerProject(ctx context.Context, q queryer, statement, arg string) (project string, private bool, err error) {
-	err = store.InTransaction(ctx, q, func(tx pgx.Tx) error {
-		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, statement, arg).Scan(&project, &private)
-		})
+	err = store.AsOwnerIn(ctx, q, func(q store.Queryer) error {
+		return q.QueryRow(ctx, statement, arg).Scan(&project, &private)
 	})
 	switch {
 	case unaddressed(err):
@@ -368,23 +369,6 @@ func ownerProject(ctx context.Context, q queryer, statement, arg string) (projec
 		return "", false, err
 	case !viewerSees(ctx, project, private):
 		return "", false, nil
-	}
-	return project, private, nil
-}
-
-// scanProjectKey reads a resolver's two columns, the project and whether it is private, answering
-// no project for a target that does not resolve rather than an error: no such row, or a path
-// value Postgres will not read as a uuid (SQLSTATE 22P02, which it reports as it binds the
-// parameter). Those are the ids a handler answers 404 or 400 for, and withinProjectScope refuses
-// them to a project-scoped caller rather than letting that answer out.
-func scanProjectKey(row pgx.Row) (string, bool, error) {
-	var project string
-	var private bool
-	if err := row.Scan(&project, &private); err != nil {
-		if unaddressed(err) {
-			return "", false, nil
-		}
-		return "", false, err
 	}
 	return project, private, nil
 }

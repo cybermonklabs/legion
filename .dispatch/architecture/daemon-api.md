@@ -33,7 +33,8 @@ It renews the connection when a later token is available within `natscred.Servic
 `legion controller start` removes `NATS_DAEMON_SERVICE_TOKEN_FILE` from the controller's environment.
 The connection tests run against the real auth service through `github.com/sjawhar/envoy/testnatscallout`.
 
-`GET /legion/v1/state` lists the seven durable consumers in table order (`natsgrant.DaemonConsumers`).
+`GET /legion/v1/state` lists five durable consumers in table order (`natsgrant.DaemonConsumers`).
+The order is public Dispatch issues, GitHub events, public wakes, private Dispatch issues, and private wakes.
 `waiting` adds pending and acknowledgement-pending messages, including other repositories' events on the GitHub consumer.
 `oldestAt` is when JetStream last processed an acknowledgement for any message of that consumer (`ack_floor.last_active`).
 `oldestAgeSeconds` is the number of whole seconds since that acknowledgement, not the age of a stored message.

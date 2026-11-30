@@ -348,9 +348,9 @@ func pullRequestOpenedEnvelope(t *testing.T, number int) []byte {
 func pullRequestOpenedEnvelopeFor(t *testing.T, repo string, number int, id string) []byte {
 	t.Helper()
 	return envelopeJSON(t, id, "github", fmt.Sprintf(`{"action":"opened","author":"author","base_ref":"main",`+
-		`"body":"Dispatch: LEGION-208","head_ref":"legion/LEGION-208","head_sha":"head-%d","kind":"pr","merged":"false","number":"%d",`+
+		`"body":"Dispatch: LEGION-208","head_ref":"legion/LEGION-208","head_repo":%q,"head_sha":"head-%d","kind":"pr","merged":"false","number":"%d",`+
 		`"repo":%q,"title":"a pull request","updated_at":"2026-09-23T00:00:00Z","url":"https://github.com/%s/pull/%d"}`,
-		number, number, repo, repo, number))
+		repo, number, number, repo, repo, number))
 }
 
 // waitDelivered waits until consumer has delivered and had acknowledged every message it has.

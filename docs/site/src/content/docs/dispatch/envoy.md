@@ -639,18 +639,16 @@ path, and the key is missing altogether on a listener older than the field.
 
 ## The NATS grant a Legion daemon needs
 
-The Legion daemon opens seven durable consumers on `ENVOY_NOTIFICATIONS` for its project.
+The Legion daemon opens five durable consumers on `ENVOY_NOTIFICATIONS` for its project.
 The held NATS grant and the daemon use the same consumer table (`natsgrant.DaemonConsumers`).
 In this table `P` is the project key.
 
 | Consumer | Single filter | Dispatch probe |
 | --- | --- | --- |
 | `legion-go-<P>-dispatch` | `notifications.dispatch.issue.>` | `legion-go-<P>-dispatch-probe` |
-| `legion-go-<P>-merge-holds` | `notifications.dispatch.document.<P>.merge-holds-md.>` | `legion-go-<P>-merge-holds-probe` |
 | `legion-go-<P>-github` | `notifications.github.>` | — |
 | `legion-go-<P>-wake` | `notifications.legion.wake` | — |
 | `legion-go-<P>-private-dispatch` | `private.<P>.notifications.dispatch.issue.>` | `legion-go-<P>-private-dispatch-probe` |
-| `legion-go-<P>-private-merge-holds` | `private.<P>.notifications.dispatch.document.<P>.merge-holds-md.>` | `legion-go-<P>-private-merge-holds-probe` |
 | `legion-go-<P>-private-wake` | `private.<P>.notifications.legion.wake` | — |
 
 The GitHub consumer reads all repositories' events.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -127,6 +128,26 @@ func TestMain(m *testing.M) {
 		// The environment these tests hand gh beside ghChildEnviron's allowlist
 		// (testGhChildEnviron); the legion binary has no such hook.
 		ghChildTestEnviron = testGhChildEnviron(os.Environ())
+		// How often a test's `legion gh` call writes its line while it runs, short enough that a
+		// test sees one mid-call. Only this test binary reads the variable; the legion binary's
+		// is ghCallReportEvery's own.
+		if every := os.Getenv(testGhCallReportEveryEnv); every != "" {
+			d, err := time.ParseDuration(every)
+			if err != nil || d <= 0 {
+				fmt.Fprintf(os.Stderr, "TestMain: %s is %q, which is no duration\n", testGhCallReportEveryEnv, every)
+				os.Exit(2)
+			}
+			ghCallReportEvery = d
+		}
+		// The one shim a test's `legion gh` writes its line on: the stand-in whose pid the test
+		// names (ghShimScript), and never a shim above the test itself, such as a role's in the
+		// pod a test runs in. The legion binary's is ghRoleShim.
+		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
+		// A test's `legion gh` that can make no pipe to read gh's output through. Only this test
+		// binary reads the variable.
+		if os.Getenv(testGhNoPipeEnv) != "" {
+			ghPipe = func() (*os.File, *os.File, error) { return nil, nil, errors.New("no pipe, as the test asks") }
+		}
 		main()
 	}
 	// A test server's Close leaves alone the connections of every request this process sends on
@@ -3592,19 +3613,15 @@ func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 		{
 			name: "caught up, waiting, stalled since the last, stalled since the start, not open",
 			consumers: `[{"name":"legion-go-LEGION-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":"2026-10-28T09:20:01Z","stalled":false},` +
-				`{"name":"legion-go-LEGION-merge-holds","waiting":2,"oldestAt":"2026-10-28T09:20:25Z","oldestAgeSeconds":5,"lastHandledAt":"2026-10-28T09:20:25Z","stalled":false},` +
 				`{"name":"legion-go-LEGION-github","waiting":412,"oldestAt":"2026-10-28T09:08:00Z","oldestAgeSeconds":750,"lastHandledAt":"2026-10-28T09:10:00Z","stalled":true},` +
 				`{"name":"legion-go-LEGION-wake","waiting":3,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":true},` +
 				`{"name":"legion-go-LEGION-private-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"the consumer is not open: context deadline exceeded"},` +
-				`{"name":"legion-go-LEGION-private-merge-holds","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false},` +
 				`{"name":"legion-go-LEGION-private-wake","waiting":1,"oldestAt":"2026-10-28T09:01:00Z","oldestAgeSeconds":1170,"lastHandledAt":"2026-10-28T09:01:00Z","stalled":false}]`,
 			want: []string{
 				"consumer legion-go-LEGION-dispatch: 0 waiting",
-				"consumer legion-go-LEGION-merge-holds: 2 waiting, last acknowledgement 5s ago",
 				"consumer legion-go-LEGION-github: 412 waiting, last acknowledgement 12m30s ago; STALLED: none handled for 10m30s, the last at 2026-10-28T09:10:00Z",
 				"consumer legion-go-LEGION-wake: 3 waiting, last acknowledgement unknown; STALLED: none handled for 20m30s, none since the daemon started at 2026-10-28T09:00:00Z",
 				"consumer legion-go-LEGION-private-dispatch: unavailable: the consumer is not open: context deadline exceeded",
-				"consumer legion-go-LEGION-private-merge-holds: 0 waiting",
 				"consumer legion-go-LEGION-private-wake: 1 waiting, last acknowledgement 19m30s ago",
 			},
 		},

@@ -78,16 +78,6 @@ func createdByTheCut(table string) func(cut string) string {
 	}
 }
 
-// sqlList is values as a SQL list of string literals, such as ('a', 'b'). Each value is a
-// constant of this package, never the text of a request.
-func sqlList(values []string) string {
-	quoted := make([]string, len(values))
-	for index, value := range values {
-		quoted[index] = "'" + strings.ReplaceAll(value, "'", "''") + "'"
-	}
-	return "(" + strings.Join(quoted, ", ") + ")"
-}
-
 // jsonArray is the JSON value expr when it is an array, else an empty array: a payload of an
 // older shape that lacks the key, or holds null, reads as no element.
 func jsonArray(expr string) string {
@@ -105,58 +95,38 @@ func jsonValue(expr string) string {
 	return "nullif(" + expr + ", 'null'::jsonb)"
 }
 
-// ownedBy is true of an event row whose owner is the issue or the document that owns row: an
-// event of a comment names its owner as the comment does (one of issue_key and artifact_id,
-// events_one_owner). It lets a per-row read of a comment's events that no index of events keys by
-// the comment take the owner's index: its delivery receipts, which name the comment as
-// comment_id. A read of an ask's, a comment's or a message's own events reads them by the id in
-// their payload alone, through the partial index of its types (events_ask_state,
-// events_comment_state, events_message_state, events_ask_follower): the id is the item's, and
-// with the owner beside it the planner reads every event of the owner to intersect them with the
-// few events of the item.
-func ownedBy(event, row string) string {
-	return "(" + event + ".issue_key = " + row + ".issue_key or " + event + ".artifact_id = " + row + ".artifact_id)"
-}
-
 // postHistoryMigration is INFRA-1523's migration 20261110224508. From the time schema_migrations
 // records for it, every edit and delete of a comment or a message writes a post_body_history row
 // in its own transaction.
 const postHistoryMigration = "20261110224508"
 
 // postHistoryBegan is the time post_body_history began, as a SQL expression: the shadows pair a
-// post's history rows with its edit and delete events from this time on.
+// post's history rows with its edit and delete events from this time on. The owner lookups of a
+// post's rewrites at a cut (dispatch_comment_rewrites_at, dispatch_message_rewrites_at, migration
+// 20261129182417) are given the same time as their argument (postRewritesAt).
 const postHistoryBegan = `(select m.applied_at from public.schema_migrations m where m.version = ` + postHistoryMigration + `)`
-
-// historyEventsCount is the number of the edit and delete events (types, a SQL list) of the post
-// whose row the alias post names that began at or after post_body_history began and that bound
-// holds (a further condition on e, or empty), read from events (public.events, or events, the
-// events shadow under a cut) by the post's id in their payload (events_comment_state,
-// events_message_state). The transaction of each such event wrote one history row, and the rows
-// of a post in edited_at, id order are the rows of those events in their order. An edit's
-// transaction begins before it takes the post's lock, so a row's edited_at does not pair it with
-// its event: two edits can overlap, and the first then writes its row after the second began.
-func historyEventsCount(events, post, types, bound string) string {
-	return `(select count(*) from ` + events + ` e
-		where e.payload->>'id' = ` + post + `.id::text and e.type in ` + types + `
-			and e.created_at >= ` + postHistoryBegan + bound + `)`
-}
 
 // postBodyAtCut is the body a comment or a message had at the cut, by decision 2's one clock,
 // the events'. post is the row's alias and column post_body_history's column that names it;
 // newest is the alias of its newest state event at the cut and later the alias of its first
-// edit or delete event after the cut (each with no row when there is none); types are the post's
-// edit and delete types (a SQL list). A post deleted at any time reads with no body (decision
-// 14), as the present read gives it.
+// edit or delete event after the cut (each with no row when there is none); rewritesAt is the
+// owner lookup that counts the post's edits and deletes at a cut since post_body_history began
+// (dispatch_comment_rewrites_at or dispatch_message_rewrites_at). A post deleted at any time reads
+// with no body (decision 14), as the present read gives it.
 //
 //   - No edit or delete after the cut: the row's body.
 //   - The first such event began at or after post_body_history did: the body that event
 //     replaced, the history row its transaction wrote. The post's edits and deletes at the cut
-//     since the history began wrote the rows before it (historyEventsCount), so it is the row
-//     after as many rows as those events.
+//     since the history began wrote the rows before it (rewritesAt), so it is the row after as
+//     many rows as those events. The transaction of each such event wrote one history row, and
+//     the rows of a post in edited_at, id order are the rows of those events in their order. An
+//     edit's transaction begins before it takes the post's lock, so a row's edited_at does not
+//     pair it with its event: two edits can overlap, and the first then writes its row after the
+//     second began.
 //   - An edit made before that history began (no row holds what it replaced): the body of the
 //     newest event at the cut, unless that event cut it at 32,000 UTF-16 units
 //     (body_truncated), which the answer names absent (reason T).
-func postBodyAtCut(post, column, newest, later, types, cut string) string {
+func postBodyAtCut(post, column, newest, later, rewritesAt, cut string) string {
 	return `case
 			when ` + post + `.deleted_at is not null then ''
 			when ` + later + `.id is null then ` + post + `.body
@@ -164,7 +134,7 @@ func postBodyAtCut(post, column, newest, later, types, cut string) string {
 				select h.body from public.post_body_history h
 				where h.` + column + ` = ` + post + `.id
 				order by h.edited_at, h.id
-				offset ` + historyEventsCount("public.events", post, types, " and e.created_at <= "+cut) + ` limit 1), '')
+				offset ` + postRewritesAt(rewritesAt, post, cut) + ` limit 1), '')
 			when coalesce((` + newest + `.payload->>'body_truncated')::boolean, false) then ''
 			else coalesce(` + newest + `.payload->>'body', '')
 		end`

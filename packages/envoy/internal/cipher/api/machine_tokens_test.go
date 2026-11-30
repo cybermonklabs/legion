@@ -14,6 +14,8 @@ import (
 // only live developer-box tokens listing the project count, and that revocation and expiry
 // change the count and latest expiry.
 func TestOnlyDispatchCountsLiveDevboxTokens(t *testing.T) {
+	t.Parallel()
+
 	ts, reviewToken, listenerToken := newGrantLogServer(t)
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Second)

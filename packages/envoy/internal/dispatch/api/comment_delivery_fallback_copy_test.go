@@ -169,7 +169,7 @@ func TestAClaimantWhoseResentMentionFailsStillHearsTheComment(t *testing.T) {
 		t.Fatalf("comment.created deliveries = %#v, want the one event's, its claimant copy left to the resend", published)
 	}
 
-	if err := served.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, database, claimed.ID, "the resend settled", func(attempts []model.CommentDelivery) bool {

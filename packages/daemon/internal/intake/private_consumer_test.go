@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/envoy/testnatscallout"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -70,7 +69,7 @@ func TestAPrivateCreateOnAStreamWithoutThePrivateFormsSucceedsAndReadsThemLater(
 	if err != nil {
 		t.Fatalf("OpenConsumers on a stream without the private families: %v", err)
 	}
-	for _, row := range []string{"private-dispatch", "private-merge-holds", "private-wake"} {
+	for _, row := range []string{"private-dispatch", "private-wake"} {
 		if info := consumerInfo(t, stream, tableRow(spec.Project, row).Name); info.Config.FilterSubject != tableRow(spec.Project, row).Filter {
 			t.Fatalf("%s filters %q, want %s", info.Name, info.Config.FilterSubject, tableRow(spec.Project, row).Filter)
 		}
@@ -90,11 +89,8 @@ func TestAPrivateCreateOnAStreamWithoutThePrivateFormsSucceedsAndReadsThemLater(
 	testwait.Eventually(t, "the private event applied", func() bool { return slices.Equal(appliedEvents(t, pool), []string{"dispatch-private-later"}) })
 }
 
-// A subject in the private form of the daemon's project decodes as its public form: an issue event,
-// a merge holds event and a wake of CAPTURE under private.CAPTURE. decode to the fact, the event id
-// and the source the public subject gives. Another project's private subject is no fact and no
-// error, even with a payload that does not decode, so it is acknowledged untouched rather than
-// given up.
+// The daemon decodes its private issue events and wakes as it does their public forms.
+// A private subject of another project returns no fact or error, even with an invalid payload.
 func TestAPrivateSubjectDecodesAsItsPublicForm(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -102,7 +98,6 @@ func TestAPrivateSubjectDecodesAsItsPublicForm(t *testing.T) {
 		data         []byte
 	}{
 		{"an issue event", "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t)},
-		{"a merge holds event", documentSubject("CAPTURE", record.MergeHoldsDocument, "artifact.version"), documentEnvelope(t, "CAPTURE", "artifact.version", true)},
 		{"a wake", legionWakeSubject, envelopeJSON(t, "listener-wake-private", "envoy", `{"kind":"listener_ready","at":1}`)},
 	} {
 		t.Run(row.name, func(t *testing.T) {

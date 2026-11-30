@@ -123,9 +123,8 @@ func didNotEndError(delivery uint64, recorded string) string {
 	return sentence + "; the last recorded error: " + recorded
 }
 
-// remadeFailures is, for each durable consumer createConsumer made again at a stored position in
-// this boot, or split made from an earlier release's consumer (Consumers.split), the stream
-// sequences of the open failures it had then. Such a consumer delivers those messages again with
+// remadeFailures tracks open failures read when createConsumer recreates a durable at its stored
+// position, keyed by consumer and stream sequence. The consumer can deliver those messages again with
 // a delivery count of 1, and this is what says one may have an open failure for its success to
 // delete (consumerRun.mayHaveFailed). It is read once, as the consumer is made, so the ordinary
 // delivery costs no statement. Run's opener can make a private consumer again while the other

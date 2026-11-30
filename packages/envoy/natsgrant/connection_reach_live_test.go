@@ -363,10 +363,9 @@ func (h *reachHub) staticDaemonRow(t *testing.T) {
 
 	daemon := &reachClient{who: "legion-daemon", conn: conn}
 	js := newReachJetStream(t, daemon)
-	table := daemonTable(t, reachPrivate)
-	dispatch, mergeHolds := table[0], table[1]
+	dispatch := daemonTable(t, reachPrivate)[0]
 	t.Cleanup(func() { h.deleteConsumer(t, dispatch.Name) })
-	filters := []string{dispatch.Filter, mergeHolds.Filter}
+	filters := []string{dispatch.Filter, "notifications.dispatch.document.PRIV.runbook-md.>"}
 	consumer, err := js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
 		Durable: dispatch.Name, FilterSubjects: filters, AckPolicy: jetstream.AckExplicitPolicy,
 	})

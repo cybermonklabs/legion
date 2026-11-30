@@ -23,9 +23,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The limits the listener reads a request body to, written here as numbers so that this file
-// compiles at the commit before them: the one every /v1 route reads to (apiBodyLimit), and each
-// webhook route's own (webhook's githubMaxBody and slackMaxBody).
+// The limits the listener reads a request body to: the one every /v1 route reads to (apiBodyLimit),
+// and each webhook route's own (webhook's githubMaxBody and slackMaxBody).
 const (
 	v1BodyLimit     = 4 << 20
 	githubBodyLimit = 25 << 20

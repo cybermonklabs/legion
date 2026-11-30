@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // conversationSession is the Envoy session the conversation-owned artifact belongs to.
@@ -24,7 +25,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	s := directServer(deps)
-	ctx := testViewer(t, context.Background(), personViewer(t, database, "alice"))
+	ctx := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
 
 	owner := createTestIssue(t, handler, "CORE", "Owner")
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -133,7 +134,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 				t.Errorf("search over a comment on the conversation's file panicked: %v", recovered)
 			}
 		}()
-		found, err := s.runFusedSearchQuery(ctx, searchParameters{text: "zebraquill", limit: 10})
+		found, err := s.runKeywordSearch(ctx, searchParameters{text: "zebraquill", limit: 10}, searchStatementBound)
 		if err != nil {
 			t.Errorf("search over a comment on the conversation's file: %v", err)
 			return

@@ -366,15 +366,12 @@ func (t *tableConsumer) opened(handle jetstream.Consumer, at time.Time) {
 // The public consumers are opened first, in table order, and one NATS refuses stops the boot,
 // naming the consumer and the project (openPublic). A consumer that exists keeps its name, its
 // position, its delivery counts and the start that created it, and takes the rest of this boot's
-// configuration, its one filter included: nats-server updates a consumer's filter in place and
-// keeps its ack floor, so a consumer an earlier release built on other filters moves onto its one
-// filter with no gap and no replay, the filter the table gives a consumer of its own split off it
-// first (split). A consumer created here for the first time starts at the next message
-// (createConsumer), so a first daemon on a stream that already holds history (production keeps 72
-// hours of it) does not replay it into admission. Boot opens the consumers before it reads its
-// Dispatch listing, so the listing covers the state before them and the consumers everything
-// published since, including what lands while the listing is read. A consumer that applied
-// messages before and is now missing starts at the last one it applied.
+// configuration, its one filter included. JetStream keeps the next stream sequence and
+// delivers the messages that match the new filter from that sequence onward. A public consumer
+// with no stored position starts at the next message (createConsumer), so a first daemon does
+// not replay retained history into admission. The Dispatch listing covers the state up to the
+// public consumer's start. The consumer covers later events, including those published while the
+// listing is read. A missing consumer with a stored position starts at its last applied message.
 //
 // Then the private consumers' first creates run concurrently, each within privateCreateBound
 // (openPrivate). One that does not go through neither fails OpenConsumers nor stops the boot: it
@@ -391,9 +388,8 @@ func (t *tableConsumer) opened(handle jetstream.Consumer, at time.Time) {
 // A NATS server that can skip a message on a consumer filtering on a wildcard and a literal at the
 // same token is refused before any consumer is opened, naming its version and the fixed releases
 // (envoy's natsversion.ConnectedRefusal, the rule the listener refuses one by): the stream is the
-// listener's, whose session consumers filter so and need such a server, and the Dispatch consumer
-// an earlier release built filters on the issue family beside this project's merge holds document
-// until this boot splits it. The daemon's boot ends on the error.
+// listener's, whose session consumers filter so and need such a server. The daemon's boot ends on
+// the error.
 // The version is decided on one the connection reports: a connection reconnecting or draining when
 // the boot reaches this is looked at again, within ctx (the boot attempt's 30 s bootTimeout, the
 // bound the first consumer's read after this has), and is never read as a server of no version.
@@ -483,28 +479,18 @@ func consumerDeleteSubject(name string) string {
 	return "$JS.API.CONSUMER.DELETE." + notificationStream + "." + name
 }
 
-// openPublic opens each public consumer of the table, in table order. Where one exists and its
-// filters still hold the filter of a consumer the table splits from it (DaemonConsumer.SplitFrom),
-// as the earlier release's Dispatch consumer held the merge holds document's beside the issue
-// events, that consumer is opened first (split), and this one is narrowed after. The first
-// consumer that cannot be read, created or updated ends the opening with its error.
+// openPublic opens each public consumer in table order. It updates an existing consumer in
+// place and stops at the first read, create or update that fails.
 func (c *Consumers) openPublic(ctx context.Context) error {
 	for _, consumer := range c.table {
-		if consumer.Private || consumer.open() != nil {
+		if consumer.Private {
 			continue
 		}
 		existing, err := c.readConsumer(ctx, consumer.Name)
 		if err != nil {
 			return c.notOpened(consumer.Name, err)
 		}
-		for _, into := range c.table {
-			if existing != nil && into.SplitFrom == consumer.Name && heldBy(existing.CachedInfo().Config, into.Filter) {
-				if err := c.split(ctx, consumer, into, existing.CachedInfo()); err != nil {
-					return err
-				}
-			}
-		}
-		handle, err := c.openConsumer(ctx, consumer.DaemonConsumer, existing, nil)
+		handle, err := c.openConsumer(ctx, consumer.DaemonConsumer, existing)
 		if err != nil {
 			return c.notOpened(consumer.Name, err)
 		}
@@ -519,56 +505,6 @@ func (c *Consumers) notOpened(name string, err error) error {
 	return fmt.Errorf("open the durable consumer %s of project %s on stream %s: %w", name, c.spec.Project, notificationStream, err)
 }
 
-// heldBy reports whether a filter of config, a consumer's as the server keeps it, holds filter
-// (natsgrant.DaemonConsumer.Holds): the consumer delivers every message filter matches.
-func heldBy(config jetstream.ConsumerConfig, filter string) bool {
-	for _, held := range append([]string{config.FilterSubject}, config.FilterSubjects...) {
-		if held != "" && (natsgrant.DaemonConsumer{Filter: held}).Holds(filter) {
-			return true
-		}
-	}
-	return false
-}
-
-// split opens into, a consumer the table splits from from, while from's filters, as an earlier
-// release built them, still hold into's filter (earlier is from's info as the server keeps it).
-// First from's open failures of the messages into's filter holds move to into, in one transaction,
-// so each such message has one record, under the consumer that is to apply it. Then into is opened
-// before openPublic narrows from, so a crash between the two leaves both, and the next boot splits
-// again and narrows. A missing into starts at from's ack floor plus one (createConsumer), so every
-// message of its filter that from had not acknowledged is delivered to it; from then delivers the
-// ones it held pending under its earlier filters, which it acknowledges untouched
-// (consumeMessage). into's open failures, the moved ones among them, are read into remade, for
-// their success to delete, whether into was made now or by a boot that stopped before the
-// narrowing.
-func (c *Consumers) split(ctx context.Context, from, into *tableConsumer, earlier *jetstream.ConsumerInfo) error {
-	project := c.spec.Project
-	var moved int
-	if err := store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		moved, err = record.NewStore().MoveOpenIntakeFailures(ctx, tx, project, from.Name, into.Name, into.Holds)
-		return err
-	}); err != nil {
-		return fmt.Errorf("split durable consumer %s off %s: %w", into.Name, from.Name, err)
-	}
-	existing, err := c.readConsumer(ctx, into.Name)
-	if err != nil {
-		return c.notOpened(into.Name, err)
-	}
-	handle, err := c.openConsumer(ctx, into.DaemonConsumer, existing, earlier)
-	if err != nil {
-		return c.notOpened(into.Name, err)
-	}
-	if err := readRemadeFailures(ctx, c.pool, project, into.Name, c.remade); err != nil {
-		return err
-	}
-	into.opened(handle, c.spec.Now())
-	c.spec.Logger.Info("intake: a durable consumer is split off the one an earlier release built, which is narrowed after it",
-		"consumer", into.Name, "from", from.Name, "filter", into.Filter, "start", handle.CachedInfo().Config.DeliverPolicy.String(),
-		"moved_failures", moved)
-	return nil
-}
-
 // openPrivate makes one try of consumer's create or update, a private consumer's, within
 // privateCreateBound, and reports whether it went through. One that does not, for any cause, is
 // kept as the consumer's refusal, which Lag names, is logged at warn with the consumer, the
@@ -580,7 +516,7 @@ func (c *Consumers) openPrivate(ctx context.Context, consumer *tableConsumer) bo
 	existing, err := c.readConsumer(try, consumer.Name)
 	if err == nil {
 		var handle jetstream.Consumer
-		if handle, err = c.openConsumer(try, consumer.DaemonConsumer, existing, nil); err == nil {
+		if handle, err = c.openConsumer(try, consumer.DaemonConsumer, existing); err == nil {
 			consumer.opened(handle, c.spec.Now())
 			return true
 		}
@@ -634,14 +570,13 @@ func (c *Consumers) readConsumer(ctx context.Context, name string) (jetstream.Co
 	return consumer, err
 }
 
-// openConsumer opens row's consumer on its one filter: it updates existing, the consumer as the
-// server keeps it, in place, keeping the start it was created with (JetStream refuses to change
-// it), or, where existing is nil, creates it (createConsumer, which earlier is passed to). The
-// subject of either names the consumer and its filter.
-func (c *Consumers) openConsumer(ctx context.Context, row natsgrant.DaemonConsumer, existing jetstream.Consumer, earlier *jetstream.ConsumerInfo) (jetstream.Consumer, error) {
+// openConsumer applies row's single filter. It updates an existing consumer in place, preserving
+// its start policy and delivery position, or creates it if missing. The request subject names the
+// consumer and its filter.
+func (c *Consumers) openConsumer(ctx context.Context, row natsgrant.DaemonConsumer, existing jetstream.Consumer) (jetstream.Consumer, error) {
 	config := jetstream.ConsumerConfig{Durable: row.Name, FilterSubject: row.Filter, AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait}
 	if existing == nil {
-		return c.createConsumer(ctx, row, config, earlier)
+		return c.createConsumer(ctx, row, config)
 	}
 	created := existing.CachedInfo().Config
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
@@ -658,30 +593,21 @@ func (c *Consumers) openConsumer(ctx context.Context, row natsgrant.DaemonConsum
 //     up, never for a message acknowledged without a transaction, so on a quiet project an old
 //     position is no sign of loss. The start is checked on the consumer's own first message
 //     (checkStart);
-//  2. earlier's ack floor plus one, earlier being the info of the consumer an earlier release
-//     built whose filters still hold row's filter (split), so every message of the filter that
-//     consumer had not acknowledged is delivered;
-//  3. the stored position of the consumer row is split from (SplitFrom): the last message that
-//     consumer applied, while it held row's filter or since;
-//  4. the next message, for a public consumer, so a first daemon on a stream that already holds
-//     history does not replay it into admission; or the first stored message of its filter, for
-//     a private one (DeliverAll), since no public consumer of the daemon delivers a message in
-//     the private form, so one stored before the private consumer's first create is one the
-//     daemon has not applied.
+//  2. the next message for a public consumer, so it does not replay retained history into
+//     admission, or the first retained message of the filter for a private consumer (DeliverAll),
+//     since no public consumer delivers private messages.
 //
-// A consumer made at its own or its earlier consumer's stored position delivers again the
-// messages after it, so its open failures are read into remade as it is made, for their success
-// to delete (remadeFailures); split reads them for a consumer made at an ack floor. One made at
-// the next message delivers none of them again, and the sweep gives up those it moved past. It
-// reads no stream state.
-func (c *Consumers) createConsumer(ctx context.Context, row natsgrant.DaemonConsumer, config jetstream.ConsumerConfig, earlier *jetstream.ConsumerInfo) (jetstream.Consumer, error) {
+// A consumer that starts at its stored position may redeliver messages with open failures.
+// Read those failures into remade so a successful delivery clears them (remadeFailures). A consumer
+// that starts at the next message replays none of them. The sweep gives up those it moves past.
+// No start requires a read of stream state.
+func (c *Consumers) createConsumer(ctx context.Context, row natsgrant.DaemonConsumer, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	project, logger := c.spec.Project, c.spec.Logger
 	at, stored, err := storedStreamTime(ctx, c.pool, row.Name)
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case stored:
+	if stored {
 		if err := readRemadeFailures(ctx, c.pool, project, row.Name, c.remade); err != nil {
 			return nil, err
 		}
@@ -693,34 +619,6 @@ func (c *Consumers) createConsumer(ctx context.Context, row natsgrant.DaemonCons
 		logger.Info("intake: a missing durable consumer is created at the last message it applied",
 			"consumer", row.Name, "start", at.UTC().Format(time.RFC3339Nano))
 		checkStart(consumer, logger, row.Name, at)
-		return consumer, nil
-	case earlier != nil:
-		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, earlier.AckFloor.Stream+1
-		consumer, err := c.js.CreateConsumer(ctx, notificationStream, config)
-		if err != nil {
-			return nil, err
-		}
-		logger.Info("intake: a durable consumer is created at the first message the consumer it is split from had not acknowledged",
-			"consumer", row.Name, "from", row.SplitFrom, "start_seq", config.OptStartSeq)
-		return consumer, nil
-	case row.SplitFrom != "":
-		from, fromStored, err := storedStreamTime(ctx, c.pool, row.SplitFrom)
-		if err != nil {
-			return nil, err
-		}
-		if !fromStored {
-			break
-		}
-		if err := readRemadeFailures(ctx, c.pool, project, row.Name, c.remade); err != nil {
-			return nil, err
-		}
-		config.DeliverPolicy, config.OptStartTime = jetstream.DeliverByStartTimePolicy, &from
-		consumer, err := c.js.CreateConsumer(ctx, notificationStream, config)
-		if err != nil {
-			return nil, err
-		}
-		logger.Info("intake: a missing durable consumer is created at the last message the consumer it is split from applied",
-			"consumer", row.Name, "from", row.SplitFrom, "start", from.UTC().Format(time.RFC3339Nano))
 		return consumer, nil
 	}
 	config.DeliverPolicy = jetstream.DeliverNewPolicy
@@ -1414,10 +1312,9 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 //
 //  0. Outside the filter. A message whose subject the filter of the consumer that delivered it
 //     does not hold (natsgrant.DaemonConsumer.Holds) is acknowledged with no transaction and
-//     logged at debug, and its open failure, where it may have one, deleted after: a consumer
-//     narrowed in place delivers the messages it held pending under its earlier filters
-//     (nats-server v2.15.1, server/consumer.go, consumer.updateConfig), and each of them is
-//     handled once, by the consumer whose filter holds it.
+//     logged at debug. JetStream can redeliver an unacknowledged message that matched a filter
+//     removed by an in-place update. This check keeps such a delivery out of the decoder and
+//     clears any open failure when the acknowledgement succeeds.
 //  1. Decode. A message that does not decode is recorded as given up and terminated at once
 //     (consumerRun.undecodable), before anything else starts, so it pays for neither a goroutine
 //     nor a ticker.
@@ -1458,7 +1355,7 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
 	if !run.consumer.Holds(message.Subject()) {
-		logMessage(spec.Logger, slog.LevelDebug, "intake: a message outside its consumer's filter was acknowledged untouched; the consumer whose filter holds it handles it",
+		logMessage(spec.Logger, slog.LevelDebug, "intake: a message outside its consumer's filter was acknowledged untouched",
 			message, "consumer", run.consumer.Name, "filter", run.consumer.Filter)
 		return acknowledged(ctx, message, metadata, run, run.mayHaveFailed(metadata), false)
 	}
@@ -1477,6 +1374,18 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if decoded.Refused != nil && run.dropped.refused.Add(decoded.EventID) {
 		attributes := append([]any{"event_id", decoded.EventID, "reason", decoded.Refused.reason}, decoded.Refused.settlement.attributes()...)
 		logMessage(spec.Logger, slog.LevelWarn, "intake: a checks settlement was dropped: the decoder refused it", message, attributes...)
+	}
+	// A pull request on an issue's branch whose head is not in the event's repository decodes to no
+	// fact and is acknowledged below, so this line is all that is left of it: at INFO when it names
+	// another repository, a fork; at WARN when it names none, which is a deleted fork or a listener
+	// before legion-envoy-v29.1.0, whose every pull-request event the daemon drops.
+	if foreign := decoded.ForeignHead; foreign != nil {
+		level := slog.LevelInfo
+		if foreign.headRepo == "" {
+			level = slog.LevelWarn
+		}
+		logMessage(spec.Logger, level, "intake: a pull request on an issue's branch was dropped: its head is not in the event's repository", message,
+			"event_id", decoded.EventID, "branch", foreign.branch, "head_repo", foreign.headRepo)
 	}
 	if decoded.LegacyName {
 		if count, due := run.names.legacyRead(spec.Now()); due {

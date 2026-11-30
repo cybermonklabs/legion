@@ -211,7 +211,7 @@ var (
 func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 	const priv = "PRIV"
 	const privDelete = heldDelete + "legion-go-PRIV-dispatch-server"
-	kinds := []string{"dispatch", "merge-holds", "github", "wake", "private-dispatch", "private-merge-holds", "private-wake"}
+	kinds := []string{"dispatch", "github", "wake", "private-dispatch", "private-wake"}
 	each := func(call, after string) []string {
 		out := make([]string, len(kinds))
 		for i, kind := range kinds {
@@ -225,16 +225,12 @@ func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 		require.Equal(t, natsgrant.Permissions{
 			Publish: slices.Concat(each(heldInfo, ""), []string{
 				heldCreate + "legion-go-PRIV-dispatch.notifications.dispatch.issue.>",
-				heldCreate + "legion-go-PRIV-merge-holds.notifications.dispatch.document.PRIV.merge-holds-md.>",
 				heldCreate + "legion-go-PRIV-github.notifications.github.>",
 				heldCreate + "legion-go-PRIV-wake.notifications.legion.wake",
 				heldCreate + "legion-go-PRIV-private-dispatch.private.PRIV.notifications.dispatch.issue.>",
-				heldCreate + "legion-go-PRIV-private-merge-holds.private.PRIV.notifications.dispatch.document.PRIV.merge-holds-md.>",
 				heldCreate + "legion-go-PRIV-private-wake.private.PRIV.notifications.legion.wake",
 				heldCreate + "legion-go-PRIV-dispatch-probe.notifications.dispatch.issue.>",
-				heldCreate + "legion-go-PRIV-merge-holds-probe.notifications.dispatch.document.PRIV.merge-holds-md.>",
 				heldCreate + "legion-go-PRIV-private-dispatch-probe.private.PRIV.notifications.dispatch.issue.>",
-				heldCreate + "legion-go-PRIV-private-merge-holds-probe.private.PRIV.notifications.dispatch.document.PRIV.merge-holds-md.>",
 			}, each(heldNext, ""), each(heldAck, ".>"), []string{privDelete}),
 			Subscribe: []string{
 				"notifications.envoy.exceptions.notifications.role.>",
@@ -269,7 +265,7 @@ func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 			}
 			require.Equal(t, []string{heldCreate + consumer.Probe + "." + consumer.Filter}, naming, "the entries naming the probe %s", consumer.Probe)
 		}
-		require.Equal(t, 4, probes, "the table's four Dispatch consumers each have a probe")
+		require.Equal(t, 2, probes, "the public and private Dispatch consumers each have a probe")
 	})
 
 	t.Run("each entry of a held grant that reaches a private subject names one of its projects", func(t *testing.T) {

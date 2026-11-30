@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   Only a Legion daemon that connects through a `daemon/-/-` entry receives a NATS grant limited to its exchange projects.
-  It opens seven durables with one filter each: Dispatch issues, merge holds, GitHub, wakes and the private forms of Dispatch issues, merge holds and wakes.
+  It opens five durables with one filter each: public Dispatch issues, GitHub events, public wakes, private Dispatch issues, and private wakes.
   It preserves the prior consumers' positions during upgrade and retries private creates that fail.
   GitHub uses one filter for all repositories.
   The decoder filters by repository without a JetStream request.

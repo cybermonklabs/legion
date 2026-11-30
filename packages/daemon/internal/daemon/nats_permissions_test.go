@@ -60,11 +60,9 @@ func withoutEarlierDeletes(lines, subjects []string) []string {
 	})
 }
 
-// The deployment and this proof share natsgrant.Daemon: core wraps the same values as the
-// NATS server grant, while this test drives the daemon's real connection, seven durable consumers,
-// acknowledgements, and exceptions subscription through it. The one call the grant refuses is
-// each start's delete of the durable in natsgrant.DaemonEarlierConsumers: the
-// daemon logs it at warn and starts.
+// This test uses the same natsgrant.Daemon permissions as the deployment. The daemon connects,
+// opens five durables, acknowledges messages and subscribes to role exceptions. The grant
+// refuses only the delete of the obsolete durable, which the daemon logs without stopping boot.
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
 	project := daemonGrantConfig("").Project

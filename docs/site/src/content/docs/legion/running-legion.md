@@ -179,9 +179,9 @@ runtime starts, which covers what arrived while the daemon was down, and a start
 GitHub's merge state `unknown` asks for the ladder below; once an agent's handoff has
 been recorded, the moment the daemon next decides on that pull request's state; in the merge-state
 ladder, five reads half a minute apart, which a review round whose approval waits on GitHub asks
-for, a push to the head of an issue in `implementing`, `testing`, `reviewing`, `accepting`, `retro`
-or `merging` asks for, and a push to the base asks for each issue standing in one of those phases
-but `implementing`; after a ladder whose five
+for, a push to the head of an issue in the workflow, from `admitted` through `merging`, asks for,
+and a push to the base asks for each such issue whose pull request is open on that base; after a
+ladder whose five
 reads all answered `unknown`, or a second read of a conflict whose five attempts answered no
 state, again and again with waits of one, two, four and eight minutes and then ten, until GitHub
 answers a state, the head moves or the pull request is no longer open, each
@@ -1526,9 +1526,11 @@ Closing the terminal leaves the project without one, and the daemon logs
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
    at no counts: the migration fills none in from the past. An issue's counts add up to no more
    than its `pass`, which counts every move back, while its `rounds` counts review rounds alone,
-   a conflict round included. They can add up to less, for example where a move was made at a
-   conflicting head, which raises `pass` and no pair, or where the issue was already in flight at
-   the upgrade. A hook of `hooks:` counts from the first move back after the upgrade.
+   a conflict round included. They can add up to less, for example where a move was made while
+   the daemon's request to merge the base forward onto the current head was open and not withdrawn,
+   which raises `pass` and no pair, or where the issue was already in flight at the upgrade. A move
+   at a head that only conflicts with its base raises its pair as any other. A hook of `hooks:`
+   counts from the first move back after the upgrade.
 4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
    pod keeps the image it started with; every pod the daemon starts afterwards, for the next phase
    or a resumed worker, runs the new one. At a release that moves the daemon API contract, the
@@ -1647,11 +1649,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   claims nothing will wake: none
   webhook App missing: none
   consumer legion-go-WIDGETS-dispatch: 0 waiting
-  consumer legion-go-WIDGETS-merge-holds: 0 waiting
   consumer legion-go-WIDGETS-github: 3 waiting, last acknowledgement 2s ago
   consumer legion-go-WIDGETS-wake: 0 waiting
   consumer legion-go-WIDGETS-private-dispatch: 0 waiting
-  consumer legion-go-WIDGETS-private-merge-holds: 0 waiting
   consumer legion-go-WIDGETS-private-wake: 0 waiting
   intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
@@ -1826,16 +1826,14 @@ Closing the terminal leaves the project without one, and the daemon logs
   It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
   after a boot onto a new plugin contract.
 
-  `legion state` reports lag for seven durable consumers on `ENVOY_NOTIFICATIONS`, in this order:
+  `legion state` reports lag for five durable consumers on `ENVOY_NOTIFICATIONS`, in this order:
 
   | Consumer | Events |
   | --- | --- |
   | `legion-go-<project>-dispatch` | Public Dispatch issue events |
-  | `legion-go-<project>-merge-holds` | The project's public merge-holds events |
   | `legion-go-<project>-github` | Public GitHub events from every repository |
   | `legion-go-<project>-wake` | Public Envoy listener wakes |
   | `legion-go-<project>-private-dispatch` | The project's private Dispatch issue events |
-  | `legion-go-<project>-private-merge-holds` | The project's private merge-holds events |
   | `legion-go-<project>-private-wake` | The project's private Envoy listener wakes |
 
   Each `consumer` line counts messages not yet delivered or still waiting for acknowledgement.
@@ -1933,7 +1931,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `webhook App missing` lines from, this release's and one of contract 152's alike — and `caches`,
   the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
   of an earlier contract is served the block in the shape it reads),
-  `consumers` (the seven durables in table order, with `name`, `waiting`, `lastHandledAt`, `stalled` and optional `unavailable`;
+  `consumers` (the five durables in table order, with `name`, `waiting`, `lastHandledAt`, `stalled` and optional `unavailable`;
   `oldestAt` and `oldestAgeSeconds` give the time and age of the last acknowledgement, or null if nothing waits or JetStream reports no acknowledgement),
   `intakeGiveUps` (`consumers`, each consumer with an open give-up as `name`, `open` and
   `newestSeq`, and `newest`, the 50 open give-ups given up last, latest first, each with `id`,

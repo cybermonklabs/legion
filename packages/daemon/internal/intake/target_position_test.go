@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/subjectforms"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -208,13 +207,12 @@ func storeIssueEvent(t *testing.T, js jetstream.JetStream, subject, id string) *
 
 const publicIssueSubject = "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"
 
-// The reconcile target is the largest last stored sequence over the filters of the four Dispatch
-// consumers, each read from its own probe, and never the stream's own last sequence:
-//   - no Dispatch event stored, a GitHub event and a wake on the stream: 0;
-//   - an issue event, then a merge holds event, then a GitHub event: the merge holds event's
-//     sequence, its filter's last, not the stream's;
-//   - a private issue event of CAPTURE and then one of OTHER: the one of CAPTURE, since the filter
-//     of CAPTURE's private Dispatch consumer holds no other project's.
+// The reconcile target is the largest last stored sequence over the two Dispatch issue filters.
+// Each probe reads its filter, not the stream's latest sequence:
+//   - a GitHub event and wake with no issue events give zero;
+//   - a public issue event followed by a GitHub event gives the issue sequence;
+//   - a public issue event followed by private issues of CAPTURE and OTHER gives the CAPTURE
+//     private issue sequence alone, since CAPTURE's private filter does not hold OTHER's subjects.
 //
 // Control: the stream's last sequence would be every row's answer read from STREAM.INFO, which the
 // second and third rows tell apart.
@@ -229,13 +227,13 @@ func TestTheReconcileTargetIsTheLastStoredSequenceOfEachDispatchFilter(t *testin
 			publish(t, js, legionWakeSubject, envelopeJSON(t, "wake-1", "envoy", `{"kind":"listener_ready","at":1}`))
 			return 0
 		}},
-		{"an issue event, a merge holds event, then a GitHub event", func(t *testing.T, js jetstream.JetStream) uint64 {
-			storeIssueEvent(t, js, publicIssueSubject, "dispatch-issue-1")
-			hold := publish(t, js, documentSubject("CAPTURE", record.MergeHoldsDocument, "artifact.version"), documentEnvelope(t, "CAPTURE", "artifact.version", true))
+		{"a public issue event, then a GitHub event", func(t *testing.T, js jetstream.JetStream) uint64 {
+			issue := storeIssueEvent(t, js, publicIssueSubject, "dispatch-issue-1")
 			publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
-			return hold.Sequence
+			return issue.Sequence
 		}},
-		{"a private issue event of CAPTURE, then one of OTHER", func(t *testing.T, js jetstream.JetStream) uint64 {
+		{"a public issue, a private issue of CAPTURE, then one of OTHER", func(t *testing.T, js jetstream.JetStream) uint64 {
+			storeIssueEvent(t, js, publicIssueSubject, "dispatch-public-1")
 			private := storeIssueEvent(t, js, privateIssueSubject, "dispatch-private-1")
 			storeIssueEvent(t, js, subjectforms.PrivateSubject("OTHER", "notifications.dispatch.issue.OTHER.OTHER-1.issue.updated"), "dispatch-other-1")
 			return private.Sequence
@@ -255,10 +253,10 @@ func TestTheReconcileTargetIsTheLastStoredSequenceOfEachDispatchFilter(t *testin
 	}
 }
 
-// The position combines the four Dispatch consumers of the table, the private ones not open
-// included through their probes: idle when every one is, its ack floor the lowest among those
-// that are not, so a hold is released (Reached) once each has acknowledged every message to the
-// target or is idle. One row for each state:
+// The position combines the public and private Dispatch consumers. A private consumer that is
+// not open counts through its probe. The position is idle when both consumers are idle, and its
+// ack floor is the lowest among the busy ones. A hold releases once both are idle or have reached
+// the target (Reached). The rows exercise these states:
 //   - all idle: the reading is idle, and the target 0;
 //   - one with a pending message: not idle, at its floor, short of the target;
 //   - one past the target and one idle: not idle, at the busy one's floor, which reaches the target;
@@ -281,8 +279,7 @@ func TestTheReconcileTargetIsTheLastStoredSequenceOfEachDispatchFilter(t *testin
 func TestTheDispatchPositionCombinesEveryDispatchConsumer(t *testing.T) {
 	t.Parallel()
 	const project = "CAPTURE"
-	dispatch, mergeHolds := dispatchConsumerName(project), mergeHoldsConsumerName(project)
-	privateDispatch, privateMergeHolds := privateDispatchConsumerName(project), tableRow(project, "private-merge-holds").Name
+	dispatch, privateDispatch := dispatchConsumerName(project), privateDispatchConsumerName(project)
 	privateProbe := tableRow(project, "private-dispatch").Probe
 	holdWaits := "an admission hold waits for a confirmed reading"
 
@@ -326,7 +323,7 @@ func TestTheDispatchPositionCombinesEveryDispatchConsumer(t *testing.T) {
 		for _, position := range r.positions(t) {
 			if position.Idle || position.AckFloorStream != int64(applied.Sequence) || !position.Reached(target) {
 				t.Fatalf("position with %s busy past the target %d at ack floor %d and %s idle = %+v, want not idle at that floor, which reaches the target",
-					dispatch, target, applied.Sequence, mergeHolds, position)
+					dispatch, target, applied.Sequence, privateDispatch, position)
 			}
 		}
 	})
@@ -334,13 +331,13 @@ func TestTheDispatchPositionCombinesEveryDispatchConsumer(t *testing.T) {
 	t.Run("one behind the target and the rest idle", func(t *testing.T) {
 		t.Parallel()
 		r := newPositionRig(t, nil)
-		hold := publish(t, r.js, documentSubject(project, record.MergeHoldsDocument, "artifact.version"), documentEnvelope(t, project, "artifact.version", true))
+		issue := storeIssueEvent(t, r.js, privateIssueSubject, "dispatch-private-1")
 		target := r.target(t)
 		r.runHolding(t, 0)
-		r.awaitBusy(t, mergeHolds, 0)
+		r.awaitBusy(t, privateDispatch, 0)
 		for _, position := range r.positions(t) {
 			if position.Idle || position.AckFloorStream != 0 || position.Reached(target) {
-				t.Fatalf("position with %s busy with event %d, behind the target %d, = %+v, want not idle at ack floor 0, short of the target", mergeHolds, hold.Sequence, target, position)
+				t.Fatalf("position with %s busy with event %d, behind the target %d, = %+v, want not idle at ack floor 0, short of the target", privateDispatch, issue.Sequence, target, position)
 			}
 		}
 	})
@@ -362,7 +359,7 @@ func TestTheDispatchPositionCombinesEveryDispatchConsumer(t *testing.T) {
 
 	t.Run("a private consumer not open with nothing stored on its filter", func(t *testing.T) {
 		t.Parallel()
-		r := newPositionRig(t, nil, privateDispatch, privateMergeHolds)
+		r := newPositionRig(t, nil, privateDispatch)
 		storeIssueEvent(t, r.js, subjectforms.PrivateSubject("OTHER", "notifications.dispatch.issue.OTHER.OTHER-1.issue.updated"), "dispatch-other-1")
 		for _, position := range r.positions(t) {
 			if !position.Idle {
@@ -379,7 +376,7 @@ func TestTheDispatchPositionCombinesEveryDispatchConsumer(t *testing.T) {
 		var stored *jetstream.PubAck
 		r := newPositionRig(t, func(js jetstream.JetStream) {
 			stored = storeIssueEvent(t, js, privateIssueSubject, "dispatch-private-1")
-		}, privateDispatch, privateMergeHolds)
+		}, privateDispatch)
 		target := r.target(t)
 		if target != int64(stored.Sequence) {
 			t.Fatalf("DispatchTarget = %d, want the private event's %d: a consumer not open counts through its probe", target, stored.Sequence)
@@ -396,7 +393,7 @@ func TestTheDispatchPositionCombinesEveryDispatchConsumer(t *testing.T) {
 		var stored *jetstream.PubAck
 		r := newPositionRig(t, func(js jetstream.JetStream) {
 			stored = storeIssueEvent(t, js, privateIssueSubject, "dispatch-private-1")
-		}, privateDispatch, privateMergeHolds)
+		}, privateDispatch)
 		r.gate.refuse(privateProbe)
 		target := r.target(t)
 		if target != 0 {

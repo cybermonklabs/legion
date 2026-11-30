@@ -33,6 +33,7 @@ func (invalidGroupQueryFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, 
 func (invalidGroupQueryFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestProjectAccessOwnerAndGroups(t *testing.T) {
+	t.Parallel()
 	const (
 		owner   = "owner@example.com"
 		other   = "other@example.com"

@@ -25,7 +25,7 @@ Each item below names a variable, then its purpose.
 
   Postgres connection string.
   Dispatch applies embedded migrations before serving.
-  The pool size is fixed in code (`store.sharedPoolSize`), so a connection string carrying `pool_max_conns` is refused at startup; remove the parameter.
+  The pools' sizes are fixed in code (`store.systemPoolSize` for the system pool and `store.requestPoolSize` for the request pool, "Database migrations" below), so a connection string carrying `pool_max_conns` is refused at startup; remove the parameter.
 
 - `DISPATCH_AGENT_TOKEN`
 
@@ -780,8 +780,16 @@ It runs under the lease `ci-reconcile` with that 5 minutes as its period, so one
   A record cannot tell "no more checks" from "their webhooks never reached me": on 2026-11-22 the listener answered GitHub 503 for about a minute while NATS moved, a pass then wrote the runs that had finished in that minute, and the store announced `checks settled` on heads whose CI GitHub was still running.
   When a head is ready to settle and the listener holds its claim, the listener publishes nothing yet: it writes a verify request, the key `verify.<the record's key>` of the CI bucket, naming the settlement episode (the claim's generation), and keeps the KV revision that write got.
 
-- The verify loop (`cireconcile.Reconciler.Verify`) runs every 5 seconds (`cireconcile.VerifyInterval`) in each Dispatch process: it reads the CI bucket's stream identity and lists the requests, each at the revision the bucket holds it at, with no lease; a pass that lists none takes no lease and logs nothing, which is every pass while no listener runs with the setting on.
-  A pass that lists some answers them under the lease `ci-verify`, its own reservation of the lease pool and apart from the pass's own, and reads each head from GitHub: every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, with no ETag.
+- The verify loop (`cireconcile.Reconciler.Verify`) runs every 5 seconds (`cireconcile.VerifyInterval`) in each Dispatch process: it lists the requests, each at the revision the bucket holds it at and with the identity of the stream it was read in, with no lease; a pass that lists none takes no lease and logs nothing, which is every pass while no listener runs with the setting on.
+  It lists them from the process's one watch of the verify keys (`cistore.VerifyWatch`), which the first pass makes and which follows every put and delete of the bucket for the process's life: a new watch of the bucket's last message on each key starts at the stream's first sequence, and every answered request leaves a delete marker for the bucket's 7-day TTL, so the server serves each new watch by walking the stream from its oldest verify message.
+  Six events make a new watch, a walk of the bucket whole: the bucket deleted and created again; the watcher ended (its connection closed, or nats.go met a failure it does not retry while it made its ordered consumer again); a read whose scan delivers nothing for 8 seconds; a read whose completion check cannot read the bucket's stream; reads of the stream failing without a break for 30 minutes; and a read of the stream answered "stream not found" for the stream the watch reads.
+  The watcher's own re-reads wait a backoff of 5 seconds, doubled at each up to 2 minutes and from 5 seconds again once a read completes (`kvwatch.WithRereadBackoff`, which also sets the 8-second scan idle timeout, `kvwatch.BackoffScanIdleTimeout`), and the watcher stops the read it is to re-read when it arms one, which deletes that read's consumer, so no consumer of the watch is left to nats.go in the wait; a listing makes the watcher again when it ended, when its connection closed while a re-read waited, or when a read of the stream was answered "stream not found", by the same backoff: at once, then after 5 seconds, doubled at each up to 2 minutes, and at once again after a listing has found the watch following.
+  So a hub that stalls costs each process at most one walk of the bucket whole every 2 minutes once the backoff has reached its cap, starting from 5 seconds again after each read that completes.
+  After a NATS reconnect, and at each check of the consumer's idle heartbeats, every 10 seconds, that heard nothing since the check before, nats.go makes the watch's consumer again from the record after the last verify record it delivered, and the server walks every block written since that record, the bucket whole for a watch that has delivered no record yet; a read whose scan delivers nothing for 8 seconds is stopped then, before nats.go's first check, 10 seconds after the consumer's create, and the shutdown deletes the consumer.
+  A listing waits up to 4 seconds until the watch follows the bucket, its first read or the read a repair or a re-read began, and answers an error if it does not by then; it forgets a request the bucket stored longer ago than the bucket's MaxAge, which the bucket expires with no delete marker.
+  The watch follows the bucket a moment behind its writes, so a request written as a pass lists may be listed only by the next pass.
+
+- A verify pass that lists some requests answers them under the lease `ci-verify`, its own reservation of the lease pool and apart from the pass's own, and reads each head from GitHub: every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, with no ETag.
   It writes what it read by the pass's own rules, the runs in one compare-and-swap, and then writes the request's revision and the stream identity as the record's `verified_rev` and `verified_stream` (`cistore.Writer.MarkVerified`): the revision it read before the GitHub read, kept through every retry of that write and never read again after the GitHub read.
   `MarkVerified` refuses an answer read in a stream the bucket is no longer held in, since a bucket deleted and created again numbers its revisions from 1 again.
   A read that fails, a listing that does not end, and a write that does not land write no `verified_rev`; an answer read whole counts even when it is empty.
@@ -790,7 +798,7 @@ It runs under the lease `ci-reconcile` with that 5 minutes as its period, so one
   The loop gives an episode up only for a failure no later read mends, at once: the App not installed on the repository, GitHub's 404, 410 or 403 with no rate limit behind it, a page past the response limit, a listing past 100 pages, or the answer's own write past the record's bound.
   It logs one ERROR, `ci verify gave up an episode: no later read of the head mends its failure`, deletes the request at its revision, and deletes every later request of that episode unread.
   A write of what GitHub answered past the record's bound is no failure: the store writes the record marked Overflowed, which never settles, and the listener lets its claim go when it sees that.
-  The loop deletes an answered request only where the key still holds it at that revision (`cistore.Writer.DoneVerifying`), so a request written meanwhile stays for its next read.
+  The loop deletes an answered request only where the key still holds it at that revision (`cistore.Writer.DoneVerifying`), so a request written meanwhile stays for its next read; a request it deleted, or found gone, leaves the watch at once, so one removed with no delete marker, by a purge of its key, is not listed again.
 
 - The listener publishes once the record's `verified_rev` is at or past its request's revision and below the record's own revision, its `verified_stream` is the bucket's stream now, the record is still ready to settle on what the read merged in, and the record still carries the exact claim it asked under, with more than 30 seconds of the claim's life left; that check reads the record fresh, and it is the authorization point (`cistore.Store.ClaimStillHeld`).
   An authorization read that fails keeps the wait and looks again a second later.
@@ -802,8 +810,15 @@ It runs under the lease `ci-reconcile` with that 5 minutes as its period, so one
   With Dispatch down nothing is published.
   A wait the listener drops deletes its own request.
 
-- The pass reads the commit statuses of a repository's heads only where the App's token for that repository holds Commit statuses, at read or write (`githubapp.Client.RepositoryTokenWithStatuses`).
-  It reads that from the `permissions` GitHub answers with the token itself (`POST /app/installations/{id}/access_tokens`), not from the installation: the client keeps a token until 5 minutes before it expires, so a token minted before a person approved Commit statuses does not hold it while the installation already does.
+- The pass reads the commit statuses of a repository's heads only where the App's token for that repository holds Commit statuses at read (`githubapp.Client.RepositoryTokenWithStatuses`).
+  An installation-token mint asks only for the reads that installation grants at read or write, within actions, checks, contents, issues, metadata, pull requests and statuses.
+  A missing read is omitted from the token request, so it does not stop the installation's other reads.
+  An installation that grants none of those seven reads gets no token and the error names them: Dispatch never sends a mint request without permissions, because GitHub answers one with every permission the installation holds.
+  The client reuses grants read less than ten minutes ago by a repository or installation-list lookup; a mint without a fresh grant first reads `GET /app/installations/{id}` under the App JWT, and caches that answer for the same ten minutes.
+  A mint with a fresh cached grant makes no extra GitHub lookup.
+  A mint GitHub refuses, such as a `422` for a read removed from the grant since the client read it, drops the cached grant, so the next mint reads the grant again.
+  Dispatch refuses a token response that grants more than that mint asked for, before the token can be handed out, cached or registered with the rate counter.
+  The pass reads Commit statuses from the token's own `permissions` in the mint response (`POST /app/installations/{id}/access_tokens`), not from the installation's separately cached grant.
   For such a repository the query asks for the head commit's combined status too (`status { contexts { context state createdAt targetUrl description } }`, `headsQueryWithStatuses`), which adds no connection and no request, and every other repository is sent the query it was sent before the pass read statuses, byte for byte.
   A head read over REST lists its statuses once its check runs and check suites are recorded: `GET /repos/{owner}/{repo}/commits/{sha}/status`, at `per_page=100`, page by page and conditional on the ETags the pass kept, as the other two listings are.
   A status in `success`, `failure` or `error` is mapped into the REST shape (`context`, `state`, `created_at`, `target_url`, `description`) and recorded through `contracts.GithubStatusObservation`, and a `pending` or `expected` one is not recorded.
@@ -1524,6 +1539,7 @@ What the two processes share, and what each keeps to itself:
 
 - Each build's dashboard assets are in the database.
   Every process publishes its web dist's assets at boot, before it listens (`internal/dispatch/dashboard`, migration `0136`), and answers a local miss under `/assets/` from there (Routes, below), so a page of one build served by one process is served its chunks by a process of another build.
+  The published files include the `.br` and `.gz` copy the web build writes beside each JavaScript, CSS and SVG file of at least 1 KiB (`packages/dispatch/web/src/precompressed-assets.ts`).
   A process that cannot publish (the database refuses the write, or the build holds a file over 8 MiB, which CI's `bun run check:asset-sizes` in `packages/dispatch` refuses first) exits before it is ready, so a rolling update keeps the processes it would have replaced.
   A restart on a build already stored writes no bytes.
   The prune after each publish keeps every build a live server process serves and the 20 builds started most recently;
@@ -1661,7 +1677,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Pool | Connections | What takes them |
 | --- | --- | --- |
 | Request (`requestPoolSize`) | 48 | Every request's own statements, as `dispatch_app` under the caller's viewer (`store.OpenRequestPool`): each statement or batch in a transaction of its own that sends the viewer's settings first, and each transaction a request opens. |
-| System (`sharedPoolSize`) | 16 | The migrations, the background loops, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions), as the login that owns the tables; and each request's two short reads before it has a viewer, its credential and `access.Resolve`. |
+| System (`systemPoolSize`) | 16 | The migrations, the background loops, settlements, the document service, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions), as the login that owns the tables; each request's statements before it has a viewer, its credential's (a personal token's read of its row and the update that records its use) and `access.Resolve`; and the API's own work, which the request store sends here under the mark of the server's own work (`store.WithSystemWork`). |
 | Leases (`store.LeasePoolSize`) | 32 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the CI verify loop's lease, the embeddings `project_key` fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's two, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
@@ -1816,6 +1832,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **SQL.**
   Expand-then-contract across two releases (Database migrations, below), unchanged.
+
+- **Row security.**
+  The names of the viewer's settings (`dispatch.viewer_sees`, `dispatch.viewer_person`, `dispatch.viewer_open`, `dispatch.viewer_session`, `dispatch.viewer_private` and `dispatch.viewer_credential`) and of the functions that read them (`dispatch_viewer_sees()` and the others, Database migrations, below) are a surface the two builds share.
+  The policies are the database's, so both builds' requests meet the same ones, and a setting a build does not send reads as its fail-closed default, which hides every row of a project.
+  So a build that renames a setting or a reader adds the new name first, keeps the old one working beside it, and drops the old one only in a later release, once no running build sends or reads it.
+  While the release that brought row security rolls, the build before it runs as the login that owns the tables, so it meets no policy and reads and writes every row as it did.
 
 - **Owner locks.**
   Both builds' writers of one issue, document or project exclude each other, so a write of either build decides on what the other committed.
@@ -2014,7 +2036,8 @@ A process that finds it held tries again
   `DISPATCH_TEST_REDELIVERY_INTERVAL` replaces the sweep's 2 minutes for an end-to-end test, and a deployment never sets it.
   `DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1` runs the architecture import's first pass as the process starts, rather than after the random delay, for an end-to-end test that must see a pass inside its window, as `DISPATCH_TEST_RECONCILE_AT_START=1` does for the delivery reconcile, and a deployment never sets either.
   GitHub has no feed of what these three would miss.
-  A reconcile pass re-reads the pull request heads first, whether or not the deployment has delivery settings and outside the deploy repository's permission check (`Reconcile.runOnce`), since every deployment compares a recorded result with those heads;
+  A reconcile pass reads the pull request heads first: the rows a write left unread and the rows an older attribution rule judged, never a row a read has stamped on a timer (`delivery.ListStalePullRequestHeads`).
+  It runs whether or not the deployment has delivery settings and outside the deploy repository's permission check (`Reconcile.runOnce`), since every deployment compares a recorded result with those heads;
   every other step of the pass is gated on the settings and on that check, so a deployment with no settings runs the head pass and nothing else.
 
 - The CI reconcile pass (`cireconcile.Interval`, lease `ci-reconcile`) runs every 5 minutes through `duty.RunLeased`, its first pass one interval after the start, and reads each open pull request's head of every project's default repository and every repository an issue names as its own, recording every check run, finished or not, and every completed check suite Envoy's listener record of that head lacks, and the head's commit statuses where the App's token holds Commit statuses (CI reconcile, above).
@@ -2171,7 +2194,7 @@ messages of different keys run at once, at most 4, the durable's `MaxAckPending`
 Its durable's `AckWait`, `MaxAckPending` and filter subject are unchanged.
 Every envelope is acknowledged once its handler has run, whatever the handler made of it, with one exception:
 a `pull_request` envelope whose pull request's head row could not be stored at all is handed back to NATS instead, after `delivery.headWriteRedeliverAfter` (10 s), for as many as `delivery.headWriteMaxDeliveries` (30) deliveries of it, and acknowledged with an error at the last of them.
-No reconcile pass repairs a head row that was never written, since the passes read the rows that exist.
+No reconcile pass repairs a head row that write did not reach, since the passes read only the rows a write left unread: a row never written is offered to no pass, and a row the write missed keeps the head of the write before it until the pull request's next event.
 That hand-back is the process's own answer to the durable rather than the stop's, so it is made only while the process still holds the durable's hold and the hold records the deliver subject the envelope arrived on:
 a process whose hold has lapsed publishes nothing, and the next holder's take-over, which recreates the durable at its ack floor, hands it that envelope once.
 Once the stop has begun, it is withheld too unless NATS has taken the stop's drain on a live link and answers within `bus.ConnLockWait` (100 ms) that the connection is connected (`intakeDelivery.handBackOwn`), since a stop waits for the handler that makes it.
@@ -2358,7 +2381,138 @@ The rule in brief is `internal/dispatch/store/README.md`, beside the migrations 
 
 **A column that holds a credential, or a hash of one, is on the list of columns that the deployment's read-only database login does not read before the release that adds it reaches that deployment's production.**
 A migration that adds such a column names it, in its pull request, to whoever keeps that list, so that it is on the list by then.
-That login reads each table a later migration adds from the moment the table exists, so a column that is not on the list is readable through it from the first deploy of the release that adds it.
+That login is granted each table a later migration adds when the CronJob that keeps its grants next runs after the deploy, so a column that is not on the list is readable through it from then on.
+
+**Requests run as `dispatch_app`, under Postgres row security.**
+A server opens two pools on its one login (`DATABASE_URL`).
+The system pool (`store.Open`) runs as the login, which owns every table, so no policy applies to it.
+The migrations, every separate pool, every background loop, the `/auth` routes, and each request's credential and viewer (`access.Resolve`) run on it.
+The request pool (`store.OpenRequestPool`) opens after the migrations, since on a fresh database they make its role, and each of its connections runs `set role dispatch_app` when it connects.
+Its open is the boot check: on one of its connections it reads the role, whether the role is a superuser or `BYPASSRLS`, and whether it owns any relation of schema `public` (`checkRequestRole`).
+Unless the role is `dispatch_app`, is neither, and owns nothing, the boot stops and names the fact; otherwise it logs `dispatch: requests run under row security as the verified role`.
+Every statement a request makes for its caller runs on the request pool (`api.Deps.Store`), and the system pool is `api.Deps.System`.
+The request pool hands out no connection, copy or separate pool (`store.ErrRequestPoolRefuses`), since a statement sent on one would run outside the viewer's settings.
+The pool table (Running more than one process, above) gives each pool's size.
+
+**Each transaction of the request pool begins with the viewer's settings.**
+A request's viewer is what `access.Resolve` answers for its caller (`model.Viewer`), and `store.WithViewer` puts it on the request's context (Routes, below).
+The first statement of each transaction sets the role and six settings, each local to the transaction:
+`dispatch.viewer_sees`, the projects the viewer sees, joined with commas;
+`dispatch.viewer_person`;
+`dispatch.viewer_open`, false for a limited member;
+`dispatch.viewer_session`;
+`dispatch.viewer_private`, whether the deployment holds a private project;
+and `dispatch.viewer_credential`, the request's caller, which only the going rule reads.
+A statement of `Query`, `QueryRow` or `Exec`, or a batch of `SendBatch`, runs in a transaction of its own: its begin, the settings, the statement and the commit go as one pipelined round trip.
+A transaction that `Begin` or `BeginTx` opens sends the settings in the round trip of its begin, and so does the read-only transaction of a read at a past time.
+A context that carries no viewer is refused before any SQL (`store.ErrNoViewer`), unless it carries the mark of the server's own work (`store.WithSystemWork`), which sends the statement to the system pool as the owner.
+The server marks its lifetime and the contexts of the API's background loops, and clears the mark on every request's context, so a request that lost its viewer fails rather than reading as the owner.
+A read that must run under a viewer on a context taken from the lifetime, such as a live subscription's start, calls `store.RequireViewer` first.
+One function of schema `public` reads each setting: `dispatch_viewer_sees()`, `dispatch_viewer_person()`, `dispatch_viewer_open()`, `dispatch_viewer_session()`, `dispatch_viewer_private()` and `dispatch_viewer_credential()`, with `dispatch_viewer()` for the viewer as one object and `dispatch_request_role()` for whether the statement runs as `dispatch_app` (migration `20261128165628_row_security_functions`).
+The policies and the functions below read the viewer through these alone.
+Each reads an unset or empty setting as its fail-closed default: no project, not open, no person, no session, a deployment that holds a private project, and no caller.
+So a statement sent past the settings, on a bare connection of the request pool, reads no row of a table with a policy.
+The two builds of a release share these names ("Two builds at once", above).
+
+**The role, `dispatch_app`.**
+Migration `20261129182418_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
+So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
+The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
+It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence: they count every project, and only the release before this one uses them (`20261128230939`, below).
+The migrating login needs `CREATEROLE`, which production's `dispatch` login holds as a Cloud SQL built-in user, a member of `cloudsqlsuperuser` (`infra/gcp/dispatch_cloud.go` creates it with `sql.NewUser` and no user type); on PostgreSQL 16 and later such a login holds `ADMIN` on a role it makes, and may grant it to itself.
+No down migration and no test drops the role, and the release before this one never takes it, so a rollback is an image rollback.
+The migration is the last of its release: a `do` block, `grant`, `revoke` and `alter default privileges` are statements the census does not read, so they take the census's exemptions from every pending migration after them ("Pre-deploy census", below).
+
+**Each table is in one class.**
+`store.RowSecurityClasses` names the class of every table of schema `public` with its reason, and `TestEveryTableIsClassedForRowSecurity` holds it to the catalog, so a table a later migration makes fails that test until it is classed.
+A table of a class with a policy has row security enabled, not forced, and one policy named `viewer`, for all commands and to `public`, whose `using` and `with check` are the same three arms:
+the statement does not run as `dispatch_app` (`dispatch_request_role()`);
+or the viewer is open while no project is private, the fast path, which Postgres decides once per statement;
+or the class's rule.
+A table's owner meets no policy that is not forced, so the migrations, the system pool and the release before this one read and write every row as before.
+Every other role, the read login among them, passes the first arm.
+A policy names no role, so the policies are made before the role is.
+`projects` reads its own key and visibility, and a rule that reaches a project asks `dispatch_sees_project(key)`: the viewer's list names the project, or the viewer is open and the project is public.
+A row that belongs to another row (an issue's, a document's, a comment's, an ask's, a message's, an event's) reaches its project through that row, not through a copied project column, so no table needed a backfill, and a row the release before this one writes while both builds run passes the same rule as any other.
+A session's rows, a message on no issue and a graph node of no project pass by the access package's rules for people, sessions, roles and parties instead.
+A table of class N holds machinery or identity and no content of a project (`people`, `agent_tokens`, `request_keys`, `text_trees` and the loops' cursors among them): it has no policy, and row security stays off.
+
+**Each rule runs as its owner.**
+A rule past the fast path is one `security definer` function with `search_path` pinned to `pg_catalog, public`, which the policy of each table under a parent calls (`dispatch_issue_visible`, `dispatch_artifact_visible`, `dispatch_comment_visible` and the others of `20261128165628_row_security_functions`).
+Postgres never inlines such a function, so a policy that reads a parent does not pull the parent's policy, and its parents', into the statement.
+Written inline, a statement on a document's child table carried every policy of the issue, the document, the session rules and the item above it: about 550 KiB of cached plan a statement, 30 times the owner's, and 10 to 130 ms of planning for a read the owner plans in 0.4 ms.
+The graph node rule, `dispatch_node_visible`, is plpgsql and runs only the branch of its node's kind: written as one SQL statement, each call started the subplans of every kind, about 80 µs a call where its branch costs under 10 µs.
+A trigger function that writes rows of another scope runs as its owner too, the search coverage counters' among them.
+`TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole` holds each function of schema `public` to a reviewed map: run as its owner, with its reason, or as its invoker.
+
+**A policy reads only what every reader of its table may read.**
+Postgres checks the privilege of each table a policy reads, even where the first arm decides.
+So a role that reads a table with a policy needs `SELECT` on every table that policy reads, directly or through the policies of those tables.
+Dispatch's login and the read login hold it.
+But the read login holds no table `SELECT` on `people` or `agent_tokens`, only `SELECT` on each of their columns but `people.refresh_token` and `agent_tokens.token_hash`, and a CronJob that runs after the deploy gives its grants, so a table a release makes is not yet readable to it.
+So a policy's condition, outside a `security definer` function, names no withheld column, no whole row of `people` or `agent_tokens`, and no table its release makes, and reaches such a table only through a function that runs as its owner.
+`TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed/a_reader_with_the_read_logins_grants_reads_every_policied_table_with_no_viewer` holds both rules: a role with the read login's grants and no viewer reads a row of every table with a policy that the release does not make, and is refused on none.
+
+**A rule that must see what the caller cannot reads as the owner.**
+`store.AsOwner(ctx, tx, fn)` runs `fn` as the table owner inside a request's own transaction, so it sees the transaction's own writes and takes no second connection.
+It sets the role to `none`, which falls back to the login, runs `fn`, sets `dispatch_app` back whatever `fn` answered, and rolls the transaction back unless it runs as `dispatch_app` again.
+It switches nothing on a transaction that does not run as `dispatch_app`, or whose viewer is open while no project is private, where the owner reads what the request role reads.
+Its callers are the rules that decide on rows of every project: the walks over parents, blockers and descendants, the refusals over open children and a parent's status, the project check of a write and its priority rules, the session ties and reached projects a request records, the events a permitted write appends on an issue its caller does not see, and the citations that refuse a document's removal.
+Each answers from such a read only what the viewer sees: a hidden target answers as a missing one, and a refusal lists only the keys the viewer sees.
+`TestOwnerReadsAreTheListedRules` fails on a caller of `AsOwner` that its list does not name.
+
+**An index whose condition is not leakproof keeps it through a rewrite or a function that runs as its owner.**
+Under row security Postgres uses no index for a condition that calls a function that is not leakproof on a table with a policy, and only a superuser may mark a function leakproof.
+On this pod's PostgreSQL 18.7, `->>`, `lower`, the cast of a uuid to text, `||`, `split_part`, `coalesce`, `@@`, `@>` and `?|` are not leakproof, and `=` of uuids and of texts, `<` of integers and of times, `starts_with` and `md5` are.
+There a GIN `@@` read of 200,000 rows took 109 ms as `dispatch_app` against 0.9 ms as the owner, and a btree index on `(payload->>'id')` or on `(lower(author->>'id'))` gave way to a parallel sequential scan, with the fast path true.
+A probe of `graph_tuples` keyed by `refKey || '#' || block.id` tested the key after the policy, so an issue's create read every block tuple of the deployment: 830.9 ms against 0.31 ms as the owner, and 0.30 ms once a subquery of its own built the address.
+So each request read through such an index takes one of three forms:
+
+- A leakproof rewrite: the table's own typed column compared with the key (`c.reply_to = $1::uuid`, not `c.reply_to::text = $1`; `project_key` and `id` one by one, not joined by `||`), or the value built in a subquery behind `offset 0`.
+
+- An owner lookup: a function that runs as its owner reads the index, keyed by values of rows the statement read under row security, and answers keys or rows that the statement reads again by key under row security (Search, below).
+
+- Owner candidates: a function that runs as its owner reads the index, applies its table's policy itself in the policy's order, and answers keys, which the statement reads under row security (Search, below).
+
+A lookup keeps one rule: it answers keys, or rows that the statement reads again under the caller's row security, and never hands the caller a row the caller's policy refuses; its arguments come from rows the caller read under row security; it is on the reviewed list of functions; and each of its readers is a row of `TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole`.
+That test reads every index of a table with a policy whose expression, predicate or operator calls a function that is not leakproof, and holds each to the reads that use it, each with its form and an `EXPLAIN` as `dispatch_app` that must use the index, or to no request read, with the reason.
+A later index of that kind fails it until it is listed.
+
+**Two tables with content have no policy.**
+`request_keys` holds a keyed write's answer: a replay needs the same `(login, idempotency_key)` primary key and the same `request_digest`, so only the login that sent that exact request gets that answer back, within 24 hours.
+`text_trees` holds the display tree of a stored text: a row is found only by the sha256 of a text its reader has already read under row security.
+Row security also leaves these as they were:
+a unique key that clashes with a hidden row's, a project's or an issue's key;
+ids and issue numbers that rise across projects;
+a key written in text a viewer reads;
+and an `on conflict do nothing` that meets a hidden row, which writes nothing.
+It guards against a query that forgets a rule, not against SQL injection.
+
+**The views read under their reader's row security.**
+`graph_edges` is `security_invoker` (migration `20261128165639_graph_edges_security_invoker`), so each arm reads its table under the row security of whoever reads the view.
+A migration that states the view again replaces its options, so it states `security_invoker = on` again, as `20261129152640_graph_edges_leakproof_arms` does, which keeps the view's 28 arms, their columns and their order.
+`graph_edge_links`, which that migration makes `security_invoker` too, holds the six arms of `graph_edges` whose edge kind is a column (`refs`, the four tables of block links, and the tuples), word for word, so a keyed read of an edge's end compares text columns of their own tables.
+
+**The migrations of row security.**
+Each changes no value a reader had, and its census answers `0`, with its reason in a comment:
+
+- `20261128155912_limited_members_through_groups` replaces `session_content_visible`: a group admits a limited member as a direct listing does.
+
+- `20261128165628_row_security_functions` makes the readers of the settings and the rules that run as their owner.
+
+- `20261128165629` to `20261128165638`, one for each group of classes, and later `20261128230940_row_security_merged_tables` and `20261129072917_row_security_doc_retired_clients` for the tables merges of `main` brought: each `alter table … enable row level security` and `create policy viewer on …`, catalog-only statements that take `ACCESS EXCLUSIVE` on each table for the moment they run, under the runner's `lock_timeout`.
+  `20261128230940` sets its own `lock_timeout` of 500 ms, since the counting triggers take its coverage tables in both orders.
+
+- `20261128165639_graph_edges_security_invoker` and `20261129152640_graph_edges_leakproof_arms`, the views above.
+
+- `20261128230939_search_coverage_project_counts`, the search coverage counts by project (below).
+
+- `20261129015910_search_candidates`, `20261129165558_block_refs_by_source`, `20261129170856_ask_edit_events` and `20261129182417_owner_lookups` make the functions of the forms above.
+
+- `20261129162727`, `20261129162728` and `20261129162729` index `components (project_key, parent)`, `component_depends (project_key, to_id)` and `issue_component_members (project_key, component_id)`, and `20261129165555`, `20261129165556` and `20261129165557` index `ask_block_refs`, `comment_block_refs` and `message_block_refs` on `(to_kind, to_id, <item>_id)`.
+  Each is `-- pgmigrate:non-transactional` with one `create index concurrently if not exists` alone, so no build holds `SHARE` on a component or block-link table against the writes of the release before this one.
+
+- `20261129182418_dispatch_app_role`, the role above, last.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;
@@ -3537,6 +3691,14 @@ The release before this one keeps working across the drop: its unread term is `s
 The new index is not built first under a name of its own: that order holds `SHARE` and then asks for `ACCESS EXCLUSIVE`, and a head write that records an attribution move holds `ROW SHARE` from its `for no key update` read while its insert waits behind the `SHARE`, which is a deadlock Postgres breaks by aborting one side, and the runner does not retry a migration aborted that way.
 Its census answers `0`.
 
+Migration `20261129203708_pull_request_heads_open_unread` sets `checked_at` to null on every open row of `pull_request_heads`, once.
+From this release the reconcile's head pass reads an open row only while no read has decided it (`delivery.ListStalePullRequestHeads`), where it read every open row again once its read was 4.5 minutes old.
+That re-read was the one repair of an open row stored wrong and stamped: a closed pull request an earlier release stored as open from an event's action, and a row an older attribution rule judged.
+Unread, each open row is read once by the first passes of this release, at most `delivery.PullRequestHeadBatch` (200) a pass, and then not again until a write leaves it unread.
+The release before this one reads an unread open row as it reads one read long ago, so both builds can run together.
+The update takes `ROW EXCLUSIVE` on `pull_request_heads` and a lock on each open row until the runner's one transaction commits, so a head write of an open pull request waits for that commit.
+Its census answers `0`.
+
 Migration `20261116163813_issue_role_holders` creates `issue_role_holders`, the session that holds each Legion role of an issue, which the Legion daemon publishes (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
 The key is `(issue_key, role)`, and a unique index on `(issue_key, session)` keeps a session to one role of an issue.
 The `role` check names the six Legion roles, and a row goes with its issue.
@@ -3636,17 +3798,22 @@ A pull request whose head branch is in another repository is attributed to nobod
 The hold is the server's own repository-resolution rule spliced into the statement that reads the candidates (`refs.IssueRepoTerms`, `attributionCandidatesQuery`), so the attribution and the issue page cannot disagree, and of a pull request's first naming source the best 25 candidates are the ones read (`attributionCandidateBound`).
 One rule picks both attributions: this row's `issue_key` (`headAttribution`) and the issue of a `delivery_pull_requests` row, which the reconcile resolves again from the database alone (`AttributePullRequests`).
 That row's inputs are read from GitHub at the merge, and again after each `edited` envelope of the merged pull request, which marks them stale for the attribution backfill (`delivery.ForgetAttributionInputs`, before the head write and under the repository's canonical name, so a failure of it hands the envelope back as a failed head write does): an edit of a merged pull request's title or body moves both rows, where it moved the head row alone before.
-Raising `delivery.AttributionRuleVersion` is how a change to that rule reaches the merged head rows already stored, as rule 10's stop at the first naming source does.
-An older event arriving after a newer one leaves the row as it is, and the reconcile re-reads an open row older than 4.5 minutes (`delivery.PullRequestHeadStaleAfter`).
+Raising `delivery.AttributionRuleVersion` is how a change to that rule reaches the open and merged head rows already stored, as rule 10's stop at the first naming source does.
+An older event arriving after a newer one leaves the row as it is.
+The reconcile reads an open or merged row only while no read of GitHub has decided it, and once per rule version (`delivery.ListStalePullRequestHeads`); it reads no row a read has stamped on a timer.
+GitHub's `pull_request` events carry every change of an open pull request (a push is `synchronize`; a close, a merge and a rename of its head branch are `closed`; a reopen is `reopened`; a new base branch is `edited`), the intake writes the row from each, the redelivery sweep (`internal/dispatch/redeliver`) sends again a delivery the listener failed for the 72 hours GitHub keeps it, and the intake's durable keeps what reached the stream while no process consumed it.
+Which writes leave a row unread is listed once, at `delivery.UpsertPullRequestHead`.
+No write un-merges a merged row.
+The head pass offers open rows an older rule judged before merged ones, at most `delivery.RejudgedHeadsPerPass` (50) a pass, after the unread rows.
+Its limits are stated once, at `delivery.ListStalePullRequestHeads`; among them, a close or a merge whose delivery was lost leaves the row open, and its issue's checks held back, until that pull request's next event.
 That head pass runs whether or not the deployment has delivery settings, and before the deploy repository's permission check (`Reconcile.runOnce`):
 a recorded result is compared with those heads in every deployment, and behind the settings the pass never ran in one that had none, so a result recorded at a head a later push replaced went on standing at it for ever.
 A failed head pass is logged, and named in `delivery_settings.last_error` beside the other steps' failures when the pass reached them.
-The head pass also takes every merged row that no read of GitHub has reached since its last write, whatever its issue, and every merged row an older rule judged, and offers such a row once after each write that left it unread and once per rule version (`20261128191029_pull_request_heads_merged_unread_any_issue` above, `delivery.AttributionRuleVersion`, `20261105070440_pull_request_heads_attribution_rule` below):
-three writes leave a row unread without deciding its issue, and each keeps the issue the row held (`delivery.UpsertPullRequestHead`): a `pull_request` envelope naming no head repository, one carrying a body the listener cut, and an envelope whose read of the commit messages GitHub refused or rate-limited, or a read-through whose read of them GitHub refused.
+The head pass also takes every merged row that no read of GitHub has reached since its last write, whatever its issue, and every open or merged row an older rule judged, and offers such a row once after each write that left it unread and once per rule version (`20261128191029_pull_request_heads_merged_unread_any_issue` above, `delivery.AttributionRuleVersion`, `20261105070440_pull_request_heads_attribution_rule` below).
 A pull request merged under an older rule keeps whatever that rule concluded, and nothing else ever looks at a merged row again, so without that arm a result at such a merged head would stand at no basis, or at the head of an issue the pull request no longer names, for good.
 The row is written outside the reconcile by the `pull_request` envelope, and by the read-through made for a commit that heads no pull request Dispatch knows (`delivery.Attributor.ReadThroughCommitPulls`):
 a recorded result makes one, and so does the read of an issue's results, which spends at most one such read per repository and commit every `delivery.CommitPullReadStaleAfter` (`GET /api/v1/issues/{key}/results`, Routes below).
-`pull_request_heads_issue_head` answers the heads one issue's checks are compared with, `pull_request_heads_open_stale` the reconcile's open batch, `pull_request_heads_merged_unread` and `pull_request_heads_merged_rule` its merged arm
+`pull_request_heads_issue_head` answers the heads one issue's checks are compared with, `pull_request_heads_open_stale` the reconcile's open rows, `pull_request_heads_merged_unread` and `pull_request_heads_merged_rule` its merged rows
 — the first partial on `state = 'merged' and checked_at is null` (`20261128191029_pull_request_heads_merged_unread_any_issue`), the second on `state = 'merged'` and keyed by `attribution_rule` (`20261111060005_pull_request_heads_merged_rule`)
 — and `pull_request_heads_repo_head` (`20261105112616`, below) the question the results read asks before it reads GitHub:
 whether any open or merged stored pull request has this commit of this repository as its head.
@@ -3714,7 +3881,7 @@ Migration `20261105070440_pull_request_heads_attribution_rule` gives `pull_reque
 `0` is what every row written before the column has:
 the rule that took the first candidate the five sources named outright, whatever repository that issue resolved to.
 A merged row is the one row nothing revisits:
-an open row comes round at every reconcile pass of one process, each starting at most five minutes after the one before it ended, but the merged arm took a merged row only while no read of GitHub had reached it, a merge envelope that names a head repository stamps `checked_at` as such a read, and a read-through runs only for a commit that heads no pull request Dispatch knows.
+an open row came round at every reconcile pass of one process, each starting at most five minutes after the one before it ended (until `20261129203708_pull_request_heads_open_unread`), but the merged arm took a merged row only while no read of GitHub had reached it, a merge envelope that names a head repository stamps `checked_at` as such a read, and a read-through runs only for a commit that heads no pull request Dispatch knows.
 So a pull request merged under an older rule kept for good whatever that rule concluded, and one that rule credited to nobody left every `before_merge` result at its merged head standing at no basis for ever.
 The column bounds the repair: the reconcile's merged arm takes a merged row credited to nobody that this build's rule has not judged, and the read stamps the row at that rule whether or not it could attribute it, so every such row stored before the deploy is judged once more and then left alone, and a later change to the attribution reaches the merged rows already stored by raising that constant by one.
 The migration replaces `pull_request_heads_merged_unread` to follow the arm it serves:
@@ -3788,7 +3955,7 @@ So a row that a failed pass left on an old name still attaches its pull requests
 Migration `20261105112616_pull_request_heads_repo_head` creates `pull_request_heads_repo_head` on `pull_request_heads (lower(repo), head_sha)`, the index behind the question the results read asks before it reads GitHub about a commit:
 has any open or merged stored pull request this commit of this repository as its head, whatever issue it is attributed to (`delivery.HeadStoredAt`)?
 A `before_merge` result whose commit heads no row attributed to the check's own issue is read through GitHub, which is how a result recorded before its pull request opened comes to stand at that head, and that read can repair nothing for a commit Dispatch already holds an open or merged pull request for:
-the reconcile re-reads an open row at every pass of one process, each starting at most five minutes after the one before it ended, and offers a merged one once per rule version, so asking GitHub again from a read teaches nothing.
+the pull request's own events keep such a row current, the reconcile reads it whenever a write leaves it unread, and offers it once per rule version, so asking GitHub again from a read teaches nothing.
 So the read asks this first, and a child's result on its parent's tab
 — whose commit heads the child's own pull request, attributed to the child
 — costs no GitHub call at all (`api/results_comparison.go`, `comparisonReader.readThroughHead`).
@@ -3847,6 +4014,19 @@ Every statement is a `set`, a `create table` of a table that holds no row, a `cr
 its census answers `0`.
 The release before it neither reads nor writes the new tables, and the triggers are the database's, so its writes keep the counts as well;
 rolled back past it, the triggers stay and write delta rows that no process folds, a few for each write statement, until a release with the counts loop runs again.
+
+Migration `20261128230939_search_coverage_project_counts` keeps those counts by project, so `GET /api/v1/search/coverage` sums only the counts of the projects its caller sees ([Search](#search)).
+It creates `search_coverage_project_counts`, `search_coverage_project_deltas` and `search_coverage_project_filled`, each the counterpart of `20261124011834`'s table of the same name without `project_`, with `project_key` in each count's key: the project of the item counted, or `''` for an item of no project, such as a window of a message on no issue.
+The counters take a policy of their own (class PC, `20261128230940_row_security_merged_tables`): the project rule, or for `''` an open viewer alone, since such a row holds no item of any project.
+`search_coverage_project_filled` holds no content and has no policy.
+`search_coverage_issues` gains `project_key text not null default ''`, which the migration sets from `issues` on every state row it holds, before any fill: the recount refreshes only an issue whose inputs changed, so it would leave a private issue's row under `''`, which every open viewer reads.
+The counting functions are replaced, so each trigger writes its delta rows into `search_coverage_project_deltas` under its item's project, as their owner, whatever the writer's viewer passes.
+`20261124011834`'s three tables stay as they are, for the release before this one alone, whose fold writes them `on conflict` of their own key, which a project in that key would break.
+No statement of this release reads or writes them, no trigger writes them any more, and that release's recount keeps its totals within one recount interval while both builds run.
+`dispatch_app` holds no privilege on them, and a later release drops them.
+The migration inserts no row of `search_coverage_project_filled`, so the counts loop fills the new tables once at deploy, and the route answers `503 SEARCH_COVERAGE_NOT_FILLED` until that fill ends.
+Rolled back past it, the triggers keep writing delta rows of the new tables, which no process folds until this release runs again, and the release before it recounts its own tables at its start.
+It sets its own `lock_timeout` of 500 ms, as `20261124011834` does, and its census answers `0` for the reason `0133`'s gives: the update fills a column only this release reads, changes no value any reader had, and cannot be named by the census, which runs before the column exists.
 
 Migrations `20261124011835_embeddings_window_unembedded_since` and `20261124011836_embeddings_window_embedded_since` create `embeddings_window_unembedded_since` on `embeddings (kind, dead, pending_since)` and `embeddings_window_embedded_since` on `embeddings (kind, dead, model, pending_since)`, and `20261124011837_drop_embeddings_window_embedded` and `20261124011838_drop_embeddings_window_unembedded` drop `20261118011208`'s `embeddings_window_embedded` and `20261118011258`'s `embeddings_window_unembedded` behind them.
 The coverage route reads kept counts (`20261124011834`), and its oldest lacking age is no count:
@@ -4042,7 +4222,7 @@ The transaction gives `session_authorization`, `role` and `search_path` the valu
 Those tables are:
 
 - the ones its statements name (`pgmigrate.TouchedTables`:
-  the targets of `alter table`, `create index … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update` with or without an alias, `delete from`, `insert into`, `lock table`, and a foreign key's `references`), read as Postgres's lexer reads the migration:
+  the targets of `alter table`, `create index … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update` with or without an alias, `delete from`, `insert into`, `lock table`, `create policy … on`, a foreign key's `references`, and the view `alter view` names, whose size the census does not read, since a view holds no row), read as Postgres's lexer reads the migration:
   not in its comments, its string literals or the body of a function it defines, and in a `DO` block's body, which it runs;
 
 - the table behind each index it drops or alters;
@@ -4053,9 +4233,9 @@ Those tables are:
   through a foreign key with <table>`, and checks its holders and that it can be read, but neither counts its rows nor holds it to the size limit:
   the migration locks it to check or act on the rows that key connects, or, for a drop, only for the catalog change, reading no row.
 
-A table a statement only reads (`insert … select from`, `create view … as`) is not listed: its ACCESS SHARE waits only behind an ACCESS EXCLUSIVE holder.
+A table a statement only reads (`insert … select from`, `create view … as`, a policy's expressions) is not listed: its ACCESS SHARE waits only behind an ACCESS EXCLUSIVE holder.
 Each store's tests apply every migration in its declared execution mode and require that reading to be the tables a transactional migration locks above ACCESS SHARE (`pgmigratetest.CheckTouchedTablesAgainstLocks`); a concurrent build releases its table locks before the command-end event, so its actual index target is checked in the catalog there instead.
-A migration written in a form the patterns do not know (`reindex`, `cluster`, `create policy … on`, `merge into`) fails the audit and needs a pattern.
+A migration written in a form the patterns do not know (`reindex`, `cluster`, `merge into`) fails the audit and needs a pattern.
 They apply the real set to an empty database, where a foreign key locks nothing, since it locks only the rows it checks or cascades into;
 the audit's own tests seed rows to hold the foreign-key reading to the locks it predicts.
 A table only a `DO` block's body names is not held to the other half, a table read that the migration never locks:
@@ -4080,6 +4260,10 @@ It refuses:
   - `create trigger`, of any form:
     Postgres writes `pg_trigger`, and the trigger runs only on later writes, never on the rows already there.
 
+  - `create policy`, of any form:
+    Postgres writes the policy's `pg_policy` row and checks its expressions, which takes `ACCESS SHARE` on the tables they name and reads none of their rows.
+    The expressions run only on the later statements the policy applies to, each for the rows that statement meets.
+
   - `drop trigger`, `drop function`, `drop index` and `drop table`, with `restrict`, which is the default:
     Postgres deletes the catalog rows of the object, and the files of a dropped index or table, and it reads no row.
     The census does not admit a drop with `cascade`, since what it drops besides the object it names is not in the statement the census reads.
@@ -4091,14 +4275,17 @@ It refuses:
     Every other `set` or `reset`, and a `reset all`, stops them (below): a `set local` for its own migration alone, and any other for its own migration and every later one.
 
   - `alter table`, of a table, when the census admits each of its subcommands (`catalogOnlyAlterTable`):
-    `drop constraint` and `drop column` without `cascade`, `add constraint … check … not valid`, `add constraint … foreign key … not valid`, `add column` under the rules of the next item, `alter column … set default` of any expression, `alter column … drop default`, `alter column … drop not null` and `alter column … drop expression`.
+    `drop constraint` and `drop column` without `cascade`, `add constraint … check … not valid`, `add constraint … foreign key … not valid`, `add column` under the rules of the next item, `alter column … set default` of any expression, `alter column … drop default`, `alter column … drop not null`, `alter column … drop expression` and `enable row level security`.
     None of them reads an existing row.
     Postgres deletes the catalog rows of a dropped constraint, and its index with them.
     It marks a dropped column as dropped in `pg_attribute`, and each row keeps the column's bytes until the next write of that row.
     It tests a `not valid` constraint on no existing row, of the table or of the table a foreign key references.
     `set default` and `drop default` change only what later inserts write, `drop not null` checks no row, and `drop expression` keeps the values a stored generated column holds.
+    `enable row level security` sets the table's `relrowsecurity` and reads no row: the table's policies then apply to the later statements of each role that does not bypass them.
     The census admits no other subcommand: `set not null` scans the table for nulls, `alter column … type` rewrites it, and `validate constraint` and a validated `add constraint` scan it.
-    It does not admit `alter view`, `alter materialized view`, `alter index`, `alter sequence`, `alter foreign table` or `alter type … add attribute`, which Postgres parses as an `alter table` too.
+    `force row level security` changes the catalog alone too, and is refused all the same: it makes the table's owner meet its policies, the role every migration and the release before this one write as, so each later write of the owner's would run policy expressions that can read any table for each row it meets.
+    It admits one form of `alter view`, `set (security_invoker = …)`, which rewrites the view's options in `pg_class` alone and reads no row: it decides only whose privileges and row security the view's query runs under when a later statement reads the view.
+    It does not admit any other `alter view`, nor `alter materialized view`, `alter index`, `alter sequence`, `alter foreign table` or `alter type … add attribute`, which Postgres parses as an `alter table` too.
     Each admitted subcommand still takes ACCESS EXCLUSIVE briefly under the runner's `lock_timeout`: the exemption removes a size refusal, not the lock bound.
 
   - `add column`, in such an `alter table`, of a column whose types and default the census admits (`catalogOnlyColumn`):
@@ -4208,7 +4395,7 @@ It refuses:
 
     - `insert`, `update`, `delete` and `select`, with a `with` or without, but not `select … into`, which creates a table and fills it as `create table … as` does.
 
-    - `lock table`, `create trigger` and `create index`.
+    - `lock table`, `create trigger`, `create index` and `create policy`.
 
     - `create table` and `create view`, with or without `or replace`, when `pg_catalog` holds no type of the same name.
       The new row type can hide a type of the same name in a later schema of the `search_path`.
@@ -4217,6 +4404,8 @@ It refuses:
 
     - `alter table` of a table, and `alter index` other than a rename, when no subcommand has `cascade`.
       A `drop column … cascade` or a `drop constraint … cascade` can drop objects that the statement does not name.
+
+    - `alter view … set (security_invoker = …)`, which renames nothing: it sets the option that decides whose privileges and row security the view's query runs under.
 
     - `rename column` of a table, which renames no type.
 
@@ -4268,8 +4457,8 @@ It refuses:
 
   A marked single non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` has a separate size exception: its scans do not hold off ordinary writes, not because the build is catalog-only.
   The census still reports its table size, skips counting rows above the limit, and checks its holders and census as usual.
-  Neither exception applies while an enabled event trigger on `ddl_command_start`, `ddl_command_end` or `sql_drop`, which every drop fires, carries no command tags or tags naming `CREATE FUNCTION`, `CREATE PROCEDURE`, `CREATE TRIGGER`, `DROP FUNCTION`, `DROP TRIGGER`, `DROP INDEX`, `ALTER TABLE`, `CREATE INDEX`, `CREATE TABLE`, `CREATE VIEW` or `DROP TABLE`, since it runs code of its own, and the size refusal then names it.
-  A `rename column` fires its event triggers under the tag `ALTER TABLE`, and `lock table`, `set` and `reset` fire no event trigger.
+  Neither exception applies while an enabled event trigger on `ddl_command_start`, `ddl_command_end` or `sql_drop`, which every drop fires, carries no command tags or tags naming `CREATE FUNCTION`, `CREATE PROCEDURE`, `CREATE TRIGGER`, `DROP FUNCTION`, `DROP TRIGGER`, `DROP INDEX`, `ALTER TABLE`, `ALTER VIEW`, `CREATE INDEX`, `CREATE TABLE`, `CREATE VIEW`, `CREATE POLICY` or `DROP TABLE`, since it runs code of its own, and the size refusal then names it.
+  A `rename column` and an `enable row level security` fire their event triggers under `ALTER TABLE`, an `alter view` under `ALTER VIEW`, and `lock table`, `set` and `reset` fire none.
   A trigger whose tags name none of those commands counts for nothing.
   The census reads those event triggers once for the whole database, so an enabled one that counts takes the exemption from every migration, a migration holding no drop included, which is the side that refuses rather than the side that applies.
   A pending migration takes both exceptions from every later pending migration, and the size refusal names that migration and says why, when it holds a statement that can create or enable an event trigger that the census does not see, or when it does not parse:
@@ -4847,6 +5036,13 @@ The session answers read takes one more function of that migration, a lookup by 
 It applies no rule, since it is given only ids of events the read took under row security, and the statement reads each event it answers by key under row security.
 That read joins each item on its primary key through the uuid its source's id names, taken in a subquery of its own, not on the item's id cast to text.
 
+**A lookup by a key the caller read runs as its owner too.**
+Some reads key an index by a value they took from a row they read: the events of an ask by the id in their payload, the asks and comments anchored to a document, a document's block links to a target, a session's asks, the meaning search windows of an item, a pull request head by its repository without case.
+Such an index's condition is not leakproof either (`->>`, `lower`, the cast of a uuid to text), so each such read takes an owner lookup: a function that runs as its owner reads the index, given only values of rows the statement read under row security, and answers keys or rows that the statement reads again by key under row security.
+A lookup applies no rule of its own where its key gives the rows, since an event of an ask the viewer reads is that ask's own, and a row it answers that the viewer may not read is no row of the statement.
+Where no row gives the key, as for a person's own words by their login or a session's newest event, the lookup applies its table's policy itself, as a candidate function does.
+Migrations `20261129182417_owner_lookups`, `20261129170856_ask_edit_events`, `20261129165558_block_refs_by_source` and `20261129152640_graph_edges_leakproof_arms` make them, and Database migrations, above, gives the rule each keeps and what this pod measured.
+
 **A search at a past time reads the keyword table.**
 `search_text_versions` (migration `20261120021308`, Database migrations above) holds one row for each version of the text that keyword search reads.
 For an issue it is the title, with the version of the primary document that the issue held.
@@ -4894,20 +5090,21 @@ Each step is a statement of at most 500 rows in its own short transaction, repea
 the identity, its place and model (all three null with no embedder), and in total and per kind the searchable items, how many carry a current vector of that identity, how many lack one, how many failed for good, and how long the oldest lacking item has waited.
 The same report names, under `not_indexed`, every kind of node neither leg of search holds a row of — a component, a session, a document version, a result and a handoff — each with how many of it the database holds, read from the table that holds it.
 A kind nothing indexes is named rather than left out, so a reader cannot read it as a kind that is covered with nothing left to embed; it carries no current, lacking or failed count, and it is in no total.
-The report reads counts the writes keep, never the rows it counts, so what one call reads does not grow with the corpus (migration `20261124011834_search_coverage_counts`, `embedqueue`'s `coverageRead`).
-A count is kept for each class, a kind with a model, whether its items are matched (embedded at their current text) and whether they are dead.
-`search_coverage_counts` holds the base, and each write statement on `embeddings`, `issues`, `artifacts`, `artifact_versions`, `components`, `check_results` or `handoffs` inserts, through its table's triggers and in its own transaction, one row into `search_coverage_deltas` for each class it moved, never a counter row that every write would update.
+The report reads counts the writes keep, never the rows it counts, so what one call reads does not grow with the corpus (migrations `20261124011834_search_coverage_counts` and `20261128230939_search_coverage_project_counts`, `embedqueue`'s `coverageRead`).
+A count is kept for each class, a kind with a model, whether its items are matched (embedded at their current text) and whether they are dead, and for each project, `''` for an item of no project.
+`search_coverage_project_counts` holds the base, and each write statement on `embeddings`, `issues`, `artifacts`, `artifact_versions`, `components`, `check_results` or `handoffs` inserts, through its table's triggers and in its own transaction, one row into `search_coverage_project_deltas` for each class and project it moved, never a counter row that every write would update.
 An issue's class is read from its state row in `search_coverage_issues`, which the triggers refresh when a write changes the issue's title or `created_at`, its primary document, its spec or what its embeddings row says of a vector;
 a queue claim, which moves `next_attempt_at` alone, refreshes nothing.
 The report sums the base and the delta rows not yet folded in one statement, so every number reads one snapshot, and reads each covered kind's oldest lacking age as the first entry of an index:
 for a window kind, of `embeddings_window_unembedded_since` (a row with no vector of its current text) and of `embeddings_window_embedded_since` (a row embedded at its current text, under each model other than the identity's that the kind's counts name, and under none);
 for the issue, of the state rows' two partial indexes.
-The session count is `route_roster`'s one row.
+The report reads on the request store under its caller's viewer, so it sums only the counts of the projects the caller sees, and those of items of no project only for an open caller.
+Its session count is of the sessions that `route_roster`'s one row lists and that the caller may read (`access.SessionClause`).
 It reads at most 100,001 delta rows: with more than 100,000 not yet folded it answers `503 SEARCH_COVERAGE_FOLD_BEHIND` rather than read more.
 
 The counts loop (`embedqueue.RunCounts`) keeps the base.
 The server starts it at every start, with an embedder or with none, since the counts follow every write whatever embeds, and it takes and writes nothing until the server listens, so no start waits for a count.
-Where no fill has ended since the migration (`search_coverage_filled` holds no row), its first run is the fill:
+Where no fill has ended since the migration that keeps the counts by project (`search_coverage_project_filled` holds no row), its first run is the fill:
 the recount over counts that hold nothing yet, which records that it ended in the transaction of its last group's count, so a fill that a stop cuts off leaves the counts not filled and the next start fills again.
 Until a fill ends, the route answers `503 SEARCH_COVERAGE_NOT_FILLED` ("the search coverage counts are not filled yet; try again later").
 A fill that fails, or that runs past its own timeout (`coverageFillTimeout`), is logged at ERROR (`dispatch embedqueue: coverage counts fill failed; it runs again later`) and runs again after a capped exponential backoff with full jitter:
@@ -5376,6 +5573,11 @@ Each item below names a field of the line, then what it holds.
   `keyword` (`keywords_only`), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done), each followed by `+broadened` when a query that matched nothing ran a second time over its rarest words; `none` for a query of stop words alone, which runs no statement.
   A search at a past time (`as_of`) names `keyword` or `keyword-degraded` for the keyword statement at its cut, and `meaning-as-of` for the one meaning statement it runs at its cut, and is never broadened.
 
+- `search_fallback`
+
+  `keyword` when a canceled meaning statement caused a bounded keyword read.
+  `search_shape` keeps the original meaning statement's shape, even when the fallback returns hits.
+
 - `aborted`
 
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
@@ -5443,14 +5645,20 @@ On a route of kind answers it reads the database's `now()` once, and refuses a c
 It resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
 The route then runs its present statements under the cut (`asof.WithCut`), and the store binds each statement to the cut (`store.Pool` and `asof.Bind`, `internal/dispatch/store/README.md`).
 So a read at a cut applies the filters, the joins, the order and the pages of the read at the present, and the `person` scope holds it in the same way.
-Each statement that the shared pool binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
-The database holds each of them to reading too: the shared pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
+Each statement that the pool binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
+The database holds each of them to reading too: the pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
 That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more, and a batch one round trip for each of its statements (`internal/dispatch/store/README.md`).
 The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no cut, and send their SQL as the caller wrote it (`internal/dispatch/store/README.md`).
 A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
 A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
+
+**A read at a cut takes the caller's viewer.**
+On the request pool each read-only transaction of a read at a cut begins with the viewer's settings (Database migrations, above), so a read at a cut sees only what the viewer sees now.
+Each shadow reads its table's present rows under row security, and finds each row's events at the cut through a function that runs as its owner, given that row's key alone (migration `20261129182417_owner_lookups`): the events of a row the viewer reads are that row's own, and a read of `events` by an id in its payload keeps its index only as the owner.
+A repository mapping deleted since the cut has no present row to read, so its lookup applies the policy of `repo_projects` to each mapping it answers.
+`TestEveryShadowKeepsTheViewer` fails on a shadow that reads rows of another scope with no key the viewer read.
 
 **The headers of an answer at a cut.**
 Each answer (a `2xx` or a `304`) of a route of kind answers to a request at a cut carries `Dispatch-As-Of: <cut>` (`contracts.DispatchAsOfHeader`), the cut in UTC with six fractional digits.
@@ -5612,11 +5820,13 @@ An ask whose wording at the cut no record gives, because a restore of its decide
 Its hit leaves out its `snippet`, and its `snippet_tree` for a request that sends `Dispatch-Trees: 1`, and names them in `Dispatch-As-Of-Absent`.
 The meaning leg keeps the window of an ask only where the ask's text at the cut is its present text, so it does not find such an ask while its present text is the wording that the restore gave back.
 A search at a cut does not broaden a query that matches nothing, because the term statistics count only the present text.
-Its keyword and meaning statements each run under the same 15 s `statement_timeout` and 1 s `client_connection_check_interval` as a search of the present, and a statement that runs past the bound answers `503 SEARCH_TIMEOUT` (`GET /api/v1/search`, below).
+Its keyword and meaning statements have the same 15 s bound as a search of the present, with the same bounded keyword fallback on a meaning timeout.
 Before the fill of the keyword table reaches the cut, a search at that cut is `409 AS_OF_SEARCH_NOT_FILLED`, and it reads no row.
 Where the fill has reached a time, its message names that time, and so does the `Dispatch-As-Of-Filled-Through` header (`contracts.DispatchAsOfFilledThroughHeader`).
 Where the fill has reached no time yet, its message says so, and the answer carries no such header.
 While the fill's cursor row records rules older than `store.TextVersionsRules` (2), the fill has reached no time: the fill first reads again the `message.edited`, `comment.deleted` and `message.deleted` events that the first rules passed.
+The search reads the fill's reach on the system store, with no cut: the reach is a time of the fill's machinery and no content of a project, and a caller who does not see the newest event would compute no reach and be refused a cut the fill has reached.
+Its rows are still read under the caller's viewer, and its keyword match is a candidate function's that applies the viewer's rule (`dispatch_text_version_matches`, Search, above).
 
 **Windows count from the cut.**
 At a cut, `GET /api/v1/agents/{session_id}/answers` takes `since` as 72 hours before the cut when the request sends none.
@@ -5695,6 +5905,21 @@ Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>
 It reads both sides and the merge base before it merges, writes the branch's route changes into route files, takes `routes_table.go`, `routes_shapes.go` and `read_classes.go` from main, and lists what is left for the person; its package comment (`cmd/dispatch-route-adopt/main.go`) gives every step.
 The route list further below (each path with its method, identity and purpose) is a summary; `GET /api/v1` lists every `/api/v1` route in full, and `GET /api/v2` every `/api/v2` route.
 
+**Every route runs under its caller's viewer.**
+`routeHandler` mounts one layer on every row of the table, `withViewer`, inside `decideBrokerToken` and outside the prefix layer, the scope checks, the keyed layer and the handler.
+It resolves the request's own caller once, reads what that caller sees on the system store (`access.Resolve`), and serves the request with that viewer on its context (`store.WithViewer`), so every statement the request makes runs as `dispatch_app` under it (Database migrations, above).
+A caller that resolves to nobody, an anonymous request or a refused credential, is served under a viewer that sees no project, and the layer that needs a caller refuses as before.
+No route opts out: `TestEveryRouteResolvesItsViewer` serves one request to every route and counts one resolution each.
+`GET /ws/live` resolves its caller's viewer at the upgrade, and its events and agent subscriptions read under it.
+Its delivery and Legion views (`timeline`, `measures`, `pipeline`, `legion`, `legion_issue`) are shared instead: one view serves every socket that subscribes to it, reads under the viewer of the subscriber who opened it, and sends each later subscriber the same frames until its last subscriber leaves.
+So while no project is private and no member is limited, every subscriber of a view sees the rows its own viewer would; once one is, a later subscriber of a view sees what the subscriber who opened it sees.
+`GET /ws/doc/{room}` reads its room under the viewer of the person its browser signed in as, so a room that person does not see answers `404` as a room nobody holds.
+`/auth/*` and the dashboard's files read no project's row.
+A row that row security hides gets the answer a missing row gets from the same caller.
+A read that finds no row takes the route's answer for a missing object, and a write whose row a policy refuses, PostgreSQL's `42501` naming a row-level security policy, answers as a missing object too.
+Any other `42501` is a privilege `dispatch_app` lacks, a broken deployment rather than a missing object, so it answers `500 INTERNAL` and the log names its table (`dispatch: API handler met a privilege the request role lacks`).
+A write's project check answers a target the caller does not see as a target that resolves to nothing, and `409 FOREIGN_CHILD_OPEN` and `409 PARENT_STATUS_CONFLICT` list only the keys the caller sees.
+
 Every `/api/v2` route but the INFRA-979 tree's and the test hooks' keeps one shape.
 Each item below names a rule, then what a caller meets.
 
@@ -5742,6 +5967,9 @@ An unknown path under `/api`, `/v1`, `/auth`, `/ws`, or `/healthz`, outside `/ap
 Every server process publishes its dashboard build's assets into the database at boot (Running more than one process, above), so a missing local file under `/assets/` is read whole from the database under the same key (`assets/<file>`) before Dispatch answers, through a cache of at most 64 MiB the process's requests share;
 it never reads `index.html` or a non-asset path from there.
 A path no build published remains `404 {"error":"not found"}` and any other read failure is a 502 with no cache header.
+A hashed JavaScript, CSS or SVG file of at least 1 KiB goes out in brotli (`Content-Encoding: br`) to a request whose `Accept-Encoding` takes `br`, else in gzip to one that takes `gzip`, else as it is: the web build writes the `.br` and `.gz` copy beside the file, and Dispatch sends the copy with the file's own `Content-Type`.
+Every JavaScript, CSS and SVG answer under `/assets/` carries `Vary: Accept-Encoding`, the smaller files that have no copy among them.
+A file of another build is read the same way, with one store read that names its accepted copies and then the file, best first, so a build published before the web build wrote copies is sent as it is, after that one read; the cache keeps the answer under that list of keys.
 The dashboard's pages (`index.html` and the shell served for a browser route) carry `Cache-Control: no-cache` and an `ETag` of their bytes, no `Last-Modified`, and its hashed `/assets` files `public, max-age=31536000, immutable`, so a browser keeps no page from another build.
 
 
@@ -5832,16 +6060,38 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/github/rest/...` (GET; cookie or trusted header)
 
   Read GitHub as the GitHub App installation that covers the repository:
-  a pull request (`repos/{o}/{r}/pulls/{n}`), an issue (`repos/{o}/{r}/issues/{n}`), a commit's check runs (`repos/{o}/{r}/commits/{sha}/check-runs`) or a commit's workflow runs (`repos/{o}/{r}/actions/runs?head_sha={sha}`, the query being the full 40-hex `head_sha` and at most a numeric `per_page` and `page`, each once), the only reads the web app makes;
+  a pull request (`repos/{o}/{r}/pulls/{n}`) or an issue (`repos/{o}/{r}/issues/{n}`), with no query, a commit's check runs (`repos/{o}/{r}/commits/{sha}/check-runs`, the query at most a numeric `per_page` and `page`, each once) or a commit's workflow runs (`repos/{o}/{r}/actions/runs?head_sha={sha}`, the query being the full 40-hex `head_sha` and at most a numeric `per_page` and `page`, each once), the only reads the web app makes;
   the checks pill joins each check run to its workflow run for the workflow name and event, keeping the newest run of each check as GitHub's merge does and dropping the runs of an event GitHub does not evaluate for a pull request (only `push`, `pull_request`, `pull_request_review`, `pull_request_target`, `deployment` and `deployment_status` count).
-  A workflow-runs answer of `200` is trimmed to `total_count` and, per run in GitHub's order, only `check_suite_id`, `event` and `name`, so a run's head commit (message, author), actor and repository never reach the browser;
-  a body that does not decode is `502 GITHUB_UPSTREAM`, and any other status but a rate limit passes through unchanged.
-  The pill needs the App's Actions: read, which the delivery reconcile already needs: without it `actions/runs` answers `403` and the pill disappears.
+  The installation token holds only the supported reads the installation grants; a missing read does not prevent minting the token or using its other reads.
+  Without Actions read, `/actions/runs` answers `403` and the checks pill is not shown; issue and pull-request reads remain available.
   Every person shares the App's credential, which reads far more of a repository than that, so any other method is `405 METHOD_NOT_ALLOWED`;
-  any other path, a workflow-runs read with any other query, or a path under it (`actions/runs/{id}`, its jobs or logs) `404 GITHUB_PATH_REFUSED`;
+  any other path, any other query, or a path under it (`actions/runs/{id}`, its jobs or logs) `404 GITHUB_PATH_REFUSED`;
   and a repository the App is not installed on, or no App key, `503 GITHUB_TOKEN_UNAVAILABLE`.
   A GitHub rate limit is `503 GITHUB_RATE_LIMITED` with `Retry-After` the whole seconds GitHub asked for (at least one), never `502 GITHUB_UPSTREAM` or GitHub's own `403`:
   GitHub's answer to the token mint or to the read, or a limit any process already met under the App or the installation, when GitHub is not asked at all (Running more than one process, above).
+  A failed token mint or read is logged at WARN, but not for a reader that closed its request first: its request line says `499` and one debug line stands for it, and it is answered as any failure is, since a client that only half-closed its side reads the answer.
+
+  - A check-runs or workflow-runs answer of `200` keeps only the members the web app reads.
+    A workflow-runs answer keeps `total_count` and, per run in GitHub's order, `check_suite_id`, `event` and `name`, so a run's head commit (message, author), actor and repository never reach the browser.
+    A check-runs answer keeps, per run in GitHub's order, `id`, `name`, `status`, `conclusion`, `app` and `check_suite`, each of the last two only its `id` (or `null`), so a page of 100 runs is about 15 KB rather than the about 350 KB GitHub sends.
+    Such a read may be up to 16 MiB as GitHub sends it, and any other read 1 MiB;
+    a body of either that does not decode is `502 GITHUB_UPSTREAM`, and any other status but a rate limit passes through as GitHub sent it.
+
+  - Each process keeps successful answers for every signed-in person, by GitHub path and query, since every person reads the same App data, and starts with none.
+    An answer is fresh for 15 seconds, which absorbs repeated reads from open pages without hiding a changed pull or check result for long.
+    After that window, the next read sends the kept ETag in `If-None-Match`; a `304 Not Modified` renews the kept answer and costs no rate-limit point, while a `200` replaces it.
+    Concurrent reads of the same path share one upstream request, and a fresh kept answer is served without asking GitHub; an answer the cache does not keep is asked of GitHub again by the next read that finds no request out.
+    The shared request does not end when the reader that started it leaves: each reader stops waiting when its own request ends, and the request answers the others and the cache.
+    It ends after 30 seconds at most, the web app's own request deadline, so a request stalled before GitHub is asked does not hold its path.
+    A `200` that changes a commit's check runs makes the kept workflow runs of that commit stale, and a read of them still out keeps its answer stale too, so their next read asks GitHub, with their ETag, rather than answering runs older than the checks the pill joins them to.
+    The cache holds at most 256 answers and at most 16 MiB of bodies together, evicts the least recently used, and keeps at most 256 KiB of a body; a larger answer passes through without being kept.
+    It keeps the trimmed check-runs and workflow-runs JSON, and never keeps a refusal, a rate limit or a failed read.
+    A repository whose installation lookup finds no installation is answered `503 GITHUB_TOKEN_UNAVAILABLE` for a minute with no other lookup, since each lookup spends the App's own rate limit; at most 256 such repositories are remembered.
+    The method, path and repository token checks run before any kept answer is served.
+
+  - The web app keeps these GitHub answers fresh for 30 seconds, the page's default, and leaves them out of the whole-cache refresh after a reconnect whose replay is incomplete, since no Dispatch event changes GitHub's answer; a window focus reads a stale one again.
+    A shown pull request link or GitHub card reads its answer again every 30 seconds, and a hidden page reads none until it is shown again, so a change on GitHub reaches a shown card within about 45 seconds: the server's 15 seconds and the card's 30.
+    A link or card of a repository the App is not installed on (`503 GITHUB_TOKEN_UNAVAILABLE`) reads once: neither its interval nor a retry asks again.
 
 - `/healthz` (GET; none)
 
@@ -6050,6 +6300,12 @@ Each item below names a path with its method and identity, then its purpose.
   the agent view's 8 MiB bounds only what it buffers while the socket writes slower than the session produces.
   A socket rotates with 4001 at a random age from 30 to 60 minutes, and under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above);
   it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
+
+  - A page that receives an event whose type or payload it cannot read refreshes only what the ids in its JSON name (`unknownEventTargets` in `web/src/api/event-refresh.ts`): every read whose key names its issue or document, the backlink panels whose node is in either, the asks, ask threads, comments and documents whose cached answer belongs to that issue, and the question maps of the issue's documents, where a read the page holds lists that document.
+    When the event names a document, they are instead the asks, ask threads, comments, documents and question maps in that document, whether or not a cached read lists it.
+    An event naming only a project refreshes the reads keyed by that project alone and the project's own reads (`["project", key, …]`), not its issue lists or document summaries; one naming none refreshes nothing.
+    Anything else such an event changed stays stale until the person reloads (`/api/v1/dashboard/builds`, below).
+    Only a reconnect whose replay is incomplete refreshes the whole cache; a complete replay refreshes each event's targets.
 
 - `/api/v1/inbox?project=&assignee=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
@@ -6479,8 +6735,12 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/dashboard/builds` (GET; cookie, trusted header, or bearer)
 
   Which dashboard builds are served: `{serving, live}`, `serving` the entry chunk (`/assets/index-*.js`) of the build this process serves (`""` when it serves none), `live` the distinct entry chunks of the builds the live server processes serve (the registry of live server processes joined to `dashboard_builds` on the build id), sorted.
-  The dashboard offers "A new version is available" only when `live` holds exactly one entry and it is not the tab's own, so no tab is told to reload while a rolling update or a rollback still runs two builds.
+  The dashboard's build check offers "A new version is available" only when `live` holds exactly one entry and it is not the tab's own, so the check does not ask a tab to reload while a rolling update or a rollback still runs two builds.
   An older process answers `404`, which the dashboard reads as no new version.
+  An event whose type or payload the tab cannot read offers the same Reload notice immediately, without a build check.
+  Dismissing the notice keeps later unknown events from opening it again in that page.
+  The tab never reloads automatically for an unknown event and keeps unsent work.
+  While a rolling update still serves both builds, a Reload can load the old build again, which offers Reload again at the next event it cannot read; nothing is lost.
 
 - `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 
@@ -6545,8 +6805,10 @@ Each item below names a path with its method and identity, then its purpose.
   `400 CAP_EXCEEDED` over 1,000 characters (`contracts.SearchQueryMax`, UTF-16 units after trimming), since the query rides in the URL;
   `400 INVALID_PROJECT` for a project that is not a project key (none searches every project); `400 INVALID_LIMIT`; `400 INVALID_OFFSET`.
   Each keyword and meaning statement runs in a read transaction of its own under a `statement_timeout` of 15 s and a `client_connection_check_interval` of 1 s, and the second search for the rarest words runs its statement under a bound of its own.
-  A statement that runs past the bound finds nothing, and the search answers `503 SEARCH_TIMEOUT` with a message naming the bound (`the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query`);
-  neither the web app nor the `dispatch` command sends that search again on its own: the web app gives it no automatic retry, and its tab regaining focus, the network coming back and a refresh from the live feed do not send it either; only a reader's Retry, or a changed query, sends a search again.
+  If the meaning statement times out, Dispatch logs the error and tries keywords once with the shorter of 1 s and the time the request has left.
+  It returns a nonempty keyword page with `degraded: "meaning_timeout"`.
+  Otherwise a statement timeout returns `503 SEARCH_TIMEOUT`, which neither the web app nor the command retries automatically.
+  The web app does not automatically repeat a search after it returns marked keyword hits because of a meaning timeout.
   This route declares `q`, `project`, `limit` and `offset` alone.
   `number_project`, `status`, `author`, `updated_since`, `keywords_only` and `kind` are declared on `GET /api/v1/search/results` below, and a client sends a search carrying one of them there.
   It still reads all ten, refusing each of those six under its own code (`400 INVALID_NUMBER_PROJECT`, `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`, `INVALID_QUERY`), so a page served by an earlier release that sends one here is still answered narrowed ([Search](#search)).
@@ -8568,6 +8830,11 @@ go vet ./...
 Its server preloads `pg_stat_statements` (`-c shared_preload_libraries=pg_stat_statements`), which the priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from; that test stops where the server does not preload the module.
 When `dispatch-pg` already exists on the pinned image, the script reads `shared_preload_libraries` from its server; where `pg_stat_statements` is missing (a container created before the script passed that argument), the script refuses it and prints the move-aside commands that dump its databases and restore them into a new container with the module preloaded.
 One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
+
+Every test server of `internal/dispatch/api` runs on the stores production runs on: `testDeps(t, database)` answers the request store of the test's database as `Store` (`storetest.Request`, whose statements run as `dispatch_app` under the viewer each context carries) and the database itself as `System`.
+So each existing test of a route runs every statement under its caller's viewer, writes included, and the other packages whose tests build the API's dependencies take their request store from `storetest.Request` the same way.
+A test that serves a handler with no route table wraps it in `viewed`, the `withViewer` that production mounts, and one that calls a method with a bare context gives it the viewer its caller has (`store.WithViewer`, with `personViewer` or `asPerson` for a signed-in person) or, for a background loop, the mark of the server's own work (`store.WithSystemWork`).
+`storetest.RequestAsOwner` is the same request store run as the owner, for the baseline server of `TestAllPublicDeploymentUnchanged` alone.
 
 Three suites build only under a tag, and the commands above run none of them.
 A claim about two processes, or two builds, on one database needs evidence from them.

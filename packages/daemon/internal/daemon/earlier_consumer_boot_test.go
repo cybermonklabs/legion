@@ -23,16 +23,16 @@ import (
 // its own (natsauth.WithLastError), which natsauth.Unreachable then reads as a permission
 // error. Intake sends the delete only after the public opens and private create attempts.
 //
-// The stream holds the project's earlier consumer and allows no more consumers, so the boot's
-// first create, the Dispatch durable's, is refused with 10026, maximum consumers limit reached,
-// within the boot attempt's bound. The boot fails naming that limit; its error neither names the
-// earlier consumer's delete nor matches nats.ErrPermissionViolation; and the earlier consumer is
-// still on the stream.
+// The stream has room only for the obsolete durable. The Dispatch create hits that limit.
+// The boot reports the create failure, and the obsolete durable stays on the stream.
 func TestABootWhoseConsumerOpenFailsDoesNotNameTheRefusedEarlierDelete(t *testing.T) {
 	t.Parallel()
 	hub := testnatscallout.Start(t, tokenServices, readServiceToken)
 	cfg := daemonGrantConfig(hub.URL())
 	earlier := natsgrant.DaemonEarlierConsumers(cfg.Project)
+	if len(earlier) != 1 || earlier[0] != "legion-go-"+cfg.Project+"-dispatch-server" {
+		t.Fatalf("earlier consumers = %q, want only the Dispatch server durable", earlier)
+	}
 	admin, err := jetstream.New(hub.Admin(t))
 	if err != nil {
 		t.Fatalf("open JetStream as the hub's admin: %v", err)

@@ -220,9 +220,8 @@ func privateConsumer(name string) bool {
 	return strings.HasPrefix(name, "legion-go-"+refusedProject+"-private-")
 }
 
-// privateRows is the private consumers of CAPTURE's table, and the private Dispatch ones among
-// them.
-func privateRows(t *testing.T) (privates, privateDispatch []natsgrant.DaemonConsumer) {
+// privateRows returns the two private durables and their single Dispatch issue consumer.
+func privateRows(t *testing.T) (privates []natsgrant.DaemonConsumer, privateDispatch natsgrant.DaemonConsumer) {
 	t.Helper()
 	rows, err := natsgrant.DaemonConsumers(refusedProject)
 	if err != nil {
@@ -232,9 +231,12 @@ func privateRows(t *testing.T) (privates, privateDispatch []natsgrant.DaemonCons
 		if row.Private {
 			privates = append(privates, row)
 			if row.Dispatch {
-				privateDispatch = append(privateDispatch, row)
+				privateDispatch = row
 			}
 		}
+	}
+	if len(privates) != 2 || privateDispatch.Probe == "" {
+		t.Fatalf("private consumers = %+v, want Dispatch with a probe and wake", privates)
 	}
 	return privates, privateDispatch
 }
@@ -326,9 +328,9 @@ func (r *refusedConnection) RequestMsgWithContext(ctx context.Context, msg *nats
 	return r.Conn().RequestMsgWithContext(ctx, msg)
 }
 
-// The hub refuses both private creates and their probes. The target reads the public event,
-// and the hold waits while intake applies that event. With the grant restored, one private
-// probe confirms an empty filter, and another finds a backlog the consumer must apply.
+// The hub refuses both private creates and the Dispatch probe. The target reads the public
+// event. The hold waits while intake applies that event. With the grant restored, the private
+// Dispatch probe finds the backlog that intake must apply to release the hold.
 func TestAHoldWaitsOnAPrivateFilterTheDaemonCannotRead(t *testing.T) {
 	t.Parallel()
 	_, privateDispatch := privateRows(t)
@@ -354,13 +356,12 @@ func TestAHoldWaitsOnAPrivateFilterTheDaemonCannotRead(t *testing.T) {
 		t.Fatalf("the position with private filters unread and the public event applied = %+v, held = %v; want unread and held\n%s",
 			position, rig.admission.Held(), rig.logs)
 	}
-	for _, row := range privateDispatch {
-		if got := rig.lines("level=WARN", "the reconcile target omits its filter", "consumer="+row.Name, "probe="+row.Probe, "project="+refusedProject); got != 1 {
-			t.Fatalf("%d target warnings name %s and its probe %s, want one\n%s", got, row.Name, row.Probe, rig.logs)
-		}
-		if got := rig.lines("level=WARN", refusedHoldWaits, "consumer="+row.Name, "probe="+row.Probe, "project="+refusedProject); got != 2 {
-			t.Fatalf("%d warnings say the hold waits on %s and its probe %s, want one for each reading, the reconcile's and the poller's\n%s", got, row.Name, row.Probe, rig.logs)
-		}
+	row := privateDispatch
+	if got := rig.lines("level=WARN", "the reconcile target omits its filter", "consumer="+row.Name, "probe="+row.Probe, "project="+refusedProject); got != 1 {
+		t.Fatalf("%d target warnings name %s and its probe %s, want one\n%s", got, row.Name, row.Probe, rig.logs)
+	}
+	if got := rig.lines("level=WARN", refusedHoldWaits, "consumer="+row.Name, "probe="+row.Probe, "project="+refusedProject); got != 2 {
+		t.Fatalf("%d warnings say the hold waits on %s and its probe %s, want one for each reading\n%s", got, row.Name, row.Probe, rig.logs)
 	}
 	stop()
 	connection.JetStream = rig.connect(t, 1)

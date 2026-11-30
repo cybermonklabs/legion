@@ -19,8 +19,6 @@ var (
 	GrantAssertAcknowledged = assertAcknowledgedThrough
 	GrantIssueEnvelope      = capturedIssueUpdatedEnvelope
 	GrantGitHubEnvelope     = capturedGitHubEnvelope
-	GrantDocumentEnvelope   = documentEnvelope
-	GrantDocumentSubject    = documentSubject
 	GrantEnvelope           = envelopeJSON
 	GrantEnvelopeWithID     = envelopeWithID
 	GrantAppliedEvents      = appliedEvents

@@ -398,10 +398,11 @@ func (s *server) readEventsAfterIDOnLog(ctx context.Context, pool *store.Pool, w
 // from 1, or its newest id when none is missing: every id at or below it is a committed event.
 // It reads the whole log, so feedEvents asks it only of a log that was reset beneath the relay,
 // whose ids restart at 1 (`truncate events restart identity`) and which is as short as the time
-// since that reset.
+// since that reset. It reads on the system store, as the server's own work: an id is missing from
+// the log only where no event holds it, never where a viewer may not read the event that does.
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
 	var through int64
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.System.Pool.QueryRow(ctx, `
 		select coalesce(
 			(select min(n) - 1 from (select id, row_number() over (order by id) as n from events) numbered where id <> n),
 			(select max(id) from events),

@@ -78,15 +78,15 @@ import (
 // AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
 // the five above, that names an issue, and of that source's issues the first whose issue resolves
 // to the repository the pull request is in. pull_request_heads.attribution_rule records the rule
-// that last judged a row, and the reconcile re-judges a merged row once when the rule that judged
-// it is older than this one (ListStalePullRequestHeads, pull_request_heads.go). 0 is what a row
-// written before that column has: the rule that took the first candidate outright, whatever
-// repository its issue resolved to. 1 held every candidate to the pull request's repository and
-// ranked the title and the body first. 2 is the order above, with the two links and the head
-// branch over the title and the body. 6 is the rule of 2, with each merged row's merge commit and
-// merge time stored: raising it offers each merged row stored before once more, and that refresh
-// stores both from GitHub's answer (RefreshPullRequestHead, headRow). It is 6, not 3, because
-// cybermonklabs/legion#4230 numbers its own rules 3 to 5.
+// that last judged a row, and the reconcile re-judges an open or merged row once when the rule
+// that judged it is older than this one (ListStalePullRequestHeads, pull_request_heads.go). 0 is
+// what a row written before that column has: the rule that took the first candidate outright,
+// whatever repository its issue resolved to. 1 held every candidate to the pull request's
+// repository and ranked the title and the body first. 2 is the order above, with the two links and
+// the head branch over the title and the body. 6 is the rule of 2, with each merged row's merge
+// commit and merge time stored: raising it offers each merged row stored before once more, and
+// that refresh stores both from GitHub's answer (RefreshPullRequestHead, headRow). It is 6, not 3,
+// because cybermonklabs/legion#4230 numbers its own rules 3 to 5.
 // 8 is the rule of 6 with a tie between candidates broken by issue key in byte order
 // (collate "C"). It is 8, not 7, because cybermonklabs/legion#4230 numbers its own rule 7.
 // 10 is the rule of 8 with the walk stopped at the first source that names an issue (above): where
@@ -96,11 +96,11 @@ import (
 // 10, not 9, because cybermonklabs/legion#4230 numbers its own rule 9.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
-// the merged rows already stored. Nothing else revisits one — an open row comes round at every
-// reconcile pass of one process, each starting at most five minutes after the one before it
-// ended (PullRequestHeadStaleAfter), but a merged row is read again only by that arm — so a
-// change made without raising it leaves every pull request merged before it judged by the rule
-// of its day for good.
+// the rows already stored. Nothing else revisits one — the reconcile reads an open or merged row
+// a read has stamped again only when a write leaves it unread (ListStalePullRequestHeads), and a
+// merged row is written once more at most — so a change made without raising it leaves every
+// pull request judged before it by the rule of its day until its next event, and a merged one for
+// good.
 const AttributionRuleVersion = 10
 
 // attributionSource names the source a pull request's issue came from.
@@ -360,16 +360,21 @@ const attributionCandidateBound = 25
 // and the URL under the other name of each rename pair that names it (refs.URLSpellingsSQL). So
 // a link stored under a repository's old name still credits a pull request on the new name, and
 // a link stored under the new name credits one Dispatch stored under the old name. The
-// comparison is `lower(l.url) = any(…)`, which issue_external_links_url_lower still serves.
+// comparison is `lower(l.url) = any(…)`, which issue_external_links_url_lower serves; under row
+// security no index serves lower(l.url), so dispatch_issue_links_at_url makes it, as the owner,
+// through that index, and applies issue_external_links' policy, and each source reads the links it
+// answers by their URL, through issue_external_links_url, under row security (plan D6, group G).
 func attributionCandidates(renames refs.Renames, c attributionColumns) string {
 	return `select s.key, s.source, s.n from (
 	select u.key, u.source, u.n, u.rank = min(u.rank) over () as first_source from (
 		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, 0 as rank, 0 as n
-			from issue_external_links l where lower(l.url) = any(` + refs.URLSpellingsSQL(renames, c.URL) + `)
+			from issue_external_links l
+			where l.url in (select found.url from public.dispatch_issue_links_at_url(` + refs.URLSpellingsSQL(renames, c.URL) + `) found)
 		union all
 		select l.issue_key, '` + string(sourceGitHubIssueLink) + `', 1, c.n
 			from unnest(` + c.CitedIssues + `) with ordinality c(url, n)
-			join issue_external_links l on lower(l.url) = any(` + refs.URLSpellingsSQL(renames, "c.url") + `)
+			cross join lateral public.dispatch_issue_links_at_url(` + refs.URLSpellingsSQL(renames, "c.url") + `) found
+			join issue_external_links l on l.url = found.url
 		union all
 		select b.key, '` + string(sourceBranch) + `', 2, b.n
 			from unnest(` + c.BranchKeys + `) with ordinality b(key, n) join issues i on i.key = b.key

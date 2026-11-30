@@ -92,7 +92,7 @@ func newForcedPlan(t *testing.T, database *store.Store, mode string) forcedPlan 
 	})
 	return forcedPlan{
 		mode: mode, handler: handler, requests: deps.Store,
-		viewed: testViewer(t, context.Background(), personViewer(t, served, "alice")), trace: trace,
+		viewed: store.WithViewer(context.Background(), personViewer(t, served, "alice")), trace: trace,
 	}
 }
 

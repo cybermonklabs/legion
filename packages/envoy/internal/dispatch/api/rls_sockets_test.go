@@ -163,12 +163,13 @@ func (w *socketWorld) sessionActsIn(t *testing.T, session, project string) {
 	}
 }
 
-// viewerStatements counts the statements recorder saw that set a viewer's settings (plan D2): the
-// first statement of every read and write the request pool runs under a viewer.
+// viewerStatements counts the statements recorder saw that set a viewer's settings (plan D2,
+// storetest.ViewerSettingsStatement): the first statement of every read and write the request
+// pool runs under a viewer.
 func viewerStatements(recorder *storetest.StatementRecorder) int {
 	count := 0
 	for _, statement := range recorder.Statements() {
-		if strings.Contains(statement, "dispatch.viewer_") {
+		if storetest.ViewerSettingsStatement(statement) {
 			count++
 		}
 	}
@@ -360,17 +361,24 @@ func socketRowD7(t *testing.T) {
 }
 
 // A3: with no private project, bob watches a session that acted in rlsOpen: the responder, the
-// replay and the next frame it publishes, as on main.
+// replay and the next frame it publishes, as on main; and from his subscribe to that frame the
+// request store reads nothing under his viewer, as main reads nothing there: no check of the
+// session before its replay or before a batch of its frames.
 func socketRowA3(t *testing.T) {
-	w := newSocketWorld(t, socketWorldOptions{public: true})
+	recorder := &storetest.StatementRecorder{}
+	w := newSocketWorld(t, socketWorldOptions{public: true, requestTracer: recorder})
 	session := uuid.NewString()
 	w.sessionActsIn(t, session, rlsOpen)
 	w.stream.SetReplay(session, agentstream.Frame(socketReplay))
 	client := w.dial(t, rlsMember)
+	before := viewerStatements(recorder)
 	requireAgentView(t, client, "a", session)
 	w.stream.Publish(session, agentstream.Frame(socketFrame))
 	if data := client.agentFrame(t, "a", agentEventFrame); data != socketFrame {
 		t.Fatalf("bob's view sends %s, want the session's frame %s", data, socketFrame)
+	}
+	if read := viewerStatements(recorder) - before; read != 0 {
+		t.Errorf("bob's view of the session read the request store under his viewer %d times before its replay and its frame, want none: main checks no session, and every viewer sees every project", read)
 	}
 }
 

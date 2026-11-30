@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -76,6 +76,102 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 	})
 	t.Run("token_listing_none_sees_public_only", func(t *testing.T) {
 		w.requireSight(t, "alice's broker token listing nothing", w.brokered(w.personToken(rlsOwner)), rlsOpen, rlsList)
+	})
+	// Plan D6's owner lookups by a key (the architect's conditions on departures 20 to 22): each
+	// hands its statement keys alone, which the statement reads again under the caller's row
+	// security, so bob, who does not see HUSH, reads none of HUSH's rows through it. Each row is
+	// written as the owner in a transaction that is rolled back, and read as the owner and then as
+	// the request role under bob's viewer.
+	t.Run("the_session_asks_lookup_answers_no_ask_of_a_hidden_projects_session", func(t *testing.T) {
+		hush := w.content[rlsHush]
+		requireLookupHidesHush(t, w, "the agents list's open ask counts of HUSH's session",
+			[]string{fmt.Sprintf(`insert into asks (issue_key, author, question) values ('%s', jsonb_build_object('kind', 'session', 'id', '%s'), 'Which way?')`, hush.issue, hush.session)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				return lookupRowCount(t, ctx, tx, agentOpenAskCountsQuery, []string{hush.session})
+			})
+	})
+	t.Run("the_anchored_asks_lookup_answers_no_ask_of_a_hidden_project", func(t *testing.T) {
+		hush, open := w.content[rlsHush], w.content[rlsOpen]
+		requireLookupHidesHush(t, w, "the graph_edges arm of the asks anchored to OPEN's spec",
+			[]string{fmt.Sprintf(`insert into asks (issue_key, author, question, anchor) values ('%s', '{"kind":"user","id":"alice"}', 'Anchored?', jsonb_build_object('artifact_id', '%s'))`, hush.issue, open.spec)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				return lookupRowCount(t, ctx, tx, `select g.from_id from graph_edges g join asks k on k.id::text = g.from_id
+					where g.to_kind = 'artifact' and g.to_id = (select ref_key from artifacts where id = $1::uuid)
+					  and g.kind = 'anchored_to' and g.from_kind = 'ask' and k.issue_key = $2`, open.spec, hush.issue)
+			})
+	})
+	t.Run("the_anchored_comments_lookup_answers_no_comment_of_a_hidden_project", func(t *testing.T) {
+		hush, open := w.content[rlsHush], w.content[rlsOpen]
+		requireLookupHidesHush(t, w, "the graph_edges arm of the comments anchored to OPEN's spec",
+			[]string{fmt.Sprintf(`insert into comments (issue_key, author, body, anchor) values ('%s', '{"kind":"user","id":"alice"}', 'Anchored', jsonb_build_object('artifact_id', '%s'))`, hush.issue, open.spec)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				return lookupRowCount(t, ctx, tx, `select g.from_id from graph_edges g join comments c on c.id::text = g.from_id
+					where g.to_kind = 'artifact' and g.to_id = (select ref_key from artifacts where id = $1::uuid)
+					  and g.kind = 'anchored_to' and g.from_kind = 'comment' and c.issue_key = $2`, open.spec, hush.issue)
+			})
+	})
+	t.Run("the_owner_windows_lookup_answers_no_window_of_a_hidden_document", func(t *testing.T) {
+		hush := w.content[rlsHush]
+		requireLookupHidesHush(t, w, "the block states of HUSH's spec",
+			[]string{fmt.Sprintf(`insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key) values ('%s', '%s#w1', 'Text', 'h', array['b1'], '%s')`, refs.DocumentWindowKind, hush.spec, rlsHush)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				states, err := refs.BlockEmbeddingStates(ctx, tx, refs.DocumentWindowKind, hush.spec)
+				if err != nil {
+					t.Fatalf("read the block states of HUSH's spec: %v", err)
+				}
+				return len(states)
+			})
+	})
+	// Plan D6 group G's lookups: a stored head attributed to HUSH's issue, read by its repository
+	// and commit, by its repository and number, and by its repository and branch, and HUSH's
+	// issue's external link read by its URL.
+	hushHeads := func() []string {
+		hush := w.content[rlsHush]
+		return []string{fmt.Sprintf(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ('Hush/Repo', 7, 'hushed-head', 'hushed-branch', 'main', 'merged', '%s')`, hush.issue)}
+	}
+	t.Run("the_heads_at_commit_lookup_answers_no_head_of_a_hidden_project", func(t *testing.T) {
+		requireLookupHidesHush(t, w, "HeadStoredAt of HUSH's pull request's head", hushHeads(), func(ctx context.Context, tx pgx.Tx) int {
+			stored, err := delivery.HeadStoredAt(ctx, tx, "hush/repo", "hushed-head", delivery.HeadAnswers{})
+			if err != nil {
+				t.Fatalf("read HeadStoredAt of HUSH's pull request's head: %v", err)
+			}
+			if stored {
+				return 1
+			}
+			return 0
+		})
+	})
+	t.Run("the_head_of_lookup_answers_no_head_of_a_hidden_project", func(t *testing.T) {
+		requireLookupHidesHush(t, w, "MergedPullRequestOf HUSH's pull request", hushHeads(), func(ctx context.Context, tx pgx.Tx) int {
+			_, found, err := delivery.MergedPullRequestOf(ctx, tx, "hush/repo", 7, delivery.HeadAnswers{})
+			if err != nil {
+				t.Fatalf("read MergedPullRequestOf HUSH's pull request: %v", err)
+			}
+			if found {
+				return 1
+			}
+			return 0
+		})
+	})
+	t.Run("the_heads_merged_from_lookup_answers_no_head_of_a_hidden_project", func(t *testing.T) {
+		requireLookupHidesHush(t, w, "LandingOf HUSH's pull request's branch", hushHeads(), func(ctx context.Context, tx pgx.Tx) int {
+			merged, err := delivery.LandingOf(ctx, tx, "hush/repo", "hushed-branch", delivery.HeadAnswers{})
+			if err != nil {
+				t.Fatalf("read LandingOf HUSH's pull request's branch: %v", err)
+			}
+			return len(merged)
+		})
+	})
+	t.Run("the_links_at_url_lookup_answers_no_link_of_a_hidden_project", func(t *testing.T) {
+		hush := w.content[rlsHush]
+		const url = "https://github.com/hush/repo/pull/7"
+		requireLookupHidesHush(t, w, "the external links of HUSH's issue at a pull request's URL",
+			[]string{fmt.Sprintf(`insert into issue_external_links (issue_key, url, kind) values ('%s', '%s', 'github_pull')`, hush.issue, url)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				return lookupRowCount(t, ctx, tx, `select l.issue_key from issue_external_links l
+					where l.url in (select found.url from dispatch_issue_links_at_url($1::text[]) found)`, []string{url})
+			})
 	})
 	t.Run("token_listing_one_private_sees_it", func(t *testing.T) {
 		w.requireSight(t, "alice's broker token listing HUSH", w.brokered(w.personToken(rlsOwner, rlsHush)), rlsOpen, rlsHush, rlsList)
@@ -773,9 +869,13 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				return 0, 0, err
 			}
 			defer func() { _ = nested.Rollback(ctx) }()
+			// Plan D2's settings sent by hand, in the transaction that replaced the node rules as
+			// the owner, which a request store's transaction cannot be: every setting of a viewer
+			// with no credential, viewer_private the read's own.
 			if _, err := nested.Exec(ctx, `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
 				set_config('dispatch.viewer_person', $1, true), set_config('dispatch.viewer_open', 'true', true),
-				set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', $2, true)`, rlsMember, private); err != nil {
+				set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', $2, true),
+				set_config('dispatch.viewer_credential', '', true)`, rlsMember, private); err != nil {
 				return 0, 0, err
 			}
 			err = nested.QueryRow(ctx, `select (select count(*) from graph_nodes), (select count(*) from graph_tuples)`).Scan(&nodes, &tuples)
@@ -859,6 +959,26 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 		if seen, seenNode := countAs(t, aliceSees, messages), countAs(t, aliceSees, nodes); seen != 1 || seenNode != 1 {
 			t.Errorf("alice, its sender, reads the message %d times and its node %d, want each once", seen, seenNode)
+		}
+	})
+
+	t.Run("a_message_whose_node_is_not_written_yet_passes_its_writer_by_the_canonical_login", func(t *testing.T) {
+		// A message on no issue whose node is not written yet passes by the parties its own author
+		// and target give it (dispatch_message_visible), its author a person by the canonical login
+		// (dispatch_canonical_login), the one access.Resolve names the viewer's person by
+		// (model.CanonicalLogin). This author's login holds a non-ASCII capital, which lower()
+		// would fold, and a no-break space after it, which a btrim of ASCII space would keep; the
+		// message names no target, so its one party is that person. The writer's viewer, a limited
+		// member's, which no other arm of the party rule passes, reads it, and bob's does not.
+		const message = `00000000-0000-4000-8000-00000000d201`
+		const login = "\u00d6laf@example.com\u00a0"
+		seed(t, `insert into messages (id, author, body, target, created_at)
+			values ($1, jsonb_build_object('kind', 'user', 'id', $2::text), 'a note no session holds yet', '', now())`, message, login)
+		const read = `select count(*) from messages where id = '00000000-0000-4000-8000-00000000d201'`
+		writer := model.Viewer{Person: model.CanonicalLogin(login), AnyPrivate: true}
+		other := model.Viewer{Person: rlsMember, AnyPrivate: true}
+		if seen, hidden := countAs(t, writer, read), countAs(t, other, read); seen != 1 || hidden != 0 {
+			t.Errorf("the message %q wrote reads %d times for the writer's viewer %q (want 1) and %d for %s's (want 0)", login, seen, writer.Person, hidden, other.Person)
 		}
 	})
 
@@ -1091,6 +1211,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Fatalf("begin: %v", err)
 		}
 		defer tx.Rollback(ctx)
+		// Every setting of plan D2 but dispatch.viewer_credential, which this case leaves unset
+		// on purpose: it is the reader's answer with the credential never set that it holds.
 		if _, err := tx.Exec(ctx, `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
 			set_config('dispatch.viewer_person', 'bob', true), set_config('dispatch.viewer_open', 'true', true),
 			set_config('dispatch.viewer_session', 'ses_a1', true), set_config('dispatch.viewer_private', 'true', true)`); err != nil {
@@ -1104,26 +1226,21 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Errorf("with the credential never set the reader answers null %t and the going rule passes the authors %v of %v, want null and none", unset, answers, authors)
 		}
 
-		// The rule's logins are canonical by graphcensus.CanonicalLoginSQL, the one spelling of
-		// model.CanonicalLogin in SQL, and by no other: each login it compares is that SQL, its set of
-		// white space written as the escape string that is the same text.
+		// The rule compares each login by dispatch_canonical_login, the one login fold of the rules,
+		// whose body is graphcensus.CanonicalLoginSQL (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL),
+		// and by no second spelling of it.
 		var source string
 		if err := w.database.Pool.QueryRow(ctx, `select prosrc from pg_proc where proname = 'dispatch_going_request_visible' and pronamespace = 'public'::regnamespace`).Scan(&source); err != nil {
 			t.Fatalf("read dispatch_going_request_visible: %v", err)
 		}
 		logins := []string{"coalesce($2->>'id', '')", "coalesce(caller.credential->>'id', '')", "$2->>'owner'", "caller.credential->>'owner'"}
 		for _, login := range logins {
-			spelled, raw, escaped := goingLoginSQL(t, login)
-			if !strings.Contains(source, spelled) {
-				t.Errorf("dispatch_going_request_visible does not compare %s as graphcensus.CanonicalLoginSQL spells it (%s):\n%s", login, spelled, source)
-			}
-			var same bool
-			if err := w.database.Pool.QueryRow(ctx, `select `+escaped+` = $1::text`, raw).Scan(&same); err != nil || !same {
-				t.Errorf("the escape string %s is not graphcensus' set of white space %q (%v)", escaped, raw, err)
+			if folded := "public.dispatch_canonical_login(" + login + ")"; !strings.Contains(source, folded) {
+				t.Errorf("dispatch_going_request_visible does not compare %s as dispatch_canonical_login folds it (%s):\n%s", login, folded, source)
 			}
 		}
-		if spellings := strings.Count(source, "translate("); spellings != len(logins) {
-			t.Errorf("dispatch_going_request_visible spells a login %d times, want the %d of graphcensus.CanonicalLoginSQL alone:\n%s", spellings, len(logins), source)
+		if folds := strings.Count(source, "dispatch_canonical_login("); folds != len(logins) || strings.Contains(source, "translate(") {
+			t.Errorf("dispatch_going_request_visible folds a login %d times, want the %d of dispatch_canonical_login and no other spelling:\n%s", folds, len(logins), source)
 		}
 	})
 }
@@ -1206,30 +1323,47 @@ func goingAuthorOf(t *testing.T, database *store.Store, id string) *model.Caller
 	return model.CallerCredentialOf(actor)
 }
 
-// goingLoginSQL is graphcensus.CanonicalLoginSQL over login as the migration's going rule spells
-// it (spelled): the same SQL, its set of white space - characters a source file cannot show -
-// written as the escape string escaped, each character as \uXXXX in E'...', where graphcensus
-// writes the string raw.
-func goingLoginSQL(t *testing.T, login string) (spelled, raw, escaped string) {
+// requireLookupHidesHush writes writes and reads with read in one transaction the world's request
+// store begins under bob's viewer, who does not see HUSH (the begin sends the request
+// role and his settings), rolled back at the end: the writes, then the read as the owner
+// (setLocalRole), which must read one row or more, and then the read as the request role, which
+// must read none. what names the read.
+func requireLookupHidesHush(t *testing.T, w *rlsWorld, what string, writes []string, read func(ctx context.Context, tx pgx.Tx) int) {
 	t.Helper()
-	rendered := graphcensus.CanonicalLoginSQL(login)
-	head := "translate(btrim(" + login + ", '"
-	rest, found := strings.CutPrefix(rendered, head)
-	end := strings.IndexByte(rest, '\'')
-	if !found || end < 0 {
-		t.Fatalf("graphcensus.CanonicalLoginSQL(%q) is %q, which does not open with %q and a string literal", login, rendered, head)
+	ctx := context.Background()
+	tx, err := w.deps.Store.Pool.Begin(store.WithViewer(ctx, model.Viewer{Person: rlsMember, Open: true, AnyPrivate: true}))
+	if err != nil {
+		t.Fatalf("begin the transaction of %s under bob's viewer: %v", what, err)
 	}
-	raw = rest[:end]
-	var spelling strings.Builder
-	spelling.WriteString("E'")
-	for _, r := range raw {
-		if r > 0xFFFF {
-			fmt.Fprintf(&spelling, `\U%08X`, r)
-		} else {
-			fmt.Fprintf(&spelling, `\u%04X`, r)
+	defer func() { _ = tx.Rollback(ctx) }()
+	setLocalRole(t, tx, "none")
+	for _, write := range writes {
+		if _, err := tx.Exec(ctx, write); err != nil {
+			t.Fatalf("write the rows of %s (%s): %v", what, write, err)
 		}
 	}
-	spelling.WriteString("'")
-	escaped = spelling.String()
-	return strings.TrimSuffix(head, "'") + escaped + rest[end+1:], raw, escaped
+	if owner := read(ctx, tx); owner == 0 {
+		t.Fatalf("%s as the owner reads no row, so the read under bob's viewer would show nothing", what)
+	}
+	setLocalRole(t, tx, store.RequestRole)
+	if bob := read(ctx, tx); bob != 0 {
+		t.Errorf("%s under bob's viewer, who does not see HUSH, reads %d of HUSH's rows through the owner lookup, want none", what, bob)
+	}
+}
+
+// lookupRowCount is how many rows statement, bound to arguments, answers on tx.
+func lookupRowCount(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, arguments ...any) int {
+	t.Helper()
+	rows, err := tx.Query(ctx, statement, arguments...)
+	if err != nil {
+		t.Fatalf("run %s: %v", statement, err)
+	}
+	count := 0
+	for rows.Next() {
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read %s: %v", statement, err)
+	}
+	return count
 }

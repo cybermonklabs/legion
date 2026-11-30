@@ -359,28 +359,32 @@ var backlogMoveSchemas = []struct {
 
 // TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex holds the read of each issue's move into
 // backlog or icebox (backlogMoveLateral) to one walk back through events_backlog_moves for each
-// row it reads the move of, which stops at the first event it reads
-// (requireBacklogMoveThroughItsIndex), in the list of the second fault of the priorities read's
-// statement (priorityReadQuery), the plan of its CTE priorityBacklogListCTE, and in the listing
-// with `?moved=true`. The statement is read with the arguments readPriorities binds: the live
+// row it reads the move of, which stops at the first event it reads. Under the request role the
+// walk is dispatch_issue_backlog_move's (plan D6, form F2), so the test holds two plans. The
+// statements' plans, as the request role plans them (searchRequestRole), call the function once
+// for each row in backlog or icebox they read the move of and read no event themselves
+// (requireBacklogMoveThroughItsLookup): the list of the second fault of the priorities read's
+// statement (priorityReadQuery), the plan of its CTE priorityBacklogListCTE, and the listing with
+// `?moved=true`. The statement is read with the arguments readPriorities binds: the live
 // priorities, and no project. Its newest event reads events too, which is no read of a move, so
 // the check takes the list's own plan. The listing is read with the arguments the route binds for
-// `?project=BACK&moved=true`, and the check takes its whole plan. Each is read under four plans,
-// each run and measured: the generic plan that a prepared statement
-// settles on (explaintest.AnalyzedGenericPlan) and a plan made for the values, both with
-// sequential scans off and no other setting, as the package's plan tests read them
-// (explaintest.GenericPlan); a plan made for the values with the planner's default settings; and
-// a plan made for the values with bitmap scans off as well.
+// `?project=BACK&moved=true`, and the check takes its whole plan. And the plan of the function's
+// body, read from pg_proc and run as its owner for an issue in backlog, holds the walk itself
+// (requireBacklogMoveThroughItsIndex). Each is read under four plans, each run and measured: the
+// generic plan that a prepared statement settles on (explaintest.AnalyzedGenericPlan) and a plan
+// made for the values, both with sequential scans off and no other setting, as the package's plan
+// tests read them (explaintest.GenericPlan); a plan made for the values with the planner's default
+// settings; and a plan made for the values with bitmap scans off as well.
 //
 // The controls are three other indexes under the same name (backlogMoveSchemas): none, which is
 // the schema of main; an index of every event on (issue_key, seq); and a partial index whose
-// predicate is the type alone. The check run on each must fail under each plan, and the test fails
-// when it passes, since the check would then be one that cannot tell the read through the partial
-// index from a read of the issue's other events. Under the first three plans the planner reads
-// every event of the issue that the index of each control holds through a bitmap and sorts them
-// (PostgreSQL 18.7, 2026-11-24); the fourth plan is there so that the planner walks the index of
-// a control backwards instead, which only the check's Filter and its rows removed tell from the
-// read through the partial index.
+// predicate is the type alone. The check of the body's plan run on each must fail under each
+// plan, and the test fails when it passes, since the check would then be one that cannot tell the
+// read through the partial index from a read of the issue's other events. Under the first three
+// plans the planner reads every event of the issue that the index of each control holds through a
+// bitmap and sorts them (PostgreSQL 18.7, 2026-11-24); the fourth plan is there so that the
+// planner walks the index of a control backwards instead, which only the check's Filter and its
+// rows removed tell from the read through the partial index.
 func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 	t.Parallel()
 	corpus := seedBacklogMoveCorpus(t)
@@ -398,6 +402,18 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
+	// fourPlans is the four plans of statement bound to arguments, each after setup.
+	fourPlans := func(name, statement string, setup []string, arguments []any) []namedPlan {
+		parameters, literals := benchtime.PreparedArguments(t, name, arguments...)
+		withSeqScansOff := append([]string{"set local enable_seqscan = off"}, setup...)
+		withBitmapScansOff := append([]string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"}, setup...)
+		return []namedPlan{
+			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, name, statement, parameters, literals, withSeqScansOff...)},
+			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, corpus.database.Pool, statement, withSeqScansOff, arguments...)},
+			{"the plan for its values with the default settings", explaintest.AnalyzedPlanUnder(t, ctx, corpus.database.Pool, statement, setup, arguments...)},
+			{"the plan for its values with bitmap scans off", explaintest.AnalyzedPlanUnder(t, ctx, corpus.database.Pool, statement, withBitmapScansOff, arguments...)},
+		}
+	}
 
 	statements := []struct {
 		name, sql, part string
@@ -408,36 +424,62 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 		{"the listing with ?moved=true", listIssuesQuery, "", projectListingArguments(backlogMoveProject, true), corpus.standingInBacklog()},
 	}
 	for statementNumber, statement := range statements {
-		parameters, literals := benchtime.PreparedArguments(t, statement.name, statement.arguments...)
-		for schemaNumber, schema := range backlogMoveSchemas {
-			withSeqScansOff := append([]string{"set local enable_seqscan = off"}, schema.setup...)
-			withBitmapScansOff := append([]string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"}, schema.setup...)
-			plans := []struct {
-				name string
-				plan json.RawMessage
-			}{
-				{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection,
-					fmt.Sprintf("backlog_move_%d_%d", statementNumber, schemaNumber), statement.sql,
-					parameters, literals, withSeqScansOff...)},
-				{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, corpus.database.Pool, statement.sql,
-					withSeqScansOff, statement.arguments...)},
-				{"the plan for its values with the default settings", explaintest.AnalyzedPlanUnder(t, ctx, corpus.database.Pool,
-					statement.sql, schema.setup, statement.arguments...)},
-				{"the plan for its values with bitmap scans off", explaintest.AnalyzedPlanUnder(t, ctx, corpus.database.Pool,
-					statement.sql, withBitmapScansOff, statement.arguments...)},
-			}
-			for _, plan := range plans {
-				subject := fmt.Sprintf("%s under %s %s", statement.name, plan.name, schema.name)
-				read := checkedPlan(t, plan.plan, statement.part, subject)
-				if !schema.control {
-					requireBacklogMoveThroughItsIndex(t, keys, read, subject, statement.reads)
-					continue
-				}
-				explaintest.RequireControlFails(t, subject, "a control",
-					"a read through the partial index from a read of the issue's other events", read,
-					func(t testing.TB) { requireBacklogMoveThroughItsIndex(t, keys, read, subject, statement.reads) })
-			}
+		for _, plan := range fourPlans(fmt.Sprintf("backlog_move_%d", statementNumber), statement.sql, []string{searchRequestRole}, statement.arguments) {
+			subject := fmt.Sprintf("%s under %s, as the request role", statement.name, plan.name)
+			requireBacklogMoveThroughItsLookup(t, checkedPlan(t, plan.plan, statement.part, subject), subject, statement.reads)
 		}
+	}
+
+	issue := corpus.backlog[slices.IndexFunc(corpus.backlog, func(key string) bool { return key != corpus.unrecorded })]
+	body := lookupBody(t, corpus.database, backlogMoveLookup)
+	for schemaNumber, schema := range backlogMoveSchemas {
+		for _, plan := range fourPlans(fmt.Sprintf("backlog_move_lookup_%d", schemaNumber), body, schema.setup, []any{issue}) {
+			subject := fmt.Sprintf("%s for %s under %s %s", backlogMoveLookup, issue, plan.name, schema.name)
+			if !schema.control {
+				requireBacklogMoveThroughItsIndex(t, keys, plan.plan, subject, 1)
+				continue
+			}
+			explaintest.RequireControlFails(t, subject, "a control",
+				"a read through the partial index from a read of the issue's other events", plan.plan,
+				func(t testing.TB) { requireBacklogMoveThroughItsIndex(t, keys, plan.plan, subject, 1) })
+		}
+	}
+}
+
+// backlogMoveLookup is the owner-run function backlogMoveLateral reads each issue's move through.
+const backlogMoveLookup = "dispatch_issue_backlog_move"
+
+// namedPlan is one plan a test reads, by what it is.
+type namedPlan struct {
+	name string
+	plan json.RawMessage
+}
+
+// requireBacklogMoveThroughItsLookup holds plan, an analyzed plan of a statement that splices
+// backlogMoveLateral, as the request role plans it, to reading each row's move through
+// backlogMoveLookup alone: no node of it reads events, and the function's Function Scan runs
+// reads times in all, once for each row in backlog or icebox the statement reads the move of, and
+// at least once, so a plan that called it for no row shows nothing.
+func requireBacklogMoveThroughItsLookup(t testing.TB, plan json.RawMessage, subject string, reads int) {
+	t.Helper()
+	var root analyzedNode
+	if err := json.Unmarshal(plan, &root); err != nil {
+		t.Fatalf("decode the plan: %v\n%s", err, plan)
+	}
+	var loops float64
+	for _, node := range root.everyNode() {
+		if node.RelationName == "events" {
+			t.Errorf("%s reads events by %s itself, where it reads each move through %s:\n%s", subject, describeBacklogMoveRead(node), backlogMoveLookup, plan)
+		}
+		if node.FunctionName == backlogMoveLookup {
+			loops += node.Loops
+		}
+	}
+	if loops == 0 {
+		t.Errorf("%s ran no call of %s, so its plan shows nothing of how it reads the moves:\n%s", subject, backlogMoveLookup, plan)
+	} else if loops != float64(reads) {
+		t.Errorf("%s calls %s %v times in all, want once for each of the %d rows in backlog or icebox it reads the move of:\n%s",
+			subject, backlogMoveLookup, loops, reads, plan)
 	}
 }
 
@@ -502,9 +544,9 @@ func backlogMoveReads(t testing.TB, plan json.RawMessage) []backlogMoveRead {
 	return reads
 }
 
-// requireBacklogMoveThroughItsIndex holds plan, an analyzed plan of a statement that splices
-// backlogMoveLateral, to reading, for each row in backlog or icebox, one walk back through
-// backlogMoveIndex that reads the issue's newest move and no other event. Every read of events is
+// requireBacklogMoveThroughItsIndex holds plan, an analyzed plan of the body of backlogMoveLookup
+// for reads issues, to reading, for each of them, one walk back through backlogMoveIndex that
+// reads the issue's newest move and no other event. Every read of events is
 // an Index Scan Backward of backlogMoveIndex whose Index Cond names issue_key, the index's first
 // key column (IndexKeys.RequireIndexKeyed), and that runs right under the lateral's Limit, so it
 // stops at the first entry it reads. It carries no Filter: the index's predicate is the lateral's

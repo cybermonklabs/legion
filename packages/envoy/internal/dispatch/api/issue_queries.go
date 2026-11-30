@@ -1301,7 +1301,7 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // it was a statement at a time: the issue row, its links, its artifacts, a version query per
 // artifact, its documents' reviews and approval requests, its open asks with their events and
 // counts, its children and its own backlink count, every one of them a connection taken and
-// given back in turn (store.sharedPoolSize says what that costs a loaded server).
+// given back in turn (store.systemPoolSize says what that costs a loaded server).
 //
 // Batch 1 is everything keyed on the issue key alone: the issue row, its external links, the
 // issues it blocks, its artifacts, its open asks, its children, its comment count and its backlink
@@ -1758,7 +1758,7 @@ const issueCommentCountStatement = `select count(*) from comments where issue_ke
 // merged last by merged_at, with rows that have no merged_at after all rows that have one and the
 // higher number first on a tie, else the closed one with the highest number. This is the order
 // delivery.NewestPullRequestHead takes for open and merged rows, with the merged order written as
-// newestMergeFirst in delivery/merge_holds.go, so the header and the results read name the same
+// newestMergeFirst in delivery/merges.go, so the header and the results read name the same
 // pull request. An edit of a pull request that merged earlier moves its event_at past a later
 // merge, so event_at is not used. Open and closed rows order by number alone: upsertHeadRow writes
 // merged_at only for merged rows.

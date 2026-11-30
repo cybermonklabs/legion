@@ -191,7 +191,7 @@ func (r *storeWriterRig) broadcastCopy() storeWriter {
 		}}, objectNodeSteps("the copy", "messages", "insert into messages (")...),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			actor := model.Actor{Kind: "user", ID: "alice"}
-			sender := testViewer(t, ctx, personViewer(t, r.database, "alice"))
+			sender := store.WithViewer(ctx, personViewer(t, r.database, "alice"))
 			return storeWriterRun{write: func() error {
 				_, _, err := r.direct.writeBroadcast(sender, actor, "A broadcast the lock steps hold.", "btw",
 					[]broadcastTarget{{sessionID: "s1", title: "planner"}}, []broadcastExclusion{})

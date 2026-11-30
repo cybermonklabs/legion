@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// MergeHoldsDocument is the slug of the Dispatch document of a project that holds the project's
-// merge holds (merge-holds.md). Dispatch publishes each event of it on
-// notifications.dispatch.document.<project>.merge-holds-md.<type>, and the merge-holds consumers
-// of the daemon's table (DaemonConsumers) filter on that family, in each form. The Legion daemon's
-// reader of those events names the same slug (its record.MergeHoldsDocument).
-const MergeHoldsDocument = "merge-holds-md"
-
 // NotificationStreamMaxAge is how long the notification stream (bus.Stream) keeps a message: the
 // window internal/bus compiles into the stream as its MaxAge, contracts.DeliveryDuplicateWindow.
 // The Legion daemon gives up a failing message before the stream deletes it by this age, since the
@@ -29,10 +22,6 @@ const NotificationStreamMaxAge = contracts.DeliveryDuplicateWindow
 // daemonConsumerPrefix begins the name of every consumer a Legion daemon opens on the notification
 // stream, legion-go-<project>-<kind>, and of each of its probes.
 const daemonConsumerPrefix = "legion-go-"
-
-// dispatchDocumentPrefix begins the subject of every event of a Dispatch document:
-// notifications.dispatch.document.<project>.<slug>.<type>.
-const dispatchDocumentPrefix = bus.DispatchTopicPrefix + "document."
 
 // projectKey matches a whole project key (contracts.ProjectKeyPattern).
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -54,10 +43,6 @@ type DaemonConsumer struct {
 	// create alone a held grant holds, and from whose answer the daemon reads the last stored
 	// message of Filter. Only a Dispatch consumer has one; it is empty for every other.
 	Probe string
-	// SplitFrom is the consumer of an earlier release whose filter list held Filter, from which
-	// this consumer takes its start when it is first made. It is empty when no earlier consumer
-	// held Filter.
-	SplitFrom string
 }
 
 // Holds reports whether the consumer's Filter matches every subject subject matches
@@ -77,15 +62,11 @@ func (c DaemonConsumer) ProbeCreateSubject() string {
 // Each has one filter, so a grant names it with its filter in the subject of its create:
 //   - legion-go-<P>-dispatch: every issue's events (notifications.dispatch.issue.>), a Dispatch
 //     consumer;
-//   - legion-go-<P>-merge-holds: the events of the project's merge holds document
-//     (notifications.dispatch.document.<P>.<MergeHoldsDocument>.>), a Dispatch consumer that the
-//     earlier release's dispatch consumer held as its second filter;
 //   - legion-go-<P>-github: every repository's GitHub events (notifications.github.>), whose
 //     events of repositories it does not hear the daemon drops in its own process;
 //   - legion-go-<P>-wake: the listener's wakes (bus.LegionWakeTopic);
-//   - legion-go-<P>-private-dispatch, legion-go-<P>-private-merge-holds and
-//     legion-go-<P>-private-wake: the private form of each of those but GitHub's, under
-//     private.<P>. (contracts.PrivateSubject). GitHub's events have no private form.
+//   - legion-go-<P>-private-dispatch and legion-go-<P>-private-wake: the Dispatch issue and
+//     wake filters in the private form, under private.<P>. (contracts.PrivateSubject).
 //
 // Each Dispatch consumer has a probe named for it, <name>-probe. A project that is no project key
 // (contracts.ProjectKeyPattern) is refused naming it, since it would widen every name and filter
@@ -96,14 +77,11 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 	}
 	name := func(kind string) string { return daemonConsumerPrefix + project + "-" + kind }
 	issues := contracts.DispatchIssueTopicPrefix + ">"
-	mergeHolds := dispatchDocumentPrefix + project + "." + MergeHoldsDocument + ".>"
 	return []DaemonConsumer{
 		{Name: name("dispatch"), Filter: issues, Dispatch: true, Probe: name("dispatch-probe")},
-		{Name: name("merge-holds"), Filter: mergeHolds, Dispatch: true, Probe: name("merge-holds-probe"), SplitFrom: name("dispatch")},
 		{Name: name("github"), Filter: contracts.GithubTopicPrefix + ">"},
 		{Name: name("wake"), Filter: bus.LegionWakeTopic},
 		{Name: name("private-dispatch"), Filter: contracts.PrivateSubject(project, issues), Dispatch: true, Private: true, Probe: name("private-dispatch-probe")},
-		{Name: name("private-merge-holds"), Filter: contracts.PrivateSubject(project, mergeHolds), Dispatch: true, Private: true, Probe: name("private-merge-holds-probe")},
 		{Name: name("private-wake"), Filter: contracts.PrivateSubject(project, bus.LegionWakeTopic), Private: true},
 	}, nil
 }

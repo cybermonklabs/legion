@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // storedMessageAPI is the JetStream API subject of a stored-message read of the notification
@@ -114,24 +113,10 @@ const KeptRoleClaimWindow = 60 * time.Second
 type KeptRoleCursor struct {
 	Kept     uint64 `json:"kept"`
 	Claiming uint64 `json:"claiming"`
-	// DeadLetter names why the claim is a walk's claim of a copy it is ending with a dead letter
-	// to that copy's sender, rather than a forward's. It is one of four values, a reason with or
-	// without one qualifier: "delivery_mode" for a copy the role's live holder does not take for
-	// its delivery mode, and "expired" for a copy whose hour ended; "delivery_mode_unconfirmed"
-	// and "expired_unconfirmed" for the same two drops of a copy that a walk had claimed to
-	// forward and whose forward no walk confirmed, so the copy may have reached the session that
-	// held the role then. The listener writes and reads them in one place each
-	// (cmd/listener/role_keep.go: keptRoleDrop.claimReason, keptCopyClaimOf). A walk that takes
-	// such a claim over once it is no longer outstanding sends that dead letter again under the
-	// same message id, for the reason and with the qualifier named here, whatever the copy's age
-	// and whoever holds the role, where it judges a forward's claimed copy as any copy and writes
-	// the qualifier into the claim of a dead letter that copy turns out to be owed. Both are
-	// written into the claim because nothing else the walk that takes it over reads can tell
-	// them: the copy's age is measured on that walk's own clock, the holder that refused the
-	// copy's mode may hold the role no longer, and the forward's claim that showed the copy may
-	// have reached the holder is replaced by the dead letter's. The two values of one reason
-	// send the dead letter whose own reason is that reason, "expired" or "delivery_mode"; only
-	// the claim tells the two apart.
+	// DeadLetter names the terminal claim's reason: "delivery_mode", "expired" or "key_conflict".
+	// The optional "_unconfirmed" suffix means an earlier forward may have reached a holder.
+	// An older listener treats an unknown reason as expiry. See keptRoleDrop.claimReason and
+	// keptCopyClaimOf in cmd/listener/role_keep.go.
 	//
 	// An empty value is a forward's claim where Claiming names a copy, and no claim at all where
 	// it is 0, and it is left out of the body then, so those bodies are written exactly as before
@@ -211,42 +196,6 @@ func (c *Client) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKep
 		return StoredKeptRoleCursor{}, fmt.Errorf("read role %s's kept-lane cursor stored at %d: %w", role, stored.Sequence, err)
 	}
 	return read, nil
-}
-
-// KeptRoleLanes reports the role of every kept lane the notification stream still holds a copy on
-// (KeptRoleSubject), in either form, sorted and each once, so each is read once and two passes
-// over an unchanged stream read the same list. It is the listener's backstop over the lanes nobody
-// is draining: a role whose kept copies were stranded by a listener that ended mid-drain is on it,
-// and a role whose lane the stream holds nothing on is not, whatever its drain cursor says. A role
-// whose copies are kept in a private project's form (private.<P>.<kept subject>, D8 of
-// dispatch://INFRA-6179) is on it by its role, as one in the public form is.
-//
-// It is one STREAM.INFO of the stream for each form (InEitherForm, eachHeldSubject), with the
-// kept role subjects of that form as its filter, which answers every such subject and how many
-// messages it holds; the listener already holds that grant for the stream it owns
-// (infra/core/permissions.go), and nats.go pages the answer itself, so a sweep costs two round
-// trips whatever the deployment holds.
-// A stream that holds no kept copy at all answers an empty list: the state carries a subject only
-// while a message is stored on it.
-//
-// Its errors are the stream's own: nats.ErrStreamNotFound when the stream is gone,
-// nats.ErrNoResponders when no JetStream answers, and ctx's error when ctx ends first. A read
-// nats.go refuses while it reconnects the connection is ErrReconnecting (Client.JS).
-func (c *Client) KeptRoleLanes(ctx context.Context) ([]string, error) {
-	if err := c.ensureConnWithContext(ctx); err != nil {
-		return nil, err
-	}
-	var roles []string
-	_, err := c.eachHeldSubject(ctx, InEitherForm(KeptRoleSubject(">")), func(subject string, held uint64) {
-		if role, ok := strings.CutPrefix(contracts.PublicForm(subject), KeptRoleSubjectPrefix); ok && role != "" && held > 0 {
-			roles = append(roles, role)
-		}
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read %s's kept role lanes: %w", Stream, err)
-	}
-	slices.Sort(roles)
-	return slices.Compact(roles), nil
 }
 
 // eachHeldSubject makes one STREAM.INFO of the notification stream for each of filters, in order,
