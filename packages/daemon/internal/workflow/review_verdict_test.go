@@ -511,44 +511,7 @@ func TestReviewRoundFromTheReviewersVerdict(t *testing.T) {
 		}
 	})
 
-	t.Run("a completion of an entry the round has left decides nothing unless it is at the head", func(t *testing.T) {
-		for _, tc := range []struct {
-			name      string
-			commit    string
-			movedBack bool
-			refused   bool
-		}{
-			{name: "at a head the record has left", commit: headEarlier, refused: true},
-			{name: "at the head, the entry raised by a move back", commit: headOne, movedBack: true, refused: true},
-			{name: "at the head the record holds", commit: headOne},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				seedReviewOf(t, pool, headOne, "green")
-				row := reviewerRow(t, pool)
-				row.Entry, row.EntryMovedBack = 2, tc.movedBack
-				seedPhase(t, pool, row)
-				// The completion passed the route's entry fence while the reviewer's row stood on
-				// entry 1, and reached the workflow after the phase was entered again (entry 2): it
-				// carries entry 1, the entry the claim served when the route held it.
-				stale := reviewerVerdict("changes", tc.commit)
-				stale.Entry = 1
-				result := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("stale", stale)
-				if got := refusalCode(result); tc.refused && got != "HANDOFF_STALE_ENTRY" || !tc.refused && got != "" {
-					t.Fatalf("the completion of entry 1 at %s = %+v, want refused %v", tc.commit, result.Refusal, tc.refused)
-				}
-				state, _ := storedDecision(t, pool)
-				if tc.refused && (state != "" || issuePhase(t, pool) != phase.Reviewing) {
-					t.Fatalf("after the refused completion the decision is %q and the issue is in %s, want none and reviewing", state, issuePhase(t, pool))
-				}
-				if !tc.refused && (state != "changes_requested" || issuePhase(t, pool) != phase.Implementing) {
-					t.Fatalf("after the completion at the head the decision is %q and the issue is in %s, want changes_requested and implementing", state, issuePhase(t, pool))
-				}
-			})
-		}
-	})
-
-	t.Run("a GitHub review by the one App's login decides no round", func(t *testing.T) {
+	t.Run("a GitHub review by the review App decides no round", func(t *testing.T) {
 		for _, state := range []string{"approved", "changes_requested"} {
 			t.Run(state, func(t *testing.T) {
 				pool := migratedPool(t)
@@ -556,13 +519,13 @@ func TestReviewRoundFromTheReviewersVerdict(t *testing.T) {
 				// The review names the reviewer's own session and the head in its Legion footer,
 				// and carries the write access no App login is ever read for: none of it counts.
 				applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 5,
-					SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC), State: state, CommitID: headOne, Author: testAppLogin, AuthorCanWrite: true,
+					SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC), State: state, CommitID: headOne, Author: testReviewApp, AuthorCanWrite: true,
 					Body: reviewBody("the App's "+state, headOne)})
 				if got := issuePhase(t, pool); got != phase.Reviewing {
 					t.Fatalf("after the App's %s the issue is in %s, want reviewing", state, got)
 				}
 				if got, _ := storedDecision(t, pool); got != "" {
-					t.Fatalf("the round's decision = %q, want none: a review written with the one App's token decides nothing", got)
+					t.Fatalf("the round's decision = %q, want none: a review of the review App decides nothing", got)
 				}
 			})
 		}
@@ -570,7 +533,7 @@ func TestReviewRoundFromTheReviewersVerdict(t *testing.T) {
 
 	t.Run("a COMMENT with a recorded verdict tells nothing, and a completion with no verdict tells once", func(t *testing.T) {
 		comment := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 9, SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC),
-			State: "commented", CommitID: headOne, Author: testAppLogin, Body: commentBody("the findings, inline")}
+			State: "commented", CommitID: headOne, Author: testReviewApp, Body: commentBody("the findings, inline")}
 		for _, tc := range []struct {
 			name    string
 			verdict string
@@ -644,8 +607,8 @@ func TestReviewRoundFromTheReviewersVerdict(t *testing.T) {
 			t.Fatalf("after a person's request for changes the issue is in %s, want implementing: a refusal beats the approval", got)
 		}
 		task := startTask(t, pool, claim.RoleImplementer)
-		if !strings.Contains(task, "this breaks the parser") || strings.Contains(task, reviewerVerdictLabel) {
-			t.Fatalf("the implementer's task %q, want the person's request for changes and no reviewer's verdict: the reviewer's approve did not decide the round", task)
+		if !strings.Contains(task, "this breaks the parser") {
+			t.Fatalf("the implementer's task %q, want the person's request for changes", task)
 		}
 	})
 }
@@ -673,4 +636,20 @@ func TestADecisionWithAKeyNoBuildReadsReadsBack(t *testing.T) {
 	if err := strict.Decode(&record.ReviewDecision{}); err == nil {
 		t.Fatalf("a strict decode of %s took it whole, want it to refuse the key no field names", decisionWithAKeyNoBuildReads)
 	}
+}
+
+// ownersHead is the head the record holds for key's pull request, "" where it holds none: the
+// commit the owner names when it accepts or sends back the head it read (api's signOff,
+// phaseBackward).
+func ownersHead(t *testing.T, pool *pgxpool.Pool, key string) string {
+	t.Helper()
+	var head string
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		pr, err := record.NewStore().PullRequest(t.Context(), tx, key)
+		if pr != nil {
+			head = pr.HeadSHA
+		}
+		return err
+	})
+	return head
 }

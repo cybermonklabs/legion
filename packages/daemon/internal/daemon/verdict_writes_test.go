@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/verdict"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // verdictAppLogin is the implement App's bot login in these rigs, verdictAppSlug the slug GitHub
@@ -398,7 +399,8 @@ func (g *verdictGitHub) callsFrom(from int) []string {
 // verdictRig is a workflow runtime of the project CAPTURE that writes legion-verdict on acme/widgets
 // as the verdict repository entries say, its writer running, its log kept, and the fake GitHub it
 // writes on. Its handlers are the verdict facts and the merge groups', which the runtime runs with
-// the workflow's own (openWorkflow).
+// the workflow's own (openWorkflow). Its engine reads the steps of a Legion head's task for the
+// writer (legionInputs) and applies no fact, except in a rig newStepsVerdictRig builds.
 type verdictRig struct {
 	pool   *store.Pool
 	w      *workflowRuntime
@@ -406,6 +408,12 @@ type verdictRig struct {
 	logs   *syncBuffer
 	minted *atomic.Int64
 	n      int
+
+	// mu guards events, each write of legion-verdict the engine asked for ("write <head>") and each
+	// merge-state read it asked for ("read <issue>, write pending <bool>"), in the order it asked,
+	// in a rig newStepsVerdictRig builds.
+	mu     sync.Mutex
+	events []string
 }
 
 // newVerdictRig builds a verdictRig over the store seed fills, minting with tokens, or with
@@ -413,6 +421,52 @@ type verdictRig struct {
 // verdictGitHub and its own handler, for a test that serves more of GitHub.
 func newVerdictRig(t *testing.T, tokens appauth.Tokens, entries []config.VerdictRepository, seed func(*testing.T, *store.Pool),
 	wrap ...func(*verdictGitHub, http.HandlerFunc) http.HandlerFunc) *verdictRig {
+	t.Helper()
+	return buildVerdictRig(t, tokens, entries, seed, func(rig *verdictRig, w *workflowRuntime) {
+		w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
+			ReviewAppLogin: w.reviewAppLogin}, w.log)
+		w.handlers = []intake.Handler{w.verdictFacts(), mergeGroupHandler{w: w}}
+	}, wrap...)
+}
+
+// newStepsVerdictRig is newVerdictRig whose engine applies every fact with the verdict facts, as
+// the daemon's workflow does (openWorkflow): it asks the writer for each write a review step's
+// verdict or a check state asks for (workflow.Config.WriteVerdict, queueVerdictWrite), and records
+// each merge-state read it asks for, with whether the issue's write is still pending then, in place
+// of the read (rig.events).
+func newStepsVerdictRig(t *testing.T, seed func(*testing.T, *store.Pool)) *verdictRig {
+	t.Helper()
+	return buildVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, seed, func(rig *verdictRig, w *workflowRuntime) {
+		w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
+			ReviewAppLogin: w.reviewAppLogin,
+			WriteVerdict: func(issue, repo string, number int, head string) {
+				rig.event("write " + head)
+				w.queueVerdictWrite(issue, repo, number, head)
+			},
+			ReadMergeState: func(key string) {
+				rig.event(fmt.Sprintf("read %s, write pending %t", key, !w.verdicts.idle()))
+			}}, w.log)
+		w.handlers = []intake.Handler{w.engine, w.verdictFacts(), mergeGroupHandler{w: w}}
+	})
+}
+
+// event records what the engine asked for, in order.
+func (rig *verdictRig) event(what string) {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	rig.events = append(rig.events, what)
+}
+
+// asked is each write and read the engine asked for so far, in order.
+func (rig *verdictRig) asked() []string {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	return slices.Clone(rig.events)
+}
+
+// buildVerdictRig builds a verdictRig whose runtime configure gives its engine and its handlers.
+func buildVerdictRig(t *testing.T, tokens appauth.Tokens, entries []config.VerdictRepository, seed func(*testing.T, *store.Pool),
+	configure func(*verdictRig, *workflowRuntime), wrap ...func(*verdictGitHub, http.HandlerFunc) http.HandlerFunc) *verdictRig {
 	t.Helper()
 	rig := &verdictRig{pool: isolatedOutboxPool(t), github: newVerdictGitHub(), logs: &syncBuffer{}, minted: &atomic.Int64{}}
 	if tokens == nil {
@@ -430,7 +484,7 @@ func newVerdictRig(t *testing.T, tokens appauth.Tokens, entries []config.Verdict
 		tokens: tokens, dispatchProject: "CAPTURE", log: log, githubAPI: api, reviewAppLogin: "legion-reviewer[bot]",
 		verdicts: newVerdictWriter(entries, verdictAppID, verdictTokensOf(tokens), log),
 	}
-	w.handlers = []intake.Handler{w.verdictFacts(), mergeGroupHandler{w: w}}
+	configure(rig, w)
 	rig.w = w
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -755,7 +809,7 @@ func TestLegionVerdictWritesItsConclusionOverAForeignRunAndStatus(t *testing.T) 
 	}
 }
 
-// Until the steps of a task's plan are read (spec R4, R5), no approval passes a head a Legion issue
+// Before the review steps' verdicts pass it (spec R4, R5), no approval passes a head a Legion issue
 // owns: a person's approval and the CI reviewer's approval of CAPTURE-1's head code write nothing
 // there, and a run of the App that shows success there is turned to failure by the writers' sweep,
 // since no verdict stands there (R19). A person's request for changes of the head still refuses it,
