@@ -113,7 +113,7 @@ func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	tx, err := directServer(deps).beginMeaningScan(testViewer(t, ctx, personViewer(t, database, "alice")))
+	tx, err := directServer(deps).beginMeaningScan(store.WithViewer(ctx, personViewer(t, database, "alice")))
 	if err != nil {
 		t.Fatalf("begin the meaning scan: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
 
-	tx, err := directServer(deps).beginKeywordScan(testViewer(t, ctx, personViewer(t, database, "alice")))
+	tx, err := directServer(deps).beginKeywordScan(store.WithViewer(ctx, personViewer(t, database, "alice")))
 	if err != nil {
 		t.Fatalf("begin the keyword scan: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	searchMeaningScan = []string{`set local statement_timeout = 'not a duration'`}
 	t.Cleanup(func() { searchMeaningScan = healthy })
 
-	viewed := testViewer(t, ctx, personViewer(t, database, "alice"))
+	viewed := store.WithViewer(ctx, personViewer(t, database, "alice"))
 	before := database.Pool.Stat().AcquiredConns()
 	tx, err := directServer(deps).beginMeaningScan(viewed)
 	if err == nil {
@@ -712,7 +712,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			return searchResponseOn(t, handler, path, query.Encode())
 		}
 	}
-	asAlice := testViewer(t, context.Background(), personViewer(t, database, "alice"))
+	asAlice := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
 	direct := func(parameters searchParameters) func(*testing.T) model.SearchResponse {
 		return func(t *testing.T) model.SearchResponse {
 			t.Helper()
@@ -833,7 +833,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q on the pool before any scan, "+
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
-	atCut := asof.WithCut(testViewer(t, context.Background(), personViewer(t, database, "alice")), databaseCut(t, database))
+	atCut := asof.WithCut(store.WithViewer(context.Background(), personViewer(t, database, "alice")), databaseCut(t, database))
 	served := directServer(deps)
 	for _, scan := range []struct {
 		name    string
@@ -1020,7 +1020,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 			return searchResponseOn(t, handler, path, query.Encode())
 		}
 	}
-	asAlice := testViewer(t, context.Background(), personViewer(t, database, "alice"))
+	asAlice := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
 	direct := func(parameters searchParameters) func(*testing.T) model.SearchResponse {
 		return func(t *testing.T) model.SearchResponse {
 			t.Helper()

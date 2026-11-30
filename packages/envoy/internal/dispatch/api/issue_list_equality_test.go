@@ -343,7 +343,7 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	fixture := newIssueListFixture(t)
 	// The delivery facts read on the server's request store, under the viewer of alice, who reads
 	// the timeline in production; the other reads here are handed the fixture's own pool.
-	ctx := testViewer(t, context.Background(), personViewer(t, fixture.database, "alice"))
+	ctx := store.WithViewer(context.Background(), personViewer(t, fixture.database, "alice"))
 	pool := fixture.database.Pool
 
 	for _, key := range fixture.keys {

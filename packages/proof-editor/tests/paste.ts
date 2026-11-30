@@ -116,8 +116,6 @@ export function withDomGlobals<T>(names: readonly string[], run: () => T): T {
   }
 }
 
-/** The one name most pastes need. Kept as its own function because every caller before the
- *  clipboard matrix asks for exactly this. */
 export function withHTMLElementGlobal<T>(run: () => T): T {
   return withDomGlobals(["HTMLElement"], run);
 }
@@ -128,9 +126,6 @@ export function placeCaret(view: EditorView, pos: number): void {
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
 }
 
-/** Selects the cells of the rectangle whose corners are the cells at `anchorCellPos` and
- *  `headCellPos`, as dragging across a table does. Both positions are the cell nodes' own
- *  positions, which `cellPositions` below answers. */
 export function selectCells(view: EditorView, anchorCellPos: number, headCellPos: number): void {
   view.dispatch(
     view.state.tr.setSelection(

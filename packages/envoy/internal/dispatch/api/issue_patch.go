@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -14,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1114,6 +1114,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// rooms of the issue's documents so their browsers reconnect with the scope the issue now
 	// allows.
 	s.publish(ctx, appendedEvents(appended...)...)
+	if input.ExternalLinks != nil {
+		// After the commit, never inside it (delivery.Attributor.LeaveLinkedHeadsUnread), and on
+		// the context that outlives the client, so a client that goes away does not cost the mark.
+		s.leaveRelinkedHeadsUnread(call.outliving, before.ExternalLinks, after.ExternalLinks)
+	}
 	if call.comment != nil {
 		s.storeDisplayTrees(ctx, key, commentBody)
 	}
@@ -1329,10 +1334,19 @@ func (s *server) queueInheritedPriorityEvents(
 	if len(unseen) == 0 {
 		return queued, nil
 	}
-	return queued, ledger.AfterWrites(func(*store.WriteBatch) error {
+	return queued, s.appendAsOwnerAfterWrites(ctx, tx, ledger, unseen...)
+}
+
+// appendAsOwnerAfterWrites appends events, each the event of an issue the request's viewer does not
+// see, as the owner (store.AsOwner) in the request's own transaction tx, right after the write
+// phase's batch (docs.Ledger.AfterWrites), since the request role may not append an event of an
+// issue it does not see: the hidden issue's bookkeeping of the caller's own write, which neither
+// the write's answer nor its publish names (queueParentEvent, queueInheritedPriorityEvents).
+func (s *server) appendAsOwnerAfterWrites(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, events ...model.Event) error {
+	return ledger.AfterWrites(func(*store.WriteBatch) error {
 		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-			for _, hiddenEvent := range unseen {
-				if _, err := s.deps.Events.Append(ctx, tx, hiddenEvent); err != nil {
+			for _, event := range events {
+				if _, err := s.appendEvent(ctx, tx, event); err != nil {
 					return err
 				}
 			}
@@ -1376,7 +1390,7 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 // answers nil for it, so the write neither answers it nor publishes it: the parent's viewers read
 // it from the log (plan D5).
 func (s *server) queueParentEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, parent string, event model.Event) (*model.Event, error) {
-	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.All || (viewer.Open && !viewer.AnyPrivate) {
+	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.All || viewer.ReadsEveryRow() {
 		return s.queueEvent(ledger, event)
 	}
 	var seen bool
@@ -1386,12 +1400,7 @@ func (s *server) queueParentEvent(ctx context.Context, tx pgx.Tx, ledger *docs.L
 	if seen {
 		return s.queueEvent(ledger, event)
 	}
-	return nil, ledger.AfterWrites(func(*store.WriteBatch) error {
-		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-			_, err := s.deps.Events.Append(ctx, tx, event)
-			return err
-		})
-	})
+	return nil, s.appendAsOwnerAfterWrites(ctx, tx, ledger, event)
 }
 
 // refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the
@@ -1439,8 +1448,17 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 // the links it holds and one insert of every link it names, as a batch of their own
 // (store.RunWrite), so nothing of this process comes between the statements while the
 // transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
-// first write; one another issue took since is the unique index's refusal
+// first write; one another issue took since is a row the insert meets in the unique index
 // (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the URL.
+//
+// The insert skips a URL it meets there (on conflict (url) do nothing) and answers the URLs it
+// wrote, so the patch names the first URL of links it did not write, in the request's order, and
+// the request's transaction is rolled back. It does not read the URL from the unique
+// violation's detail: Postgres leaves the key out of that detail for a role that meets row
+// security on the table, which the request role does on every deployment, and an issue the
+// caller does not see holds a URL all the same. Postgres applies no policy to the row a skipped
+// insert meets, so a URL a hidden issue holds is answered as one a visible issue holds, without
+// that issue's key, as before.
 //
 // The insert takes its rows in the order of their URLs, whatever order links holds. Two patches
 // of two issues that name the same new URLs both pass the owners read, since neither sees the
@@ -1449,7 +1467,7 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 // hold a URL the other waits for, which Postgres ends by killing one of them (40P01), a valid
 // patch answered 500; in one order, a patch waiting at a URL holds only lower ones, and the
 // patch it waits for, already past that URL, waits only at higher ones, so the wait ends at the
-// other's commit with the unique index's refusal, 409 EXTERNAL_LINK_TAKEN
+// other's commit with the URL skipped, 409 EXTERNAL_LINK_TAKEN
 // (TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock). The answer reads the
 // links ordered by URL (issueExternalLinksStatement), so the order of the insert changes no
 // answer.
@@ -1460,34 +1478,67 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		urls[index] = link.URL
 		kinds[index] = cmp.Or(link.Kind, "url")
 	}
-	err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
+	var written []string
+	if err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
 		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
 		if len(links) > 0 {
 			write.Queue("", `
-				insert into issue_external_links (issue_key, url, kind)
-				select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-				order by link.url
-			`, key, urls, kinds)
+				with written as (
+					insert into issue_external_links (issue_key, url, kind)
+					select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+					order by link.url
+					on conflict (url) do nothing
+					returning url
+				)
+				select coalesce(array_agg(url), '{}') from written
+			`, key, urls, kinds).QueryRow(func(row pgx.Row) error {
+				return row.Scan(&written)
+			})
 		}
 		return nil
-	})
-	if isUniqueViolation(err) {
-		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
+	}); err != nil {
+		return err
 	}
-	return err
-}
-
-// takenExternalLink is the URL whose insert err, a unique violation of issue_external_links_url,
-// refused: the one its detail names ("Key (url)=(<url>) already exists."), else the request's
-// URLs joined, where Postgres names none.
-func takenExternalLink(err error, urls []string) string {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) {
-		if url, found := strings.CutPrefix(pgError.Detail, "Key (url)=("); found {
-			if url, found = strings.CutSuffix(url, ") already exists."); found {
-				return url
-			}
+	for _, url := range urls {
+		if !slices.Contains(written, url) {
+			return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", url)
 		}
 	}
-	return strings.Join(urls, ", ")
+	return nil
+}
+
+// leaveRelinkedHeadsUnread leaves unread the head row of each pull request whose URL a committed
+// write added to an issue's links or removed from them (delivery.Attributor.LeaveLinkedHeadsUnread):
+// a link is the first source of a pull request's attribution, no GitHub event reports one, and the
+// delivery reconcile reads no row a read has stamped, so its next pass reads each such row once and
+// judges it with the links as they now stand. A failure is logged rather than answered, since the
+// write has committed; the link then reaches the row at the pull request's next event.
+func (s *server) leaveRelinkedHeadsUnread(ctx context.Context, before, after []model.ExternalLink) {
+	changed := changedLinkURLs(before, after)
+	if len(changed) == 0 {
+		return
+	}
+	if err := s.deps.Attributor.LeaveLinkedHeadsUnread(ctx, s.deps.Store.Pool, changed); err != nil {
+		slog.Warn("dispatch: leave the pull request heads of changed links unread", "links", len(changed), "error", err)
+	}
+}
+
+// changedLinkURLs is each URL that one of before and after holds and the other does not.
+func changedLinkURLs(before, after []model.ExternalLink) []string {
+	held := make(map[string]bool, len(before))
+	for _, link := range before {
+		held[link.URL] = true
+	}
+	var changed []string
+	for _, link := range after {
+		if held[link.URL] {
+			delete(held, link.URL)
+			continue
+		}
+		changed = append(changed, link.URL)
+	}
+	for url := range held {
+		changed = append(changed, url)
+	}
+	return changed
 }

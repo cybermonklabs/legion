@@ -261,10 +261,10 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 // TakeoverRecords reads every takeover record the stream holds for role, or for every role when
 // role is empty, in either form (InEitherForm: the public one, and a private project's,
 // private.<P>.<record subject>), sorted by subject: one STREAM.INFO for each form with that form of
-// the lane as its filter, as KeptRoleLanes reads the kept lanes, and one read of the newest message
-// on each subject they name, except a subject whose finished record this client holds
-// (finishedTakeovers). A record no read can decode is left out, since no pass can act on it. Its
-// errors are the stream's own, named with the lane.
+// the lane as its filter (eachHeldSubject), and one read of the newest message on each subject
+// they name, except a subject whose finished record this client holds (finishedTakeovers). A
+// record no read can decode is left out, since no pass can act on it. Its errors are the stream's
+// own, named with the lane.
 //
 // The rule of finishedTakeovers, which ErrTakeoverRecordFinished and WriteTakeoverRecordAt point
 // to: this client reads a finished record's subject again only when the STREAM.INFO count of its

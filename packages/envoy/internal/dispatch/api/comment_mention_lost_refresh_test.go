@@ -79,7 +79,7 @@ func TestARefreshWhoseAnswerIsLostAfterItCommitsLeavesTheClaimUnknownUntilRead(t
 			lossy.armed.Store(tc.lose)
 			// The refresh the sender's own loop runs (keepClaims), on its lifetime's system-work
 			// mark, which sends the statement to the system pool's lossy connections.
-			sender.refreshHeldClaims(loopContext(context.Background()))
+			sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 			lossy.armed.Store(false)
 			written := attemptClaimedAt(t, database, comment, "session:s1")
 			t.Logf("parked under %v; the refresh wrote %v, and the sender records %v; connections dropped: %d",
@@ -91,7 +91,7 @@ func TestARefreshWhoseAnswerIsLostAfterItCommitsLeavesTheClaimUnknownUntilRead(t
 				t.Fatalf("%d connections dropped after the refresh's statement, want %d", lossy.dropped.Load(), want)
 			}
 
-			sender.refreshHeldClaims(loopContext(context.Background()))
+			sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 			again := attemptClaimedAt(t, database, comment, "session:s1")
 			t.Logf("the next refresh: the row carries %v, and the sender records %v", again, recorded())
 			if !again.After(written) {
@@ -177,7 +177,7 @@ func TestALostRefreshNeverRevivesALapsedClaim(t *testing.T) {
 			key := mentionKey{comment: parkedOne, target: "session:s1", attempt: 1}
 			if tc.outage {
 				down.Store(true)
-				sender.refreshHeldClaims(loopContext(ctx))
+				sender.refreshHeldClaims(store.WithSystemWork(ctx))
 				down.Store(false)
 				if _, unsure := recordedClaim(sender, key); !unsure {
 					t.Fatal("a refresh that failed before it committed left the parked send's claim known")
@@ -187,7 +187,7 @@ func TestALostRefreshNeverRevivesALapsedClaim(t *testing.T) {
 			aged := attemptClaimedAt(t, database, parkedOne, "session:s1")
 
 			lossy.armed.Store(tc.lose)
-			sender.refreshHeldClaims(loopContext(ctx))
+			sender.refreshHeldClaims(store.WithSystemWork(ctx))
 			lossy.armed.Store(false)
 			if want := int32(map[bool]int{false: 0, true: 1}[tc.lose]); lossy.dropped.Load() != want {
 				t.Fatalf("%d connections dropped after the refresh's statement, want %d", lossy.dropped.Load(), want)

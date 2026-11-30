@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  Postgres row security enforces who sees a project. Every API route now reads and writes as
+  `dispatch_app`, a role that owns nothing and does not bypass row security, under its caller's
+  viewer: a project the caller may not see, and its issues, documents, asks, comments, messages,
+  events and search results, are absent from every API read, and a write that would reach one
+  answers as for a missing object. The live socket's events and agent subscriptions and the
+  document socket's room read under the caller's viewer too. A delivery or Legion view of the live
+  socket is shared by its subscribers: it reads under the viewer of the subscriber who opened it,
+  and every later subscriber is sent the same frames. While no project is private and no member is
+  limited, every caller reads and writes what it did, and every subscriber of a view sees what its
+  own viewer would. A group admits a limited member as a direct listing does, and a personal
+  token's list of projects now applies to what it reads. A deploy needs a migrating login with
+  `CREATEROLE`, since the migrations make the role and the server refuses to serve unless its
+  request pool runs as that role; `GET /api/v1/search/coverage` answers
+  `503 SEARCH_COVERAGE_NOT_FILLED` until its counts, now kept by project, are filled once after the
+  deploy.
+time: 2026-11-30T00:45:58Z
+custom:
+  Issue: INFRA-6168

@@ -94,13 +94,14 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 
 // inboxListedAsks is the filter of the asks the Inbox lists, over the ask aliased a, its issue i and
 // its own document ar (the joins of askReadFrom): an open ask, on an open issue where it has one,
-// of the project $1 names, or of any where $1 is empty. listInbox reads it twice, as its own filter
-// and as the filter of `subjects`, the issues its priority walk climbs from, so the walk climbs
-// from the issue of every ask the read can list: a change of which asks the Inbox lists moves the
-// walk with it, and no listed ask reads a resolved priority of null for want of a climb.
+// of the project $1 names (ownerProjectKey), or of any where $1 is empty. listInbox reads it twice,
+// as its own filter and as the filter of `subjects`, the issues its priority walk climbs from, so
+// the walk climbs from the issue of every ask the read can list: a change of which asks the Inbox
+// lists moves the walk with it, and no listed ask reads a resolved priority of null for want of a
+// climb.
 const inboxListedAsks = `a.state = 'open'
 		  and (i.key is null or i.closed_at is null)
-		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
+		  and ($1 = '' or ` + ownerProjectKey + ` = $1)`
 
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)

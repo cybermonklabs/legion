@@ -543,7 +543,7 @@ own_items as (
   union all
   select k.search from asks k cross join totals t
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = case when k.artifact_id is null then k.block_artifact_id else k.artifact_id end
+    left join artifacts a on a.id = ` + askDocumentID + `
    where (k.issue_key = $3 or coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)
      and coalesce(i.project_key, a.project_key) = $1 and k.created_at <= t.refreshed_at
   union all

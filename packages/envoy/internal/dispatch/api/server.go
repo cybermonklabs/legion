@@ -1331,24 +1331,17 @@ const liveSocketPattern = "/ws/live"
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
 // its heartbeat resolves that same credential again (callerStillResolves).
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	return accesslog.HandlerOn(liveSocketPattern, withoutSystemWork(s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
+	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve)))))), s.clock())
-}
-
-// withoutSystemWork serves handler on the request's context with the system-work mark cleared
-// (store.WithoutSystemWork): a request is never the server's own work, so a statement it sends on
-// the request store with no viewer is refused (store.ErrNoViewer) rather than run on the system
-// pool as the owner, whatever base context the request was served on (plan D3).
-func withoutSystemWork(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(store.WithoutSystemWork(r.Context())))
-	}
+			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock())
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
 // (store.WithTransactionTracking), for a mount beside the route table: the websockets. It clears
-// the system-work mark, as routeContext does.
+// the system-work mark (store.WithoutSystemWork), as routeContext does: a request is never the
+// server's own work, so a statement it sends on the request store with no viewer is refused
+// (store.ErrNoViewer) rather than run on the system pool as the owner, whatever base context the
+// request was served on (plan D3).
 func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(store.WithTransactionTracking(store.WithoutSystemWork(r.Context()))))
@@ -1359,7 +1352,7 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // request: transaction tracking, as trackTransactions marks it, every call to GitHub the row
 // makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it, and the system-work mark
 // cleared, so the row's statements run under the viewer withViewer attaches inside it or are
-// refused (withoutSystemWork).
+// refused (store.WithoutSystemWork).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(githubrate.WithCaller(store.WithTransactionTracking(store.WithoutSystemWork(r.Context())), GitHubCaller)))

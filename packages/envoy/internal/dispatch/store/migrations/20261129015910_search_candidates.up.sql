@@ -22,11 +22,15 @@
 -- cannot read and loses none it can; the read under row security is what hides.
 --
 -- Each F3 function answers every row it matches where its caller is not the request role, as every
--- policy passes any role but dispatch_app (dispatch_request_role): a definer runs as its owner,
--- whose current_user is not dispatch_app, so it reads the role its caller runs as from the role
--- setting (current_setting('role')), which set role, the request pool's settings statement and
--- store.AsOwner write and a definer leaves as it is. The system pool, the release before this one
--- and the read login set no role and read every match, as on main.
+-- policy passes any role but dispatch_app (dispatch_request_role), or where the viewer is open
+-- while no project is private (the R5 fast path): dispatch_caller_reads_every_row, the first two
+-- arms of every policy as an owner-run function applies them itself. A definer runs as its owner,
+-- whose current_user is not dispatch_app, so that function reads the role its caller runs as from
+-- the role setting (current_setting('role')), which set role, the request pool's settings
+-- statement and store.AsOwner write and a definer leaves as it is. The system pool, the release
+-- before this one and the read login set no role and read every match, as on main. It is SQL,
+-- stable, neither security definer nor SET, so the function that calls it inlines it, and each
+-- asks it as (select public.dispatch_caller_reads_every_row()), one init plan per statement.
 --
 --   dispatch_issue_matches        the issues whose search matches a tsquery, of one project or ('')
 --                                 of every project (issues_search).
@@ -85,13 +89,19 @@
 -- This makes functions. It neither reads, rewrites nor refuses any row, and the census answers 0.
 -- The release before this one names none of them, and rollback is an image rollback alone.
 
+create function public.dispatch_caller_reads_every_row() returns boolean
+language sql stable parallel safe
+as $$
+	select current_setting('role', true) is distinct from 'dispatch_app'
+		or (public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+$$;
+
 create function public.dispatch_issue_matches(query tsquery, project text) returns table (key text)
 language sql stable parallel safe rows 10 security definer set search_path = pg_catalog, public
 as $$
 	select i.key from public.issues i
 	where i.search @@ $1 and ($2 = '' or i.project_key = $2)
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or i.project_key = any((select public.dispatch_viewer_sees())::text[])
 			or public.dispatch_sees_project(i.project_key))
 $$;
@@ -103,8 +113,7 @@ as $$
 	left join public.issues i on i.key = c.issue_key
 	left join public.artifacts a on a.id = c.artifact_id
 	where c.search @@ $1 and ($2 = '' or coalesce(i.project_key, a.project_key) = $2)
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or public.dispatch_issue_or_document_visible(c.issue_key, c.artifact_id))
 $$;
 
@@ -115,8 +124,7 @@ as $$
 	left join public.issues i on i.key = k.issue_key
 	left join public.artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
 	where k.search @@ $1 and ($2 = '' or coalesce(i.project_key, a.project_key) = $2)
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or public.dispatch_issue_or_document_visible(k.issue_key, k.artifact_id))
 $$;
 
@@ -126,8 +134,7 @@ as $$
 	select m.id from public.messages m
 	join public.issues i on i.key = m.issue_key
 	where m.search @@ $1 and ($2 = '' or i.project_key = $2)
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or public.dispatch_message_row_visible(m.id, m.issue_key, m.author, m.target, m.in_reply_to))
 $$;
 
@@ -137,8 +144,7 @@ as $$
 	select v.artifact_id from public.document_search v
 	join public.artifacts a on a.id = v.artifact_id
 	where v.search @@ $1 and ($2 = '' or a.project_key = $2)
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or public.dispatch_artifact_row_visible(a.issue_key, a.project_key, a.session_id))
 $$;
 
@@ -147,8 +153,7 @@ language sql stable parallel safe rows 10 security definer set search_path = pg_
 as $$
 	select v.kind, v.id, v.event_seq from public.search_text_versions v
 	where v.search @@ $1 and v.started_at <= $2
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or v.project_key = any((select public.dispatch_viewer_sees())::text[])
 			or public.dispatch_sees_project(v.project_key))
 $$;
@@ -159,8 +164,7 @@ as $$
 	select k.id from public.asks k
 	where k.kind = 'approval' and k.state = 'open'
 		and jsonb_path_query_array(k.approval, '$.documents[*].artifact_id') ?| $1
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or public.dispatch_issue_or_document_visible(k.issue_key, k.artifact_id))
 $$;
 
@@ -172,8 +176,7 @@ as $$
 		and e.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
 		and e.created_at >= $2
 		and e.published_destinations @> array[$1]
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or public.dispatch_event_row_visible(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload))
 $$;
 
@@ -185,8 +188,7 @@ as $$
 		and e.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
 		and e.created_at >= $2 and e.created_at <= $3
 		and e.published_destinations @> array[$1]
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or public.dispatch_event_row_visible(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload))
 $$;
 

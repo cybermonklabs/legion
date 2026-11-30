@@ -1013,7 +1013,7 @@ func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.
 	// handler reads under its caller's viewer.
 	s := &server{
 		deps:              deps,
-		lifetime:          loopContext(t.Context()),
+		lifetime:          store.WithSystemWork(t.Context()),
 		suggestionTimeout: suggestionTimeout,
 		adviceQueryHook: func(ctx context.Context, tx pgx.Tx, got string) error {
 			if got != query {

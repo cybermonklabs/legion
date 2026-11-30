@@ -40,6 +40,17 @@ type decodedMessage struct {
 	// refused settlement is not poison, since no redelivery reads it otherwise, so the consumer
 	// acknowledges it and logs it once per event id (consumeMessage).
 	Refused *checksRefusal
+	// ForeignHead is a pull-request event of a heard repository on an issue's branch whose
+	// head_repo names another repository, or none (decodePullRequest sets it). Fact is nil when it
+	// is set, and the consumer logs the drop (consumeMessage).
+	ForeignHead *foreignHead
+}
+
+// foreignHead is what a dropped pull-request event on an issue's branch gives of itself: the
+// branch, and the head repository it names, "" where it names none (GitHub sends null once a fork
+// is deleted, and a listener before legion-envoy-v29.1.0 sends no head_repo at all).
+type foreignHead struct {
+	branch, headRepo string
 }
 
 // settlementRead is what a checks settlement's payload gives of the three fields a settlement is
@@ -110,14 +121,13 @@ type envoyEnvelope struct {
 }
 
 // decodeMessage decodes the Envoy envelope first, then the subject's source-specific payload.
-// project is the daemon's Dispatch project: another project's issue or document event is a nil
-// Fact. An issue event's project is decided from the issue key its subject names before the
-// envelope is read, so a message of another project's that does not decode is no give-up of this
-// daemon's, and no record of it (every daemon hears every project's issue events). A name in
-// neither form goes on to the decode, which refuses it (errIssueNameInNeitherForm). The document
-// events the Dispatch durable hears are this project's own (mergeHoldsSubject), so one that does
-// not decode is this daemon's give-up. repositories are its configured repositories: a GitHub
-// event whose payload names another repository is a nil Fact, whatever subject carried it.
+// project is the daemon's Dispatch project: another project's issue event is a nil Fact. An issue
+// event's project is decided from the issue key its subject names before the envelope is read, so
+// a message of another project's that does not decode is no give-up of this daemon's, and no
+// record of it (every daemon hears every project's issue events). A name in neither form goes on to
+// the decode, which refuses it (errIssueNameInNeitherForm). repositories are its configured
+// repositories: a GitHub event whose payload names another repository is a nil Fact, whatever
+// subject carried it.
 func decodeMessage(subject, project string, repositories []ghrepo.Repository, data []byte) (decodedMessage, error) {
 	if key, legacy, ok := subjectforms.IssueEventKey(subject); ok && !projectIssueKey(key, project) {
 		return decodedMessage{LegacyName: legacy}, nil
@@ -135,6 +145,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 	var err error
 	var legacy bool
 	var refused *checksRefusal
+	var foreign *foreignHead
 	switch {
 	case subject == legionWakeSubject:
 		if envelope.Source != "envoy" {
@@ -146,23 +157,21 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 			return decodedMessage{}, fmt.Errorf("Dispatch subject has envelope source %q", envelope.Source)
 		}
 		fact, unread, legacy, err = decodeDispatchFact(subject, project, envelope.Payload)
-	case strings.HasPrefix(subject, dispatchDocumentPrefix):
-		if envelope.Source != "dispatch" {
-			return decodedMessage{}, fmt.Errorf("Dispatch subject has envelope source %q", envelope.Source)
-		}
-		fact, err = decodeDispatchDocumentFact(subject, project, envelope.factID(), envelope.Payload)
 	case strings.HasPrefix(subject, "notifications.github."):
 		if envelope.Source != "github" {
 			return decodedMessage{}, fmt.Errorf("GitHub subject has envelope source %q", envelope.Source)
 		}
-		fact, unread, refused, err = decodeGitHubFact(subject, repositories, envelope.Payload)
+		var github githubDecoded
+		github, err = decodeGitHubFact(subject, repositories, envelope.Payload)
+		fact, unread, refused, foreign = github.fact, github.unread, github.refused, github.foreign
 	default:
 		return decodedMessage{}, fmt.Errorf("unsupported durable subject %q", subject)
 	}
 	if err != nil {
 		return decodedMessage{}, err
 	}
-	return decodedMessage{Source: envelope.Source, EventID: envelope.factID(), Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused}, nil
+	return decodedMessage{Source: envelope.Source, EventID: envelope.factID(), Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
+		ForeignHead: foreign}, nil
 }
 
 func (e envoyEnvelope) valid() error {
@@ -813,14 +822,27 @@ func isJSONObject(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &item) == nil && item != nil
 }
 
+// githubDecoded is what decodeGitHubFact reads of one GitHub event, each part as decodedMessage
+// carries it: the fact, each optional field it could not read (unread), a checks settlement it
+// refused (refused), and a pull request on an issue's branch it dropped for its head repository
+// (foreign).
+type githubDecoded struct {
+	fact    Fact
+	unread  []string
+	refused *checksRefusal
+	foreign *foreignHead
+}
+
 // decodeGitHubFact decodes one GitHub event's payload into its fact, with each optional field it
 // could not read (unread). refused is set only for a checks settlement of a heard repository that
 // decodeChecks dropped: a payload that is no object, names a repository this daemon does not hear,
-// or is of another kind is no checks settlement of this daemon, and is no fact in silence.
-func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload string) (fact Fact, unread []string, refused *checksRefusal, err error) {
+// or is of another kind is no checks settlement of this daemon, and is no fact in silence. foreign
+// is set only for a pull-request event on an issue's branch whose head_repo names another
+// repository, which the consumer logs at INFO, or none, which it logs at WARN (decodePullRequest).
+func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload string) (decoded githubDecoded, err error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &raw); err != nil || raw == nil {
-		return nil, nil, nil, nil
+		return githubDecoded{}, nil
 	}
 	// The payload names the event's repository; the subject's segments cannot, since a name may hold
 	// a dot. Only the event of a repository GitHub intake hears (ConsumerSpec.Repositories, as
@@ -831,29 +853,29 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload 
 	repo, _ := rawString(raw, "repo")
 	at := slices.IndexFunc(repositories, func(heard ghrepo.Repository) bool { return strings.EqualFold(heard.String(), repo) })
 	if at < 0 {
-		return nil, nil, nil, nil
+		return githubDecoded{}, nil
 	}
 	repository := repositories[at]
 	kind, ok := rawString(raw, "kind")
 	if !ok {
-		return nil, nil, nil, nil
+		return githubDecoded{}, nil
 	}
 	switch kind {
 	case "pr":
-		fact, err = decodePullRequest(repository, raw)
+		decoded.fact, decoded.foreign, err = decodePullRequest(repository, raw)
 	case "review":
-		fact, unread, err = decodeReview(repository, raw)
+		decoded.fact, decoded.unread, err = decodeReview(repository, raw)
 	case "push":
-		fact, err = decodePush(repository, raw)
+		decoded.fact, err = decodePush(repository, raw)
 	case "checks":
 		var reason string
-		if fact, unread, reason = decodeChecks(subject, repository, raw); reason != "" {
-			refused = &checksRefusal{reason: reason, settlement: readSettlement(raw)}
+		if decoded.fact, decoded.unread, reason = decodeChecks(subject, repository, raw); reason != "" {
+			decoded.refused = &checksRefusal{reason: reason, settlement: readSettlement(raw)}
 		}
 	}
 	// Comments, and every other kind, route to the current role but do not change the durable
 	// workflow record.
-	return fact, unread, refused, err
+	return decoded, err
 }
 
 // decodePullRequest decodes a pull request's lifecycle event on an issue's branch
@@ -863,11 +885,31 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload 
 // repository the daemon hears whose other pull requests open and move many times a minute would
 // otherwise cost the daemon one transaction under the fact lock (ApplyFact) for every one, all of
 // them changing nothing. Every action carries head_ref.
-func decodePullRequest(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, error) {
+//
+// A pull request's branch is a branch of its head repository, and a fork's branch can carry an
+// issue's branch name, so one on an issue's branch is the event's repository's own only when
+// head_repo names repository, the heard repository the event's repo matched. Both are the names
+// GitHub holds the two repositories under as it sends the event, so they are compared without case
+// and with no configured rename: after a transfer, a repository at the name it moved from is
+// another repository. A head_repo that is absent or empty (GitHub sends null once a fork is
+// deleted) names no repository and so not this one either. Such an event is no fact, and its
+// branch and head_repo are returned (foreignHead) for the consumer to log.
+func decodePullRequest(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, *foreignHead, error) {
 	branch, _ := rawString(raw, "head_ref")
 	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
-		return nil, nil
+		return nil, nil, nil
 	}
+	if headRepo, _ := rawString(raw, "head_repo"); !strings.EqualFold(headRepo, repository.String()) {
+		return nil, &foreignHead{branch: branch, headRepo: headRepo}, nil
+	}
+	fact, err := pullRequestFact(repository, branch, raw)
+	return fact, nil, err
+}
+
+// pullRequestFact is the fact of a pull request's lifecycle event on branch, an issue's, whose
+// head is in repository (decodePullRequest), by its action; an action the workflow reads none of,
+// or one it reads at a head the event does not name, is no fact.
+func pullRequestFact(repository ghrepo.Repository, branch string, raw map[string]json.RawMessage) (Fact, error) {
 	number, action, ok := githubIdentity(raw)
 	if !ok {
 		return nil, nil

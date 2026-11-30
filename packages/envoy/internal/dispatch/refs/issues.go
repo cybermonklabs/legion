@@ -34,35 +34,33 @@ var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 // passes include_parent (api's readStatusChange) are all this query.
 //
 // It binds no visibility predicate, takes no acting person, and reads as the owner
-// (store.AsOwner, in q's transaction or one of its own on a pool), past the row security of the
-// request's viewer, because every caller is a rule of a write - those four, the near-copy gate's
-// exclusion of the new issue's chain and the scope a result's check resolves in - and a rule that
-// skipped an issue it may not see would let a cycle through that issue, route an event short of its
-// root, or leave an ancestor out of work above an issue in work. The status change's plan moves
-// each ancestor that is not in work into work, so that the parent status rule (R24) holds. It
-// names those ancestors to the caller who asked to move them: its dry run and its answer list
-// them. It leaves out an ancestor that the caller does not see, and each ancestor above it, which
-// the plan reaches only through it: it does not move those ancestors and names them nowhere, and
-// the parent status rule still judges the hidden one.
+// (store.AsOwnerIn: in q's transaction, or in a transaction of its own on a pool), past the row
+// security of the request's viewer, because every caller is a rule of a write - those four, the
+// near-copy gate's exclusion of the new issue's chain and the scope a result's check resolves in -
+// and a rule that skipped an issue it may not see would let a cycle through that issue, route an
+// event short of its root, or leave an ancestor out of work above an issue in work. The status
+// change's plan moves each ancestor that is not in work into work, so that the parent status rule
+// (R24) holds. It names those ancestors to the caller who asked to move them: its dry run and its
+// answer list them. It leaves out an ancestor that the caller does not see, and each ancestor
+// above it, which the plan reaches only through it: it does not move those ancestors and names
+// them nowhere, and the parent status rule still judges the hidden one.
 func IssueAncestors(ctx context.Context, q Queryer, key string) ([]string, error) {
 	ancestors := []string{}
 	if key == "" {
 		return ancestors, nil
 	}
-	if err := store.InTransaction(ctx, q, func(tx pgx.Tx) error {
-		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `
-				with recursive ancestors as (
-					select p.key, p.parent_key, 1 as depth
-					from issues i join issues p on p.key = i.parent_key where i.key = $1
-					union
-					select i.key, i.parent_key, a.depth + 1
-					from issues i join ancestors a on i.key = a.parent_key
-					where a.depth < $2
-				)
-				select coalesce(array_agg(key order by depth), '{}') from ancestors
-			`, key, IssueDepthCap).Scan(&ancestors)
-		})
+	if err := store.AsOwnerIn(ctx, q, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			with recursive ancestors as (
+				select p.key, p.parent_key, 1 as depth
+				from issues i join issues p on p.key = i.parent_key where i.key = $1
+				union
+				select i.key, i.parent_key, a.depth + 1
+				from issues i join ancestors a on i.key = a.parent_key
+				where a.depth < $2
+			)
+			select coalesce(array_agg(key order by depth), '{}') from ancestors
+		`, key, IssueDepthCap).Scan(&ancestors)
 	}); err != nil {
 		return nil, fmt.Errorf("read the ancestors of %s: %w", key, err)
 	}
@@ -139,20 +137,7 @@ type IssueDescendant struct {
 // cost there). The two columns follow from the key, so `union` removes the rows it removes
 // without them.
 func IssueDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDescendant, error) {
-	if key == "" {
-		return []IssueDescendant{}, nil
-	}
-	var descendants []IssueDescendant
-	if err := store.InTransaction(ctx, q, func(tx pgx.Tx) error {
-		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-			var err error
-			descendants, err = readIssueDescendantRows(ctx, tx, key, issueDescendantRowsStatement, "")
-			return err
-		})
-	}); err != nil {
-		return nil, err
-	}
-	return descendants, nil
+	return readIssueDescendantRows(ctx, q, key, issueDescendantRowsStatement, "")
 }
 
 // IssueInheritingDescendantRows is every issue below the issue key on `child_of` that takes its
@@ -181,20 +166,7 @@ func IssueDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDes
 // the write appends the event of an issue its writer does not see as the owner and neither answers
 // nor publishes it (api's queueInheritedPriorityEvents).
 func IssueInheritingDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDescendant, error) {
-	if key == "" {
-		return []IssueDescendant{}, nil
-	}
-	var descendants []IssueDescendant
-	if err := store.InTransaction(ctx, q, func(tx pgx.Tx) error {
-		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-			var err error
-			descendants, err = readIssueDescendantRows(ctx, tx, key, issueInheritingDescendantRowsStatement, " that take its priority")
-			return err
-		})
-	}); err != nil {
-		return nil, err
-	}
-	return descendants, nil
+	return readIssueDescendantRows(ctx, q, key, issueInheritingDescendantRowsStatement, " that take its priority")
 }
 
 // IssueInheritingDescent is the recursive term, named term, of the descent from seeds to every
@@ -271,20 +243,26 @@ var (
 )
 
 // readIssueDescendantRows reads statement, the statement of IssueDescendantRows or of
-// IssueInheritingDescendantRows, from the issue key through q, and answers its rows; the empty key
-// answers [] and reads nothing. A failure names the descendants of key, followed by what, which
-// says which of them the walk keeps ("" for every one).
+// IssueInheritingDescendantRows, from the issue key through q as the owner (store.AsOwnerIn), and
+// answers its rows; the empty key answers [] and reads nothing. A failure names the descendants of
+// key, followed by what, which says which of them the walk keeps ("" for every one).
 func readIssueDescendantRows(ctx context.Context, q Queryer, key, statement, what string) ([]IssueDescendant, error) {
 	if key == "" {
 		return []IssueDescendant{}, nil
 	}
-	rows, err := q.Query(ctx, statement, key)
-	if err != nil {
-		return nil, fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
-	}
-	descendants, err := pgx.CollectRows(rows, pgx.RowToStructByPos[IssueDescendant])
-	if err != nil {
-		return nil, fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
+	var descendants []IssueDescendant
+	if err := store.AsOwnerIn(ctx, q, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, statement, key)
+		if err != nil {
+			return fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
+		}
+		descendants, err = pgx.CollectRows(rows, pgx.RowToStructByPos[IssueDescendant])
+		if err != nil {
+			return fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return descendants, nil
 }
