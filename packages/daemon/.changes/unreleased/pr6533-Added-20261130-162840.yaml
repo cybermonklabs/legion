@@ -7,4 +7,4 @@ body: |-
   on `@default` and names no model to Claude Code. Nothing starts a role of `roles` yet.
 time: 2026-11-30T16:28:40Z
 custom:
-    Issue: prNEW
+    Issue: pr6533
