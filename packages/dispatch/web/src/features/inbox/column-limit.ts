@@ -9,10 +9,9 @@
  *  slowest drawing of the diagrams above a link's target, tens of seconds of it on a busy
  *  machine, while the column's need only outlive the draw the pane itself serves.
  *
- *  It keeps the bound the column had before the landing correction's own limit grew, when the
- *  two read one number: a column still being written long after the reader opened it is one they
- *  have long since taken over - which ends the placement itself, as their first press, scroll,
- *  touch or key in the column always does (`pane-placement.ts`). */
+ *  A column still being written long after the reader opened it is one they have long since
+ *  taken over - which ends the placement itself, as their first press, scroll, touch or key in
+ *  the column always does (`pane-placement.ts`). */
 export const COLUMN_LIMIT_MS = 3_000;
 
 /** How long the column's drawing must hold still to be read as settled: long enough that a run

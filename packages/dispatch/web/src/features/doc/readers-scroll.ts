@@ -10,7 +10,7 @@
  * is the one answer to that, and it reads and writes no scroll.
  *
  * The answer is a table (`THE_READERS_INPUTS`) rather than a rule per watch, because a rule
- * written for one kind of input at a time missed the next kind each round: the page's own
+ * written for one kind of input at a time missed the next kind: the page's own
  * letter shortcuts, which move the focus or switch a tab, read as letters typed; a tap, which
  * moves nothing, read as a drag. Every input that reaches the page is an entry, with one of
  * three effects, and both watches listen for exactly the events the table names and read
@@ -134,8 +134,8 @@ const INPUTS_SPACE_PRESSES: Record<string, true> = {
  *
  * The pointer and the finger. A press of a mouse, a pen or a finger cannot be told at its
  * start: a click on a margin button, a checkbox or empty space scrolls nothing, and a tap moves
- * nothing. A press that stood the keepers down left a growth in its frames on the reader: the
- * tester's row with a `touchstart` in place of the key read 1,250 where it expects 1,582. So a
+ * nothing. A press that stood the keepers down left a growth in its frames on the reader: a row
+ * with a `touchstart` in place of the key read 1,250 where it expects 1,582. So a
  * press waits for its first movement. A finger's is its first `touchmove`, a drag; a mouse's or
  * a pen's is a scroll while it is held down, a drag on the scroll bar or a selection dragged past
  * the box's edge (`followThePress`), and not a scroll the page made itself while it was held
@@ -192,8 +192,8 @@ const INPUTS_SPACE_PRESSES: Record<string, true> = {
  * an open panel), and from an editable box each moved the page by 0 px in both engines; Space
  * presses a button or ticks a checkbox or a radio, and scrolls nothing. Outside an open panel a
  * checkbox, a radio or a button is not a field: from a checkbox or an `input[type=button]` the
- * arrows, Home and End scroll the page in both engines, and from a radio Home and End do (the
- * review of round 11, on a probe page), where the arrows step the group's checked option and the
+ * arrows, Home and End scroll the page in both engines, and from a radio Home and End do (on a
+ * probe page), where the arrows step the group's checked option and the
  * focus with it. Enter on a link follows it. Every other key moves nothing: a modifier, a letter,
  * a digit, a copy, Enter and Escape.
  *

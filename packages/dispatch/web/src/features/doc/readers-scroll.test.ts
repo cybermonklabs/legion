@@ -374,8 +374,8 @@ test("a key typed into a field moves the reader only where it leaves the field o
 // A checkbox, a radio and a button take no typed text, and they are not fields: on a probe page
 // in both engines the arrows, Home and End scroll the page from a checkbox or an
 // `input[type=button]`, and Home and End from a radio, whose arrows step its group's checked
-// option and the focus with it (the review of round 11). Space presses or ticks each, and
-// scrolls nothing. A decision block's options are these inputs (`AskOptionRow.tsx`).
+// option and the focus with it. Space presses or ticks each, and scrolls nothing. A decision
+// block's options are these inputs (`AskOptionRow.tsx`).
 test("from a checkbox, a radio or a button the keys that scroll the page move the reader, and Space does not", () => {
   const controls: Record<string, HTMLElement> = {
     "a button": document.createElement("button"),

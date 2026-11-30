@@ -112,7 +112,7 @@ test("a panel landing before the page got to a frame is still answered for", () 
 // block the reader was on moved the tab they switched to by their place's own offset - once the
 // chord's window closed having seen no scroll, in a tab tall enough that the browser clamps
 // nothing, and at once for a click on the tab's own button or the palette's row, which opens no
-// window (1,040 to 1,080 in the review's harness).
+// window (1,040 to 1,080).
 test("a tab chord that hides the document under the reader scrolls nothing", () => {
   const page = pageOf(40, 0);
   page.scrollTo(1_040);

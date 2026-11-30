@@ -18,9 +18,7 @@
  * answer (`keepTheReadersPlace`).
  *
  * A body whose Markdown formats after the commit that drew it is kept by that keeper
- * (`features/refs/useRenderedMarkdown.tsx`): it is one keeper and one name, where a window-only
- * copy of it under the same name held a reader in the Inbox's own reading column by scrolling
- * the page the column does not move (dispatch://INFRA-341).
+ * (`features/refs/useRenderedMarkdown.tsx`): it is one keeper and one name.
  */
 
 import {
@@ -118,8 +116,7 @@ export function whatScrolls(element: HTMLElement): HTMLElement | null {
  * `window.scrollY` instead is right only while the page is the box: in the Inbox's reading
  * column the window's offset is a number the reader never moves, so a place recorded from it
  * is the wrong place, a distance measured with it is the wrong distance, and a test of whether
- * the reader is at the top answers the page's top rather than the column's
- * (dispatch://INFRA-341).
+ * the reader is at the top answers the page's top rather than the column's.
  */
 export function whereTheReaderIs(scroller: HTMLElement | null): number {
   return scroller === null ? window.scrollY : scroller.scrollTop;
@@ -374,8 +371,8 @@ function boxesThatScroll(element: HTMLElement): (HTMLElement | null)[] {
  *  `transform`, `perspective`, `filter`, `backdrop-filter`, `contain`, `will-change` among
  *  them) that has grown with CSS and goes on growing, and a copy of that list here would be a
  *  second answer that goes wrong in new cases without saying so. No caller passes either shape
- *  today (dispatch://INFRA-341, review round 4): each places a row, card, section or message
- *  drawn in the flow of the box that scrolls it. */
+ *  today: each places a row, card, section or message drawn in the flow of the box that
+ *  scrolls it. */
 export function placeInView(
   element: HTMLElement,
   options?: { readonly block?: ScrollLogicalPosition }
@@ -540,8 +537,8 @@ export function keepTheReadersPlace(drawn: HTMLElement): () => void {
     // the reader's screen: the place is taken afresh and nothing is written. A block drawn with
     // no box is the document in a tab the reader has switched away from, and measured as its
     // all-zero rectangle against their place it moved the tab they switched to by that place's
-    // own offset (1,040 to 1,080 in the review's harness). So is a place held by the box under a
-    // run once that box has left the page, which would read as the same all-zero rectangle.
+    // own offset (1,040 to 1,080). So is a place held by the box under a run once that box has
+    // left the page, which would read as the same all-zero rectangle.
     if (
       kept === undefined ||
       !drawn.contains(kept.block) ||

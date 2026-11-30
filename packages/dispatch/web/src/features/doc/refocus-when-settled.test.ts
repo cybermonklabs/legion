@@ -398,8 +398,8 @@ test("a scroll answering a growth above the document leaves it watching", async 
 // click outside the document that takes no focus, a finger resting on a phone - read that scroll
 // as the press's first movement: the landing ended at its first correction, and the keepers'
 // window opened on the same scroll and closed having seen one, taking whatever grew meanwhile as
-// the reader's place (the review's harness: two growths ran the landing once, and the keepers'
-// watch reported a window closed `scrolled: true`).
+// the reader's place (two growths ran the landing once, and the keepers' watch reported a
+// window closed `scrolled: true`).
 test("a press held across a landing's correction leaves the landing correcting and opens no keepers' window", async () => {
   const page = pageScroll();
   const drawn = drawnRoot();
@@ -747,8 +747,7 @@ for (const situation of ["a link's landing", "a panel's arrival"] as const) {
 // header. That scroll comes while the watch's own correction is still due, which lets it through
 // as that correction's movement, so only the key itself can end the watch: read as the letter it
 // is, the next growth put the reader back on the link's target with the control they asked for
-// off the screen (the review's scratch row: `s` then a growth ran the landing once, PageDown ran
-// it 0 times).
+// off the screen (`s` then a growth ran the landing once, PageDown ran it 0 times).
 test("a shortcut that focuses a header control ends a link's landing, though its scroll comes inside a correction", async () => {
   const page = pageScroll();
   await page.to(1_050);

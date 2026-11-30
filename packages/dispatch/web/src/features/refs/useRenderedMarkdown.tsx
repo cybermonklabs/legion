@@ -136,7 +136,7 @@ const SLICE_MS = 50;
  * How many nodes of the built body one task puts into the page. What an engine spends on a batch
  * is the style and layout of what has just arrived, in the rendering update after that task, so
  * the batch is what one such pass costs. Measured on this pod against the dashboard's own
- * stylesheet (sjawhar/legion#2519), an 8,000-item list: put in with one `replaceChildren` the
+ * stylesheet, an 8,000-item list: put in with one `replaceChildren` the
  * thread runs no task for 918-971 ms in WebKit, 211 ms in Chromium and 173 ms in Firefox; put in
  * 500 nodes at a time, 72 ms, 124 ms and 39 ms, because each engine then lays out only the items
  * of the batch. WebKit is why the batch exists at all: it spends ~700 ms on a pass over 16,000
@@ -418,7 +418,7 @@ export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
  * paint stops nothing and writes nothing: the paint goes on to put its whole body in, which is
  * the newest the reader can be shown until that frame's own answer lands, and the element is
  * left to it rather than taking that frame's own text, which would stand in front of the
- * batches still arriving (sjawhar/legion#2519). What does stop a paint is the paint that
+ * batches still arriving. What does stop a paint is the paint that
  * replaces it, and the unmount; a paint stopped part-built puts back the body the element held
  * before it, so the reader is never left with the prefix of one (`MarkdownBody`'s
  * `paintBlockInSlices`). Only the paint that first puts a given source here is built that way:
@@ -462,8 +462,7 @@ export function useRenderedMarkdown(
 
   /** How many renders this element has begun, and the newest of them a paint has landed from. An
    *  answer outlives the render that asked for it, so a streaming turn is shown the frame the
-   *  worker was holding; what it must never do is paint over a newer frame's paint
-   *  (sjawhar/legion#2519). */
+   *  worker was holding; what it must never do is paint over a newer frame's paint. */
   const renders = useRef(0);
   const paintedRender = useRef(0);
   /** Stops the paint filling the element across tasks, and the diagrams the paint before it
@@ -471,8 +470,7 @@ export function useRenderedMarkdown(
    *  is pending, and a diagram draws into the paint the reader is reading - so each is stopped
    *  by the paint that replaces it and by the unmount, never by a frame. `painting` is set only
    *  while that paint is filling the element: it is cleared where the paint lands, so a source
-   *  still being painted here is as much a paint as a source painted whole
-   *  (sjawhar/legion#2519). */
+   *  still being painted here is as much a paint as a source painted whole. */
   const painting = useRef<(() => void) | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
 
@@ -513,7 +511,7 @@ export function useRenderedMarkdown(
             // with it every portal mounted into it. A paint still filling the element across
             // tasks is one of those: nothing but the paint that replaces it, or the unmount,
             // stops it, so this source's text written here would stand in front of the batches
-            // that paint goes on attaching (sjawhar/legion#2519).
+            // that paint goes on attaching.
             return;
           }
           element.replaceChildren(document.createTextNode(markdown));
@@ -547,7 +545,7 @@ export function useRenderedMarkdown(
         // merely whether anything is painted: an edit of a long comment, and a streamed turn
         // that grew past a batch after a short paint, are each a different source and each
         // 16,000 elements, which one `replaceChildren` of holds WebKit's thread for about a
-        // second (`ATTACH_BATCH`) (sjawhar/legion#2519).
+        // second (`ATTACH_BATCH`).
         const first = painted.current !== markdown;
         /** The reader's place, kept for as long as this paint is landing. */
         let releaseTheirPlace: (() => void) | undefined;
@@ -624,7 +622,7 @@ export function useRenderedMarkdown(
         // against whatever scrolls this body - the Inbox's reading column, or the page - it
         // answers each batch where the batch is seen rather than a frame later, and a scroll
         // it did not make is the reader's place now, which is what holds a paint to wherever
-        // they scrolled to while it was still landing (sjawhar/legion#2519).
+        // they scrolled to while it was still landing.
         if (replacesPending || inSlices !== undefined) {
           releaseTheirPlace = keepTheReadersPlace(element);
         }
@@ -642,14 +640,14 @@ export function useRenderedMarkdown(
         // `paintAcrossTasks` runs its first slice in this task, so a body that fits in one -
         // a long paragraph, whose whole tree is fewer nodes than a batch - is done before the
         // cancel it returns is in hand: `running` is what keeps `painting.current` from being
-        // left holding a paint that is already over (sjawhar/legion#2519).
+        // left holding a paint that is already over.
         let running = true;
         const stop = paintAcrossTasks(inSlices(element, parsed, engine), {
           afterPageBatch() {
             // The batch that has just arrived is laid out here, while it is all of the page that
             // is dirty. Left to the engine, the layout of every batch would fall into whichever
             // task first reads the page's geometry, and in WebKit a list of 8,000 items laid out
-            // in one go is ~700 ms of that task (sjawhar/legion#2519). Laid out a batch at a
+            // in one go is ~700 ms of that task. Laid out a batch at a
             // time it is a few milliseconds each. The keeper reads that same layout from the
             // mutation this batch made, so the reader is put back for it without a second one.
             element.getBoundingClientRect();

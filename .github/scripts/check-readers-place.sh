@@ -11,7 +11,7 @@
 # answers the page's top rather than the column's. A surface that writes a scroll directly leaves
 # no record, so the landing correction that watches the same box (`refocus-when-settled.ts`) reads
 # the page's own correction as the reader taking the column over, stops watching, and leaves the
-# reader wherever a late-drawn diagram or panel pushed them (dispatch://INFRA-341, R11, A12).
+# reader wherever a late-drawn diagram or panel pushed them.
 #
 # Nothing in the type system says so. Each of these is one plain line, every browser offers it on
 # every element, and the two packages had seventy-nine of them between them at the commit this

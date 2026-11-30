@@ -164,8 +164,7 @@ export type {
  *  page paints under it (a diagram drawing above the target, a block the browser had skipped
  *  painting at its own height instead of its estimate — `features/doc/refocus-when-settled.ts`
  *  in Dispatch). Over a document of 400,000 characters an animated scroll was still being cut
- *  short and restarted when the reader gave up: the link never landed
- *  (dispatch://INFRA-341, requirement R11). */
+ *  short and restarted when the reader gave up: the link never landed. */
 const FOCUS_SCROLL: ScrollIntoViewOptions = { behavior: 'auto', block: 'center' };
 
 export interface ProofEditorUser {
