@@ -45,9 +45,10 @@ import { decisionBehind, nextQuestion, rowKeyOf } from "./tree-keys";
  * Every block of the focused row's words whose content runs past its box - a code block, a
  * table, a diagram's preview - keeps a tab stop of its own, so a reader on the keyboard can
  * scroll it; one whose content fits has nowhere to scroll and keeps none (`RowText.tsx`'s
- * `useOutOfTabOrder`). On that block, or inside it, the keys the browser scrolls by are the
- * browser's: the tree moves, folds and says nothing for them (`scrollsABlock`), and Escape gives
- * the row back, as it does from any control inside a row.
+ * `useOutOfTabOrder`). So does the box a row's read-only document scrolls in
+ * (`StagedDocument.tsx`'s `EditorBox`). On a block that keeps its stop, or inside one, the keys
+ * the browser scrolls by are the browser's: the tree moves, folds and says nothing for them
+ * (`scrollsABlock`), and Escape gives the row back, as it does from any control inside a row.
  */
 export interface TreeKeyboard {
   /** The element the rows are drawn in, which is the tree itself. */
@@ -112,12 +113,10 @@ const NODE_ROW = "[data-node-row]";
 /** How far a tree reaches when a key steps to its end. */
 const END = Number.MAX_SAFE_INTEGER;
 
-/** A block of a row's words that scrolls its own content and keeps a tab stop of its own while
- *  its row holds the focus: each code block, table and diagram's preview. It is known by the mark
- *  `RowText.tsx`'s `useOutOfTabOrder` puts on each scroller `keepScrollers` keeps,
- *  `KEPT_SCROLLER`, and takes off wherever it leaves the tab order or the hook lets it go. A row
- *  of the outline or the Decisions view, and a statement and a decision's cell of the Spec view,
- *  carry it. */
+/** A block that scrolls its own content and keeps a tab stop of its own: each code block, table
+ *  and diagram's preview of the focused row's words, and the box a row's read-only document
+ *  scrolls in. It is known by the mark `KEPT_SCROLLER`, which whoever keeps the stop puts on the
+ *  block and takes off wherever the stop goes. */
 const KEPT_SCROLLER_SELECTOR = `[${KEPT_SCROLLER}]`;
 
 /** The keys of this keymap the browser also scrolls by: the arrows, Home and End. It scrolls the

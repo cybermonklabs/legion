@@ -49,7 +49,7 @@ import {
   resolveComment,
 } from "./api";
 import { countDocumentSockets, cursorLabel } from "./editor";
-import { nextFrames } from "./frames";
+import { nextFrames, settledScrollTop } from "./frames";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -5127,13 +5127,16 @@ test("a tall staged document box makes no unnamed Tab stop @firefox", async ({
     // scrolled by the keyboard only through the box itself, which keeps its stop as a region with
     // a name (`EditorBox`'s `takesTyping`). Enter on the statement's row opens its editor.
     await patchIssue(spec.key, { status: "done" });
-    await enterNode(page, spec.key, statement, "the closed issue's statement", { enter: false });
-    await page.keyboard.press("Enter");
-    await expect(
-      box.locator(".dispatch-doc"),
-      "Enter drew no read-only document in the closed issue's statement row"
-    ).toHaveAttribute("data-read-only", "true");
-    await expectRunsPast(box, "the closed issue's staged document box", { axis: "y" });
+    const openReadOnly = async (): Promise<void> => {
+      await enterNode(page, spec.key, statement, "the closed issue's statement", { enter: false });
+      await page.keyboard.press("Enter");
+      await expect(
+        box.locator(".dispatch-doc"),
+        "Enter drew no read-only document in the closed issue's statement row"
+      ).toHaveAttribute("data-read-only", "true");
+      await expectRunsPast(box, "the closed issue's staged document box", { axis: "y" });
+    };
+    await openReadOnly();
     await expect(
       box.locator(TABBABLE).filter({ visible: true }),
       "the closed issue's staged document box holds a control a reader can Tab to"
@@ -5146,6 +5149,38 @@ test("a tall staged document box makes no unnamed Tab stop @firefox", async ({
       "the staged document's name stands on more than one region"
     ).toHaveCount(1);
 
+    // The box is the closed document's only way to the keyboard, so while it holds the focus the
+    // keys the browser scrolls it by are the browser's: each scrolls the box, moves no row, and
+    // leaves the editing open (`useTreeKeymap.ts`'s `scrollsABlock`).
+    await box.focus();
+    await expect(box, "the read-only staged document box took no focus").toBeFocused();
+    const scrollKeys = [
+      { key: "ArrowDown", way: "down" },
+      { key: "End", way: "down" },
+      { key: "ArrowUp", way: "up" },
+      { key: "Home", way: "up" },
+    ] as const;
+    for (const { key, way } of scrollKeys) {
+      const before = await settledScrollTop(box);
+      await page.keyboard.press(key);
+      await expect(
+        box,
+        `${key} on the read-only staged document box moved the focus off it`
+      ).toBeFocused();
+      await expect(
+        box,
+        `${key} on the read-only staged document box closed the editing`
+      ).toBeVisible();
+      const scrolled = expect.poll(() => box.evaluate((node) => node.scrollTop), {
+        message: `${key} on the read-only staged document box did not scroll it ${way}`,
+      });
+      if (way === "down") await scrolled.toBeGreaterThan(before);
+      else await scrolled.toBeLessThan(before);
+    }
+
+    // The focus that left the box ended the editing, so the walk reads an editor opened again,
+    // and moving the focus to the skip link keeps it open as it did before the keys.
+    await openReadOnly();
     await page.getByRole("link", { name: "Skip to content" }).focus();
     await expect(box, "moving focus outside the tree closed the read-only editor").toBeVisible();
 

@@ -28,6 +28,7 @@
 
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import { PARKED_SCROLLER } from "../web/src/components/scroll-box-names";
 import { settledValue } from "./settled";
 
 /** One stop of a Tab walk: an element the focus rested on after a press of Tab. */
@@ -86,8 +87,9 @@ interface SweptBox {
   /** The nearest element around it that carries an `id` or a `data-testid`, described. */
   readonly around: string | null;
   /** Whether the keys of a tree bring a reader to it while `tabindex="-1"` keeps it out of the
-   *  tab order: it scrolls in the words of a row that keeps its scrollers while it holds the
-   *  focus (`reachedByRowKeys`, in `askIn`). */
+   *  tab order: the page marks it `PARKED_SCROLLER`, as a scroller the row that draws it keeps
+   *  as a Tab stop once the row holds the focus, and the row does not hold the focus now
+   *  (`reachedByRowKeys`, in `askIn`). */
   readonly rowKeysReach: boolean;
 }
 
@@ -106,6 +108,14 @@ interface PageAnswers {
  *  rests on, the walk's number for the box it runs on, whether that box's content runs past it,
  *  or the sweep. */
 type PageRequest = keyof PageAnswers;
+
+/** What `askIn` sends the page with its request: the request, and the name of the mark the
+ *  page puts on a scroller held out of the tab order for a row whose keys bring it back
+ *  (`PARKED_SCROLLER`), which the page's function cannot import. */
+interface AskedOfPage {
+  readonly asked: PageRequest;
+  readonly parked: string;
+}
 
 /** The roles that say nothing of what a box is, so a box with one of them has no fitting role. */
 const UNFITTING_ROLES: Readonly<Record<string, true>> = {
@@ -139,7 +149,8 @@ function shownStop(stop: TabStop): string {
  * DOM as an edit (packages/dispatch/AGENTS.md).
  */
 function askIn<K extends PageRequest>(target: Locator, request: K): Promise<PageAnswers[K]> {
-  return target.evaluate((element: Element, asked: PageRequest): PageAnswers[K] => {
+  const sent: AskedOfPage = { asked: request, parked: PARKED_SCROLLER };
+  return target.evaluate((element: Element, { asked, parked }: AskedOfPage): PageAnswers[K] => {
     type Walk = { readonly ids: WeakMap<Element, number>; next: number };
     const walks = window as unknown as Record<string, Walk | undefined>;
     const WALK = "__dispatchE2eTabWalk";
@@ -294,21 +305,22 @@ function askIn<K extends PageRequest>(target: Locator, request: K): Promise<Page
       while (active?.shadowRoot?.activeElement != null) active = active.shadowRoot.activeElement;
       return active;
     };
-    // Whether the keys of a tree bring a reader to `node` while it is out of the tab order, which
-    // `RowText.tsx`'s `useOutOfTabOrder` does with every scroller in a row's words: it keeps
-    // each that runs past its box as a Tab stop (`tabindex="0"`, `data-kept-scroller`) while its
-    // row holds the focus, which the tree's arrows give the row, and takes it out (`-1`) while
-    // the row does not (`keepScrollers`; `useTreeKeymap.ts` leaves the browser the arrows, Home
-    // and End on such a block). Every row that draws its words through a `RowText` given `focused`
-    // has that: a row of the outline, of the Decisions view and of the Spec view (a statement,
-    // another node, `[data-node-row]`) and a decision's cell of the Spec view (`[data-spec-cell]`,
-    // which `w` puts the focus on), each with its words in `[data-node-words]`. In the row that
-    // holds the focus every scroller that runs past its box is already kept, so a `-1` one there
-    // is no row's doing and is never reached.
+    // Whether the keys of a tree bring a reader to `node` while it is out of the tab order. The
+    // page marks each scroller that `RowText.tsx`'s `useOutOfTabOrder` holds out for a row that
+    // passes its focus to the text, and that it keeps as a Tab stop once that row holds the
+    // focus (`PARKED_SCROLLER`, which goes where the scroller is kept or given back), and marks
+    // no scroller of a text drawn with no row focus wired to it. So a `-1` scroller is reached
+    // by a row's keys exactly where it carries the mark, whatever it sits in: the words of a
+    // row of the outline, of the Decisions view and of the Spec view (a statement, another node,
+    // `[data-node-row]`) or of a decision's cell of the Spec view (`[data-spec-cell]`, which `w`
+    // puts the focus on), an answer, a decline or a change of a row of the Decisions view, and
+    // not a box in a row's editor stage. In the row that holds the focus every such scroller
+    // that runs past its box is already kept, so a marked one there is no row's doing and is
+    // never reached.
     const reachedByRowKeys = (node: Element): boolean => {
+      if (!node.hasAttribute(parked)) return false;
       const row = node.closest("[data-node-row], [data-spec-cell]");
-      const words = node.closest("[data-node-words]");
-      return row !== null && words !== null && row.contains(words) && !row.contains(focused());
+      return row !== null && !row.contains(focused());
     };
 
     const run = (): PageAnswers[PageRequest] => {
@@ -388,7 +400,7 @@ function askIn<K extends PageRequest>(target: Locator, request: K): Promise<Page
       }
     };
     return run() as PageAnswers[K];
-  }, request);
+  }, sent);
 }
 
 /** Asks `askIn` for `request` on `page`'s document. */
@@ -549,9 +561,10 @@ export function expectMarkedBoxIsNamedStop(
  *
  *  A box with a `tabindex` of `-1` is out of the tab order, and its content has a keyboard path
  *  only through what it holds or through the keys of a tree: it passes where it holds a control
- *  Tab can reach, or where `rowKeysReach` says the tree's keys bring it back. One that holds no
- *  control and runs past its box is refused, since nothing then takes a reader to its end.
- *  Any other box passes only with a fitting role and a name. */
+ *  Tab can reach, or where `rowKeysReach` says the page marked it as one the keys of its row
+ *  bring back (`PARKED_SCROLLER`). One that holds no control and runs past its box is refused,
+ *  since nothing then takes a reader to its end. Any other box passes only with a fitting role
+ *  and a name. */
 function refusal(box: SweptBox): string | null {
   if (box.keptOut) {
     if (box.holds !== null || box.rowKeysReach) return null;
@@ -575,8 +588,9 @@ function refusal(box: SweptBox): string | null {
  * - a box that holds no such control takes the focus only while its content runs past it, so one
  *   that overflows now passes only with a fitting role and an accessible name, and one that does
  *   not passes. It does not pass with `tabindex="-1"`: kept out of the tab order, it holds nothing
- *   a reader can reach and its content has no keyboard path. The one exception is a scroller in
- *   the words of a row that the row's keys reach (`reachedByRowKeys`, in `askIn`'s `sweep`).
+ *   a reader can reach and its content has no keyboard path. The one exception is a scroller the
+ *   page marks as held out for a row that keeps it as a stop once it holds the focus, in a row
+ *   that does not hold it now (`reachedByRowKeys`, in `askIn`'s `sweep`).
  *
  * It also counts the boxes that hold no control, run past their box now, stay in the tab order
  * and sit inside a node's words (`stopsInWords`), so a row that visits a page for such a box can

@@ -81,7 +81,7 @@ import { titleReading } from "./statement-rules";
  * a later pass makes included.
  */
 export function RowText({
-  focused = false,
+  focused,
   markdown,
   onRedrawn,
   source,
@@ -90,7 +90,9 @@ export function RowText({
 }: {
   /** Whether the row drawing the text holds the focus: out of the tab order, its scrollers keep
    *  their tab stop, named, so the keyboard can scroll them (decision 317, `useOutOfTabOrder`'s
-   *  `keepScrollers`). */
+   *  `keepScrollers`). A row whose keys bring the focus to these words passes it, true or
+   *  false; a text drawn with no such row leaves it out, and its scrollers are out of the tab
+   *  order with nothing to bring them back. */
   focused?: boolean;
   /** The text as stored: parsed on the page where `tree` is absent. */
   markdown: string;
@@ -142,7 +144,7 @@ function ParsedText({
   source,
   tabStops,
 }: {
-  focused: boolean;
+  focused: boolean | undefined;
   markdown: string;
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
@@ -361,20 +363,25 @@ export const FOCUSABLE = "a[href], area[href], button, input, select, textarea, 
  * `out` false, leaving every control's tab index untouched while still naming overflowing
  * scrollers by the shared rule (`observeScrollers`).
  *
- * `keepScrollers` keeps in the tab order every scroller whose content runs past its box, named
- * by what it scrolls (`scrollerName` in `components/scroll-box-names.ts`), so a reader on the
- * keyboard can scroll it sideways: the focused row's. While it keeps its tab stop, a scroller
- * carries `data-kept-scroller` (`KEPT_SCROLLER`); it loses the mark and gets back its own name
- * and role whenever its content fits, `keepScrollers` turns off, or the hook lets it go.
+ * `keepScrollers` says how the focus of the row that draws `box` stands. True: the row holds
+ * it, and every scroller whose content runs past its box keeps its tab stop, named by what it
+ * scrolls (`scrollerName` in `components/scroll-box-names.ts`), so a reader on the keyboard can
+ * scroll it sideways. While it keeps its tab stop, a scroller carries `data-kept-scroller`
+ * (`KEPT_SCROLLER`); it loses the mark and gets back its own name and role whenever its content
+ * fits, `keepScrollers` turns off, or the hook lets it go. False: the row's keys bring the
+ * focus to the words but the row does not hold it now, so each scroller is out of the tab order
+ * and carries `data-parked-scroller` (`PARKED_SCROLLER`) until the row holds the focus or the
+ * hook lets it go. Left out: no row's focus is wired to `box`, so a scroller is out of the tab
+ * order and carries no mark, for nothing brings it back.
  */
 export function useOutOfTabOrder(
   box: RefObject<HTMLElement | null>,
   out: boolean,
-  { keepScrollers = false }: { readonly keepScrollers?: boolean } = {}
+  { keepScrollers }: { readonly keepScrollers?: boolean } = {}
 ): void {
   // `keepScrollers` matters only while `out` holds, so a view with tab stops, which draws every
   // row with `out` false, does not rebuild its watcher at each move of the focus between rows.
-  const keep = out && keepScrollers;
+  const keep = out ? keepScrollers : undefined;
   useLayoutEffect(() => {
     const element = box.current;
     if (element === null) return;
@@ -411,7 +418,7 @@ function DrawnText({
   tabStops,
   tree,
 }: {
-  focused: boolean;
+  focused: boolean | undefined;
   markdown: string;
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;

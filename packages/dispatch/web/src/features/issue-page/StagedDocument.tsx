@@ -3,6 +3,7 @@ import { type ReactNode, type Ref, useLayoutEffect, useRef, useState } from "rea
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
+import { KEPT_SCROLLER } from "../../components/scroll-box-names";
 import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
 import type { EditorHandle } from "../doc/editor";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
@@ -180,7 +181,9 @@ export function StagedDocument({
  *   `contenteditable="false"` with no `tabindex` (`@legion/proof-editor`'s `editable`), it holds
  *   no caret, and a document that runs past the box and draws no link has no control to Tab to.
  *   The box is then the keyboard reader's only way to scroll it, so it keeps the stop the engine
- *   gives it, as a region named `STAGED_DOCUMENT_LABEL`. Before the editor is made,
+ *   gives it, as a region named `STAGED_DOCUMENT_LABEL`, and carries `KEPT_SCROLLER`: the keys
+ *   the browser scrolls it by are the browser's, pressed on it or inside it, and move no row
+ *   of the tree and leave the editing open. Before the editor is made,
  *   nothing takes typing yet either, and the box holds no more than the line that says the
  *   document is loading or the article its room has not yet answered for: should that ever run
  *   past the box, it has a named stop, not one with no name or none at all.
@@ -216,8 +219,12 @@ export function EditorBox({
 const KEPT_OUT = { tabIndex: -1 } as const;
 
 /** What it says of itself otherwise: a region with a name, which keeps the stop the engine gives
- *  a box that scrolls. */
-const NAMED_REGION = { "aria-label": STAGED_DOCUMENT_LABEL, role: "region" } as const;
+ *  a box that scrolls, marked as a scroller that keeps its stop (`KEPT_SCROLLER`). */
+const NAMED_REGION = {
+  "aria-label": STAGED_DOCUMENT_LABEL,
+  [KEPT_SCROLLER]: "",
+  role: "region",
+} as const;
 
 /** `ProofDocument`'s mark on the article it draws the document in: whether the document takes
  *  typing, `"false"`, or is read-only, `"true"`. */

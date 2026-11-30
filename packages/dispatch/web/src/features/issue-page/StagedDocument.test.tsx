@@ -12,6 +12,7 @@ import {
   createQueryClient,
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
+import { KEPT_SCROLLER } from "../../components/scroll-box-names";
 import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
 import type { EditorHandle } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
@@ -256,23 +257,33 @@ function editorBox(view: { container: HTMLElement }): HTMLElement {
 }
 
 /** Fails unless `box` is a region named `STAGED_DOCUMENT_LABEL` that keeps the stop the
- *  engine gives a box that scrolls: no `tabindex`. `when` says when, for the failure. */
+ *  engine gives a box that scrolls (no `tabindex`) and carries the mark of a scroller that keeps
+ *  its stop, so the keys the browser scrolls it by are the browser's. `when` says when, for the
+ *  failure. */
 function expectNamedRegion(box: HTMLElement, when: string): void {
   expect(box.getAttribute("role"), `${when}: the box is no region`).toBe("region");
   expect(box.getAttribute("aria-label"), `${when}: the box is not named`).toBe(
     STAGED_DOCUMENT_LABEL
   );
   expect(box.hasAttribute("tabindex"), `${when}: the box is kept out of the tab order`).toBe(false);
+  expect(box.hasAttribute(KEPT_SCROLLER), `${when}: the box does not carry the kept mark`).toBe(
+    true
+  );
 }
 
-/** Fails unless `box` is kept out of the tab order and says nothing of itself as a region: the
- *  editor in it takes the focus. `when` says when, for the failure. */
+/** Fails unless `box` is kept out of the tab order, says nothing of itself as a region and
+ *  carries no mark of a scroller that keeps its stop: the editor in it takes the focus. `when`
+ *  says when, for the failure. */
 function expectKeptOut(box: HTMLElement, when: string): void {
   expect(box.getAttribute("tabindex"), `${when}: the box is not kept out of the tab order`).toBe(
     "-1"
   );
   expect(box.hasAttribute("role"), `${when}: the box that takes typing is a region`).toBe(false);
   expect(box.hasAttribute("aria-label"), `${when}: the box that takes typing is named`).toBe(false);
+  expect(
+    box.hasAttribute(KEPT_SCROLLER),
+    `${when}: the box that takes typing carries the mark`
+  ).toBe(false);
 }
 
 // A document that takes typing puts the caret in its editor, which scrolls the box, so the box
