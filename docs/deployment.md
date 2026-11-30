@@ -1174,7 +1174,7 @@ provider_keys:
   tmux](#moving-a-project-onto-tmux)). `kubernetes` is the only accepted value. Without the key, a
   claim whose recorded process is a pod is refused, naming the claim and the key, and the boot does
   not start: two daemons must never drive one store's claims at once.
-  With or without the key, the store's hold makes a second daemon of the project on the same database wait up to 90 seconds for the first to stop, and then stop ([One daemon of a project on a database](kubernetes.md#one-daemon-of-a-project-on-a-database)).
+  With or without the key, the store's hold makes a second daemon of the project on the same database wait at least 90 seconds for the first to stop, and then stop ([One daemon of a project on a database](kubernetes.md#one-daemon-of-a-project-on-a-database)).
 - **`provider_keys`** values of the form `file:/abs/path` are read once at boot, as the daemon,
   into the same daemon-held 0600 files a secretsd key lands in. The file is read by the rules every
   other secret file the daemon reads follows: one that cannot be read, is not a regular file, holds
@@ -1277,7 +1277,7 @@ never pushed stays in the old workspace directory.
 A tmux daemon can take over the store of a daemon that ran the project under `runtime: kubernetes`,
 when its `legion.yaml` sets `runtime.tmux.take_over: kubernetes`.
 Without that key it refuses every claim whose recorded process is a pod, and does not start.
-The store's hold refuses a second live daemon of the project on the same database, whatever its runtime: its boot waits up to 90 seconds for the first daemon to let the project go, and then stops ([One daemon of a project on a database](kubernetes.md#one-daemon-of-a-project-on-a-database)).
+The store's hold refuses a second live daemon of the project on the same database, whatever its runtime: its boot waits at least 90 seconds for the first daemon to let the project go, and then stops ([One daemon of a project on a database](kubernetes.md#one-daemon-of-a-project-on-a-database)).
 The instance lock of `legion start` is still a file on each machine, claim records are written by whichever daemon wrote last, and an issue pod, which outlives its daemon, is outside the hold and still the operator's to stop (step 1), so the order matters:
 
 1. Stop the Kubernetes daemon. Its issue pods outlive it: push every issue's unpushed work, then
@@ -1312,7 +1312,7 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    production check's checking role — the one the project's `production_check` names — waiting
    for the look its own `wake_at` asked for among them) is left to wake. From then on a resume
    over a locator of the other runtime is refused, and a tmux daemon pointed at a store a
-   Kubernetes daemon still drives waits up to 90 seconds for that daemon's hold and then stops, with or without `take_over`.
+   Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
 
 ## Rotating broker-held App keys
 

@@ -196,11 +196,13 @@ func TestASecondTakeOfAProjectIsRefusedNamingItsHolder(t *testing.T) {
 		// seedOpenBoot seeds a daemon_boot row of the project with no end before the holder's take:
 		// an earlier boot that never stopped.
 		seedOpenBoot bool
-		// namesBoot has the holder record its boot and name it on its hold.
-		namesBoot bool
+		// recordsBoot has the holder record its boot, and namesBoot name that boot on its hold.
+		recordsBoot, namesBoot bool
 	}{
-		{name: "the holder named its boot", project: "NAMED", seedOpenBoot: true, namesBoot: true},
-		{name: "the holder has not named its boot", project: "UNNAMED"},
+		{name: "the holder named its boot", project: "NAMED", seedOpenBoot: true, recordsBoot: true, namesBoot: true},
+		// The daemon names its boot on its hold after it records it, and a failed name only logs,
+		// so a holder can have recorded a boot that its session does not name.
+		{name: "the holder recorded its boot and its session names none", project: "UNNAMED", recordsBoot: true},
 		{name: "an open daemon_boot row of the project seeded first is never named", project: "SEEDED", seedOpenBoot: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -213,17 +215,19 @@ func TestASecondTakeOfAProjectIsRefusedNamingItsHolder(t *testing.T) {
 				}
 			}
 			holder := takeHeld(t, st, row.project, holderOptions())
-			wantBoot := "a daemon that has not recorded its boot yet"
-			if row.namesBoot {
+			wantBoot := "a holder whose session names no boot"
+			if row.recordsBoot {
 				started := time.Now().Add(-time.Minute)
 				boot, err := st.RecordBoot(ctx, row.project, started)
 				if err != nil {
 					t.Fatalf("record the holder's boot: %v", err)
 				}
-				if err := holder.NameBoot(ctx, boot); err != nil {
-					t.Fatalf("name the holder's boot: %v", err)
+				if row.namesBoot {
+					if err := holder.NameBoot(ctx, boot); err != nil {
+						t.Fatalf("name the holder's boot: %v", err)
+					}
+					wantBoot = fmt.Sprintf("daemon_boot row %d (started %s)", boot, started.UTC().Format(time.RFC3339))
 				}
-				wantBoot = fmt.Sprintf("daemon_boot row %d (started %s)", boot, started.UTC().Format(time.RFC3339))
 			}
 
 			_, err := st.TakeProject(ctx, row.project, ProjectLockOptions{IdleBound: time.Minute, pid: 5151, host: "second.example"})
@@ -737,7 +741,7 @@ func TestATakeHeldUnderAnotherProjectsNameIsNamedACollision(t *testing.T) {
 	if !errors.Is(err, ErrProjectHeld) {
 		t.Fatalf("the take answered %v, want ErrProjectHeld", err)
 	}
-	want := fmt.Sprintf("the hold keys of projects LEGION and WIDGETS collide on this database: a daemon that has not recorded its boot yet, pid 7, host h, server session %d since %s",
+	want := fmt.Sprintf("the hold keys of projects LEGION and WIDGETS collide on this database: a holder whose session names no boot, pid 7, host h, server session %d since %s",
 		serverPID(foreign), backendStart(t, observer, serverPID(foreign)))
 	if err.Error() != want {
 		t.Errorf("the refusal reads\n%s\nwant\n%s", err, want)

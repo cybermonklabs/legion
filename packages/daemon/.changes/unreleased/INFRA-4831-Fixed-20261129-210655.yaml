@@ -5,9 +5,9 @@ body: |-
   takes a hold on its project: a PostgreSQL session advisory lock on the key
   `hashtextextended('legion.daemon:' || <project>, 0)`, on a connection of its own outside the
   pool, so the daemon holds one connection more than `pool_max_conns`. While another daemon holds
-  it, the boot tries again for 90 seconds and logs the holder at each try; then `legion start`
-  prints `project <PROJECT> is held by another live daemon on this database: …`, naming that
-  daemon's `daemon_boot` row, pid, host and server session, and exits with status 1 having written
+  it, the boot tries again until at least 90 seconds have passed and logs the holder at each try; then `legion start`
+  prints `project <PROJECT> is held by another live daemon on this database: …`, naming the
+  `daemon_boot` row its hold's session names, or that it names none, its pid, host and server session, and exits with status 1 having written
   nothing to the store. The daemon checks its hold every 10 seconds, each check bounded at 5: it
   takes a lost session's hold again on a new session, and when another daemon has taken the hold
   it logs that daemon and its process exits with status 1 at once, with no drain and no stamp of

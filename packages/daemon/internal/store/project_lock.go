@@ -602,10 +602,12 @@ type ProjectHolder struct {
 	ServerStarted time.Time
 }
 
-// describe is the holder as a refusal names it: its boot and the boot's start, or that it has
-// recorded none; its pid and host; its server session and that session's start.
+// describe is the holder as a refusal names it: the boot its session's name gives and that boot's
+// start, or that its session names no boot; its pid and host; its server session and that
+// session's start. A session that names no boot is not a daemon that recorded none: the daemon
+// names its boot on its hold after it records it (NameBoot), and a failed name leaves `boot -`.
 func (h ProjectHolder) describe() string {
-	boot := "a daemon that has not recorded its boot yet"
+	boot := "a holder whose session names no boot"
 	if h.Boot != 0 {
 		boot = fmt.Sprintf("daemon_boot row %d", h.Boot)
 		if !h.BootStarted.IsZero() {

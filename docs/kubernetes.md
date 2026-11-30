@@ -1948,7 +1948,7 @@ It reads `boot -` until the daemon records its boot, and the daemon then names t
 PostgreSQL keeps 63 bytes of the name, so the host comes last, where a long name is cut, and a cut host is a prefix of the daemon's host name.
 
 **The wait.**
-While another session holds the key, the boot tries again for 90 seconds: it waits 1, 2 and 4 seconds between its first tries and then 5 seconds between each two, 21 tries whose waits add up to 92 seconds.
+While another session holds the key, the boot tries again until at least 90 seconds have passed since its first try: it waits 1, 2 and 4 seconds between its first tries and then 5 seconds between each two, 21 tries whose waits add up to 92 seconds.
 So a boot takes the hold at most 5 seconds after the daemon before it lets go.
 The wait covers the 30 seconds a deleted pod is given to stop while its ReplicaSet already starts the replacement, and the 60-second idle bound below, for a holder that went silent.
 Each wait logs `boot probe failed transiently; waiting to run it again` at warn, with `probe` `project lock` and the refusal below in `detail`, so each wait line names the holder.
@@ -1959,7 +1959,8 @@ When the last try is refused too, `legion start` prints the refusal after `legio
 The refusal is one of two texts:
 
 - `project <PROJECT> is held by another live daemon on this database: daemon_boot row <id> (started <time>), pid <pid>, host <host>, server session <server pid> since <time>`
-  names the live daemon: its `daemon_boot` row and that row's start, or `a daemon that has not recorded its boot yet` in their place; its process id and host name, from its session's name; and its server session's pid and start, from `pg_stat_activity`.
+  names the live daemon: its `daemon_boot` row and that row's start, where the holder's session names that row, or `a holder whose session names no boot` in their place; its process id and host name, from its session's name; and its server session's pid and start, from `pg_stat_activity`.
+  A session that names no boot is not a daemon that recorded none: the daemon names its boot on its hold's session after it records it, and a name that fails is only logged (`legion daemon could not name its boot on its project's hold`), so its session keeps `boot -`.
   Where the holder's name gives a boot whose row cannot be read, the refusal names `daemon_boot row <id>` alone, with no `(started …)`.
   A part the server does not show reads `unknown`, or `an unknown time` for a time.
   It names no other `daemon_boot` row, not even one with no end that an earlier boot left.
