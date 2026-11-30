@@ -1,0 +1,118 @@
+# The census: each tracked path has one quality-class, which tools/quality/internal/census reads
+# through Git (git check-attr, or the pathspec ':(attr:quality-class=NAME)').
+# Git gives a path the value of the LAST line here that matches it, so the lines run from the
+# general to the particular: fallbacks by directory first, then classes by file kind, then single
+# files, then the areas whose files no tool reads whatever their kind.
+# The table in tools/quality/internal/census/classes.go names each class's tools, or the reason no
+# tool reads it.
+
+# Fallbacks by directory, for a file with no extension. Every line below overrides them, so a
+# file with an extension takes the class of its kind, and an area line takes it last.
+**/bin/*                    quality-class=shell
+packages/daemon/docker/**   quality-class=shell
+packages/dispatch/e2e/**    quality-class=text
+
+# Files by kind.
+*.go           quality-class=go
+go.mod         quality-class=go-module
+go.sum         quality-class=go-module
+go.work        quality-class=go-module
+go.work.sum    quality-class=go-module
+*.ts           quality-class=typescript
+*.tsx          quality-class=typescript
+*.mts          quality-class=typescript
+*.cts          quality-class=typescript
+*.js           quality-class=javascript
+*.jsx          quality-class=javascript
+*.mjs          quality-class=javascript
+*.cjs          quality-class=javascript
+*.json         quality-class=json
+*.jsonc        quality-class=json
+*.jsonl        quality-class=json
+*.css          quality-class=css
+*.html         quality-class=html
+*.sh           quality-class=shell
+*.bash         quality-class=shell
+*.sql          quality-class=sql
+*.yaml         quality-class=yaml
+*.yml          quality-class=yaml
+*.md           quality-class=markdown
+*.mdx          quality-class=markdown
+*.py           quality-class=python
+*.lean         quality-class=lean
+lean-toolchain quality-class=lean
+*.jq           quality-class=jq
+*.toml         quality-class=toml
+Dockerfile     quality-class=dockerfile
+*.Dockerfile   quality-class=dockerfile
+*.c            quality-class=c
+*.patch        quality-class=patch
+*.png          quality-class=media
+*.jpg          quality-class=media
+*.svg          quality-class=media
+*.mp3          quality-class=media
+*.mp4          quality-class=media
+*.webm         quality-class=media
+*.ttf          quality-class=media
+*.woff2        quality-class=media
+*.pdf          quality-class=media
+*.tgz          quality-class=media
+*.cast         quality-class=media
+*.vtt          quality-class=media
+*.txt          quality-class=text
+*.tsv          quality-class=text
+*.csv          quality-class=text
+*.log          quality-class=text
+*.ttl          quality-class=text
+*.pem          quality-class=text
+*.headers      quality-class=text
+*.http         quality-class=text
+*.golden       quality-class=text
+*.har          quality-class=text
+*.mountinfo    quality-class=text
+*.cgroup       quality-class=text
+*.lock         quality-class=generated
+*.in           quality-class=config
+*.example      quality-class=config
+*.tmpl         quality-class=config
+.gitignore     quality-class=config
+.dockerignore  quality-class=config
+*.dockerignore quality-class=config
+.gitattributes quality-class=config
+.shellcheckrc  quality-class=config
+.bun-version   quality-class=config
+.omp-pin       quality-class=config
+.claude-code-pin quality-class=config
+.codex-pin     quality-class=config
+.rebuild       quality-class=config
+.sqlfluff      quality-class=config
+.sqruff        quality-class=config
+LICENSE        quality-class=text
+README         quality-class=text
+VERSION        quality-class=text
+CODEOWNERS     quality-class=config
+
+# Single files that their kind does not name.
+.github/scripts/*.go                               quality-class=go-script
+packages/pi-legion/scripts/**/*.go                 quality-class=go-script
+.github/changelog-packages                         quality-class=config
+.github/scripts/ci-reads-convert                   quality-class=python
+docs/site/media/broker/agent/bashrc                quality-class=shell
+packages/envoy/scripts/airlock/credential-helper   quality-class=shell
+packages/envoy/scripts/with-envoy-secrets          quality-class=shell
+packages/claude-envoy/skills/*                     quality-class=link
+packages/envoy/loadtest/cluster/manifests/nats.yaml quality-class=generated
+**/CHANGELOG.md                                    quality-class=generated
+
+# Areas whose files no tool reads, whatever their kind.
+docs/plans/**                    quality-class=history
+docs/solutions/**                quality-class=history
+docs/superpowers/**              quality-class=history
+docs/research/**                 quality-class=research
+packages/proof-editor/upstream/** quality-class=vendored
+packages/dispatch/e2e/fonts/**   quality-class=vendored
+**/testdata/**                   quality-class=test-data
+**/fixtures/**                   quality-class=test-data
+**/__fixtures__/**               quality-class=test-data
+**/__recordings__/**             quality-class=test-data
+**/__snapshots__/**              quality-class=test-data

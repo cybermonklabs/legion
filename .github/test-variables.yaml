@@ -137,6 +137,9 @@ variables:
   PMDOC_WRITE_DISPLAY:
     class: opt-out
     why: A person sets it to write testdata's display fixtures again, and TestReadForDisplayMatchesItsFixtures then writes them and returns before it compares; no job sets it, and envoy-go and envoy-go-build run the comparison.
+  QUALITY_FAKE_GH:
+    class: opt-out
+    why: The tests of tools/quality/internal/runs set it, with t.Setenv, on the test binary they run as a fake gh, whose TestMain then answers from the file it names and exits; no job sets it, and text-checks' step "Test the tools module" runs those tests.
   RIG_TEXTS_ANSWER:
     class: opt-out
     why: With RIG_TEXTS_REQUEST, a person or a rig sets it to make TestRigPlanCheck and TestRigLaunch serve as the rig's program, which answers the request and returns; no job sets either, and daemon-go and daemon-go-race run both tests' assertions.

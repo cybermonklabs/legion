@@ -817,9 +817,9 @@ func TestGitHubHandlerSubIssuesFixture(t *testing.T) {
 	}
 }
 
-// TestGitHubHandlerMergeGroup asserts GitHub's merge-queue event is acknowledged with 200 and
-// neither published nor recorded: a merge group names no pull request head, and it is no event
-// the listener normalizes, so it is published nowhere. The fixture is production-shaped from
+// TestGitHubHandlerMergeGroup asserts GitHub's merge-queue event is acknowledged with 200,
+// published once on the repository's merge_group topic for Dispatch's merge window, and never
+// recorded as CI: a merge group names no pull request head. The fixture is production-shaped from
 // GitHub's documented merge_group payload; the signature check still refuses it unsigned.
 func TestGitHubHandlerMergeGroup(t *testing.T) {
 	checksRequested, err := os.ReadFile(filepath.Join("testdata", "merge_group_checks_requested.json"))
@@ -844,8 +844,8 @@ func TestGitHubHandlerMergeGroup(t *testing.T) {
 		signature  string // "" signs the body with the handler's secret
 		wantStatus int
 	}{
-		{name: "checks_requested is acknowledged and not published", body: checksRequested, wantStatus: 200},
-		{name: "destroyed is acknowledged and not published", body: destroyed, wantStatus: 200},
+		{name: "checks_requested publishes one envelope", body: checksRequested, wantStatus: 200},
+		{name: "destroyed publishes one envelope", body: destroyed, wantStatus: 200},
 		{name: "an unsigned merge_group is still refused", body: checksRequested, signature: "sha256=invalid", wantStatus: 401},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -865,8 +865,15 @@ func TestGitHubHandlerMergeGroup(t *testing.T) {
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d; body = %s", rec.Code, tc.wantStatus, rec.Body.String())
 			}
-			if len(pub.published) != 0 {
-				t.Errorf("published = %d, want 0; first topic %q", len(pub.published), pub.published[0].Topic)
+			wantPublished := 1
+			if tc.wantStatus == 401 {
+				wantPublished = 0
+			}
+			if len(pub.published) != wantPublished {
+				t.Fatalf("published = %d, want %d", len(pub.published), wantPublished)
+			}
+			if wantPublished == 1 && pub.published[0].Topic != "notifications.github.sjawhar.legion.merge_group" {
+				t.Fatalf("topic = %q", pub.published[0].Topic)
 			}
 			if n := len(recorder.calls) + len(recorder.suiteCalls); n != 0 {
 				t.Errorf("recorder calls = %d, want 0", n)
