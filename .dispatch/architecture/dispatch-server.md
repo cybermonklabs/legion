@@ -13,7 +13,7 @@ The refresher wakes on `dispatch_events` and `delivery_changes` on the shared li
 Its first pass in each process seeds every project's evals, and each later pass seeds each project no seed has reached, so a project written by SQL holds them too.
 A project created through the API is seeded in the transaction that creates it (`api`'s `createProjectFrom`, through `evals.Store.EnsureTx`), so every project holds its `evals-md` from its first commit.
 The route table serves one eval route, `GET /api/v1/projects/{key}/evals/{slug}/items`, at `/api/v2` too, which reads the day rows and the items they counted in one snapshot.
-With the refresher's lease the lease pool holds 31 connections (`store.LeasePoolSize`), and a serving process opens at most 122 connections to Postgres (`store.ConnectionsPerProcess`).
+With the refresher's lease the lease pool holds 32 connections (`store.LeasePoolSize`), and a serving process opens at most 123 connections to Postgres (`store.ConnectionsPerProcess`).
 
 The keyword fill (`textversions.Run`, `dispatch-textversions`) takes nothing and writes nothing until the server listens and the registry of live server processes admits the process.
 So the fill never runs inside a migration, and it never runs in a process that the registry refuses or has not admitted yet.

@@ -644,11 +644,11 @@ func threeBadRequests(t *testing.T) {
 			}
 			continue
 		}
-		// The items read of a tree's row reads its query itself and refuses a key it does not take,
-		// 400 INVALID_QUERY naming that key first (undeclaredQueryKey), at both its paths: a route
-		// added with that refusal, which the base build never answered otherwise.
+		// The items row is OfINFRA979: neither path's decoder reads it (route.decoded() is false).
+		// Its handler refuses a key it does not take with 400 INVALID_QUERY naming that key first
+		// (undeclaredQueryKey) at both its paths, an answer the base build never gave otherwise.
 		if unversionedRoute(route) == "GET /projects/{key}/evals/{slug}/items" {
-			code, _, _ := codePair(apiV1, apicode.InvalidQuery)
+			code, _, _ := codePair(route.Version, apicode.InvalidQuery)
 			sent, _ := url.ParseQuery(walk)
 			var refusal struct {
 				Code  string `json:"code"`

@@ -2,7 +2,7 @@ kind: Added
 body: |-
   Dispatch keeps the eval registry's day rows current. Each server runs the eval day-row
   refresher under its own `eval-days` lease, one more connection of each process (a serving
-  process now opens at most 122): it rewrites the days that each delivery change and issue event
+  process now opens at most 123): it rewrites the days that each delivery change and issue event
   names, walks every day of each eval from its first input day once per build and each new UTC day,
   rebuilds the rows aside when a release changes their rules, rewrites them after a delivery
   settings save, publishes a move of a project's default repository, and prunes the delivery
