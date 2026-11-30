@@ -794,37 +794,6 @@ func (r *Runtime) movedRoleOverlays(pod corev1.PodSpec, role claim.Role) (movedA
 // configuration, which names no project, since a daemon runs one.
 const memoryOverlayField = "memory.config_files"
 
-// heldRoleOverlays are the overlays role_config_files names for role (Options.RoleConfigFiles) and
-// the overlays of every arm the project declares (Options.ExperimentVariants), each in that
-// order, that the pod
-// spec's own container for role holds: each file the pod carries where a pod created now would
-// (movedOverlay), none of the ones it was built too early to carry. ok is false when the spec has
-// no container for role at all, where nothing can be said of what the pod holds.
-//
-// It is what a launch that keeps a live pod builds that role's PI_CONFIG_FILES from, read from the
-// pod's stored template (relaunch's keptBy, roleOperatorEnv): Oh My Pi refuses to start on an
-// entry that is not there, so a role started in a drifted pod against the configuration as it now
-// reads would never register and never answer the round that is to replace that pod. A pod built
-// before an arm's overlays were mounted holds none of them, and a role of a unit recorded in that
-// arm is told none of them — it runs in neither arm until the round replaces the pod, which
-// launch.overlays logs.
-func (r *Runtime) heldRoleOverlays(pod corev1.PodSpec, role claim.Role) (own, variants []string, ok bool) {
-	seen, ok := roleMounts(pod, role)
-	if !ok {
-		return nil, nil, false
-	}
-	held := func(files []string) []string {
-		var kept []string
-		for _, file := range files {
-			if _, _, moved := r.movedOverlay(seen, pod.Volumes, file); !moved {
-				kept = append(kept, file)
-			}
-		}
-		return kept
-	}
-	return held(r.roleConfigFiles[role]), held(r.variantFiles), true
-}
-
 // carriesEnrollment is whether the pod spec carries the secrets broker's enrollment for role: the
 // projected token volume, which holds the broker's audience token, and role's own key volume,
 // which its agent-secrets client keeps its key in (agentSecretsVolumes). They are the two the
