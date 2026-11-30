@@ -1,14 +1,13 @@
 // The card (`renderInbound`) under dispatch://INFRA-3686's R4: a card for a daemon notice carries "no field twice apart from the head summary".
 // A catch-up names each kept decision as a row (texts.DecisionMark) with `more`, whether more
 // follows than the act's event carried, and names its words in the words object with the same
-// `more` (workflow's keptFacts sets both from one Carry). ae79500d has a block name no `by` or
-// `at` that the object holding its field names, and the catch-up leaves `rest` out of the row for
-// the words object to give, but `more` is drawn both ways: the row's `more` column reads `true`
-// and the answer's block opens with more="true". A person's reply over 32,000 UTF-16 units in the
+// `more` (workflow's keptFacts sets both from one Carry). A block names no `by` or `at` that the
+// object holding its field names, and the catch-up leaves `rest` out of the row for the words
+// object to give, but `more` is drawn both ways: the row's `more` column reads `true` and the
+// answer's block opens with more="true". A person's reply over 32,000 UTF-16 units in the
 // thread of an ask that a tree Legion is not running keeps reaches the daemon cut (Dispatch's
 // EventBody, body_truncated), so its kept decision carries words and more, and the next catch-up
-// of the tree's architect draws this. The payload is the one texts.CatchUpRecord marshals at
-// d5c0f25b.
+// of the tree's architect draws this. The payload is the one texts.CatchUpRecord marshals.
 import { expect, test } from "bun:test";
 import { decode } from "@toon-format/toon";
 import { renderInbound } from "../delivery";

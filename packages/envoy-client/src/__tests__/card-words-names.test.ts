@@ -6,8 +6,8 @@
 // name a tag can have, so the publisher's key writes lines of the card outside any block, and two
 // keys can give two blocks one tag, which `splitWordsBlocks` then refuses. R1: the words go "in a
 // block of their own after its facts, which names the author and the time ..., which nothing else
-// shares, and which those words cannot close". At 7a1513a0 one notice of 4,000 words keys
-// (264 KiB) took 4.3 s to render.
+// shares, and which those words cannot close". Once, one notice of 4,000 words keys (264 KiB)
+// took 4.3 s to render.
 import { expect, test } from "bun:test";
 import { renderInbound } from "../delivery";
 import { splitWordsBlocks } from "../words-block";
@@ -67,7 +67,7 @@ test("a notice with many words keys renders in time linear in its length", () =>
 
 // A block names its author and its time only where no field of the objects that hold its words
 // names them (`daemonFields`), and each block read every field of those objects again, a time
-// field parsed as a time at each: at f49a2231 a notice of 4,000 words keys beside 4,000 time
+// field parsed as a time at each: once a notice of 4,000 words keys beside 4,000 time
 // fields took 18 to 27 s to render. What the objects name is read once for each object.
 test("a notice with many words keys beside many time fields renders in time linear in its length", () => {
   const payload: Record<string, unknown> = {};

@@ -2413,7 +2413,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // A release is a phase start like any other (dispatch://INFRA-3320 R9): a release into planning
 // through accepting of a parent whose Dispatch child is open moves it to awaiting_children instead,
 // holding the retried phase with the task the retry would have given its worker (task) and the
-// retry's cause as its cause (retryCause, awaitChildren), and starts nobody. The round of a
+// retry's cause as its cause (retryHeldCause, awaitChildren), and starts nobody. The round of a
 // reviewing release is not read then: the held reviewing goes back as the first step of its walk
 // after the implementer's (record.ReturnStep), testing on today's line, whatever that round came
 // to. A retry of testing tells the tester of a parent to test the head merged with its base's tip,

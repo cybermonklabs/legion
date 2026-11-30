@@ -10,7 +10,7 @@ import (
 
 // goldenMainFacts is, for each kind, the facts its builder on main put in its text:
 // each id, reference, version, commit, phase and gate state, with the builder each was read from
-// (packages/daemon/internal/ at the commit its row names). A sample
+// (file:function, under packages/daemon/internal/, as main had it). A sample
 // of the kind must carry each with the value the test gave the builder (goldenFactsOf.problems); a
 // Dispatch item among them is a dispatch:// link. Where main named a pull request by its number
 // alone, the sample names it owner/name#n.
@@ -24,7 +24,7 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"moved_back_from", "reason", "pull_request"}},
 	{kind: texts.PhaseAssignment, variants: []string{"review-rejected"}, from: "workflow/review.go:settleRound (the review body as the reason)",
 		keys: []string{"body", "pull_request"}},
-	{kind: texts.PhaseAssignment, variants: []string{"merged-forward"}, from: "workflow/effects.go:task at 73fb109d (the head the merge forward left, its base)",
+	{kind: texts.PhaseAssignment, variants: []string{"merged-forward"}, from: "workflow/effects.go:task (the head the merge forward left, its base)",
 		keys: []string{"merged_forward", "landed", "pull_request"}},
 	{kind: texts.PhaseAssignment, variants: []string{"retried"}, from: "workflow/engine.go:retryOrEscalate, retryPhase (the architect's words)",
 		keys: []string{"reason"}},
@@ -34,22 +34,22 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"head", "reviewed_head", "pull_request"}},
 	{kind: texts.PhaseAssignment, variants: []string{"stuck-merge-state"}, from: "workflow/review.go:stuckMergeStateReason, headChecks (the head, the pull request, the merge state, each check)",
 		keys: []string{"head", "pull_request", "merge_state", "not_passed#", "passed", "list_passed"}},
-	{kind: texts.PhaseAssignment, variants: []string{"restarted-todo", "restarted-plan"}, from: "workflow/plan_stop.go:restartTask at 7cb1f229 (a stopped task started again: by a todo, or by the owner's later plan)",
+	{kind: texts.PhaseAssignment, variants: []string{"restarted-todo", "restarted-plan"}, from: "workflow/plan_stop.go:restartTask (a stopped task started again: by a todo, or by the owner's later plan)",
 		keys: []string{"restarted"}},
-	{kind: texts.PhaseAssignment, variants: []string{"restarted-plan"}, from: "workflow/plan_given.go at 7cb1f229 (the owner gave version <n> of the plan while task <t> was stopped)",
+	{kind: texts.PhaseAssignment, variants: []string{"restarted-plan"}, from: "workflow/plan_given.go (the owner gave version <n> of the plan while task <t> was stopped)",
 		keys: []string{"plan_version", "stopped_tasks"}},
-	{kind: texts.PhaseAssignment, variants: []string{"retro-after-close"}, from: "workflow/retro.go:retroAfterCloseTask, findingsClause at b32d942f (the pull request, the root architect's role topic a finding goes to)",
+	{kind: texts.PhaseAssignment, variants: []string{"retro-after-close"}, from: "workflow/retro.go:retroAfterCloseTask, findingsClause (the pull request, the root architect's role topic a finding goes to)",
 		keys: []string{"pull_request", "findings_to"}},
-	{kind: texts.PhaseAssignment, variants: []string{"step", "merge"}, from: "workflow/standing.go:standingText, stepsLine at 7cb1f229 (Plan task: <id>. Steps: <n role>, ... then Legion's retro and merge.)",
+	{kind: texts.PhaseAssignment, variants: []string{"step", "merge"}, from: "workflow/standing.go:standingText, stepsLine (Plan task: <id>. Steps: <n role>, ... then Legion's retro and merge.)",
 		keys: []string{"task", "steps#", "steps"}},
-	{kind: texts.PhaseAssignment, variants: []string{"step"}, from: "workflow/standing.go:standingText, reportsBefore, ownersText at 7cb1f229 (Step <n> of <m>: <role>. Step <j> (<role>) reported: <word> version <v>. The text of the task's block the owner wrote)",
+	{kind: texts.PhaseAssignment, variants: []string{"step"}, from: "workflow/standing.go:standingText, reportsBefore, ownersText (Step <n> of <m>: <role>. Step <j> (<role>) reported: <word> version <v>. The text of the task's block the owner wrote)",
 		keys: []string{"step", "reported#", "reported[0].step", "reported[0].role", "reported[0].handoff_phase", "reported[0].handoff_version",
 			"reported[1].handoff_phase", "reported[1].handoff_version", "task_text"}},
-	{kind: texts.PhaseResume, variants: []string{"step"}, from: "workflow/standing.go:standingText, stepsLine, reportsBefore, ownersText at 7cb1f229 (the standing a resumed step names)",
+	{kind: texts.PhaseResume, variants: []string{"step"}, from: "workflow/standing.go:standingText, stepsLine, reportsBefore, ownersText (the standing a resumed step names)",
 		keys: []string{"task", "step", "steps#", "steps", "reported#", "reported[0].handoff_phase", "reported[0].handoff_version", "task_text"}},
-	{kind: texts.PhaseAssignment, variants: []string{"stuck-merge-state"}, from: "workflow/review.go:stuckMergeStateReason, headChecks, namedStatuses at 1cb6615c (each commit status of the head, with its state)",
+	{kind: texts.PhaseAssignment, variants: []string{"stuck-merge-state"}, from: "workflow/review.go:stuckMergeStateReason, headChecks, namedStatuses (each commit status of the head, with its state)",
 		keys: goldenStatusKeys},
-	{kind: texts.PhaseAssignment, variants: []string{"stuck-merge-state"}, from: "workflow/review.go:stuckMergeStateReason, headChecks, shownAs at 6d50ef31 (each check run of the head GitHub skipped, named skipped)",
+	{kind: texts.PhaseAssignment, variants: []string{"stuck-merge-state"}, from: "workflow/review.go:stuckMergeStateReason, headChecks, shownAs (each check run of the head GitHub skipped, named skipped)",
 		keys: goldenSkippedKeys},
 	{kind: texts.PhaseResume, from: "workflow/effects.go:ResumePhaseTask, continueLine",
 		keys: []string{"issue", "title", "phase"}},
@@ -74,16 +74,16 @@ var goldenMainFacts = []goldenFactsOf{
 		links: []string{"waiting_on_you[0]"}},
 	{kind: texts.RootResume, variants: []string{"declined"}, from: "workflow/awaiting_reconcile.go:resumeTask (the sentences Dispatch wrote, the note)",
 		keys: []string{"dispatch_words", "note"}},
-	{kind: texts.RootResume, variants: []string{"opened", "on-basis", "pending"}, from: "workflow/awaiting_reconcile.go:resumeTask at b32d942f (the ancestor's approval the step stands open on, or the request it waits on: " +
+	{kind: texts.RootResume, variants: []string{"opened", "on-basis", "pending"}, from: "workflow/awaiting_reconcile.go:resumeTask (the ancestor's approval the step stands open on, or the request it waits on: " +
 		"the version it stands for or asks a person to approve, and the ancestor's document)",
 		keys: []string{"basis_version"}, links: []string{"basis_document"}},
-	{kind: texts.RootResume, variants: []string{"pending"}, from: "workflow/awaiting_reconcile.go:resumeTask at b32d942f (the ancestor's approval request the step waits on)",
+	{kind: texts.RootResume, variants: []string{"pending"}, from: "workflow/awaiting_reconcile.go:resumeTask (the ancestor's approval request the step waits on)",
 		links: []string{"basis_ask"}},
-	{kind: texts.RootResume, variants: []string{"ended"}, from: "workflow/awaiting_reconcile.go:resumeTask at b32d942f (what ended the step's wait on the ancestor's request)",
+	{kind: texts.RootResume, variants: []string{"ended"}, from: "workflow/awaiting_reconcile.go:resumeTask (what ended the step's wait on the ancestor's request)",
 		keys: []string{"basis_ended"}},
 	{kind: texts.CheckLook, from: "workflow/check.go:checkTask, wokenBy",
 		keys: []string{"look", "woken_by", "pull_request"}},
-	{kind: texts.CheckLook, from: "workflow/check.go:checkTask at 1cc898294 (This look has the look id <id>.)",
+	{kind: texts.CheckLook, from: "workflow/check.go:checkTask (This look has the look id <id>.)",
 		keys: []string{"look_id"}},
 	{kind: texts.CheckLook, variants: []string{"merge", "named", "retry"}, from: "workflow/check.go:checkTask (merge commit)",
 		keys: []string{"merge_commit"}},
@@ -91,7 +91,7 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"summary"}},
 	{kind: texts.CheckLook, variants: []string{"bound-last"}, from: "workflow/check.go:checkTask (This is the last look)",
 		keys: []string{"last"}},
-	{kind: texts.CheckLook, variants: []string{"hours"}, from: "workflow/check.go:checkTask, boundText at d46ec4e0 (a bound that is not whole days, as Go writes the duration)",
+	{kind: texts.CheckLook, variants: []string{"hours"}, from: "workflow/check.go:checkTask, boundText (a bound that is not whole days, as Go writes the duration)",
 		keys: []string{"bound_duration", "last_look"}},
 	{kind: texts.ArchitectStart, from: "workflow/architect_start.go:ArchitectStartTask (the root)",
 		keys: []string{"issue"}},
@@ -109,9 +109,9 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"kept[1].decision", "approval_step", "approved", "latest"}, links: []string{"kept[1].ref", "approval_document"}},
 	{kind: texts.PodWake, variants: []string{"checks"}, from: "workflow/wake.go:WakeTask, settlementDetail (the head, the checks that did not pass)",
 		keys: []string{"head", "pull_request", "not_passed#"}},
-	{kind: texts.PodWake, variants: []string{"checks"}, from: "workflow/wake.go:settlementDetail at 1cb6615c (each failed commit status)",
+	{kind: texts.PodWake, variants: []string{"checks"}, from: "workflow/wake.go:settlementDetail (each failed commit status)",
 		keys: goldenStatusKeys},
-	{kind: texts.PodWake, variants: []string{"checks"}, from: "workflow/wake.go:settlementDetail at 6d50ef31 (each check GitHub skipped)",
+	{kind: texts.PodWake, variants: []string{"checks"}, from: "workflow/wake.go:settlementDetail (each check GitHub skipped)",
 		keys: goldenSkippedKeys},
 	{kind: texts.PodWake, variants: []string{"role-message"}, from: "workflow/wake.go:WakeTask (the role topic)",
 		keys: []string{"topic"}},
@@ -119,43 +119,43 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"session"}},
 	{kind: texts.PodWake, variants: []string{"backstop"}, from: "workflow/wake.go:podBackstopDue (the role the backstop was armed for)",
 		keys: []string{"armed_for"}},
-	{kind: texts.PodWake, from: "workflow/wake.go:WakeTask at c7e1cbd5 (what stopped the session: an idle release or a project's pause)",
+	{kind: texts.PodWake, from: "workflow/wake.go:WakeTask (what stopped the session: an idle release or a project's pause)",
 		keys: []string{"stopped_by"}},
-	{kind: texts.DesignNews, from: "workflow/design_news.go:RenderNews at b537812f (the tree; the issue a holder holds, or the tree's root for its architect)",
+	{kind: texts.DesignNews, from: "workflow/design_news.go:RenderNews (the tree; the issue a holder holds, or the tree's root for its architect)",
 		keys: []string{"issue", "tree"}},
 	{kind: texts.DesignNews, variants: []string{"holder", "planner", "accepting", "history-unread", "changes-unavailable", "gate-open", "gate-closed"},
-		from: "workflow/design_news.go:holderNews at b537812f (The approved design of <tree> changed for <issue>, which you hold in <phase>:, " +
+		from: "workflow/design_news.go:holderNews (The approved design of <tree> changed for <issue>, which you hold in <phase>:, " +
 			"and each item: The <step> document (<artifact>): version <to>, since version <from>, which your phase last took)",
 		keys: []string{"phase", "items[0].step", "items[0].artifact", "items[0].version", "items[0].taken"}},
 	{kind: texts.DesignNews, variants: []string{"holder"}, from: "workflow/design_news.go:sectionsLine, sectionName, headingName, blockLines, " +
-		"blockKind at b537812f (each changed section by its heading and place, and each changed block by its id and type)",
+		"blockKind (each changed section by its heading and place, and each changed block by its id and type)",
 		keys: []string{"sections[1].heading", "sections[2].after_heading", "sections[3].heading", "sections[3].nth", "sections[5].unit",
 			"blocks[0].id", "blocks[2].other_type", "blocks[3].id"}},
-	{kind: texts.DesignNews, variants: []string{"planner"}, from: "workflow/design_news.go:sinceWords, changeLines at b537812f " +
+	{kind: texts.DesignNews, variants: []string{"planner"}, from: "workflow/design_news.go:sinceWords, changeLines " +
 		"(the first version a person approved; your phase took none before it, and Dispatch named no changed section or block of it)",
 		keys: []string{"items[0].taken", "items[0].changes", "items[1].changes"}},
-	{kind: texts.DesignNews, variants: []string{"accepting"}, from: "workflow/design_news.go:nothingChanged at b537812f " +
+	{kind: texts.DesignNews, variants: []string{"accepting"}, from: "workflow/design_news.go:nothingChanged " +
 		"(Version <to> of its <step> document (<artifact>) holds the same text as version <from>)",
 		keys: []string{"items[1].taken", "items[1].changes"}},
-	{kind: texts.DesignNews, variants: []string{"gate-open"}, from: "workflow/design_news.go:nothingChanged at b537812f " +
+	{kind: texts.DesignNews, variants: []string{"gate-open"}, from: "workflow/design_news.go:nothingChanged " +
 		"(Nothing your issue holds changed since version <from>, which your phase took. Version <to> of its <step> document (<artifact>) " +
 		"differs from it only in decision blocks)",
 		keys: []string{"items[0].taken", "items[0].changes"}},
-	{kind: texts.DesignNews, variants: []string{"history-unread"}, from: "workflow/design_news.go:sinceWords, couldNotRead at b537812f " +
+	{kind: texts.DesignNews, variants: []string{"history-unread"}, from: "workflow/design_news.go:sinceWords, couldNotRead " +
 		"(since a version the daemon could not read, and the reason the version your phase last took could not be read)",
 		keys: []string{"items[0].taken", "items[0].changes", "items[0].reason"}},
-	{kind: texts.DesignNews, variants: []string{"changes-unavailable"}, from: "workflow/design_news.go:couldNotRead at b537812f " +
+	{kind: texts.DesignNews, variants: []string{"changes-unavailable"}, from: "workflow/design_news.go:couldNotRead " +
 		"(The change list could not be read, with the reason)",
 		keys: []string{"items[0].changes", "items[0].reason"}},
 	{kind: texts.DesignNews, variants: []string{"summary", "summary-gate-closed"}, from: "workflow/design_news.go:architectNews, memberWords " +
-		"at b537812f (each pair once, the architect's own marked, and each issue of the tree with its phase and what it is told)",
+		"(each pair once, the architect's own marked, and each issue of the tree with its phase and what it is told)",
 		keys: []string{"items[0].step", "items[0].artifact", "items[0].version", "items[0].taken", "members[1].issue", "members[1].told"}},
-	{kind: texts.DesignNews, variants: []string{"summary"}, from: "workflow/design_news.go:architectNews, memberWords at b537812f " +
+	{kind: texts.DesignNews, variants: []string{"summary"}, from: "workflow/design_news.go:architectNews, memberWords " +
 		"(which you last took; a task tells its implementer now; the architect of <issue>; owed version <to> of the <step> document)",
 		keys: []string{"items[0].yours", "items[2].yours", "members[0].why", "members[1].holder", "members[5].architect_of",
 			"members[6].architect_of", "members[14].why", "owed[0].issue", "owed[0].item"}},
 	{kind: texts.DesignNews, variants: []string{"summary-gate-closed", "gate-open", "gate-closed"}, from: "workflow/design_news.go:gateAtSend " +
-		"at b537812f (The design gate of <tree> opened: a person approved version <n> of its <step> document (<id>), or closed: version <n> " +
+		"(The design gate of <tree> opened: a person approved version <n> of its <step> document (<id>), or closed: version <n> " +
 		"of its <step> document (<id>) is with its reviewer, and what that does to a merge)",
 		keys: []string{"gate", "gate_step", "gate_artifact", "gate_version", "merge"}, links: []string{"gate_document"}},
 	{kind: texts.RelaunchNote, from: "supervise/relaunch.go:relaunchSentence (the cause)",
@@ -188,36 +188,36 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"working"}},
 	{kind: texts.WorkerDied, variants: []string{"look"}, from: "workflow/engine.go:claimFailed (a check's look)",
 		keys: []string{"look"}},
-	{kind: texts.WorkerDied, variants: []string{"tree-architect"}, from: "workflow/engine.go:claimFailed, diedOf at 708ca88c (the sentence and the pod end)",
+	{kind: texts.WorkerDied, variants: []string{"tree-architect"}, from: "workflow/engine.go:claimFailed, diedOf (the sentence and the pod end)",
 		keys: []string{"detail", "pod_end"}},
-	{kind: texts.WorkerDied, variants: []string{"tree-architect-death"}, from: "workflow/engine.go:claimFailed, diedOf at 708ca88c (the sentence and the death's first line, each cut)",
+	{kind: texts.WorkerDied, variants: []string{"tree-architect-death"}, from: "workflow/engine.go:claimFailed, diedOf (the sentence and the death's first line, each cut)",
 		keys: []string{"detail", "detail_cut", "death", "death_cut"}},
 	{kind: texts.WorkerDied, variants: []string{"failure-lines"}, from: "workflow/engine.go:WorkerDied, noticeFailure (the failure's sentence, death and start, each whole, " +
 		"which the record carries on one line with every character kept, failureOnOneLine)",
 		keys: []string{"phase", "failure.detail", "failure.death", "failure.startFailure"}},
-	{kind: texts.WorkerDied, variants: []string{"owner-restart", "root-owner-restart"}, from: "workflow/owner_acceptance.go:childRestartReason, rootRestartSentence at 2099ee27f " +
+	{kind: texts.WorkerDied, variants: []string{"owner-restart", "root-owner-restart"}, from: "workflow/owner_acceptance.go:childRestartReason, rootRestartSentence " +
 		"(a child's or a root's own architect failed at its acceptance: the daemon starts it again now, or a start of it is queued already)",
 		keys: []string{"phase", "owner_restart"}},
-	{kind: texts.OwnerStep, from: "workflow/owner_acceptance.go:tellOwner at 2099ee27f (the issue, the step's role, the phase the issue stands in)",
+	{kind: texts.OwnerStep, from: "workflow/owner_acceptance.go:tellOwner (the issue, the step's role, the phase the issue stands in)",
 		keys: []string{"issue", "role", "phase"}},
-	{kind: texts.OwnerStep, from: "workflow/owner_acceptance.go:tellOwner at 2099ee27f (the run it tells: the task, the step's kind and place, the count of starts)",
+	{kind: texts.OwnerStep, from: "workflow/owner_acceptance.go:tellOwner (the run it tells: the task, the step's kind and place, the count of starts)",
 		keys: []string{"ownerStep.task", "ownerStep.kind", "ownerStep.place", "ownerStep.starts"}},
-	{kind: texts.OwnerStep, from: "workflow/owner_acceptance.go:tellOwner at 2099ee27f (the task of the acceptance as the record the agent of the step is given, " +
+	{kind: texts.OwnerStep, from: "workflow/owner_acceptance.go:tellOwner (the task of the acceptance as the record the agent of the step is given, " +
 		"in the reason block by the daemon)",
 		keys: []string{"reason", "words.reason.by", "words.reason.at"}},
 	{kind: texts.WorkerStalled, from: "daemon/stallbackstop.go:stallRecordInWords (the last step, the end)",
 		keys: []string{"issue", "role", "last_step", "end"}},
 	{kind: texts.WorkerStalled, variants: []string{"call"}, from: "daemon/stallbackstop.go:stallRecordInWords (the last call)",
 		keys: []string{"call_id"}},
-	{kind: texts.WorkerStalled, variants: []string{"waits-for-pod"}, from: "daemon/stallbackstop.go:stallBackstopEnds at 7df64124 (the replacement launch queued at its issue's start gate, the stalled process stopped)",
+	{kind: texts.WorkerStalled, variants: []string{"waits-for-pod"}, from: "daemon/stallbackstop.go:stallBackstopEnds (the replacement launch queued at its issue's start gate, the stalled process stopped)",
 		keys: []string{"end", "stop"}},
 	{kind: texts.WorkerSilent, variants: []string{"silent"}, from: "workflow/silence.go:workerSilentRecord, workerSilentDid (the phase entry, the entry given)",
 		keys: []string{"issue", "role", "phase", "last_step", "entry", "given"}},
-	{kind: texts.WorkerSilent, variants: []string{"wait"}, from: "workflow/silence.go:workerSilentRecord, workerSilentWaitDid at b32d942f (the issue gave its admission slot back to wait on another issue, and the daemon wrote no start row)",
+	{kind: texts.WorkerSilent, variants: []string{"wait"}, from: "workflow/silence.go:workerSilentRecord, workerSilentWaitDid (the issue gave its admission slot back to wait on another issue, and the daemon wrote no start row)",
 		keys: []string{"issue", "role", "phase", "last_step", "released_for_wait", "sent"}},
 	{kind: texts.WorkerBackgroundStalled, from: "workflow/silence.go:workerBackgroundRecord (the report's time)",
 		keys: []string{"issue", "role", "phase", "reported_at"}},
-	{kind: texts.WorkerBackgroundStalled, variants: []string{"adopting"}, from: "daemon/daemon.go:adoptionBackgroundStalled at 73fb109d (the phase task that cannot adopt, the claim it waits for, the claim that reported the work, what it reported, when)",
+	{kind: texts.WorkerBackgroundStalled, variants: []string{"adopting"}, from: "daemon/daemon.go:adoptionBackgroundStalled (the phase task that cannot adopt, the claim it waits for, the claim that reported the work, what it reported, when)",
 		keys: []string{"issue", "role", "phase", "adopting", "claim", "holder", "work", "reported_at"}},
 	{kind: texts.Held, from: "workflow/engine.go:claimFailed, retryOrEscalate; effects.go:HeldNotice (the phase held from)",
 		keys: []string{"issue", "phase"}},
@@ -245,17 +245,17 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"length"}},
 	{kind: texts.MessageRefused, variants: []string{"status", "status-move"}, from: "daemon/outbox.go:statusWriteRefused (the status, whether it is set)",
 		keys: []string{"status", "status_set"}},
-	{kind: texts.MessageRefused, variants: []string{"message", "status-move"}, from: "daemon/outbox.go:messagePostRefused, statusWriteRefused at a86c31c9 " +
+	{kind: texts.MessageRefused, variants: []string{"message", "status-move"}, from: "daemon/outbox.go:messagePostRefused, statusWriteRefused " +
 		"(the first line it quoted, whose daemon's sentence names the move back and the role that asked: workflow/effects.go's backwardMoveReason)",
 		keys: []string{"refused_move", "words.begins.by"}},
-	{kind: texts.MessageRefused, variants: []string{"status"}, from: "daemon/outbox.go:statusWriteRefused at a86c31c9 " +
+	{kind: texts.MessageRefused, variants: []string{"status"}, from: "daemon/outbox.go:statusWriteRefused " +
 		"(the first line it quoted, whose daemon's sentence says that the architect closed the issue before its first phase: intake.CloseRootLead)",
 		keys: []string{"refused_close", "words.begins.by"}},
-	{kind: texts.MessageRefused, variants: []string{"message", "message-own", "status", "status-move"}, from: "daemon/outbox.go:refusedPreview at b4a566cb " +
+	{kind: texts.MessageRefused, variants: []string{"message", "message-own", "status", "status-move"}, from: "daemon/outbox.go:refusedPreview " +
 		"(the cut of the quoted first line at 200, which main marked with an ellipsis of its own; " +
 		"the words object's rest counts what the cut left out, as for every carried words)",
 		keys: []string{"words.begins.rest"}},
-	{kind: texts.MessageRefused, variants: []string{"message-empty-first-line"}, from: "daemon/outbox.go:messagePostRefused, refusedPreview at d46ec4e0 " +
+	{kind: texts.MessageRefused, variants: []string{"message-empty-first-line"}, from: "daemon/outbox.go:messagePostRefused, refusedPreview " +
 		"(its length, and a first line that is empty, quoted as begins \"\")",
 		keys: []string{"length", "first_line_empty"}},
 	{kind: texts.DesignApproved, from: "workflow/gate.go:gateRegistered, applyArtifact (version, actor, ref)",
@@ -266,7 +266,7 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"issue", "version", "actor"}, links: []string{"ref"}},
 	{kind: texts.ChildClosed, from: "workflow/pullrequest.go:closeMerged, linger.go:leave (<child> is done)",
 		keys: []string{"issue"}},
-	{kind: texts.ChildClosed, variants: []string{"closed"}, from: "workflow/linger.go:leftNotice at c03d3afe (its open pull request, each issue under it not done with its status)",
+	{kind: texts.ChildClosed, variants: []string{"closed"}, from: "workflow/linger.go:leftNotice (its open pull request, each issue under it not done with its status)",
 		keys: []string{"open_pull_request", "under_not_done#", "under_not_done[0].key", "under_not_done[0].status"}},
 	{kind: texts.ChildStatus, from: "workflow/effects.go:ChildReenteredNotice, ChildStartedNotice; accepted_parent.go; adopt.go; linger.go",
 		keys: []string{"issue"}},
@@ -274,24 +274,24 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"tree"}},
 	{kind: texts.ChildStatus, variants: []string{"started"}, from: "workflow/effects.go:ChildStartedNotice (every issue it waited on)",
 		keys: []string{"waited_on"}},
-	{kind: texts.ChildStatus, variants: []string{"started"}, from: "workflow/effects.go:ChildStartedNotice at 7cb1f229 (the phase the child begins)",
+	{kind: texts.ChildStatus, variants: []string{"started"}, from: "workflow/effects.go:ChildStartedNotice (the phase the child begins)",
 		keys: []string{"phase"}},
-	{kind: texts.TaskStopped, from: "workflow/plan_stop.go:taskStopped, stopUnreturned at 7cb1f229 (task <t> of <issue> was stopped; the role and phase of the hold)",
+	{kind: texts.TaskStopped, from: "workflow/plan_stop.go:taskStopped, stopUnreturned (task <t> of <issue> was stopped; the role and phase of the hold)",
 		keys: []string{"issue", "task", "role", "phase", "cause"}},
-	{kind: texts.TaskStopped, variants: []string{"owner"}, from: "workflow/plan_stop.go:taskStopped at 7cb1f229 (the architect claim that stopped it, StoppedBy)",
+	{kind: texts.TaskStopped, variants: []string{"owner"}, from: "workflow/plan_stop.go:taskStopped (the architect claim that stopped it, StoppedBy)",
 		keys: []string{"stoppedBy"}},
-	{kind: texts.TaskStopped, variants: []string{"no-return"}, from: "workflow/plan_stop.go:stopUnreturned at 7cb1f229 (step <n> (<role>) failed)",
+	{kind: texts.TaskStopped, variants: []string{"no-return"}, from: "workflow/plan_stop.go:stopUnreturned (step <n> (<role>) failed)",
 		keys: []string{"step"}},
-	{kind: texts.PlanNotTaken, from: "workflow/plan.go:tellPassedOver, describeVersion at 7cb1f229 (each version passed over: its version, document and giver)",
+	{kind: texts.PlanNotTaken, from: "workflow/plan.go:tellPassedOver, describeVersion (each version passed over: its version, document and giver)",
 		keys: []string{"issue", "not_taken#", "not_taken[0].version", "not_taken[0].artifact", "not_taken[0].given_by", "runs"}},
-	{kind: texts.PlanNotTaken, variants: []string{"owner"}, from: "workflow/plan.go:tellPassedOver, describeVersion at 7cb1f229 (the owner's version the first step runs instead)",
+	{kind: texts.PlanNotTaken, variants: []string{"owner"}, from: "workflow/plan.go:tellPassedOver, describeVersion (the owner's version the first step runs instead)",
 		keys: []string{"runs_version", "runs_artifact", "runs_given_by"}},
-	{kind: texts.PlanNotTaken, variants: []string{"owner", "default"}, from: "workflow/plan.go:tellPassedOver at 7cb1f229 (took no plan of an earlier owner)",
+	{kind: texts.PlanNotTaken, variants: []string{"owner", "default"}, from: "workflow/plan.go:tellPassedOver (took no plan of an earlier owner)",
 		keys: []string{"why"}},
-	{kind: texts.PlanNotTaken, variants: []string{"group"}, from: "workflow/plan.go:tellNotTaken, namedOnce, intake/facts.go:GroupClause at 7df64124 (each version passed over, once, " +
+	{kind: texts.PlanNotTaken, variants: []string{"group"}, from: "workflow/plan.go:tellNotTaken, namedOnce, intake/facts.go:GroupClause (each version passed over, once, " +
 		"and the variant of the experiment the issue was drawn into, whose issues run the project's default steps)",
 		keys: []string{"why", "not_taken#", "not_taken[0].version", "not_taken[0].artifact", "not_taken[0].given_by", "runs", "experiment", "variant"}},
-	{kind: texts.RetroHeld, from: "workflow/retro_hold.go:retroHeldNotice at 7cb1f229 (the retro, its role, and each issue beneath still in the workflow)",
+	{kind: texts.RetroHeld, from: "workflow/retro_hold.go:retroHeldNotice (the retro, its role, and each issue beneath still in the workflow)",
 		keys: []string{"issue", "role", "phase", "waiting_for"}},
 	{kind: texts.ChildStatus, variants: []string{"beneath-accepted"}, from: "workflow/accepted_parent.go:ChildUnderAcceptedParentNotice (the accepted ancestor)",
 		keys: []string{"accepted_ancestor"}},
@@ -301,7 +301,7 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"child", "parent"}},
 	{kind: texts.ChildStatus, variants: []string{"left"}, from: "workflow/linger.go:leave (the status it left with)",
 		keys: []string{"status"}},
-	{kind: texts.ChildStatus, variants: []string{"left"}, from: "workflow/linger.go:leftNotice at c03d3afe (its open pull request, each issue under it not done with its status)",
+	{kind: texts.ChildStatus, variants: []string{"left"}, from: "workflow/linger.go:leftNotice (its open pull request, each issue under it not done with its status)",
 		keys: []string{"open_pull_request", "under_not_done#", "under_not_done[0].key", "under_not_done[0].status"}},
 	{kind: texts.ChildrenFirst, from: "workflow/children_first_notice.go:ChildrenFirstNotice (each open child and its status)",
 		keys: []string{"issue", "children#", "children[0].key", "children[0].status", "children[29].key"}},
@@ -315,9 +315,9 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"child", "attempts"}},
 	{kind: texts.ChildReleaseStalled, variants: []string{"recovered-unrecorded"}, from: "daemon/repositories.go:tellReleaseWaits (the repositories, each child)",
 		keys: []string{"repos", "unrecorded[0].child", "unrecorded[1].child"}},
-	{kind: texts.ChildReleaseStalled, variants: []string{"let-go-no-todo"}, from: "daemon/repositories.go:tellLetGoWaits at 237f31c7 (the repositories let go, each child with its Dispatch status and its unrecorded parent)",
+	{kind: texts.ChildReleaseStalled, variants: []string{"let-go-no-todo"}, from: "daemon/repositories.go:tellLetGoWaits (the repositories let go, each child with its Dispatch status and its unrecorded parent)",
 		keys: []string{"repos", "let_go[0].child", "let_go[0].status", "let_go[1].child", "let_go[1].parent"}},
-	{kind: texts.ChildReleaseStalled, variants: []string{"let-go-no-todo"}, from: "daemon/repositories.go:tellLetGoWaits at d46ec4e0 (a child the listing no longer holds: no longer listed)",
+	{kind: texts.ChildReleaseStalled, variants: []string{"let-go-no-todo"}, from: "daemon/repositories.go:tellLetGoWaits (a child the listing no longer holds: no longer listed)",
 		keys: []string{"let_go[0].listed", "let_go[2].child", "let_go[2].listed"}},
 	{kind: texts.ChildNotRecorded, from: "workflow/repository.go:refuseChild (the child, the refusal)",
 		keys: []string{"issue", "child", "refusal"}},
@@ -326,11 +326,11 @@ var goldenMainFacts = []goldenFactsOf{
 	{kind: texts.CatchUp, variants: []string{"root"}, from: "workflow/catch_up.go:treeCatchUp (each gate step's document, version and state), QueueCatchUp (the approval kept: step, document, versions); parked_decision.go:ParkedDecisionTask",
 		keys:  []string{"catch_up.gates[0].step", "catch_up.gates[0].version", "catch_up.gates[0].open", "catch_up.kept.step", "catch_up.kept.approved", "catch_up.kept.latest"},
 		links: []string{"catch_up.gates[0].document", "catch_up.kept.decisions[0].ref", "catch_up.kept.document"}},
-	{kind: texts.ChecksRed, variants: []string{"conflict", "merging"}, from: "workflow/merge_forward.go:mergeForward at 724196ef (the phase the issue stays in, the head, the base, why)",
+	{kind: texts.ChecksRed, variants: []string{"conflict", "merging"}, from: "workflow/merge_forward.go:mergeForward (the phase the issue stays in, the head, the base, why)",
 		keys: []string{"issue", "phase", "head", "conflicts_with", "why", "pull_request"}},
-	{kind: texts.ChecksRed, variants: []string{"no-base"}, from: "workflow/merge_forward.go:mergeForward at 724196ef (the phase, the head, why; no base where the record holds none)",
+	{kind: texts.ChecksRed, variants: []string{"no-base"}, from: "workflow/merge_forward.go:mergeForward (the phase, the head, why; no base where the record holds none)",
 		keys: []string{"issue", "phase", "head", "why", "pull_request"}},
-	{kind: texts.ChecksRed, variants: []string{"conflict", "merging", "no-base", "held"}, from: "workflow/merge_forward.go:mergeForward at 2f7ee6dc (the role asked: the %s is asked to merge %s forward)",
+	{kind: texts.ChecksRed, variants: []string{"conflict", "merging", "no-base", "held"}, from: "workflow/merge_forward.go:mergeForward (the role asked: the %s is asked to merge %s forward)",
 		keys: []string{"asked"}},
 	{kind: texts.ReviewStuck, from: "workflow/review.go:settleRound, tellStuckMergeState (the reviewer, reviewing, the pull request, the head)",
 		keys: []string{"issue", "role", "phase", "pull_request", "head"}},
@@ -338,27 +338,27 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"topic", "set_aside"}},
 	{kind: texts.ReviewStuck, variants: []string{"approved-other-code"}, from: "workflow/review.go:reviewRound (the head the reviewer approved)",
 		keys: []string{"approved_head"}},
-	{kind: texts.ReviewStuck, variants: []string{"approved-by-person"}, from: "workflow/review.go:personApprovalUnreadReason at b32d942f (the head a person approved, the head the reviewer completed its round at, the pull request)",
+	{kind: texts.ReviewStuck, variants: []string{"approved-by-person"}, from: "workflow/review.go:personApprovalUnreadReason (the head a person approved, the head the reviewer completed its round at, the pull request)",
 		keys: []string{"approved_head", "completed_at", "approved_by_person"}},
 	{kind: texts.ReviewStuck, variants: []string{"merge-state"}, from: "workflow/review.go:stuckMergeStateReason, headChecks (the merge state, each check)",
 		keys: []string{"merge_state", "passed"}},
-	{kind: texts.ReviewStuck, variants: []string{"merge-state"}, from: "workflow/review.go:stuckMergeStateReason, headChecks, namedStatuses at 1cb6615c (each commit status of the head, with its state)",
+	{kind: texts.ReviewStuck, variants: []string{"merge-state"}, from: "workflow/review.go:stuckMergeStateReason, headChecks, namedStatuses (each commit status of the head, with its state)",
 		keys: goldenStatusKeys},
-	{kind: texts.ReviewStuck, variants: []string{"merge-state"}, from: "workflow/review.go:stuckMergeStateReason, headChecks, shownAs at 6d50ef31 (each check run of the head GitHub skipped, named skipped)",
+	{kind: texts.ReviewStuck, variants: []string{"merge-state"}, from: "workflow/review.go:stuckMergeStateReason, headChecks, shownAs (each check run of the head GitHub skipped, named skipped)",
 		keys: goldenSkippedKeys},
 	{kind: texts.StatusReasserted, from: "workflow/engine.go:sessionStatusWrite (the session, the status it wrote, the status set back)",
 		keys: []string{"issue", "session", "wrote", "status"}},
-	{kind: texts.VolumeNearFull, from: "workflow/engine.go:volumeNearFull, VolumeNearFullNotice at 708ca88c (the pod, the volume's last reading, why the sweep stopped)",
+	{kind: texts.VolumeNearFull, from: "workflow/engine.go:volumeNearFull, VolumeNearFullNotice (the pod, the volume's last reading, why the sweep stopped)",
 		keys: []string{"issue", "volume.podUid", "volume.usedBytes", "volume.freeBytes", "volume.stopReason"}},
-	{kind: texts.VolumeNearFull, variants: []string{"sweep"}, from: "workflow/engine.go:VolumeNearFullNotice at 708ca88c (the trimmer, its episode, what the sweep freed, the refused reads, the sizes and the walk)",
+	{kind: texts.VolumeNearFull, variants: []string{"sweep"}, from: "workflow/engine.go:VolumeNearFullNotice (the trimmer, its episode, what the sweep freed, the refused reads, the sizes and the walk)",
 		keys: []string{"volume.trimmer", "volume.episode", "volume.raisedBy", "volume.freedBytes", "volume.refusedReads",
 			"volume.sizes[0].path", "volume.sizes[0].bytesOverDay", "volume.sizes[1].refused", "volume.sizesAt", "volume.sizesPartial",
 			"volume.sizesMissing[0].path", "volume.sizesOmitted"}},
-	{kind: texts.VolumeNearFull, variants: []string{"switched-off"}, from: "workflow/engine.go:VolumeNearFullNotice at 708ca88c (the trimmer switched itself off)",
+	{kind: texts.VolumeNearFull, variants: []string{"switched-off"}, from: "workflow/engine.go:VolumeNearFullNotice (the trimmer switched itself off)",
 		keys: []string{"volume.switchedOff"}},
 	{kind: texts.SessionLost, from: "workflow/engine.go:sessionLost (the role, the phase, the detail)",
 		keys: []string{"issue", "role", "phase", "detail"}},
-	{kind: texts.SessionForgotten, from: "workflow/engine.go:sessionLost at a4cd4949 (the role, the phase, the session forgotten)",
+	{kind: texts.SessionForgotten, from: "workflow/engine.go:sessionLost (the role, the phase, the session forgotten)",
 		keys: []string{"issue", "role", "phase", "session"}},
 	{kind: texts.SessionStoreFault, from: "workflow/engine.go:sessionStoreFault (the role, the phase, the detail)",
 		keys: []string{"issue", "role", "phase", "detail"}},
@@ -399,9 +399,9 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"repo", "moved_to", "old_workspace"}},
 	{kind: texts.WorkspaceTaken, variants: []string{"launch"}, from: "daemon/podkeep.go:launchTakenNotice (the role, why, the Sandbox deleted, whether the pod went with it, the read's error)",
 		keys: []string{"taken_by", "role", "why", "sandbox", "with_pod", "read_error", "repo"}},
-	{kind: texts.ClaimWriteRefused, variants: []string{"server"}, from: "workflow/engine.go:claimWriteRefusedReason at c296381d4 (the claim's role and generation, the store call, the state the store holds and the state refused, the SQLSTATE and the constraint)",
+	{kind: texts.ClaimWriteRefused, variants: []string{"server"}, from: "workflow/engine.go:claimWriteRefusedReason (the claim's role and generation, the store call, the state the store holds and the state refused, the SQLSTATE and the constraint)",
 		keys: []string{"issue", "role", "generation", "store_call", "stored_state", "refused_state", "sqlstate", "constraint"}},
-	{kind: texts.ClaimWriteRefused, variants: []string{"store"}, from: "workflow/engine.go:claimWriteRefusedReason at c296381d4 (the store's rule word in the constraint's place, where the store made the refusal itself)",
+	{kind: texts.ClaimWriteRefused, variants: []string{"store"}, from: "workflow/engine.go:claimWriteRefusedReason (the store's rule word in the constraint's place, where the store made the refusal itself)",
 		keys: []string{"store_call", "constraint"}},
 	{kind: texts.PodKept, variants: []string{"round"}, from: "daemon/podkeep.go:podKeptRecord (the pod, the drift, what the read found)",
 		keys: []string{"issue", "pod", "drift", "changed", "head", "commits", "commit_ids"}},
@@ -428,7 +428,7 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"issue", "decision", "root"}, links: []string{"ref"}},
 	{kind: texts.KeptDecisionNotice, variants: []string{"changes"}, from: "record/parked_decision.go:RelayParkedDecision (version, reason)",
 		keys: []string{"version", "reason"}},
-	{kind: texts.KeptDecisionNotice, variants: []string{"refused-handover"}, from: "workflow/gate.go:refuseHandover at 40b01992 (the version approved, " +
+	{kind: texts.KeptDecisionNotice, variants: []string{"refused-handover"}, from: "workflow/gate.go:refuseHandover (the version approved, " +
 		"the approval at Dispatch event <n>, the change of <KEY>'s status by event <m> after it, Legion did not queue <KEY> as the person's handover, set <KEY> to todo)",
 		keys: []string{"version", "approval_seq", "status_change_seq", "not_queued", "set_todo"}},
 	{kind: texts.UpdateStalled, from: "daemon/podupdate.go:tellUpdateStalled (the round, the pod)",
@@ -437,11 +437,11 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"update.pod", "update.images", "update.settings#"}},
 	{kind: texts.UpdateStalled, variants: []string{"replacement-failed"}, from: "daemon/podupdate.go:tellLateRound (the runtime's error of the failed replacement)",
 		keys: []string{"refusal"}},
-	{kind: texts.UpdateStalled, variants: []string{"operator"}, from: "daemon/podupdate.go:operatorHoldReason at d46ec4e0 (each claim the operator suspended, An operator suspended <role> (suspended))",
+	{kind: texts.UpdateStalled, variants: []string{"operator"}, from: "daemon/podupdate.go:operatorHoldReason (each claim the operator suspended, An operator suspended <role> (suspended))",
 		keys: []string{"update.waiting[1].role", "update.waiting[1].suspended_by", "update.waiting[2].suspended_by"}},
 	{kind: texts.ProviderErrors, from: "supervise/providererror.go:tellControllerOfProviderErrors (the run of turns)",
 		keys: []string{"issue", "role", "turns"}},
-	{kind: texts.ProviderErrors, variants: []string{"errors-unprompted"}, from: "supervise/providererror.go:unpromptedTurnEnded at 1e54a54b " +
+	{kind: texts.ProviderErrors, variants: []string{"errors-unprompted"}, from: "supervise/providererror.go:unpromptedTurnEnded " +
 		"(the last of them ran no prompt of the daemon's)",
 		keys: []string{"last_turn_unprompted"}},
 	{kind: texts.TreeStalled, from: "admit/stalled.go:stalledTreeReason (each member, its phase, its pull request)",
@@ -454,57 +454,57 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"claim_state"}},
 	{kind: texts.ArchitectStalled, variants: []string{"slow-before-gate"}, from: "admit/architect_stall.go:architectSlowBeforeGate (since when)",
 		keys: []string{"since"}},
-	{kind: texts.ArchitectStalled, variants: []string{"slow-before-gate"}, from: "admit/architect_stall.go:stallFloor.count, architectSlowBeforeGate at c7e1cbd5 (the moment the arm counted from, and the pause)",
+	{kind: texts.ArchitectStalled, variants: []string{"slow-before-gate"}, from: "admit/architect_stall.go:stallFloor.count, architectSlowBeforeGate (the moment the arm counted from, and the pause)",
 		keys: []string{"counted_from", "pause_id"}},
-	{kind: texts.ArchitectStalled, variants: []string{"slow-confirmed"}, from: "admit/architect_stall.go:architectSlowBeforeGate at c7e1cbd5 " +
+	{kind: texts.ArchitectStalled, variants: []string{"slow-confirmed"}, from: "admit/architect_stall.go:architectSlowBeforeGate " +
 		"(when a turn of its architect first confirmed a task of phase entry <n>, and that entry)",
 		keys: []string{"since", "counted_from", "counted_from_event", "entry"}},
 	{kind: texts.MemoryGuardKill, from: "workflow/engine.go:controllerMemoryGuardKill, controllerMemoryGuardNote, controllerKernelKillNote, " +
-		"controllerKernelProtectedKillNote at 054cd5ca (the process, its pid, its size, the pod's reading, the limit, under the project key; " +
+		"controllerKernelProtectedKillNote (the process, its pid, its size, the pod's reading, the limit, under the project key; " +
 		"main's role: controller is the role of its one reader, which R4 keeps off its card)",
 		keys: []string{"issue", "cause", "process", "pid", "size", "pod_memory", "limit"}},
-	{kind: texts.ProjectPaused, from: "pause/pause.go:pausedNotice at c7e1cbd5 (the pause, who paused, when, why)",
+	{kind: texts.ProjectPaused, from: "pause/pause.go:pausedNotice (the pause, who paused, when, why)",
 		keys: []string{"issue", "pause.id", "pause.by.kind", "pause.at", "pause.reason"}},
-	{kind: texts.ProjectResumed, from: "pause/pause.go:resumedNotice at c7e1cbd5 (the pause ended, who resumed, when)",
+	{kind: texts.ProjectResumed, from: "pause/pause.go:resumedNotice (the pause ended, who resumed, when)",
 		keys: []string{"issue", "pause.id", "pause.by.kind", "pause.at"}},
-	{kind: texts.IntakeGaveUp, from: "record/intake_failures.go:countIntakeGiveUp, record/outbox.go:NoticeGiveUp at 40b01992 (the count of the give-ups, " +
+	{kind: texts.IntakeGaveUp, from: "record/intake_failures.go:countIntakeGiveUp, record/outbox.go:NoticeGiveUp (the count of the give-ups, " +
 		"each give-up the notice names by its record's id, its consumer and its subject, under the project key)",
 		keys: []string{"issue", "count", "giveUps#", "giveUps[0].id", "giveUps[0].consumer", "giveUps[0].subject", "giveUps[1].consumer", "giveUps[1].subject"}},
 
 	// Role messages.
 	{kind: texts.CISettled, from: "workflow/review.go:tellChecks, namedConclusions (the pull request, each check)",
 		keys: []string{"issue", "pull_request", "head", "not_passed#"}},
-	{kind: texts.CISettled, from: "workflow/review.go:settledChecks, namedStatuses at 1cb6615c (each commit status of the checked head, with its state)",
+	{kind: texts.CISettled, from: "workflow/review.go:settledChecks, namedStatuses (each commit status of the checked head, with its state)",
 		keys: goldenStatusKeys},
-	{kind: texts.CISettled, from: "workflow/review.go:settledChecks, shownAs at 6d50ef31 (each check GitHub skipped, named skipped)",
+	{kind: texts.CISettled, from: "workflow/review.go:settledChecks, shownAs (each check GitHub skipped, named skipped)",
 		keys: goldenSkippedKeys},
 	{kind: texts.GateMoved, from: "workflow/gate.go:tellGateMoved (the gate, the version, the document)",
 		keys: []string{"issue", "gate", "version", "artifact"}, links: []string{"document"}},
-	{kind: texts.GateMoved, variants: []string{"opened-unchanged"}, from: "workflow/gate.go:openingDelivery at b537812f (the version the reader took, since which nothing it holds changed)",
+	{kind: texts.GateMoved, variants: []string{"opened-unchanged"}, from: "workflow/gate.go:openingDelivery (the version the reader took, since which nothing it holds changed)",
 		keys: []string{"issue", "gate", "version", "unchanged_since"}},
 	{kind: texts.ApprovedRoundStuck, from: "workflow/review.go:tellStuckMergeState, stuckMergeStateReason (the head, the pull request, its merge state)",
 		keys: []string{"issue", "pull_request", "head", "merge_state", "passed"}},
-	{kind: texts.ApprovedRoundStuck, from: "workflow/review.go:tellStuckMergeState, headChecks, namedStatuses at 1cb6615c (each commit status of the head, with its state)",
+	{kind: texts.ApprovedRoundStuck, from: "workflow/review.go:tellStuckMergeState, headChecks, namedStatuses (each commit status of the head, with its state)",
 		keys: goldenStatusKeys},
-	{kind: texts.ApprovedRoundStuck, from: "workflow/review.go:tellStuckMergeState, headChecks, shownAs at 6d50ef31 (each check run of the head GitHub skipped, named skipped)",
+	{kind: texts.ApprovedRoundStuck, from: "workflow/review.go:tellStuckMergeState, headChecks, shownAs (each check run of the head GitHub skipped, named skipped)",
 		keys: goldenSkippedKeys},
 	{kind: texts.MemoryKill, from: "workflow/engine.go:memoryGuardNote, kernelKillNote (the process, its pid)",
 		keys: []string{"issue", "cause", "process", "pid"}},
-	{kind: texts.MergeForwardAsk, variants: []string{"ask"}, from: "record/outbox.go:MergeForwardMessage.Message at 724196ef (the pull request, the head, the base, the phase it stays in, why)",
+	{kind: texts.MergeForwardAsk, variants: []string{"ask"}, from: "record/outbox.go:MergeForwardMessage.Message (the pull request, the head, the base, the phase it stays in, why)",
 		keys: []string{"issue", "pull_request", "head", "conflicts_with", "phase", "why"}},
-	{kind: texts.MergeForwardAsk, variants: []string{"ask-merger"}, from: "record/outbox.go:MergeForwardMessage.Message at 2f7ee6dc (the merger's ask in merging: the pull request, the head, the base, the phase it stays in, why)",
+	{kind: texts.MergeForwardAsk, variants: []string{"ask-merger"}, from: "record/outbox.go:MergeForwardMessage.Message (the merger's ask in merging: the pull request, the head, the base, the phase it stays in, why)",
 		keys: []string{"issue", "pull_request", "head", "conflicts_with", "phase", "why"}},
-	{kind: texts.MergeForwardAsk, variants: []string{"no-base"}, from: "record/outbox.go:MergeForwardMessage.Message at 724196ef (the pull request, the head, the phase, why; no base where the record holds none)",
+	{kind: texts.MergeForwardAsk, variants: []string{"no-base"}, from: "record/outbox.go:MergeForwardMessage.Message (the pull request, the head, the phase, why; no base where the record holds none)",
 		keys: []string{"issue", "pull_request", "head", "phase", "why"}},
-	{kind: texts.MergeForwardHold, from: "record/outbox.go:MergeForwardMessage.Message at 724196ef (the pull request, the head, the base, the phase it stays in, why)",
+	{kind: texts.MergeForwardHold, from: "record/outbox.go:MergeForwardMessage.Message (the pull request, the head, the base, the phase it stays in, why)",
 		keys: []string{"issue", "pull_request", "head", "conflicts_with", "phase", "why"}},
-	{kind: texts.MergeForwardLanded, from: "record/outbox.go:MergeForwardMessage.Message at 724196ef (the pull request, both heads, the base, the phase it stays in)",
+	{kind: texts.MergeForwardLanded, from: "record/outbox.go:MergeForwardMessage.Message (the pull request, both heads, the base, the phase it stays in)",
 		keys: []string{"issue", "pull_request", "head", "landed", "conflicts_with", "phase"}},
-	{kind: texts.MergeForwardLanded, variants: []string{"landed-merger"}, from: "record/outbox.go:MergeForwardMessage.Message at 73fb109d (merge at head <landed> once the checks that the repository requires pass)",
+	{kind: texts.MergeForwardLanded, variants: []string{"landed-merger"}, from: "record/outbox.go:MergeForwardMessage.Message (merge at head <landed> once the checks that the repository requires pass)",
 		keys: []string{"landed"}},
-	{kind: texts.MergeForwardReview, from: "record/outbox.go:MergeForwardMessage.Message at 724196ef (the pull request, both heads, the base, the phase it stands in)",
+	{kind: texts.MergeForwardReview, from: "record/outbox.go:MergeForwardMessage.Message (the pull request, both heads, the base, the phase it stands in)",
 		keys: []string{"issue", "pull_request", "head", "landed", "conflicts_with", "phase"}},
-	{kind: texts.ConflictNotice, from: "record/outbox.go:ConflictNotice at 73fb109d (the pull request, the head, the base it conflicts with, that no merge forward request is open)",
+	{kind: texts.ConflictNotice, from: "record/outbox.go:ConflictNotice (the pull request, the head, the base it conflicts with, that no merge forward request is open)",
 		keys: []string{"issue", "pull_request", "head", "conflicts_with", "merge_forward"}},
 	{kind: texts.HookPrompt, from: "record/outbox.go:HookPrompt.Message (the count, the pull request)",
 		keys: []string{"count", "pull_request"}},
@@ -516,16 +516,16 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"issue", "pull_request", "head"}},
 	{kind: texts.MergeQueueRemoval, variants: []string{"unread"}, from: "record/outbox.go:MergeQueueRemoval.Message (no read of GitHub)",
 		keys: []string{"unread"}},
-	{kind: texts.IdleReleaseDeclined, variants: []string{"commits"}, from: "daemon/outbox.go:declineMessage at 5d64e1b7 (the commits on a working copy or a bookmark that origin does not hold, by count and by id)",
+	{kind: texts.IdleReleaseDeclined, variants: []string{"commits"}, from: "daemon/outbox.go:declineMessage (the commits on a working copy or a bookmark that origin does not hold, by count and by id)",
 		keys: []string{"issue", "changed", "commits", "commit_ids"}},
-	{kind: texts.IdleReleaseDeclined, variants: []string{"changed-cut"}, from: "daemon/outbox.go:declineMessage at 5d64e1b7 (the working copy's change with its commit, and the first of more commits than the read names, with how many there are)",
+	{kind: texts.IdleReleaseDeclined, variants: []string{"changed-cut"}, from: "daemon/outbox.go:declineMessage (the working copy's change with its commit, and the first of more commits than the read names, with how many there are)",
 		keys: []string{"issue", "changed", "head", "commits", "commit_ids", "more_commit_ids"}},
 }
 
-// goldenStatusKeys is where a sample of a head's CI names the commit statuses that did not pass
-// (commit statuses): their count, and the first with its state. main's text
-// names every status with its state; the record names those in state failure or error
-// and counts the others apart from the checks that passed (passed_statuses beside passed).
+// goldenStatusKeys is where a sample of a head's CI names the commit statuses that did not pass:
+// their count, and the first with its state. main's text names every status with its state; the
+// record names those in state failure or error and counts the others apart from the checks that
+// passed (passed_statuses beside passed).
 var goldenStatusKeys = []string{"not_passed_statuses#", "not_passed_statuses[0].context", "not_passed_statuses[0].state", "passed", "passed_statuses"}
 
 // goldenSkippedKeys is where a sample of a head's CI names the checks GitHub skipped

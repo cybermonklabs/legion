@@ -6,7 +6,7 @@
 // quotes. renderInbound gives a notice that names no session (`daemonSent`: source `agent`, no
 // source_session and no sender, as a client that presents no broker token publishes it, which is
 // how the Legion daemon publishes) a block for each key of its `words` object, named by that key,
-// so any such client chooses the names. At 7a1513a0 in a Legion pod, 2,000 such notices of one
+// so any such client chooses the names. Once, in a Legion pod, 2,000 such notices of one
 // key each (618 KiB of cards) took 3.6 to 4.5 s to draw in each of the two texts, where the same
 // cards joined as they are take under 2 ms.
 import { expect, test } from "bun:test"
@@ -73,7 +73,7 @@ function sessionMessage(text: string): string {
 
 // What the text in front of a card holds of tags is found from the run of a tag name's
 // characters ([A-Za-z0-9_]) after each `<` (`HeldTags`, ../hooks/words-in-front.ts), which was
-// kept as a trie with a node for each character of each run: at f49a2231 four cards and one
+// kept as a trie with a node for each character of each run: once, four cards and one
 // more through TextInFront took 9.9 s and 891 MB of heap. A run goes down the trie only as far
 // as a block's name shares its characters. The heap is read once more right after the prompt is
 // drawn, with no collection between, so it counts what the draw built.

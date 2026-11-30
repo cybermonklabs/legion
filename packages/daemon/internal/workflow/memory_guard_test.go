@@ -172,7 +172,7 @@ func applyControllerKill(t *testing.T, pool *pgxpool.Pool, engine *Engine, token
 // names the controller's role, what stopped the process (the guard), the process by its executable
 // alone, with none of its arguments, its pid, its size, the pod's reading and its limit, and
 // nothing more: what the controller does then is its prompt's, since its skill has no section for
-// this notice (dispatch://INFRA-3368). Nothing else is
+// this notice (dispatch://INFRA-3368/ask/aa99c6ba-8a58-4830-998c-7f8102f65dd0). Nothing else is
 // queued. A second kill is a second notice, though the first is still unsent: each is a program
 // the controller lost.
 func TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey(t *testing.T) {

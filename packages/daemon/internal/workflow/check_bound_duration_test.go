@@ -16,7 +16,7 @@ import (
 // decimal among them. A bound of whole days is named in whole days (bound_days); any other is
 // named as Go writes the duration (bound_duration), with no bound in days beside it, exact to the
 // nanosecond. The task named such a bound in decimal hours (bound_hours), which names 1.5µs
-// only nearly, as a fraction of nine zeros and a few digits, and a bound of a few nanoseconds as a long run of zeros. A check
+// (0.000000000416…) only nearly and a bound of a few nanoseconds as a long run of zeros. A check
 // bound at its own open names its bound of 0s.
 func TestALookTaskNamesABoundThatIsNotWholeDaysAsAGoDuration(t *testing.T) {
 	t.Parallel()
@@ -55,7 +55,7 @@ func TestALookTaskNamesABoundThatIsNotWholeDaysAsAGoDuration(t *testing.T) {
 
 // Every look of a check names the one bound the check has, the merge's look as the bound's. The
 // record keeps OpenedAt and BoundAt in whole microseconds, Postgres's timestamptz precision, and
-// `production_check_hours` takes a bound that is no whole count of them (a trillionth of an hour
+// `production_check_hours` takes a bound that is no whole count of them (0.000000000001 hours
 // reads as 4ns, config's readUnit). Before, the merge's look named the bound as the engine
 // computed it and every later look as the record read it back: 1.5µs, then 1µs, and 4ns, then no
 // bound and no last look at all. The check's bound is what the record keeps, so every look names

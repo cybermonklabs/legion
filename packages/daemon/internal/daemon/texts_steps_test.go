@@ -582,15 +582,16 @@ var goldenSteps = []goldenStep{
 	{texts.RootResume, " Your %s is approved at version %d and the design gate is open: %s, so act on it as on design-approved.", "architect (root)"},
 	{texts.ArchitectStart, " register that spec%s at its current version, which opens the design gate with no approval.", "architect (root)"},
 	{goldenTurnEnded, "Nothing else was touched. Decide whether that call is still worth making, and go on with your work.", "controller"},
-	// The rest of main's start task (workflow/architect_start.go). Each of its steps has a row here: writeFreshTree's spec and
-	// decomposition, writeCarriedPhase's resume, writeGateStanding's carry and take-up (its two
-	// literals joined), writeGateOpen's take-up, and writeGateAsk's approval and registration for
-	// one gated document and for several. Its other prose literals had no row either: the label
-	// of each shape (ArchitectFreshTreeLabel to ArchitectDecompositionLabel), the facts that each
-	// shape stated (the root that is yours, the slot, the generation, the phase, the gate that a
-	// hand-over brought, the worker that the daemon starts, and what the root's own first phase
-	// waits for, writeGateOpen's two literals joined), and gateStanding's clause for each state of
-	// a step. A sentence that gives two steps has a row for each step.
+	// The rest of main's start task (workflow/architect_start.go). Each of its steps has a row
+	// here: writeFreshTree's spec and decomposition, writeCarriedPhase's resume,
+	// writeGateStanding's carry and take-up (its two literals joined), writeGateOpen's take-up,
+	// and writeGateAsk's approval and registration for one gated document and for several. Its
+	// other prose literals have no row: the label of each shape (ArchitectFreshTreeLabel to
+	// ArchitectDecompositionLabel), the facts that each shape stated (the root that is yours, the
+	// slot, the generation, the phase, the gate that a hand-over brought, the worker that the
+	// daemon starts, and what the root's own first phase waits for, writeGateOpen's two literals
+	// joined), and gateStanding's clause for each state of a step. A sentence that gives two steps
+	// has a row for each step.
 	{texts.ArchitectStart, ", have its root spec written and %s, then", "architect (root)"},
 	{texts.ArchitectStart, "every child of your decomposition filed", "architect (root)"},
 	{texts.ArchitectStart, "resume the tree from that phase", "architect (root)"},

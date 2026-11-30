@@ -719,14 +719,13 @@ func (b *goldenBuild) podWakes(r goldenRendering) {
 
 // goldenChecks is a head's 60 check runs: 15 that failed and 10 that were cancelled, the 25 that
 // did not pass, 5 that GitHub skipped (dispatch://INFRA-4135's R1), and 30 that passed. The first
-// rendering's runs each carry the word GitHub gave them, as the listener sends it since
-// listener sends it now - failure or timed_out, cancelled, skipped, success or neutral - and a
-// text names a check that did not pass by that word; the second rendering's carry none, as a
-// listener of an earlier release sends them, and a text names such a check by the daemon's
-// conclusion. Hostile names are among them. Beside them the head carries 30 commit statuses
-// (dispatch://INFRA-1997's R7), each stamped with the head as the pull
-// request keeps it: 3 in state failure or error, the ones that did not pass, a hostile context
-// among them, and 27 that passed, in context order.
+// rendering's runs each carry the word GitHub gave them, as the listener sends it now - failure or
+// timed_out, cancelled, skipped, success or neutral - and a text names a check that did not pass by
+// that word; the second rendering's carry none, as a listener of an earlier release sends them, and
+// a text names such a check by the daemon's conclusion. Hostile names are among them. Beside them
+// the head carries 30 commit statuses (dispatch://INFRA-1997's R7), each stamped with the head as
+// the pull request keeps it: 3 in state failure or error, the ones that did not pass, a hostile
+// context among them, and 27 that passed, in context order.
 type goldenCheckRuns struct {
 	runs               []record.AttemptRun
 	failing, cancelled []string

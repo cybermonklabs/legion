@@ -10,8 +10,8 @@ import (
 )
 
 // A phase-finished notice that moves an issue into accepting is med for the architect, whoever
-// finished (the architect's ruling), since no worker runs there and the architect's sign-off is the
-// next act.
+// finished, since no worker runs there and the architect's sign-off is the next act (the
+// architect's ruling: dispatch://INFRA-3686/comment/e6303092-ce07-478f-b717-ba1b45cc47aa).
 //
 // Main writes a phase-finished row with no `to` (workflow's noticeFor: role, phase,
 // summary and verdict, and for a worker's own move back a reason "moved back to <phase> by the

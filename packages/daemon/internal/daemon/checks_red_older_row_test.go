@@ -10,8 +10,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// The architect's ruling (as for phase-finished): a row that does not show that the architect's act
-// can wait is med for the architect.
+// The architect's ruling (as for phase-finished,
+// dispatch://INFRA-3686/comment/f52a57a0-eb03-4d96-87af-d761dff39286): a row that does not show
+// that the architect's act can wait is med for the architect.
 //
 // Main writes a checks-red row with no `hold` and no `head` (workflow's mergeForward:
 // role, phase and a reason "the head <sha> conflicts with <base> (<why>): the <role> is asked to

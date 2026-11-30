@@ -276,7 +276,7 @@ func earlierWorkingCopy(task, key, opening string) (int, bool) {
 	return start + 1, true
 }
 
-// CarriedTaskWords is the words of the text of its task's block that a task carries, as the version
+// carriedTaskWords is the words of the text of its task's block that a task carries, as the version
 // of the plan gives it: the text of a version an owner gave (record.PlanVersion.Givers), trimmed,
 // named as the block that carries them names them: by the giver the store added last, at the time
 // that giver first gave the version (record.PlanVersion.GivenAt). A version no owner gave carries
@@ -284,7 +284,7 @@ func earlierWorkingCopy(task, key, opening string) (int, bool) {
 // every such task, which names its task (defaultTask) and its steps in its fields and is given by
 // no owner, so a run on it carries no text; a later version the owner gave an issue of a group that
 // runs the default steps holds the owner's, which it carries.
-func CarriedTaskWords(version record.PlanVersion, text string) texts.Words {
+func carriedTaskWords(version record.PlanVersion, text string) texts.Words {
 	givers := version.Givers()
 	text = strings.TrimSpace(text)
 	if len(givers) == 0 || text == "" {
@@ -297,11 +297,11 @@ func CarriedTaskWords(version record.PlanVersion, text string) texts.Words {
 	return words
 }
 
-// ownersText is the text part of a step's or the retro's standing (Standing): CarriedTaskWords of
+// ownersText is the text part of a step's or the retro's standing (Standing): carriedTaskWords of
 // the version in force, carried whole in a block of its own by the giver the store added last, at
 // the time that giver first gave the version (w.Version).
 func ownersText(w Walk) *texts.Words {
-	words := CarriedTaskWords(w.Version, w.Text)
+	words := carriedTaskWords(w.Version, w.Text)
 	if words.Text == "" {
 		return nil
 	}
@@ -316,9 +316,9 @@ func ownersText(w Walk) *texts.Words {
 // supervise's Deps.TaskText), which every start task sent after the version passes, the stored task
 // of an owed entry (record.PhaseRow.EntryTask) among them. A task a record drew carries the text in
 // its task_text block (taskTextBlock), added after its last block where the task was composed on
-// text no owner gave (CarriedTaskWords) and holds none, as every task of a phase worker's plan task
+// text no owner gave (carriedTaskWords) and holds none, as every task of a phase worker's plan task
 // does (carriesTaskText), and drawn with the giver and the time of the version that gives it
-// (CarriedTaskWords), as a composing draws it (ownersText); a task an earlier release composed in
+// (carriedTaskWords), as a composing draws it (ownersText); a task an earlier release composed in
 // prose carries it in its owners part (ownersPart), which is written again with today's opening
 // sentence and names no giver or time, so it takes the trimmed text alone. A task that holds the
 // words already, with the giver and the time, as a task composed after the version does, and a task
@@ -326,7 +326,7 @@ func ownersText(w Walk) *texts.Words {
 // no copy made.
 func WithTaskText(task string, version record.PlanVersion, text string) string {
 	if texts.Drawn(task) {
-		return withTaskTextBlock(task, CarriedTaskWords(version, text))
+		return withTaskTextBlock(task, carriedTaskWords(version, text))
 	}
 	text = strings.TrimSpace(text)
 	before, held, round, ok := ownersPart(task)

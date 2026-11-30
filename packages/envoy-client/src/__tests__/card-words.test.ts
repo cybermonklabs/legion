@@ -333,7 +333,7 @@ describe("a card's blocks of another author's words", () => {
 
   // What a text holds of tags is found from the run of a tag name's characters ([A-Za-z0-9_])
   // after each `<` (`HeldTags`, words-block.ts), which was kept as a trie with a node for each
-  // character of each run: at f49a2231 one 800,000-character run in a session's message took 2.3
+  // character of each run: once one 800,000-character run in a session's message took 2.3
   // to 3.0 s to render, and the trie some 400 bytes of heap for each character. A run goes down
   // the trie only as far as a block's name shares its characters. The heap is read once more
   // right after the render, with no collection between, so it counts what the render built.

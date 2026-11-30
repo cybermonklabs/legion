@@ -166,7 +166,7 @@ func Carry(text string, limit int, more bool) Words {
 // the blocks of a text together (drawBlocks), since the tag of each is chosen against the lines
 // before them and the words of them all.
 func Block(name string, w Words) string {
-	return drawBlock(blockTags(nil, []block{{name: name, words: w}})[0], w)
+	return drawBlock(BlockTag(name, w), w)
 }
 
 // BlockUnder draws w in a block of its own under tag, as Block draws it under the tag it chooses:
@@ -545,8 +545,9 @@ func drawBlock(tag string, w Words) string {
 }
 
 // Empty says whether w carries nothing at all: no words, no cut and no mark that more follows. It
-// is the one rule for no words, which a block is left out by and a wait's words are kept by
-// (record.WaitWordsOf).
+// is the rule for a Words value, which a block is left out by and a wait's words are kept by
+// (record.WaitWordsOf). A string words field has no such rule but its text: it is set when it is
+// not empty (WordsPaths, awaitingChildrenNotice).
 func (w Words) Empty() bool {
 	return w.Text == "" && w.Rest == 0 && !w.More
 }
