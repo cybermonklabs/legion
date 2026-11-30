@@ -844,7 +844,7 @@ var newestPullRequestHeadSelect = `
 	limit 1`
 
 // The merges of an issue's work, which an `after_merge` and a `default_branch` check read, are
-// merge_holds.go's (MergeOfIssue, MergeIn, LandingOf, MergedPullRequestOf).
+// merges.go's (MergeOfIssue, MergeIn, LandingOf, MergedPullRequestOf).
 
 // PullRequestHeadStaleAfter is how long an open pull request's row may go unread before the
 // reconcile reads it again.
