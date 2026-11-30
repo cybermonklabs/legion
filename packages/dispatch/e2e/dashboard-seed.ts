@@ -264,9 +264,16 @@ export async function seedQuietIssue(): Promise<string> {
   return issue.key;
 }
 
+/** What `seedTwoQuestions` seeds: the issue, and its two questions by their ids. */
+export interface TwoQuestionsSeed {
+  readonly key: string;
+  readonly newer: string;
+  readonly older: string;
+}
+
 /** A small issue on which two questions wait on the reader, the second asked the newer: the
- *  rows of the focus after an answer read it on both pages (dispatch://INFRA-6626 R1). */
-export async function seedTwoQuestions(): Promise<{ key: string; newer: string; older: string }> {
+ *  rows of the focus after an answer read it on both pages. */
+export async function seedTwoQuestions(): Promise<TwoQuestionsSeed> {
   await createProject({ key: PROJECT, name: "What waits" });
   const issue = await createIssue({ force: true, project: PROJECT, title: "Two questions wait" });
   const older = await createAsk(

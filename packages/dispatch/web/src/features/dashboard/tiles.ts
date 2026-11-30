@@ -17,7 +17,6 @@ import {
   statementState,
 } from "../issue-page/statement-rules";
 import { issueStatuses } from "../project/board-model";
-import { type CountWait, countWait, type DashboardRead, type ReadStandings } from "./count-waits";
 import { readersTurn } from "./useWaitingItems";
 
 /**
@@ -47,31 +46,6 @@ export type TileIssue = Pick<IssueDetails, "artifacts" | "key" | "primary_artifa
 
 /** How many entries the list under a tile draws at a time (R6). */
 export const TILE_LIST_STEP = 20;
-
-/** The reads each tile counts from, in R2's order (dispatch://INFRA-6626/spec#b-r-dashboard-waits):
- *  the statements met the coverage and the results, the checks passed the results, and the open
- *  questions whose turn is not the reader's the asks and the reader's identity. The children
- *  done come from the issue read alone, which has answered wherever a tile is drawn. */
-export const TILE_READS = {
-  children: [],
-  met: ["coverage", "results"],
-  passed: ["results"],
-  questions: ["asks", "viewer"],
-} as const satisfies Readonly<Record<string, readonly DashboardRead[]>>;
-
-/** What each tile's place draws over `standings` (`countWait`): its number once its reads have
- *  answered, an empty answer among them, else the line of the reads still out or of those that
- *  failed. */
-export function tileWaits(
-  standings: ReadStandings
-): Readonly<Record<keyof typeof TILE_READS, CountWait>> {
-  return {
-    children: countWait(TILE_READS.children, standings),
-    met: countWait(TILE_READS.met, standings),
-    passed: countWait(TILE_READS.passed, standings),
-    questions: countWait(TILE_READS.questions, standings),
-  };
-}
 
 /**
  * The statements that read Met by root R17's rule (`statementState`), of all the statements the

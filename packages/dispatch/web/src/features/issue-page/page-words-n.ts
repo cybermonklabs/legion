@@ -52,10 +52,10 @@ export const VIEW_LOADING_LINES = freeze({
     coverage: "which checks serve each statement",
     results: "the checks' results",
   },
-  /** Dashboard's reads (dispatch://INFRA-6626 R2, `features/dashboard/count-waits.ts`), which
-   *  each count's place names while they are out: the reader's identity, the issue, its open
-   *  asks, its decisions, its coverage, the reader's unread threads, the comments of the
-   *  decisions document that hold the Changes, and the checks' results. */
+  /** Dashboard's reads (`features/dashboard/count-waits.ts`), which each count's place names
+   *  while they are out: the reader's identity, the issue, its open asks, its decisions, its
+   *  coverage, the reader's unread threads, the comments of the decisions document that hold the
+   *  Changes, and the checks' results. */
   dashboard: {
     viewer: "who you are",
     issue: "the issue",
@@ -66,12 +66,27 @@ export const VIEW_LOADING_LINES = freeze({
     changes: "the changes asked of the decisions",
     results: "the checks' results",
   },
-  /** Threads' reads, its rows and its marks, named as one (dispatch://INFRA-6626 R3,
-   *  `threads/ThreadList.tsx`). */
+  /** Threads' reads, its rows and its marks, named as one (`threads/ThreadList.tsx`). */
   threads: {
     threads: "the threads",
   },
 } as const);
+
+/**
+ * The whole line a view says while reads it needs are out: `VIEW_LOADING_LINES.loading`, then
+ * `names`, the words of each read still out, in the order given, joined by commas and the last by
+ * `VIEW_LOADING_LINES.and`, and an ellipsis: "Loading the plan and the spec…". The new page's
+ * `ViewLoadingLine` (`view-loading-line.tsx`) and Dashboard's line of a count that waits
+ * (`features/dashboard/CountWaitLine.tsx`) both draw it.
+ */
+export function loadingSentence(names: readonly string[]): string {
+  let phrase = names[0] ?? "";
+  for (let at = 1; at < names.length; at += 1) {
+    phrase += at === names.length - 1 ? ` ${VIEW_LOADING_LINES.and} ` : ", ";
+    phrase += names[at];
+  }
+  return `${VIEW_LOADING_LINES.loading} ${phrase}…`;
+}
 
 /**
  * How the issue's pull request stands, in the page's own words, drawn on the header's pull

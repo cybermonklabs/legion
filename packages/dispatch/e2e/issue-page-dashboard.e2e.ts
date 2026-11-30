@@ -73,7 +73,6 @@ import {
   type Preset,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
-import { VIEW_LOADING } from "../web/src/features/issue-page/view-loading-line";
 import { buildIssuePath } from "../web/src/features/refs/routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
 import { getComment, getIssue } from "./api";
@@ -92,8 +91,8 @@ import {
   countOf,
   drawEveryItem,
   drawnItems,
-  focusOnFirstControl,
-  HELD_TILES,
+  expectAnswerHandsFocusOn,
+  expectCountsWaitForReads,
   holdCountReads,
   itemOf,
   itemsOf,
@@ -107,7 +106,6 @@ import {
   shellRoutesOf,
   TILES,
   testIdOf,
-  tileBox,
   waitingOf,
 } from "./dashboard-support";
 import {
@@ -1177,9 +1175,9 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
   });
 });
 
-// The rows of dispatch://INFRA-6626 on the new page: the focus stays in what waits after an
-// answer (R1), and each count says what it waits for and draws no number until its reads answer
-// (R2). Today's page holds the same two rows (`e2e/issue-dashboard-today.e2e.ts`).
+// The focus stays in what waits after an answer, and each count says what it waits for and draws
+// no number until its reads answer, on the new page. Today's page holds the same two rows
+// (`e2e/issue-dashboard-today.e2e.ts`); their bodies are `dashboard-support.ts`'s.
 
 /** The width a row reads in the project it runs in: the phone's in `iphone`, else the desktop's. */
 function rowWidth(): number {
@@ -1192,23 +1190,7 @@ test("an answer by keyboard puts the focus on the next item of what waits @dashb
   await phase(browser, seedTwoQuestions, async (page, seed) => {
     await page.setViewportSize(viewportAt(rowWidth()));
     await gotoIssue(page, presetPath(seed.key, "dashboard"));
-    const waiting = waitingOf(issuePage(page));
-    const newer: WaitingItem = { id: seed.newer, kind: "question" };
-    const older: WaitingItem = { id: seed.older, kind: "question" };
-    await expect
-      .poll(() => drawnItems(waiting), { message: "the list does not draw the two questions" })
-      .toEqual([testIdOf(newer), testIdOf(older)]);
-    // The newest question, answered by keyboard: its words typed in the answer box, then
-    // Ctrl+Enter.
-    await itemOf(waiting, newer).locator("[data-ask-answer]").click();
-    await page.keyboard.type("The newest first.");
-    await page.keyboard.press("Control+Enter");
-    await expect(itemOf(waiting, newer), "the answered question stays in the list").toHaveCount(0);
-    await expect
-      .poll(() => focusOnFirstControl(page, testIdOf(older)), {
-        message: "the focus is not on the first control of the other question's item",
-      })
-      .toBe(true);
+    await expectAnswerHandsFocusOn(page, waitingOf(issuePage(page)), seed);
   });
 });
 
@@ -1221,44 +1203,6 @@ test("the counts say what they wait for and draw no number until the asks, cover
     await page.setViewportSize(viewportAt(rowWidth()));
     const release = await holdCountReads(page, seed.key);
     await gotoIssue(page, presetPath(seed.key, "dashboard"));
-    const waiting = waitingOf(issuePage(page));
-    const progress = issuePage(page).getByRole("region", { exact: true, name: "Progress" });
-    const line = waiting.locator(VIEW_LOADING);
-    await expect(line, "Waiting on you says nothing of the reads it waits for").toHaveText(
-      "Loading the questions and which checks serve each statement…"
-    );
-    await expect(line).toHaveAttribute("role", "status");
-    await expect(
-      countOf(waiting),
-      "Waiting on you draws a number while its reads are held"
-    ).toHaveCount(0);
-    for (const [tile, words] of HELD_TILES) {
-      const box = tileBox(progress, TILES[tile]);
-      await expect(box.locator(VIEW_LOADING), `${TILES[tile]} says nothing`).toHaveText(words);
-      await expect(box.locator(VIEW_LOADING)).toHaveAttribute("role", "status");
-      await expect(box.getByRole("meter"), `${TILES[tile]} draws a meter`).toHaveCount(0);
-      await expect(box, `${TILES[tile]} draws a number`).not.toContainText(/\d+ \/ \d+/);
-    }
-    // Children done is the issue read's alone, which answered.
-    await expect(
-      progress.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).getByRole("meter")
-    ).toHaveAttribute("aria-valuenow", String(seed.tiles.children.ids.length));
-
-    release();
-    await expect(countOf(waiting)).toHaveText(String(seed.items.length));
-    await expect(line).toHaveCount(0);
-    for (const [tile, name] of Object.entries(TILES) as [keyof typeof TILES, string][]) {
-      const meter = progress
-        .getByRole("button", { name: new RegExp(`^${name}`) })
-        .getByRole("meter");
-      await expect(meter, `the ${name} tile`).toHaveAttribute(
-        "aria-valuenow",
-        String(seed.tiles[tile].ids.length)
-      );
-      await expect(meter, `the ${name} tile`).toHaveAttribute(
-        "aria-valuemax",
-        String(seed.tiles[tile].whole)
-      );
-    }
+    await expectCountsWaitForReads(issuePage(page), seed, release);
   });
 });

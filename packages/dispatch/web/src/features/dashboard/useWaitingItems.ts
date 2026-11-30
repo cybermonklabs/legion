@@ -299,10 +299,23 @@ const dashboardRepliesQuery = (key: string) =>
     queryFn: () => api.listMyReplies({ issue: key, state: "unread" }),
   });
 
-export { dashboardRepliesQuery, isDaemon };
+export { dashboardRepliesQuery, decisionChangesQuery, isDaemon };
 
-/** The reads Waiting on you is made from (`count-waits.ts`'s `waitingReads`). */
+/** The reads Waiting on you is made from. */
 export type WaitingRead = Exclude<DashboardRead, "results">;
+
+/** The six reads Waiting on you waits for on every issue. */
+const EVERY_ISSUE_READS: readonly WaitingRead[] = [
+  "viewer",
+  "issue",
+  "asks",
+  "decisions",
+  "coverage",
+  "replies",
+];
+
+/** The six, then the comments of the decisions document, which hold the Changes. */
+const WITH_CHANGES_READS: readonly WaitingRead[] = [...EVERY_ISSUE_READS, "changes"];
 
 /** What waits on the reader, as `useWaitingItems` answers it. */
 export interface WaitingView {
@@ -310,11 +323,15 @@ export interface WaitingView {
   readonly items: readonly WaitingItem[];
   /** Each read the items come from as its query answers it - the reader's login, the issue, its
    *  open asks, its decisions, its coverage, the reader's unread threads and the decisions
-   *  document's comments - which Dashboard reads how each stands from (`readStanding`), so its
-   *  count says which reads it waits for or which failed, and draws no item, and no count, until
-   *  each it waits for has answered (`count-waits.ts`). A caller that reads only `items` reads
-   *  none of their states, and renders no more often for them. */
+   *  document's comments - which Dashboard reads how each stands from (`readStanding`). A caller
+   *  that reads only `items` reads none of their states, and renders no more often for them. */
   readonly reads: Readonly<Record<WaitingRead, QueryRead>>;
+  /** The reads the count of what waits waits for, in the order its line names them: the six,
+   *  then the decisions document's comments where the issue has a decisions document, the one
+   *  rule that also turns that read on, so the count never waits on a read that does not run. */
+  readonly waitsFor: readonly WaitingRead[];
+  /** The issue's decisions document, as the decisions read names it. */
+  readonly decisionsDocument: string | undefined;
 }
 
 /**
@@ -330,11 +347,15 @@ export function useWaitingItems(issueKey: string): WaitingView {
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH });
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH });
   const decisionsDocument = decisionsDocumentId(issue.data?.artifacts, decisions.data);
+  // No decision is an item until the decisions document's comments answer, where the issue has
+  // one: the count waits on them there, and only there, where the read runs.
+  const readsChanges = decisionsDocument !== undefined;
   const changes = useQuery({
     ...decisionChangesQuery(issueKey, decisionsDocument ?? ""),
     ...EVENT_FRESH,
-    enabled: decisionsDocument !== undefined,
+    enabled: readsChanges,
   });
+  const waitsFor = readsChanges ? WITH_CHANGES_READS : EVERY_ISSUE_READS;
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH });
   const items = useMemo(
@@ -351,8 +372,10 @@ export function useWaitingItems(issueKey: string): WaitingView {
     [asks.data, changes.data, coverage.data, decisions.data, issue.data, replies.data, viewer]
   );
   return {
+    decisionsDocument,
     items,
     reads: { asks, changes, coverage, decisions, issue, replies, viewer: whoAmI },
+    waitsFor,
   };
 }
 

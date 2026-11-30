@@ -2,20 +2,10 @@ import type { ReactNode } from "react";
 
 import { pageQuietText } from "../../theme/classes";
 import { pageChrome } from "./page-structure";
-import { VIEW_LOADING_LINES } from "./page-words";
+import { loadingSentence } from "./page-words";
 
 /** The line a view draws while a read it needs is out (`ViewLoadingLine`). */
 export const VIEW_LOADING = "[data-view-loading]";
-
-/** `names` as one phrase, in the order given: "a", "a and b", "a, b and c". */
-function listed(names: readonly string[]): string {
-  let phrase = names[0] ?? "";
-  for (let at = 1; at < names.length; at += 1) {
-    phrase += at === names.length - 1 ? ` ${VIEW_LOADING_LINES.and} ` : ", ";
-    phrase += names[at];
-  }
-  return phrase;
-}
 
 /**
  * What a view draws in its place while a read it needs has no answer yet (part N's R19): one
@@ -37,7 +27,7 @@ export function ViewLoadingLine({ names }: { names: readonly string[] }): ReactN
       role="status"
       {...pageChrome}
     >
-      {`${VIEW_LOADING_LINES.loading} ${listed(names)}…`}
+      {loadingSentence(names)}
     </p>
   );
 }

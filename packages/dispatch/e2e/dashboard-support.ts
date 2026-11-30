@@ -3,11 +3,13 @@
  *  words of its parts, which main the server is, the locators of what waits on the reader, and
  *  the reads R8 names for its first load, told apart from the shell's own. */
 
+import { VIEW_LOADING } from "../web/src/features/issue-page/view-loading-line";
 import {
   type DashboardSeed,
   type MainHolds,
   mainHolds,
   ROUNDS,
+  type TwoQuestionsSeed,
   type WaitingItem,
 } from "./dashboard-seed";
 import { expect, type Locator, type Page, test } from "./test";
@@ -132,7 +134,7 @@ const FOCUSABLE = [
 ].join(", ");
 
 /** Whether the focus is on the first control the keyboard reaches in the item `testId`. */
-export function focusOnFirstControl(page: Page, testId: string): Promise<boolean> {
+function focusOnFirstControl(page: Page, testId: string): Promise<boolean> {
   return page.evaluate(
     ([id, focusable]) => {
       const item = document.querySelector(`[data-testid="${id}"]`);
@@ -145,9 +147,34 @@ export function focusOnFirstControl(page: Page, testId: string): Promise<boolean
   );
 }
 
+/** The row of an answer by keyboard on either page, once the page has drawn `waiting`, its list
+ *  of what waits, over `seed`: the newest question answered by keyboard, its words typed in its
+ *  answer box and then Ctrl+Enter, leaves the list, and the focus is on the first control of the
+ *  other question's item. */
+export async function expectAnswerHandsFocusOn(
+  page: Page,
+  waiting: Locator,
+  seed: TwoQuestionsSeed
+): Promise<void> {
+  const newer: WaitingItem = { id: seed.newer, kind: "question" };
+  const older: WaitingItem = { id: seed.older, kind: "question" };
+  await expect
+    .poll(() => drawnItems(waiting), { message: "the list does not draw the two questions" })
+    .toEqual([testIdOf(newer), testIdOf(older)]);
+  await itemOf(waiting, newer).locator("[data-ask-answer]").click();
+  await page.keyboard.type("The newest first.");
+  await page.keyboard.press("Control+Enter");
+  await expect(itemOf(waiting, newer), "the answered question stays in the list").toHaveCount(0);
+  await expect
+    .poll(() => focusOnFirstControl(page, testIdOf(older)), {
+      message: "the focus is not on the first control of the other question's item",
+    })
+    .toBe(true);
+}
+
 /** The tiles that wait on the asks, coverage and results reads, each with the line it says while
- *  they are held (dispatch://INFRA-6626 R2). */
-export const HELD_TILES = [
+ *  they are held. */
+const HELD_TILES = [
   ["met", "Loading which checks serve each statement and the checks' results…"],
   ["passed", "Loading the checks' results…"],
   ["questions", "Loading the questions…"],
@@ -172,8 +199,57 @@ export async function holdCountReads(page: Page, key: string): Promise<() => voi
 }
 
 /** The tile named `name` among Progress's tiles: the box that draws its name. */
-export function tileBox(progress: Locator, name: string): Locator {
+function tileBox(progress: Locator, name: string): Locator {
   return progress.locator(":scope > div > div").filter({ hasText: name });
+}
+
+/** The row of the counts while their reads are held on either page, once the page has drawn
+ *  `root`, Dashboard's panel or the new page's root, over `seed` with its open asks, coverage and
+ *  results reads held (`holdCountReads`), and `release` the call that lets them go: each count
+ *  says what it waits for, in a status line, and draws no number, Children done draws its own,
+ *  and once the reads answer each count draws the number the seed made. */
+export async function expectCountsWaitForReads(
+  root: Locator,
+  seed: DashboardSeed,
+  release: () => void
+): Promise<void> {
+  const waiting = waitingOf(root);
+  const progress = root.getByRole("region", { exact: true, name: "Progress" });
+  const line = waiting.locator(VIEW_LOADING);
+  await expect(line, "Waiting on you says nothing of the reads it waits for").toHaveText(
+    "Loading the questions and which checks serve each statement…"
+  );
+  await expect(line).toHaveAttribute("role", "status");
+  await expect(
+    countOf(waiting),
+    "Waiting on you draws a number while its reads are held"
+  ).toHaveCount(0);
+  for (const [tile, words] of HELD_TILES) {
+    const box = tileBox(progress, TILES[tile]);
+    await expect(box.locator(VIEW_LOADING), `${TILES[tile]} says nothing`).toHaveText(words);
+    await expect(box.locator(VIEW_LOADING)).toHaveAttribute("role", "status");
+    await expect(box.getByRole("meter"), `${TILES[tile]} draws a meter`).toHaveCount(0);
+    await expect(box, `${TILES[tile]} draws a number`).not.toContainText(/\d+ \/ \d+/);
+  }
+  // Children done is the issue read's alone, which answered.
+  await expect(
+    progress.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).getByRole("meter")
+  ).toHaveAttribute("aria-valuenow", String(seed.tiles.children.ids.length));
+
+  release();
+  await expect(countOf(waiting)).toHaveText(String(seed.items.length));
+  await expect(line).toHaveCount(0);
+  for (const [tile, name] of Object.entries(TILES) as [keyof typeof TILES, string][]) {
+    const meter = progress.getByRole("button", { name: new RegExp(`^${name}`) }).getByRole("meter");
+    await expect(meter, `the ${name} tile`).toHaveAttribute(
+      "aria-valuenow",
+      String(seed.tiles[tile].ids.length)
+    );
+    await expect(meter, `the ${name} tile`).toHaveAttribute(
+      "aria-valuemax",
+      String(seed.tiles[tile].whole)
+    );
+  }
 }
 
 /** Whether a read of Dashboard's first load is one R8 names on this main, for `seed`: the issue,

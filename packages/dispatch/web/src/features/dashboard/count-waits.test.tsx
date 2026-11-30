@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { type Query, QueryClient } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
+import { issueCoverageQuery, issueQuery, issueResultsQuery, whoAmIQuery } from "../../api/queries";
 import type {
   Comment,
   IssueAskRow,
@@ -16,6 +17,8 @@ import type {
   LegionIssueResponse,
   MyRepliesResponse,
 } from "../../api/types";
+import { decisionsDocumentId } from "../decision-card/change-anchor";
+import { issueDecisionsQuery } from "../doc/spec-marks";
 import { CONTROL_LABELS, DASHBOARD_WORDS, VIEW_LOADING_LINES } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { VIEW_LOADING } from "../issue-page/view-loading-line";
@@ -31,15 +34,20 @@ import legionBody from "./fixtures/legion-issue/configured-false.json";
 import myRepliesBody from "./fixtures/my-replies.json";
 import resultsBody from "./fixtures/results.json";
 import { childrenTile, metTile, passedTile, questionsTile } from "./tiles";
-import { waitingItems } from "./useWaitingItems";
+import {
+  dashboardRepliesQuery,
+  decisionChangesQuery,
+  openAsksQuery,
+  waitingItems,
+} from "./useWaitingItems";
 
-// R2 of dispatch://INFRA-6626 (dispatch://INFRA-6626/spec#b-r-dashboard-waits): each count
-// Dashboard draws waits for the reads it is made from. While one is out, the count's place draws
-// one status line naming the reads still out and no number; a read that failed draws its failed
-// line with a Retry that reads it alone again; once all have answered, an empty answer included,
-// the number is drawn, and it stays drawn while its reads are read again. Each case draws
-// Dashboard on today's page over a fake client whose reads a case holds, fails, or answers empty
-// or with the captured server's entries (`fixtures/README.md`).
+// Each count Dashboard draws waits for the reads it is made from. While one is out, the count's
+// place draws one status line naming the reads still out and no number; a read that failed draws
+// its failed line with a Retry that reads it alone again, and that hands the focus on as the line
+// leaves; once all have answered, an empty answer included, the number is drawn, and it stays
+// drawn while its reads are read again. Each case draws Dashboard on today's page over a fake
+// client whose reads a case holds, fails, or answers empty or with the captured server's entries
+// (`fixtures/README.md`).
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -99,16 +107,18 @@ const METHODS: Readonly<Record<DashboardRead, string>> = {
   viewer: "whoAmI",
 };
 
-/** Whether a query's key is the read's (`useWaitingItems.ts`, `api/queries.ts`). */
-const KEYS: Readonly<Record<DashboardRead, (key: readonly unknown[]) => boolean>> = {
-  asks: (key) => key[0] === "asks" && key[2] === "open",
-  changes: (key) => key[0] === "comments",
-  coverage: (key) => key[0] === "issue" && key[2] === "coverage",
-  decisions: (key) => key[0] === "decisions",
-  issue: (key) => key[0] === "issue" && key.length === 2,
-  replies: (key) => key[0] === "me" && key[2] === "dashboard",
-  results: (key) => key[0] === "issue" && key[2] === "results",
-  viewer: (key) => key[0] === "whoami",
+/** Each read's query key, as the hooks read it (`useWaitingItems.ts`, `api/queries.ts`): the
+ *  decisions document's comments under the document the captured decisions name. */
+const QUERY_KEYS: Readonly<Record<DashboardRead, readonly unknown[]>> = {
+  asks: openAsksQuery(KEY).queryKey,
+  changes: decisionChangesQuery(KEY, decisionsDocumentId(ISSUE.artifacts, DECISIONS) ?? "")
+    .queryKey,
+  coverage: issueCoverageQuery(KEY).queryKey,
+  decisions: issueDecisionsQuery(KEY, true).queryKey,
+  issue: issueQuery(KEY).queryKey,
+  replies: dashboardRepliesQuery(KEY).queryKey,
+  results: issueResultsQuery(KEY).queryKey,
+  viewer: whoAmIQuery().queryKey,
 };
 
 /** One read as a case serves it. */
@@ -239,6 +249,10 @@ interface Count {
   /** The words of the read that failed, as its line says them. */
   readonly failed: string;
   readonly place: () => HTMLElement;
+  /** What the focus goes to once the line of a read that failed leaves with the focus on its
+   *  Retry, in words and as the element. */
+  readonly handsTo: string;
+  readonly focusTo: () => Element | null;
   /** The number the count's place draws, as its words read, or null where it draws none. */
   readonly number: () => string | null;
   /** The number over the reads' entries, and over their empty answers. */
@@ -277,6 +291,8 @@ const COUNTS: readonly Count[] = [
     none: "0",
     number: () => screen.queryByTestId("dashboard-waiting-count")?.textContent ?? null,
     place: () => screen.getByRole("region", { name: DASHBOARD_WORDS.parts.waiting }),
+    handsTo: "the list's heading",
+    focusTo: () => screen.getByRole("heading", { name: DASHBOARD_WORDS.parts.waiting }),
     reads: ["viewer", "issue", "asks", "decisions", "coverage", "replies", "changes"],
   },
   {
@@ -295,6 +311,8 @@ const COUNTS: readonly Count[] = [
     none: "0 / 0",
     number: () => tileNumber(DASHBOARD_WORDS.tiles.met),
     place: () => tileOf(DASHBOARD_WORDS.tiles.met),
+    handsTo: "the tile's button",
+    focusTo: () => within(tileOf(DASHBOARD_WORDS.tiles.met)).queryByRole("button"),
     reads: ["coverage", "results"],
   },
   {
@@ -309,6 +327,8 @@ const COUNTS: readonly Count[] = [
     none: "0 / 0",
     number: () => tileNumber(DASHBOARD_WORDS.tiles.passed),
     place: () => tileOf(DASHBOARD_WORDS.tiles.passed),
+    handsTo: "the tile's button",
+    focusTo: () => within(tileOf(DASHBOARD_WORDS.tiles.passed)).queryByRole("button"),
     reads: ["results"],
   },
   {
@@ -323,6 +343,8 @@ const COUNTS: readonly Count[] = [
     none: "0 / 0",
     number: () => tileNumber(DASHBOARD_WORDS.tiles.questions),
     place: () => tileOf(DASHBOARD_WORDS.tiles.questions),
+    handsTo: "the tile's button",
+    focusTo: () => within(tileOf(DASHBOARD_WORDS.tiles.questions)).queryByRole("button"),
     reads: ["asks", "viewer"],
   },
 ];
@@ -424,6 +446,22 @@ for (const count of COUNTS) {
     }
   });
 
+  test(`${count.name} hands the focus to ${count.handsTo} once its failed line leaves after a Retry by keyboard`, async () => {
+    serve({ modes: { [count.fails]: ["failed"] } });
+    const { view } = draw();
+    try {
+      await drawn();
+      const retry = within(count.place()).getByRole("button", { name: CONTROL_LABELS.retry });
+      act(() => retry.focus());
+      await userEvent.setup().keyboard("{Enter}");
+      await drawn();
+      expectCounted(count, count.counts());
+      expect(document.activeElement, `the focus is not on ${count.handsTo}`).toBe(count.focusTo());
+    } finally {
+      view.unmount();
+    }
+  });
+
   test(`${count.name} draws its number once its reads answer empty`, async () => {
     serve({ settled: "empty" });
     const { view } = draw();
@@ -459,9 +497,9 @@ for (const count of COUNTS) {
       expectCounted(count, count.counts());
       for (const read of count.reads) served[read].modes.push("held");
       act(() => {
-        void client.invalidateQueries({
-          predicate: (query: Query) => count.reads.some((read) => KEYS[read](query.queryKey)),
-        });
+        for (const read of count.reads) {
+          void client.invalidateQueries({ exact: true, queryKey: QUERY_KEYS[read] });
+        }
       });
       await drawn();
       for (const read of count.reads) {

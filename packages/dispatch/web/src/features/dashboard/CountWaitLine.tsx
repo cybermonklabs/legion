@@ -1,8 +1,14 @@
-import type { ReactNode } from "react";
+import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
+import { focusLost } from "../../components/focus-place";
 import { pageFailedText, pageHeaderControl, pageQuietText } from "../../theme/classes";
 import { pageChrome } from "../issue-page/page-structure";
-import { CONTROL_LABELS, STATE_LINES, VIEW_LOADING_LINES } from "../issue-page/page-words";
+import {
+  CONTROL_LABELS,
+  loadingSentence,
+  STATE_LINES,
+  VIEW_LOADING_LINES,
+} from "../issue-page/page-words";
 import type { CountWait, DashboardRead } from "./count-waits";
 
 /** What the line of a read that failed says of it, as every other failed read's line of the
@@ -18,31 +24,61 @@ const FAILED_LINES: Readonly<Record<DashboardRead, string>> = {
   viewer: STATE_LINES.viewer_unreadable,
 };
 
-/** `names` as one phrase, in the order given: "a", "a and b", "a, b and c", joined as
- *  `view-loading-line.tsx`'s `listed` joins them. */
-function listed(names: readonly string[]): string {
-  let phrase = names[0] ?? "";
-  for (let at = 1; at < names.length; at += 1) {
-    phrase += at === names.length - 1 ? ` ${VIEW_LOADING_LINES.and} ` : ", ";
-    phrase += names[at];
-  }
-  return phrase;
+/**
+ * Where the focus goes when a failed line leaves the page with the focus on its Retry, its read
+ * answered: to `target`, the count's own control, once it is drawn, as the new page's failed line
+ * hands its focus on (`FailedLineLeaves`, `issue-page/slots/failed-read-line.tsx`). Once the line
+ * is off the page the browser has put the focus on the body, where nothing says where it was, so
+ * the line says it while it still holds it (`onRetryLeaves`), and the count's next commit that
+ * draws `target` focuses it, unless the reader has put the focus elsewhere by then. Returns what
+ * the count hands its line as `onRetryLeaves`, one function for every render.
+ */
+export function useRetryHandOff(target: RefObject<HTMLElement | null>): () => void {
+  const owed = useRef(false);
+  useLayoutEffect(() => {
+    const control = target.current;
+    if (!owed.current || control === null) return;
+    owed.current = false;
+    if (focusLost()) control.focus();
+  });
+  return useCallback(() => {
+    owed.current = true;
+  }, []);
 }
 
 /**
- * What a count's place draws while the count waits (dispatch://INFRA-6626 R2): while reads it is
- * made from are out, one line in the page's quiet text that names each of them in the count's
- * order, "Loading the questions and who you are…", a status the screen reader says; where a read
- * failed, the line of each read that failed, in the page's words and its failed colour, with a
- * Retry that reads that one read again. Nothing for a count that is drawn.
+ * What a count's place draws while the count waits: while reads it is made from are out, one line
+ * in the page's quiet text that names each of them in the count's order, "Loading the questions
+ * and who you are…", a status the screen reader says; where a read failed, the line of each read
+ * that failed, in the page's words and its failed colour, with a Retry that reads that one read
+ * again. Nothing for a count that is drawn.
  *
- * It draws the new page's two lines in their exact form and words, `ViewLoadingLine`
+ * It draws the new page's two lines in their exact form, `ViewLoadingLine`
  * (`issue-page/view-loading-line.tsx`) and `FailedReadLine` (`issue-page/slots/failed-read-line.tsx`),
  * without importing either: today's page loads Dashboard as a chunk of its own, which gains no
- * module of the new page beyond its word list (R4). Retry is never disabled, as on that line:
- * while the read runs again it reads busy, and a press then asks nothing again.
+ * module of the new page beyond its word list. The loading line's words are the word list's one
+ * sentence (`loadingSentence`). Retry is never disabled, as on that line: while the read runs
+ * again it reads busy, and a press then asks nothing again. A failed line that leaves the page
+ * with the focus on its Retry says so (`onRetryLeaves`, from `useRetryHandOff`).
  */
-export function CountWaitLine({ wait }: { wait: CountWait }): ReactNode {
+export function CountWaitLine({
+  onRetryLeaves,
+  wait,
+}: {
+  onRetryLeaves: () => void;
+  wait: CountWait;
+}): ReactNode {
+  // One function for every render, so React runs its cleanup only when the line leaves the page,
+  // and runs it before it takes the line off, while the focus is still in it.
+  const line = useCallback(
+    (element: HTMLDivElement | null) =>
+      element === null
+        ? undefined
+        : () => {
+            if (element.contains(document.activeElement)) onRetryLeaves();
+          },
+    [onRetryLeaves]
+  );
   switch (wait.kind) {
     case "drawn":
       return null;
@@ -54,12 +90,17 @@ export function CountWaitLine({ wait }: { wait: CountWait }): ReactNode {
           role="status"
           {...pageChrome}
         >
-          {`${VIEW_LOADING_LINES.loading} ${listed(wait.reads.map((read) => VIEW_LOADING_LINES.dashboard[read]))}…`}
+          {loadingSentence(wait.reads.map((read) => VIEW_LOADING_LINES.dashboard[read]))}
         </p>
       );
     case "failed":
       return wait.reads.map(({ read, standing }) => (
-        <div className="flex flex-wrap items-center gap-3 text-sm" data-failed-read="" key={read}>
+        <div
+          className="flex flex-wrap items-center gap-3 text-sm"
+          data-failed-read=""
+          key={read}
+          ref={line}
+        >
           <p className={pageFailedText} key={standing.failure} role="alert">
             {FAILED_LINES[read]}
           </p>

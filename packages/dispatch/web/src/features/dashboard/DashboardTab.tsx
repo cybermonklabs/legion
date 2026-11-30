@@ -10,19 +10,16 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { pageHairBorder, pageInkText, pagePaperBg } from "../../theme/classes";
-import { decisionsDocumentId } from "../decision-card/change-anchor";
-import { issueDecisionsQuery } from "../doc/spec-marks";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { PublishedReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { Agents } from "./Agents";
-import { countWait, type ReadStandings, readStanding, waitingReads } from "./count-waits";
+import { countWait, type ReadStandings, readStanding } from "./count-waits";
 import { PhaseTrack } from "./PhaseTrack";
 import { Tiles } from "./ProgressTiles";
 import { threadQuery } from "./ThreadItem";
-import { tileWaits } from "./tiles";
 import { useDashboardNames } from "./useDashboardNames";
 import { openAsksQuery, useWaitingItems } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
@@ -66,13 +63,12 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH });
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   const waiting = useWaitingItems(issueKey);
   const { items } = waiting;
   // How each read a count is made from stands, so each count's place says which reads it waits
-  // for or which failed, until it can draw its number (dispatch://INFRA-6626 R2).
+  // for or which failed, until it can draw its number.
   const standings: ReadStandings = {
     asks: readStanding(waiting.reads.asks),
     changes: readStanding(waiting.reads.changes),
@@ -83,10 +79,9 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     results: readStanding(results),
     viewer: readStanding(waiting.reads.viewer),
   };
-  const decisionsDocument = decisionsDocumentId(issue.data?.artifacts, decisions.data);
   // The list counts and draws once each read its items come from has answered (`loaded`), so no
   // item is drawn that leaves, and no count stands, as a read lands.
-  const wait = countWait(waitingReads(decisionsDocument), standings);
+  const wait = countWait(waiting.waitsFor, standings);
   const loaded = wait.kind === "drawn";
   const [drawn, setDrawn] = useState(WAITING_STEP);
   // The header's count walks this list, one press after the other (dispatch://INFRA-3940 R5): it
@@ -164,10 +159,10 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
         >
           <PhaseTrack handoffs={handoffs ?? undefined} legion={legion} />
           <WaitingList
-            decisionsDocument={decisionsDocument}
+            decisionsDocument={waiting.decisionsDocument}
             drawn={drawn}
             issue={issue.data}
-            items={loaded ? items : undefined}
+            items={items}
             names={names}
             onMore={() => setDrawn((count) => count + WAITING_STEP)}
             page={page}
@@ -181,7 +176,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
               issue={issue.data}
               results={results.data}
               viewer={viewer.data?.login}
-              waits={tileWaits(standings)}
+              standings={standings}
             />
           )}
           <Agents legion={legion} />

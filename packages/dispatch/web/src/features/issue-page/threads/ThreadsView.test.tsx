@@ -134,8 +134,7 @@ describe("the widths (R2)", () => {
   });
 });
 
-/** Each status line the list draws while its reads are out (`ViewLoadingLine`,
- *  dispatch://INFRA-6626 R3). */
+/** Each status line the list draws while its reads are out (`ViewLoadingLine`). */
 const loadingLines = () => [...(list()?.querySelectorAll<HTMLElement>(VIEW_LOADING) ?? [])];
 
 /** The words of each status line the list draws. */

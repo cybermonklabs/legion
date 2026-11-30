@@ -45,7 +45,7 @@ import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { replyRow } from "../threads/replies-fixture";
-import { COUNT_DRAWN } from "./count-waits";
+import { COUNT_DRAWN, type CountWait } from "./count-waits";
 import asksOpenBody from "./fixtures/asks-open.json";
 import issueBody from "./fixtures/issue.json";
 import { replySendKey, threadQuery } from "./ThreadItem";
@@ -134,7 +134,12 @@ function serveThreads(beforeRead?: () => Promise<void> | undefined): void {
   );
 }
 
-/** Feed the list the rows its parent would show, with the same paging state as DashboardTab. */
+/** The list while the asks read it is drawn from is out: the page draws it with the line that
+ *  names that read, and no item. */
+const ASKS_OUT: CountWait = { kind: "loading", reads: ["asks"] };
+
+/** Feed the list the rows its parent would show, with the same paging state as DashboardTab:
+ *  `items`, or, where they are undefined, none while their reads are out. */
 function PagedList({ items }: { items: readonly WaitingItem[] | undefined }) {
   const [drawn, setDrawn] = useState(WAITING_STEP);
   return (
@@ -142,12 +147,12 @@ function PagedList({ items }: { items: readonly WaitingItem[] | undefined }) {
       decisionsDocument={undefined}
       drawn={drawn}
       issue={ISSUE}
-      items={items}
+      items={items ?? []}
       names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
       onMore={() => setDrawn((count) => count + WAITING_STEP)}
       page="today"
       viewer="alice"
-      wait={COUNT_DRAWN}
+      wait={items === undefined ? ASKS_OUT : COUNT_DRAWN}
     />
   );
 }
@@ -380,7 +385,7 @@ test(`${HOST} · an answer stays with its ask across waiting items · typed`, as
     await writeDraft(page.user, await answerBox(sameAsk));
     // The draft is the ask's wherever the focus is. The reader clicks off the box before the
     // moves, so no move takes away the item that holds the focus, which would hand it to the item
-    // now at its place (dispatch://INFRA-6626 R1) in the move's own commit.
+    // now at its place in the move's own commit.
     await page.user.click(document.body);
     page.move([otherAsk]);
     expect((await answerBox(otherAsk)).value).toBe("");

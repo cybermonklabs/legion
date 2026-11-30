@@ -2551,8 +2551,8 @@ test.skip("a thread is one record: a reply sent in Threads is drawn in Conversat
   });
 });
 
-// dispatch://INFRA-6626 R3: while Threads' rows read or its marks read is out, the list says it
-// loads the threads, in the place of its rows, and draws its rows once both have answered.
+// While Threads' rows read or its marks read is out, the list says it loads the threads, in the
+// place of its rows, and draws its rows once both have answered.
 // SLOW(>=2s): the whole seed, then one load of /threads with two of its reads held until the
 // status line is read.
 test("Threads says it loads the threads while its rows and marks reads are held, then draws the list @dashboard-waits @phone", async ({

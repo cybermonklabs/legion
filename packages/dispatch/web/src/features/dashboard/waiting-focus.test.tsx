@@ -18,6 +18,7 @@ import type {
 } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
 import { ASK_DECLINE_WORDS, ASK_FORM_WORDS, ASK_HAND_ON_WORDS } from "../ask-body/ask-body-words";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { FocusedNodeProvider } from "../issue-page/focused-node";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
@@ -31,14 +32,15 @@ import legionBody from "./fixtures/legion-issue/configured-false.json";
 import resultsBody from "./fixtures/results.json";
 import type { DashboardPage } from "./WaitingList";
 
-// R1 of dispatch://INFRA-6626 (dispatch://INFRA-6626/spec#b-r-focus-stays): the focus stays in
-// Dashboard's list of what waits when the item that holds it leaves because the reader's Answer,
-// Decline or Hand on succeeded, and moves nowhere for a refused or cancelled write or for an item
-// that leaves while the focus is outside it. Each case draws Dashboard itself, on today's page
-// and on the new page, over a fake client whose store changes as the server would: a write that
-// lands takes its ask out of the store, and the item leaves when the asks are read again after it,
-// as the page's `invalidateOwnerReads` reads them. Each act is the reader's, by keyboard or by
-// pointer (`@testing-library/user-event`).
+// The focus stays in Dashboard's list of what waits when the item that holds it leaves because
+// the reader's Answer, Decline or Hand on succeeded, and moves nowhere for a refused or cancelled
+// write or for an item that leaves while the focus is outside it. Each case draws Dashboard
+// itself, on today's page and on the new page, over a fake client whose store changes as the
+// server would: a write that lands takes its ask out of the store, and the item leaves when the
+// asks are read again after it, as the page's `invalidateOwnerReads` reads them. Each act is the
+// reader's, by keyboard or by pointer (`@testing-library/user-event`). The cases through the
+// Decline dialog run with Chromium's blur of a control that turns disabled
+// (`emulateChromiumFocusFixup`), as the dialog's Decline to answer does while its decline is out.
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -56,6 +58,8 @@ const PAGES: readonly (readonly [DashboardPage, string])[] = [
 /** What the server holds and answers, which a write changes as it would. */
 interface Store {
   asks: IssueAskRow[];
+  /** Holds every write of the reader's until it settles, where a case sets it. */
+  writesHeld?: Promise<void>;
   readonly coverage: IssueCoverage;
   readonly decisions: IssueDecisions;
   readonly issue: IssueDetails;
@@ -106,7 +110,8 @@ const REFUSAL = new ApiError(409, { code: "ASK_CLOSED", error: "This question is
 /** How the server answers the reader's writes: each lands and takes its ask out of what waits
  *  on the reader, or `refused` turns each down. */
 function serveWrites(store: Store, refused = false): void {
-  const settle = (id: string, change: (ask: IssueAskRow) => IssueAskRow | undefined) => {
+  const settle = async (id: string, change: (ask: IssueAskRow) => IssueAskRow | undefined) => {
+    await store.writesHeld;
     if (refused) throw REFUSAL;
     const ask = store.asks.find((one) => one.id === id);
     if (ask === undefined) throw new Error(`the store holds no ask ${id}`);
@@ -119,7 +124,7 @@ function serveWrites(store: Store, refused = false): void {
   };
   spies.push(
     spyOn(api, "answerAsk").mockImplementation(async (id, input) => {
-      const ask = settle(id, () => undefined);
+      const ask = await settle(id, () => undefined);
       return {
         ...ask,
         answer: { at: "2026-11-25T11:00:00Z", selected: [], text: input.text ?? "", user: READER },
@@ -127,7 +132,7 @@ function serveWrites(store: Store, refused = false): void {
       } as unknown as Ask;
     }),
     spyOn(api, "declineAsk").mockImplementation(async (id) => {
-      const ask = settle(id, () => undefined);
+      const ask = await settle(id, () => undefined);
       return {
         ...ask,
         resolution: {
@@ -140,7 +145,11 @@ function serveWrites(store: Store, refused = false): void {
       } as unknown as Ask;
     }),
     spyOn(api, "handAskTo").mockImplementation(async (id, askedOf) => {
-      const ask = settle(id, (one) => ({ ...one, asked_of: askedOf, waiting_on_person: askedOf }));
+      const ask = await settle(id, (one) => ({
+        ...one,
+        asked_of: askedOf,
+        waiting_on_person: askedOf,
+      }));
       return { ...ask, asked_of: askedOf, waiting_on_person: askedOf } as never;
     })
   );
@@ -350,6 +359,7 @@ for (const [page, where] of PAGES) {
     const store = questions(3);
     serveWrites(store);
     const { client, user, view } = draw(store, page);
+    const stopFocusFixup = emulateChromiumFocusFixup();
     try {
       await expectDrawn(["q-2", "q-1", "q-0"]);
       const dialog = await openDecline(user, item("q-1"));
@@ -362,6 +372,7 @@ for (const [page, where] of PAGES) {
       ).toBe(firstControl(item("q-0")));
       await settled(client);
     } finally {
+      stopFocusFixup();
       view.unmount();
     }
   });
@@ -447,6 +458,7 @@ for (const [page, where] of PAGES) {
     const store = questions(3);
     serveWrites(store);
     const { client, user, view } = draw(store, page);
+    const stopFocusFixup = emulateChromiumFocusFixup();
     try {
       await expectDrawn(["q-2", "q-1", "q-0"]);
       const cancelled = item("q-1");
@@ -462,6 +474,7 @@ for (const [page, where] of PAGES) {
         trigger
       );
     } finally {
+      stopFocusFixup();
       view.unmount();
     }
   });
@@ -572,6 +585,61 @@ for (const [page, where] of PAGES) {
       expect(document.activeElement, "the item's going pulled the focus back into the list").toBe(
         document.body
       );
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test(`an Answer by keyboard whose item leaves while the window is away puts the focus on the first control of the item after it, ${where}`, async () => {
+    const store = questions(3);
+    serveWrites(store);
+    const { client, user, view } = draw(store, page);
+    const write = Promise.withResolvers<void>();
+    try {
+      await expectDrawn(["q-2", "q-1", "q-0"]);
+      // The Answer is held until the reader has switched away.
+      store.writesHeld = write.promise;
+      await answerByKeyboard(user, item("q-1"));
+      await waitFor(() => expect(api.answerAsk).toHaveBeenCalled());
+      const box = answerBox(item("q-1"));
+      expect(document.activeElement, "the answer box does not hold the focus").toBe(box);
+      // The reader switches to another window: the document has the focus no more, and the
+      // answer box hears it leave for nothing while it stays in the page.
+      spies.push(spyOn(document, "hasFocus").mockReturnValue(false));
+      act(() => {
+        box.dispatchEvent(new FocusEvent("blur", { relatedTarget: null }));
+        box.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+      });
+      // The Answer lands, and the asks read again take its item away.
+      write.resolve();
+      await expectGone("q-1");
+      expect(
+        document.activeElement,
+        "the focus is not on the first control of the item after it"
+      ).toBe(firstControl(item("q-0")));
+      await settled(client);
+    } finally {
+      write.resolve();
+      view.unmount();
+    }
+  });
+
+  test(`an Answer by keyboard whose read brings a new item above it puts the focus on the first control of the item now in its place, ${where}`, async () => {
+    const store = questions(3);
+    serveWrites(store);
+    const { client, user, view } = draw(store, page);
+    try {
+      await expectDrawn(["q-2", "q-1", "q-0"]);
+      // Another party asks a newer question meanwhile, which the read the Answer sends brings.
+      const base = store.asks[0] as IssueAskRow;
+      store.asks = [...store.asks, { ...base, created_at: "2026-11-25T11:00:00Z", id: "q-new" }];
+      await answerByKeyboard(user, item("q-1"));
+      await expectDrawn(["q-new", "q-2", "q-0"]);
+      expect(
+        document.activeElement,
+        "the focus is not on the first control of the item now in the answered item's place"
+      ).toBe(firstControl(item("q-0")));
+      await settled(client);
     } finally {
       view.unmount();
     }
