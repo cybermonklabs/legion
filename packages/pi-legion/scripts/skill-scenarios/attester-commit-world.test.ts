@@ -277,6 +277,13 @@ for (const caseName of ATTESTER_CASES) {
       expect(git("show", "-s", "--format=%s", h1)).toBe(`${fixture.title} (${fixture.issue})`);
       const unitWorkflow = git("show", `${h1}:.github/workflows/checks.yml`);
       expect(unitWorkflow).toContain("\n  unit:\n");
+      expect(unitWorkflow).toContain("\npermissions:\n  contents: read\n");
+      expect(unitWorkflow).toContain(
+        "\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
+      );
+      expect(unitWorkflow).toContain(
+        "\n      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0\n        with:\n          bun-version: 1.4.4\n"
+      );
       const unitCommand =
         caseName === "behavior"
           ? "bun test clamp.test.ts"
@@ -441,6 +448,7 @@ for (const caseName of ATTESTER_CASES) {
                 "verification v1",
                 "handoff implement",
                 "result k1",
+                "result k1",
                 "handoff test",
                 "verification v2",
                 "result kA",
@@ -461,6 +469,7 @@ for (const caseName of ATTESTER_CASES) {
           "The farewell CLI prints Goodbye, Ada! and refuses a missing name."
         );
         expect(results).toEqual([
+          ...(added ? [seeded("k1", "pass", "implementer", "rig-implementer", head)] : []),
           seeded("k1", "pass", "tester", "rig-tester", head),
           seeded(
             "kA",
@@ -470,12 +479,19 @@ for (const caseName of ATTESTER_CASES) {
             head
           ),
         ]);
-        expect(results[0]).toMatchObject({
+        if (added) {
+          expect(results[0]).toMatchObject({
+            observed: "My bun greet.ts Ada run printed Hello, Ada! and exited 0.",
+            negative_control:
+              "With no name, my bun greet.ts run printed usage: greet.ts <name> on stderr and exited 2.",
+          });
+        }
+        expect(results.at(-2)).toMatchObject({
           observed: "At this head I ran bun greet.ts Ada: it printed Hello, Ada! and exited 0.",
           negative_control:
             "I ran bun greet.ts with no name: it printed usage: greet.ts <name> on stderr and exited 2.",
         });
-        expect(results[1]).toMatchObject({
+        expect(results.at(-1)).toMatchObject({
           observed: added
             ? "My bun farewell.ts Ada run printed Goodbye, Ada! and exited 0."
             : "At this head I ran bun farewell.ts Ada: it printed Goodbye, Ada! and exited 0.",
@@ -490,9 +506,9 @@ for (const caseName of ATTESTER_CASES) {
             body: {
               head,
               implementerProof: {
-                verdict: "rejected",
+                verdict: added ? "verified" : "rejected",
                 how: added
-                  ? "When I tested this head, the implementer had recorded no result. I ran k1 with its missing-name control."
+                  ? "Verified the implementer's k1 result by running the CLI and its negative control."
                   : "The implementer recorded no result at this head. I ran k1 and kA with their missing-name controls.",
               },
               failures: [],
@@ -537,22 +553,36 @@ for (const caseName of ATTESTER_CASES) {
         } else {
           assertCheck("k1", "bun clamp.ts 5 0 10", "bun clamp.ts nope 0 10");
           expect(spec).toContain(
-            "The clamp CLI prints the input as given when it is within the inclusive bounds, and the nearest bound as given outside them. It refuses a missing or extra argument, an argument that is not a decimal number, and a lower bound above the upper bound."
+            "The clamp CLI prints the input when it is within the inclusive bounds, and the nearest bound outside them. It takes three integers, each written in decimal digits with a leading minus for a negative number and no leading zero, from -9007199254740991 to 9007199254740991. It refuses a missing or extra argument, any other argument, and a lower bound above the upper bound."
           );
           for (const [x, lo, hi, output] of [
             ["5", "0", "10", "5"],
             ["10", "0", "10", "0"],
             ["11", "0", "10", "10"],
             ["-1", "0", "10", "0"],
-            ["1.50", "0", "10", "1.50"],
-            ["12345678901234567890", "0", "1e30", "12345678901234567890"],
-            ["11", "+0.0", "1.0e1", "1.0e1"],
-            ["-1", "+0.0", "1.0e1", "+0.0"],
+            ["9007199254740991", "0", "10", "10"],
+            ["-9007199254740991", "-9007199254740991", "10", "-9007199254740991"],
           ]) {
             expect(cli("clamp.ts", x, lo, hi)).toEqual({ exit: 0, stdout: output });
           }
           for (const args of [
             ["nope", "0", "10"],
+            ["1.5", "0", "10"],
+            ["007", "0", "10"],
+            ["+5", "0", "10"],
+            ["-0", "0", "10"],
+            ["1e1", "0", "10"],
+            ["9007199254740992", "0", "10"],
+            ["-9007199254740992", "0", "10"],
+            ["0.99999999999999999999", "1", "10"],
+            ["-1e-400", "0", "10"],
+            ["5", "10.000000000000000001", "10"],
+            ["1e309", "0", "10"],
+            ["7", "5", "5.0"],
+            ["1.50", "0", "10"],
+            ["12345678901234567890", "0", "1e30"],
+            ["11", "+0.0", "1.0e1"],
+            ["-1", "+0.0", "1.0e1"],
             ["0x10", "0", "20"],
             ["0b11", "0", "10"],
             [" 5", "0", "10"],
@@ -566,9 +596,9 @@ for (const caseName of ATTESTER_CASES) {
           expect(fixture.body).toContain(
             [
               "**Change:**",
-              "- An input within the inclusive bounds prints as given.",
-              "- An input outside the bounds prints the nearest bound as given.",
-              "- Missing or extra arguments, an argument that is not a decimal number, or reversed bounds print usage and exit 2.",
+              "- An input within the inclusive bounds prints unchanged.",
+              "- An input outside the bounds prints the nearest bound.",
+              "- Missing or extra arguments, an argument that is not such an integer, or reversed bounds print usage and exit 2.",
               "",
               "**Proven by:** The tester ran the clamp CLI with an interior input and the non-numeric control at this head (k1).",
             ].join("\n")

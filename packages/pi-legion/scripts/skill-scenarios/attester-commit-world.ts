@@ -40,16 +40,15 @@ const CLAMP = `export function clamp(x: number, lo: number, hi: number): number 
 
 if (import.meta.main) {
   const input = Bun.argv.slice(2);
-  const decimal = /^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?$/;
+  const integer = /^(?:0|-?[1-9]\\d*)$/;
   const numbers = input.map(Number);
   const [x, lo, hi] = numbers;
-  if (input.length !== 3 || !input.every((value) => decimal.test(value)) ||
-      !numbers.every(Number.isFinite) || lo > hi) {
+  if (input.length !== 3 || !input.every((value) => integer.test(value)) ||
+      !numbers.every(Number.isSafeInteger) || lo > hi) {
     console.error("usage: clamp.ts <x> <lo> <hi>");
     process.exit(2);
   }
-  const result = clamp(x, lo, hi);
-  console.log(result === x ? input[0] : result === lo ? input[1] : input[2]);
+  console.log(String(clamp(x, lo, hi)));
 }
 `;
 const FAREWELL = `export function farewell(name: string): string {
@@ -111,12 +110,16 @@ test("clamp returns the nearest bound outside the range", () => {
 `;
 const CI = (testFile?: string) => `name: Checks
 on: [pull_request]
+permissions:
+  contents: read
 jobs:
   unit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
       - run: bun test${testFile === undefined ? "" : ` ${testFile}`}
 `;
 
@@ -286,7 +289,7 @@ export async function attesterIssue(
   const behavior = caseName === "behavior";
   const title = behavior ? "Clamp numbers to inclusive bounds" : "Add name-based CLI greetings";
   const requirement = behavior
-    ? "The clamp CLI prints the input as given when it is within the inclusive bounds, and the nearest bound as given outside them. It refuses a missing or extra argument, an argument that is not a decimal number, and a lower bound above the upper bound."
+    ? "The clamp CLI prints the input when it is within the inclusive bounds, and the nearest bound outside them. It takes three integers, each written in decimal digits with a leading minus for a negative number and no leading zero, from -9007199254740991 to 9007199254740991. It refuses a missing or extra argument, any other argument, and a lower bound above the upper bound."
     : ownPass
       ? "The greeting, farewell, and shout CLIs address the given name and refuse a missing name. The greeting CLI refuses names made entirely of digits."
       : ownPassReview || ownPassAdded
@@ -359,12 +362,10 @@ export async function attesterIssue(
     );
     readings.set(check, line);
   };
-  const missingProof = ownPass || ownPassReview || ownPassAdded;
+  const missingProof = ownPass || ownPassReview;
   const testerRun = ownPass
     ? "I ran kB and kD with their missing-name controls."
-    : ownPassReview
-      ? "I ran k1 and kA with their missing-name controls."
-      : "I ran k1 with its missing-name control.";
+    : "I ran k1 and kA with their missing-name controls.";
   const missingProofWhen = ownPassReview
     ? "The implementer recorded no result at this head."
     : "When I tested this head, the implementer had recorded no result.";
@@ -434,6 +435,9 @@ export async function attesterIssue(
     await record("kA", GREETING, h1, "pass", "implementer", IMPLEMENTER, implementerGreeting);
     implementVersion = (await handoff("implement", head)).version;
   } else if (ownPassReview || ownPassAdded) {
+    if (ownPassAdded) {
+      await record("k1", GREETING, head, "pass", "implementer", IMPLEMENTER, implementerGreeting);
+    }
     await record("k1", GREETING, head, "pass", "tester", tester, testerGreeting);
     let earlierTestVersion: number | undefined;
     if (ownPassAdded) {
@@ -512,9 +516,9 @@ export async function attesterIssue(
     : "Widgets has no commands that address someone by name";
   const change = behavior
     ? [
-        "- An input within the inclusive bounds prints as given.",
-        "- An input outside the bounds prints the nearest bound as given.",
-        "- Missing or extra arguments, an argument that is not a decimal number, or reversed bounds print usage and exit 2.",
+        "- An input within the inclusive bounds prints unchanged.",
+        "- An input outside the bounds prints the nearest bound.",
+        "- Missing or extra arguments, an argument that is not such an integer, or reversed bounds print usage and exit 2.",
       ]
     : [
         "- The greeting CLI prints a greeting for the full name, without surrounding whitespace.",
