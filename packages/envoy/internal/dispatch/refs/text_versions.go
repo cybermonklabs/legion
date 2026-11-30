@@ -23,7 +23,7 @@ import (
 // It is one read that takes no lock and writes nothing, so it gives the transaction no id: a
 // window writer sends it in its read step, before the one statement that writes the windows, and
 // the transaction still takes its id at that statement and holds it only to the commit
-// (writeWindows; docs' TestXidWindowBlockIndexWindowArm).
+// (windowWrite.write; docs' TestXidWindowBlockIndexWindowArm).
 func readWindowOwner(ctx context.Context, q Queryer, kind, id string) (itemblocks.WindowOwner, bool, error) {
 	var owner itemblocks.WindowOwner
 	var query string

@@ -114,8 +114,8 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 // whole, in the order embeddedRows takes them: a document's, an ask's, a comment's and a
 // message's. Each holds the embeddings kind of its windows, how many rows of the kind the plan
 // holds, and the owner key of the plan's row at an index, which each of that row's windows' ids
-// begins with (refs.writeWindows). refs.WindowKinds is the same kinds as a literal SQL list, the
-// list embeddings_window_owner's partial predicate names (migration 20261102233630).
+// begins with (refs.windowsStatement). refs.WindowKinds is the same kinds as a literal SQL list,
+// the list embeddings_window_owner's partial predicate names (migration 20261102233630).
 var windowedKinds = []struct {
 	kind  string
 	count func(plan *seedPlan) int
@@ -175,7 +175,7 @@ func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err er
 			owners = append(owners, windowed.owner(r.plan, index))
 		}
 	}
-	// A window's id is "<owner key>#<its first block>" (refs.writeWindows). The first window of
+	// A window's id is "<owner key>#<its first block>" (refs.windowsStatement). The first window of
 	// every owner is read in one pass over the window rows and joined to the owners the rule takes.
 	// A probe for each owner's first window by id (order by id limit 1) is one the planner answers
 	// by walking the primary key of (kind, id) in order until a row of the owner turns up: at scale

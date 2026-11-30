@@ -89,7 +89,7 @@ import (
 //     work, a sort, a diff, a JSON encode of a large value, a hash, or a wait on a lock or channel
 //     of this process, between two statements of the window;
 //   - a write whose command tag is SELECT - a writing CTE that ends in a select (refs/blocks.go's
-//     writeWindows), a writing function called through select - opens no window for the
+//     windowsStatement), a writing function called through select - opens no window for the
 //     collaborator check (xidAssigned reads the tag), so a call after it, before the
 //     transaction's next tagged write or its COMMIT, is not reported. Such a write is not always
 //     its transaction's last statement: api/ask_snooze.go's snooze, a writing CTE that ends in a

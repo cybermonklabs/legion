@@ -176,14 +176,15 @@ var readsWithoutAViewer = map[string]string{
 	"BlockTextAt":  nodeDetail,
 	"BlockTexts": "it reads the text of each block GET /api/v1/reference-targets has already named through TargetNames, " +
 		"which binds each block's predicate, as CurrentBlockText and CurrentItemBlockText read one, and answers nothing of any other node",
-	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
-	"CurrentBlockText":     nodeDetail,
-	"CurrentItemBlockText": nodeDetail,
-	"DocumentIsCited":      noNode,
-	"DocumentsOwedWindows": serverWork,
-	"DriftedExcerpts":      serverWork,
-	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
-	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
+	"CountedChanges":         serverWork + " - a write records what its own text cites, as the addresses that text already spells",
+	"CurrentBlockText":       nodeDetail,
+	"CurrentItemBlockText":   nodeDetail,
+	"DocumentIsCited":        noNode,
+	"DocumentsMarkedWindows": serverWork + " - the block-index tick's window arm lists the documents a vector set is owed the windows of",
+	"DocumentsOwedWindows":   serverWork,
+	"DriftedExcerpts":        serverWork,
+	"ExcerptsMoved":          serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
+	"HeldTargets":            serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
 	"IssueAncestors": "every caller is a rule of a write - a reparent's cycle refusal, an issue event's ancestors, the near-copy " +
 		"gate's exclusion, a block pointer's ancestor rule, the scope a result's check resolves in and a status change's " +
 		"include_parent plan, which moves each ancestor that is not in work into work so that the parent status rule (R24) " +
@@ -200,12 +201,14 @@ var readsWithoutAViewer = map[string]string{
 		"an issue's own priority or its parent moves, each of which takes its priority from that issue in whatever project " +
 		"it is in - and a set that skipped an issue its writer may not see would leave that issue's resolved priority, to " +
 		"every reader that keeps one from its events, as it was before the write; it names none of them to the writer",
-	"IssueRepository":  noNode,
-	"ItemBlockAt":      nodeDetail,
-	"ItemsOwedWindows": serverWork,
-	"ListOwed":         serverWork,
-	"ListOwedAfter":    serverWork + " - the forms drain walks its queue by a keyset cursor, a batch a pass",
-	"NextExcerptRetry": serverWork,
+	"IssueRepository":     noNode,
+	"ItemBlockAt":         nodeDetail,
+	"ItemsMarkedWindows":  serverWork + " - the block-index tick's window arm lists the items a vector set is owed the windows of",
+	"ItemsOwedWindows":    serverWork,
+	"ListOwed":            serverWork,
+	"ListOwedAfter":       serverWork + " - the forms drain walks its queue by a keyset cursor, a batch a pass",
+	"MarkSetWindowOwners": serverWork + " - the backfill of a new vector set marks every owner the window arm would take for it",
+	"NextExcerptRetry":    serverWork,
 	"OutermostContainerAt": "it reads, for one document block its caller has already read and pinned to a version - through Node, " +
 		"or, for a removed pin, through blockReferenceNode's own refs.VisibleKind test of the block, since Node answers a hidden block " +
 		"as a removed one - the text at that version of the block at the document's top level that held it, and the caller answers " +

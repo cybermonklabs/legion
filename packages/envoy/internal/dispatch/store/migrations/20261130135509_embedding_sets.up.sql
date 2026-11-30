@@ -47,6 +47,30 @@
 --     that read a mark deletes exactly the mark it read and one made after its read survives. A
 --     mark writes no item state table, so it adds no writer to the owner-lock census
 --     (api/item_writer_census_test.go).
+--
+--     The mark order. Every statement that takes rows of embedding_windows_owed takes them in one
+--     order, (set_id, kind, owner_key), the table's key: the window write's lock of the marks it
+--     read before it deletes them (refs' windowsStatement), the inserts of a retitle
+--     (embedding_windows_owe_issue), of a rename (api's renameArtifactTo), of the backfill
+--     (refs.MarkSetWindowOwners) and of the trigger on the state tables (embedding_windows_owe),
+--     and the lock before embedding_windows_forget's delete. Each of them waits for a mark
+--     another transaction holds - a lock of the row, or the transaction that inserted the key -
+--     only while it holds no mark later in that order, so no two of them wait on each other: a
+--     window write deleting an owner's marks of two sets and a retitle renewing the same two would
+--     otherwise each hold one and wait for the other, and Postgres would fail one of them. A
+--     delete takes its rows in no set order, so each delete locks its rows in this order first,
+--     with a select of them ordered by the key, for update.
+--
+--     The trigger on the state tables marks one owner a row, so a statement that sets
+--     windows_owed_at on several owners takes their marks in the order it writes their rows, which
+--     is not the mark order: an update takes its rows in no set order, and the trigger takes an
+--     owner's marks of every set before the next owner's. Each runtime statement that does - the
+--     restore of an issue's withdrawn asks (docs.WriteRestoredAsks) and of decided asks' wordings
+--     (docs' restoreWordings), whose updates of asks mark each ask through asks_item_blocks_owed
+--     (item_blocks_owe), and rebuild-refs' marks of every comment, message and ask
+--     (refs.RebuildAll) - first takes the marks of the owners it is about to mark, in its own
+--     transaction, in the mark order (embedding_windows_owe_owners), so each mark the trigger then
+--     writes is one the transaction holds already and waits for nobody.
 --   - embedding_set_moves, the record of a move of search from one set to the next, at most one for
 --     each pair, with the counts it was decided on.
 --   - embedding_rate_limits, one token bucket per embedder identity, beside embeddings_rate_limit
@@ -77,19 +101,45 @@
 --   - embedding_set_enqueue, the one write of a row of embedding_set_rows for one set, as
 --     20261109120000's embeddings_enqueue_window writes embeddings: a write that leaves the text as
 --     it was writes nothing, and a new text starts the row's attempts and its wait again.
---   - embedding_set_enqueue_window(version, kind, id, text, covers), one window at one text
---     version, into every live set of the new store at that version.
+--   - embedding_set_enqueue_window(set_id, kind, id, text, covers), one window into the one set of
+--     the new store set_id names, with the owner's project resolved as embeddings_enqueue_window
+--     resolves it. refs' window statement calls it for each set that is owed the owner's windows,
+--     each with the window's text at that set's text version.
 --   - embedding_set_enqueue_issue(key, title), an issue's text into every live set of the new
 --     store, each at the text of its own version.
 --   - embeddings_enqueue_issue and embeddings_enqueue_issue_spec, 0140's trigger functions: each
 --     still calls embeddings_enqueue exactly as 0140 does, then sends the issue to every live set
 --     of the new store. A build before this one runs the same triggers, so its issue writes reach
---     every set while a release rolls.
+--     every set while a release rolls. embeddings_enqueue_issue, which 0073's trigger runs on an
+--     update of the title too, then marks a changed title's owners (embedding_windows_owe_issue).
 --   - embedding_windows_owe, the trigger on comment_block_state, message_block_state,
 --     ask_block_state and document_block_versions that marks an owner for every live set of the
 --     new store whenever a write sets its windows_owed_at: so every write that owes an owner its
 --     windows owes them in every set, whichever build made the write and whichever build clears
 --     windows_owed_at. With no set of the new store it is one probe of the catalog's live index.
+--   - embedding_window_owners_of_issue(key) and embedding_window_owners_of_document(artifact_id),
+--     the owners whose windows' context at text version 2 names an issue's title, or a document's
+--     name (itemblocks.PassageContext): the issue's documents, comments, messages and asks, and a
+--     document with the comments and asks on it, each of them only where the window arm would take
+--     it, which is an owner the block index has reached, as refs.DocumentsOwedWindows and
+--     refs.ItemsOwedWindows read it (a document indexed at a version or holding a block, an item
+--     whose state row holds a sum or that holds a current block). An owner the index has not
+--     reached has no window to make current, and the index marks it when it reaches it.
+--   - embedding_windows_owe_issue(key), the retitle's marks: each owner of
+--     embedding_window_owners_of_issue, for every live set of the new store at text version 2, a
+--     mark already there taking a new generation, so a window write that read the mark before the
+--     retitle leaves it (refs' window statement deletes the generation it read). Nothing is marked
+--     for a set at text version 1, the embeddings store's among them: such a set embeds main's
+--     text, and main marks nothing on a retitle, so the current set's live answers do not move at
+--     the merge (RC1 of dispatch://INFRA-5538). api's renameArtifactTo writes a rename's marks
+--     for the same sets, of embedding_window_owners_of_document, in the statement that writes the
+--     name.
+--   - embedding_windows_forget, the trigger that deletes an owner's marks with its state row, which
+--     goes only with the owner itself (on delete cascade): a removed document's marks would
+--     otherwise stay, owed for ever to a set that no write can fill.
+--   - embedding_windows_owe_owners(kind, owner_keys), the marks of the given owners for every live
+--     set of the new store, in the mark order, which a statement that marks several owners
+--     through the trigger takes first (embedding_windows_owed's "The mark order" above).
 --
 -- Every name the new bodies hold is written with its schema, and every function they call with
 -- pg_catalog, as 20261124011834 writes its own: these functions run under the caller's
@@ -100,14 +150,14 @@
 -- tables waits for nothing, and a write of one of them, or a heartbeat of a server process, waits for
 -- the migration to commit. The migration reads no row, so it holds those locks for as long as its
 -- catalog writes take. The functions and the new tables come first, since they lock no existing
--- table, then the triggers in one fixed order, then server_processes last, so the heartbeats wait
--- the shortest. A writer that takes two of these tables in another order closes a cycle with the
--- migration while it holds one lock and waits for the next; the lock_timeout below, 500 ms, is
--- shorter than deadlock_timeout (1 s by default), so the migration gives up first, as
--- 20261124011834 says, having applied nothing, and pgmigrate applies it again. It carries that
--- migration's cost too: the census refuses it while an autovacuum that Postgres will not cancel in
--- time holds a lock on one of the five tables it touches (internal/pgmigrate/census.go,
--- cancelsAutovacuum).
+-- table, then the triggers in one fixed order, each table's two together, then server_processes
+-- last, so the heartbeats wait the shortest. A writer that takes two of these tables in another
+-- order closes a cycle with the migration while it holds one lock and waits for the next; the
+-- lock_timeout below, 500 ms, is shorter than deadlock_timeout (1 s by default), so the migration
+-- gives up first, as 20261124011834 says, having applied nothing, and pgmigrate applies it again.
+-- It carries that migration's cost too: the census refuses it while an autovacuum that Postgres
+-- will not cancel in time holds a lock on one of the five tables it touches
+-- (internal/pgmigrate/census.go, cancelsAutovacuum).
 --
 -- Why the census admits it. Each statement is a catalog-only kind (pgmigrate's
 -- catalogOnlyStatements): a set of lock_timeout; create table, with no INHERITS or PARTITION OF,
@@ -268,23 +318,12 @@ begin
   end if;
 end $$;
 
--- One window at text version p_version, into every live set of the new store at that version, in
--- the order of their ids, so two writers of one window take its rows in one order.
-create function public.embedding_set_enqueue_window(p_version smallint, p_kind text, p_id text, p_text text, p_covers text[]) returns void
+-- One window into the one set of the new store p_set_id names, with the owner's project resolved
+-- as embeddings_enqueue_window resolves it.
+create function public.embedding_set_enqueue_window(p_set_id integer, p_kind text, p_id text, p_text text, p_covers text[]) returns void
 language plpgsql as $$
-declare
-  v_project text;
 begin
-  perform 1 from public.embedding_sets s
-  where s.store = 'embedding_set_rows' and s.dropped_at is null and s.text_version = p_version;
-  if not found then
-    return;
-  end if;
-  v_project := public.embeddings_owner_project_key(p_kind, p_id);
-  perform public.embedding_set_enqueue(s.id, p_kind, p_id, p_text, p_covers, v_project)
-  from public.embedding_sets s
-  where s.store = 'embedding_set_rows' and s.dropped_at is null and s.text_version = p_version
-  order by s.id;
+  perform public.embedding_set_enqueue(p_set_id, p_kind, p_id, p_text, p_covers, public.embeddings_owner_project_key(p_kind, p_id));
 end $$;
 
 -- An issue's text into every live set of the new store, each at its own text version, in the order
@@ -307,11 +346,18 @@ begin
   order by s.id;
 end $$;
 
--- 0140's function, which then sends the issue to every live set of the new store.
+-- 0140's function, which then sends the issue to every live set of the new store, and marks the
+-- owners whose context names a changed title (embedding_windows_owe_issue). 0073's trigger runs it
+-- on an update of the title whether or not the title changed, so the marks wait for a change.
 create or replace function embeddings_enqueue_issue() returns trigger language plpgsql as $$
 begin
   perform embeddings_enqueue('issue', new.key, issue_embedding_text(new.title, issue_embedding_spec(new.key)));
   perform public.embedding_set_enqueue_issue(new.key, new.title);
+  if tg_op = 'UPDATE' then
+    if old.title is distinct from new.title then
+      perform public.embedding_windows_owe_issue(new.key);
+    end if;
+  end if;
   return new;
 end;
 $$;
@@ -332,6 +378,89 @@ begin
   return new;
 end;
 $$;
+
+-- The owners whose windows' context at text version 2 names issue p_key's title, each where the
+-- window arm would take it: the issue's documents, comments, messages and asks the block index has
+-- reached, by the predicates of refs.DocumentsOwedWindows and refs.ItemsOwedWindows.
+create function public.embedding_window_owners_of_issue(p_key text) returns table (kind text, owner_key text)
+language sql stable as $$
+  select 'document_block', a.id::text
+  from public.artifacts a join public.document_block_versions v on v.artifact_id = a.id
+  where a.issue_key = p_key
+    and (v.version is not null or exists (select 1 from public.document_blocks b where b.artifact_id = a.id))
+  union all
+  select 'comment_block', 'comment/' || c.id::text
+  from public.comments c join public.comment_block_state s on s.comment_id = c.id
+  where c.issue_key = p_key
+    and (s.body_sha256 is not null or exists (select 1 from public.comment_blocks b where b.comment_id = c.id and b.position is not null))
+  union all
+  select 'message_block', 'message/' || m.id::text
+  from public.messages m join public.message_block_state s on s.message_id = m.id
+  where m.issue_key = p_key
+    and (s.body_sha256 is not null or exists (select 1 from public.message_blocks b where b.message_id = m.id and b.position is not null))
+  union all
+  select 'ask_part', 'ask/' || k.id::text
+  from public.asks k join public.ask_block_state s on s.ask_id = k.id
+  where k.issue_key = p_key
+    and (s.body_sha256 is not null or exists (select 1 from public.ask_blocks b where b.ask_id = k.id and b.position is not null))
+$$;
+
+-- The owners whose windows' context at text version 2 names document p_artifact_id's name, each
+-- where the window arm would take it: the document itself, and the comments and asks written on it,
+-- which stand on a project document (comments_one_owner, asks_one_owner).
+create function public.embedding_window_owners_of_document(p_artifact_id uuid) returns table (kind text, owner_key text)
+language sql stable as $$
+  select 'document_block', v.artifact_id::text
+  from public.document_block_versions v
+  where v.artifact_id = p_artifact_id
+    and (v.version is not null or exists (select 1 from public.document_blocks b where b.artifact_id = v.artifact_id))
+  union all
+  select 'comment_block', 'comment/' || c.id::text
+  from public.comments c join public.comment_block_state s on s.comment_id = c.id
+  where c.artifact_id = p_artifact_id
+    and (s.body_sha256 is not null or exists (select 1 from public.comment_blocks b where b.comment_id = c.id and b.position is not null))
+  union all
+  select 'ask_part', 'ask/' || k.id::text
+  from public.asks k join public.ask_block_state s on s.ask_id = k.id
+  where k.artifact_id = p_artifact_id
+    and (s.body_sha256 is not null or exists (select 1 from public.ask_blocks b where b.ask_id = k.id and b.position is not null))
+$$;
+
+-- A retitle's marks: each owner whose context names issue p_key's title, for every live set of the
+-- new store at text version 2, inserted in the mark order (the header, embedding_windows_owed); a
+-- mark already there takes a new generation. With no such set it is one probe of the catalog.
+create function public.embedding_windows_owe_issue(p_key text) returns void
+language plpgsql as $$
+begin
+  perform 1 from public.embedding_sets s
+  where s.store = 'embedding_set_rows' and s.dropped_at is null and s.text_version = 2;
+  if not found then
+    return;
+  end if;
+  insert into public.embedding_windows_owed (set_id, kind, owner_key)
+  select s.id, o.kind, o.owner_key
+  from public.embedding_sets s cross join public.embedding_window_owners_of_issue(p_key) o
+  where s.store = 'embedding_set_rows' and s.dropped_at is null and s.text_version = 2
+  order by s.id, o.kind, o.owner_key
+  on conflict (set_id, kind, owner_key) do update set generation = default;
+end $$;
+
+-- The marks of owners p_owner_keys, of window kind p_kind, for every live set of the new store,
+-- inserted in the mark order (the header, embedding_windows_owed), each owner once; a mark already
+-- there takes a new generation. The transaction of a statement that sets windows_owed_at on several
+-- owners calls it before that statement (the header names them), so the marks the trigger on the
+-- state tables then writes are rows the transaction holds already, taken in the mark order.
+create function public.embedding_windows_owe_owners(p_kind text, p_owner_keys text[]) returns void
+language plpgsql as $$
+begin
+  insert into public.embedding_windows_owed (set_id, kind, owner_key)
+  select s.id, p_kind, o.owner_key
+  from public.embedding_sets s
+  cross join (select distinct u.owner_key from pg_catalog.unnest(p_owner_keys) as u (owner_key)) o
+  where s.store = 'embedding_set_rows' and s.dropped_at is null
+  order by s.id, o.owner_key
+  on conflict (set_id, kind, owner_key) do update set generation = default;
+end $$;
 
 -- A statement's rows of embedding_set_rows: one delta row per class it moved, its old rows minus and
 -- its new rows plus, so an update that leaves each row in its class writes none. Each branch reads
@@ -378,7 +507,9 @@ begin
 end $$;
 
 -- A write that sets an owner's windows_owed_at marks the owner, under its window kind (tg_argv[0]),
--- for every live set of the new store; a mark already there takes a new generation.
+-- for every live set of the new store, inserted in the mark order (the header,
+-- embedding_windows_owed): the kind and the owner are this row's, so it is the order of the sets'
+-- ids. A mark already there takes a new generation.
 create function public.embedding_windows_owe() returns trigger
 language plpgsql as $$
 declare
@@ -404,6 +535,34 @@ begin
   return null;
 end $$;
 
+-- The delete of an owner's state row, which goes only with the owner (on delete cascade), takes the
+-- owner's marks, under its window kind (tg_argv[0]), of every set: no write can fill them. It locks
+-- them in the mark order (the header, embedding_windows_owed) before the delete, which takes its
+-- rows in no set order.
+create function public.embedding_windows_forget() returns trigger
+language plpgsql as $$
+declare
+  v_owner text;
+begin
+  if tg_argv[0] = 'document_block' then
+    v_owner := old.artifact_id::text;
+  elsif tg_argv[0] = 'comment_block' then
+    v_owner := 'comment/' || old.comment_id::text;
+  elsif tg_argv[0] = 'message_block' then
+    v_owner := 'message/' || old.message_id::text;
+  elsif tg_argv[0] = 'ask_part' then
+    v_owner := 'ask/' || old.ask_id::text;
+  else
+    raise exception 'embedding_windows_forget: unknown window kind %', tg_argv[0];
+  end if;
+  perform 1 from public.embedding_windows_owed o
+  where o.kind = tg_argv[0] and o.owner_key = v_owner
+  order by o.set_id, o.kind, o.owner_key
+  for update;
+  delete from public.embedding_windows_owed o where o.kind = tg_argv[0] and o.owner_key = v_owner;
+  return null;
+end $$;
+
 create trigger embedding_set_count_insert after insert on public.embedding_set_rows
   referencing new table as new_rows
   for each statement execute function public.embedding_set_count_rows();
@@ -416,14 +575,23 @@ create trigger embedding_set_count_delete after delete on public.embedding_set_r
 create trigger embedding_set_count_truncate after truncate on public.embedding_set_rows
   for each statement execute function public.embedding_set_rows_truncated();
 
--- The triggers of the four state tables, in the order "What it locks" names.
+-- The triggers of the four state tables, in the order "What it locks" names, each table's two
+-- together.
 create trigger embedding_windows_owed_mark after insert or update of windows_owed_at on public.document_block_versions
   for each row when (new.windows_owed_at is not null) execute function public.embedding_windows_owe('document_block');
+create trigger embedding_windows_owed_forget after delete on public.document_block_versions
+  for each row execute function public.embedding_windows_forget('document_block');
 create trigger embedding_windows_owed_mark after insert or update of windows_owed_at on public.comment_block_state
   for each row when (new.windows_owed_at is not null) execute function public.embedding_windows_owe('comment_block');
+create trigger embedding_windows_owed_forget after delete on public.comment_block_state
+  for each row execute function public.embedding_windows_forget('comment_block');
 create trigger embedding_windows_owed_mark after insert or update of windows_owed_at on public.message_block_state
   for each row when (new.windows_owed_at is not null) execute function public.embedding_windows_owe('message_block');
+create trigger embedding_windows_owed_forget after delete on public.message_block_state
+  for each row execute function public.embedding_windows_forget('message_block');
 create trigger embedding_windows_owed_mark after insert or update of windows_owed_at on public.ask_block_state
   for each row when (new.windows_owed_at is not null) execute function public.embedding_windows_owe('ask_part');
+create trigger embedding_windows_owed_forget after delete on public.ask_block_state
+  for each row execute function public.embedding_windows_forget('ask_part');
 
 alter table public.server_processes add column vector_set_ids integer[];

@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -700,7 +700,7 @@ const DocumentWindowKind = "document_block"
 
 // WindowKinds is every kind an embeddings window row is written under, as a literal SQL list. A
 // statement naming them as literals is one the planner can prove embeddings_window_owner's
-// partial predicate for, whatever a parameter holds (writeWindows).
+// partial predicate for, whatever a parameter holds (windowsStatement).
 const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_part')`
 
 // BlockEmbeddingStates is where meaning search stands on each block of the owner whose windows
@@ -709,7 +709,7 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 // vector. A block no window covers is in no entry of the map, which a reader of one block reads
 // as model.BlockNotEmbedded - a block the indexer puts in no window, and every block of an owner
 // whose windows are not written yet. The read names the window kinds as literals beside the
-// parameter, as every read and write of a window does (writeWindows), so the planner can prove
+// parameter, as every read and write of a window does (windowsStatement), so the planner can prove
 // embeddings_window_owner's partial predicate and reach the owner's rows through that index.
 //
 // It lives here, with the writes of the rows it reads, so the list of window kinds is held in
@@ -750,33 +750,71 @@ func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string)
 // beside them, so the window arm can tell these windows from ones an older build left behind:
 // blocks are the document's blocks in document order, each parent before its children, and
 // markdown the text they index into. The owner key of a document's windows is its artifact id,
-// and the context of each is the document's own title and the heading above the window
-// (itemblocks.DocumentWindows, at text version 1).
+// and the context of each is the document's at the text version of the set it is written to
+// (itemblocks.DocumentWindows): main's, the document's own title and the heading above the
+// window, at text version 1, and at text version 2 its owner issue's key and title before them,
+// where it has an owner issue.
+//
+// It writes every set that is owed the document's windows (readWindowTargets): the embeddings
+// store's set as main writes it, and each set of the new store holding a mark of the document.
 //
 // It is the one writer of a document's windows. A version write records the blocks and marks
 // the document owed the windows that stand for them, which the block-index tick's window arm
 // writes (BlockIndexing.Queue, docs.windowDocument), windowing the stored latest version's
 // markdown - the text the version write indexed - a tick behind that write.
 //
-// The title the windows embed is read first, and the one statement that writes them is the only
-// one after it, so the transaction takes its transaction id at that statement and holds it only
-// to the commit.
+// What the windows embed is read first - the sets owed them, then the title, and the key and the
+// title of the owner issue where a set at text version 2 is owed them (readWindowOwner) - and the
+// one statement that writes them is the only one after it, so the transaction takes its
+// transaction id at that statement and holds it only to the commit.
 func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []model.ArtifactBlock) error {
-	title, err := documentTitle(ctx, tx, artifactID)
+	write, err := readDocumentWindows(ctx, tx, artifactID, markdown, blocks)
 	if err != nil {
 		return err
 	}
+	return write.write(ctx, tx)
+}
+
+// readDocumentWindows is WriteDocumentWindows' read step: the sets owed document artifactID's
+// windows, what their contexts are read from, and the windows of blocks at each text version one
+// of those sets embeds, as the one write it leaves to send. It writes nothing.
+func readDocumentWindows(ctx context.Context, q Queryer, artifactID, markdown string, blocks []model.ArtifactBlock) (windowWrite, error) {
+	targets, err := readWindowTargets(ctx, q, DocumentWindowKind, artifactID,
+		`select v.windows_owed_at is not null from document_block_versions v where v.artifact_id = $3::uuid`, artifactID)
+	if err != nil {
+		return windowWrite{}, err
+	}
+	var owner itemblocks.WindowOwner
+	if targets.embeds(itemblocks.TextTwo) {
+		var found bool
+		if owner, found, err = readWindowOwner(ctx, q, DocumentWindowKind, artifactID); err != nil {
+			return windowWrite{}, err
+		} else if !found {
+			return windowWrite{}, fmt.Errorf("read the owner of %s for its windows: %w", artifactID, pgx.ErrNoRows)
+		}
+	} else {
+		title, err := documentTitle(ctx, q, artifactID)
+		if err != nil {
+			return windowWrite{}, err
+		}
+		owner = itemblocks.WindowOwner{Kind: itemblocks.DocumentOwner, DocumentName: title}
+	}
 	nodes, _, _ := uniqueBlocks(blocks)
+	texts := documentBlockTexts(markdown, nodes)
 	// The state is read from document_block_versions inside the statement, which also clears the
 	// marker that listed the document, so the clear and the windows it stands for cannot come
 	// apart (DocumentsOwedWindows).
-	return writeWindows(ctx, tx, DocumentWindowKind, artifactID,
-		itemblocks.DocumentWindows(itemblocks.TextOne, itemblocks.WindowOwner{Kind: itemblocks.DocumentOwner, DocumentName: title},
-			documentBlockTexts(markdown, nodes)), blockState{
-			query: `update document_block_versions v set windows_owed_at = null
-			          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
-			args: []any{artifactID},
-		})
+	write := windowWrite{kind: DocumentWindowKind, ownerKey: artifactID, targets: targets, state: blockState{
+		query: `update document_block_versions v set windows_owed_at = null
+		          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
+		args: []any{artifactID},
+	}}
+	for index, version := range textVersions {
+		if targets.embeds(version) {
+			write.windows[index] = itemblocks.DocumentWindows(version, owner, texts)
+		}
+	}
+	return write, nil
 }
 
 // documentTitle is the name document artifactID's artifacts row holds, which the windows of its
@@ -807,100 +845,172 @@ func documentBlockTexts(markdown string, nodes []model.ArtifactBlock) []itembloc
 	return blocks
 }
 
-// blockState is how one write of an owner's windows (writeWindows) tells that write what state
-// the blocks those windows cover are in: one query returning a single block_state column, which
-// the write runs as a common table expression and stamps beside the windows. Both owners'
-// queries are updates: an item's clears the marker that listed it on the kind's state row and
-// returns the state that row holds (clearItemWindowsOwed), and a document's clears the same
-// marker on document_block_versions and returns the version its blocks are indexed at
-// (WriteDocumentWindows). The query numbers its parameters from $5 and passes their values in
-// args, since writeWindows holds $1 to $4.
+// blockState is how one write of an owner's windows (windowsStatement) tells that write what
+// state the blocks those windows cover are in: one query returning a single block_state column,
+// which the write runs as a common table expression and stamps beside the embeddings store's
+// windows. Both owners' queries are updates: an item's clears the marker that listed it on the
+// kind's state row and returns the state that row holds (clearItemWindowsOwed), and a document's
+// clears the same marker on document_block_versions and returns the version its blocks are
+// indexed at (readDocumentWindows). The query numbers its parameters from $5 and passes their
+// values in args, since a write of the embeddings store's set holds $1 to $4.
 type blockState struct {
 	query string
 	args  []any
 }
 
-// writeWindows writes windows as the windows of owner ownerKey, of kind kind, in the caller's
-// transaction: each takes the id "<owner key>#<its id suffix>" through
-// embeddings_enqueue_window, which rewrites a row only where the hash of its text moved, and the
-// owner's rows of that kind the new set does not name are deleted. Rewriting an owner's windows
-// when none of them changed therefore leaves every row's vector, attempts and wait as they
-// stand, and an owner left with no block loses every window it had.
+// windowsStatement is the one statement that writes w's windows, with its arguments. It writes
+// each set w.targets names, in the caller's transaction: each window takes the id "<owner
+// key>#<its id suffix>", the same in every set, and the owner's rows of that kind a written set
+// holds and the windows do not name are deleted. Rewriting an owner's windows when none of them
+// changed therefore leaves every row's vector, attempts and wait as they stand, and an owner left
+// with no block loses every window it had.
+//
+// The embeddings store's set is written as main writes it: each window at text version 1 through
+// embeddings_enqueue_window, which rewrites a row only where the hash of its text moved, the
+// delete of the rows it no longer names (`dropped`), and the state query, which clears the
+// marker that listed the owner, an item's and a document's alike (clearItemWindowsOwed,
+// readDocumentWindows), and returns the state it stamps beside the windows (`stamped`). A set of
+// the new store is written each window at the set's own text version through
+// embedding_set_enqueue_window, with the delete of its rows the windows do not name
+// (`set_dropped`), and the marks of the sets written, of the generations the read step read, are
+// deleted (`unowed`), so a mark made after that read stays for the next write. The delete of a
+// post writes every set of the new store to no window and deletes every mark of the owner. The
+// marks are locked first, in the mark order every statement takes them in, (set_id, kind,
+// owner_key) (migration 20261130135509's header, embedding_windows_owed), by a select of them
+// ordered by that key, for update (`owed_locked`), and `unowed` deletes those rows: a delete
+// takes its rows in no set order, so one that locked a later set's mark while it waited for an
+// earlier one could deadlock with a retitle that renews both. A mark a retitle renewed while the
+// lock waited is read again at its new generation and left.
 //
 // The whole write is one statement, so a document of fifty windows costs one round trip, and the
-// marker that listed the owner is settled in that same round trip, an item's and a document's
-// alike (clearItemWindowsOwed, WriteDocumentWindows). It is the last statement of the
-// transaction that sends it, and everything it writes was decided before it, so the transaction
-// takes its transaction id here and holds it only to the commit (WriteDocumentWindows,
-// WriteItemWindows). The windows go through jsonb_to_recordset in the top-level select; the
-// state query, the stamp of what it returns and the delete are common table expressions, and
-// Postgres runs a data-modifying one exactly once and to completion whether or not the select
-// reads it. The delete cannot race the enqueue: it names only ids the new set does not hold, and
-// the enqueue writes only ids it does.
+// markers that listed the owner are settled in that same round trip. It is the last statement of
+// the transaction that sends it (windowWrite.write). The windows go through jsonb_to_recordset in
+// the top-level selects, one for each set's text version; the state query, the stamp, the deletes
+// and the delete of the marks are common table expressions, and Postgres runs a data-modifying
+// one exactly once and to completion whether or not the select reads it. A delete cannot race an
+// enqueue: it names only ids the windows do not hold, and the enqueue writes only ids they do.
 //
-// The delete names the kind twice, as the parameter and in the literal list of every window
-// kind, because a generic plan knows nothing of what the parameter holds: the literal list is
-// what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
-// rows through that index.
-func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
-	if err != nil {
-		return err
+// A delete names the kind twice, as the parameter and in the literal list of every window kind,
+// because a generic plan knows nothing of what the parameter holds: the literal list is what lets
+// the planner prove the predicate of embeddings_window_owner, and of embedding_set_rows_window_owner,
+// and read the owner's rows through that index. A set's id is a parameter here, since the queue's
+// indexes are every set's and none is partial on one.
+func windowsStatement(w windowWrite) (string, []any, error) {
+	args := []any{w.kind, w.ownerKey}
+	bind := func(value any) string {
+		args = append(args, value)
+		return "$" + strconv.Itoa(len(args))
 	}
-	if _, err := tx.Exec(ctx, statement, args...); err != nil {
-		return fmt.Errorf("write the windows of %s %s: %w", kind, ownerKey, err)
+	var boundIDs string
+	idsParameter := func() string {
+		if boundIDs == "" {
+			boundIDs = bind(w.ids())
+		}
+		return boundIDs
 	}
-	return nil
-}
-
-// queueWindows is writeWindows' one statement queued on a write phase's batch, for a writer that
-// decides the windows before it writes anything and sends its writes as one batch: the delete of
-// a post, whose item is left with no block and so with no window (TombstoneItem).
-func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
-	if err != nil {
-		return err
+	var payloads [len(textVersions)]string
+	payloadParameter := func(version itemblocks.TextVersion) (string, error) {
+		index := version.Number() - 1
+		if payloads[index] == "" {
+			payload, err := windowPayload(w.kind, w.ownerKey, w.windows[index])
+			if err != nil {
+				return "", err
+			}
+			payloads[index] = bind(payload)
+		}
+		return payloads[index], nil
 	}
-	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
-	return nil
-}
-
-// windowsStatement is the one statement writeWindows sends and queueWindows queues, with its
-// arguments.
-func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, error) {
-	type row struct {
-		Suffix string   `json:"suffix"`
-		Text   string   `json:"text"`
-		Covers []string `json:"covers"`
-	}
-	rows := make([]row, len(windows))
-	ids := make([]string, len(windows))
-	for i, window := range windows {
-		rows[i] = row{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
-		ids[i] = ownerKey + "#" + window.IDSuffix
-	}
-	payload, err := json.Marshal(rows)
-	if err != nil {
-		return "", nil, fmt.Errorf("encode the windows of %s %s: %w", kind, ownerKey, err)
-	}
-	return `
-		with state as (
-			` + state.query + `
-		),
-		stamped as (
+	var ctes, selects []string
+	if w.targets.embeddings {
+		// $3 and $4, and the state query's own from $5 on.
+		windows, err := payloadParameter(itemblocks.TextOne)
+		if err != nil {
+			return "", nil, err
+		}
+		ids := idsParameter()
+		args = append(args, w.state.args...)
+		ctes = append(ctes, `state as (
+			`+w.state.query+`
+		)`, `stamped as (
 			insert into embedding_window_states (kind, owner_key, block_state, written_at)
 			select $1::text, $2::text, state.block_state, now() from state
 			on conflict (kind, owner_key) do update
 			  set block_state = excluded.block_state, written_at = excluded.written_at
-		),
-		dropped as (
+		)`, `dropped as (
 			delete from embeddings
-			where kind = $1 and kind in ` + WindowKinds + `
-			  and split_part(id, '#', 1) = $2 and id <> all($4::text[])
-		)
-		select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers)
-		from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])
-	`, append([]any{kind, ownerKey, payload, ids}, state.args...), nil
+			where kind = $1 and kind in `+WindowKinds+`
+			  and split_part(id, '#', 1) = $2 and id <> all(`+ids+`::text[])
+		)`)
+		selects = append(selects, `select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers)
+		from jsonb_to_recordset(`+windows+`::jsonb) as w (suffix text, text text, covers text[])`)
+	}
+	switch {
+	case w.targets.everySet:
+		ctes = append(ctes, `set_dropped as (
+			delete from embedding_set_rows
+			where set_id in (select s.id from embedding_sets s where s.store = 'embedding_set_rows')
+			  and kind = $1 and kind in `+WindowKinds+`
+			  and split_part(id, '#', 1) = $2 and id <> all(`+idsParameter()+`::text[])
+		)`, `owed_locked as (
+			select o.set_id, o.kind, o.owner_key from embedding_windows_owed o
+			where o.kind = $1 and o.owner_key = $2
+			order by o.set_id, o.kind, o.owner_key
+			for update
+		)`, `unowed as (
+			delete from embedding_windows_owed o using owed_locked l
+			where o.set_id = l.set_id and o.kind = l.kind and o.owner_key = l.owner_key
+		)`)
+	case len(w.targets.sets) > 0:
+		sets := make([]int64, len(w.targets.sets))
+		generations := make([]int64, len(w.targets.sets))
+		for i, set := range w.targets.sets {
+			sets[i], generations[i] = set.id, set.generation
+		}
+		written := bind(sets)
+		ctes = append(ctes, `set_dropped as (
+			delete from embedding_set_rows
+			where set_id = any(`+written+`::integer[]) and kind = $1 and kind in `+WindowKinds+`
+			  and split_part(id, '#', 1) = $2 and id <> all(`+idsParameter()+`::text[])
+		)`, `owed_locked as (
+			select o.set_id, o.kind, o.owner_key, o.generation from embedding_windows_owed o
+			join unnest(`+written+`::integer[], `+bind(generations)+`::bigint[]) as read (set_id, generation)
+			  on o.set_id = read.set_id and o.generation = read.generation
+			where o.kind = $1 and o.owner_key = $2
+			order by o.set_id, o.kind, o.owner_key
+			for update of o
+		)`, `unowed as (
+			delete from embedding_windows_owed o using owed_locked l
+			where o.set_id = l.set_id and o.kind = l.kind and o.owner_key = l.owner_key and o.generation = l.generation
+		)`)
+		for _, version := range textVersions {
+			var atVersion []int64
+			for _, set := range w.targets.sets {
+				if set.version == version {
+					atVersion = append(atVersion, set.id)
+				}
+			}
+			if len(atVersion) == 0 {
+				continue
+			}
+			windows, err := payloadParameter(version)
+			if err != nil {
+				return "", nil, err
+			}
+			selects = append(selects, `select embedding_set_enqueue_window(s.id, $1, $2 || '#' || w.suffix, w.text, w.covers)
+		from embedding_sets s
+		cross join jsonb_to_recordset(`+windows+`::jsonb) as w (suffix text, text text, covers text[])
+		where s.id = any(`+bind(atVersion)+`::integer[]) and s.store = 'embedding_set_rows' and s.dropped_at is null`)
+		}
+	}
+	if len(selects) == 0 {
+		return "", nil, fmt.Errorf("write the windows of %s %s: the write names no set to write", w.kind, w.ownerKey)
+	}
+	return `
+		with ` + strings.Join(ctes, `,
+		`) + `
+		` + strings.Join(selects, `
+		union all
+		`), args, nil
 }
 
 // documentBlockState is the state of a document's blocks that its windows are stamped with
@@ -931,9 +1041,9 @@ const documentBlockState = `coalesce(v.version::text, '')`
 // migration 20261108070100 set it once for every document whose windows were already stale
 // when the column arrived. The one statement that writes a document's windows clears it,
 // beside the stamp of the version those windows were written from (WriteDocumentWindows,
-// writeWindows), so the clear and the windows cannot come apart; that statement's own
-// `dropped` is the only delete of a window row in the server, and a route that removes one
-// otherwise marks its owner here, or this read will not see it.
+// windowsStatement), so the clear and the windows cannot come apart; that statement's own
+// `dropped` and `set_dropped` are the only deletes of a window row in the server, and a route
+// that removes one otherwise marks its owner here, or this read will not see it.
 //
 // The reading this replaced decided owedness from state - whether a stamp stood at the
 // version the blocks are indexed at, and whether a window row existed at all - which is two
@@ -970,7 +1080,7 @@ func DocumentsOwedWindows(ctx context.Context, q Queryer, after string, limit in
 //     carries a spec.md whose markdown is empty, so the index holds no row of
 //     document_blocks for it to be found by. The arm windows such a document to no window,
 //     which deletes whatever windows a version that did hold blocks left behind and clears
-//     the marker in the one statement (WriteDocumentWindows, writeWindows). The semi-join
+//     the marker in the one statement (WriteDocumentWindows, windowsStatement). The semi-join
 //     this replaced dropped it, and since that statement is the only one that clears the
 //     marker, the row stayed marked for ever: an entry in the partial index that every later
 //     pass paid a probe for and no pass could ever remove (INFRA-988).

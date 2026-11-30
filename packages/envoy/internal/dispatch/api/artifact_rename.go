@@ -18,7 +18,8 @@ type renameArtifactInput struct {
 	Name string `json:"name" required:"true"`
 }
 
-// renameArtifact corrects a document's title. It writes artifacts.name and nothing else: the
+// renameArtifact corrects a document's title. It writes artifacts.name, and the owed marks of the
+// passages a set of text version 2 embeds the name in (renameArtifactTo), and nothing else: the
 // slug, the reference key that slug gives and the role the document plays are its address and
 // its part, which the first title fixed. A correction moves none of them, so every
 // `dispatch://KEY/artifact/<slug>` reference, every anchored comment and the issue's plan or
@@ -98,7 +99,27 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, renameRoleNameRefusal(name, slug, *role))
 		return model.Artifact{}, false
 	}
+	// The statement that writes the name marks, for every live set of the new store at text
+	// version 2, each passage whose context names the document (RC1 of dispatch://INFRA-5538):
+	// the document's own windows, and those of the comments and asks on it, which stand on a
+	// project document (embedding_window_owners_of_document, migration 20261130135509). A mark
+	// already there takes a new generation, so a window write that read it before this rename
+	// leaves it for the next. The marks are inserted in the mark order every statement takes them
+	// in, (set_id, kind, owner_key) (the migration's header, embedding_windows_owed), so this
+	// statement and a window write or a retitle never each hold a mark the other waits for.
+	// Nothing is marked for a set at text version 1, the embeddings store's among them, whose text
+	// names a document only in its own windows, which main does not mark on a rename either: the
+	// current set's live answers do not move at the merge. The marks are a common table expression
+	// of the update, so the transaction's write phase is the statements it was before.
 	renamed, err := docs.ScanArtifact(tx.QueryRow(r.Context(), `
+		with owed as (
+			insert into embedding_windows_owed (set_id, kind, owner_key)
+			select s.id, o.kind, o.owner_key
+			from embedding_sets s cross join embedding_window_owners_of_document($1) o
+			where s.store = 'embedding_set_rows' and s.dropped_at is null and s.text_version = 2
+			order by s.id, o.kind, o.owner_key
+			on conflict (set_id, kind, owner_key) do update set generation = default
+		)
 		update artifacts set name = $2 where id = $1
 		returning `+docs.ArtifactColumns, artifact.ID, name))
 	if err != nil {

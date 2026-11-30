@@ -346,7 +346,20 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 			return nil
 		})
 	}
+	// The restore's update of each ask's question and options marks it owed its windows
+	// (asks_item_blocks_owed), and so owed them in every live vector set of the new store, in the
+	// order the update takes its rows, which is no set order. So the marks of the planned asks are
+	// taken first, queued before it in the mark order every statement takes them in, (set_id,
+	// kind, owner_key) (embedding_windows_owe_owners, migration 20261130135509), and the update's
+	// marks are rows this transaction then holds already. A refused restoration rolls them back
+	// with it.
+	owners := make([]string, len(planned))
+	for index, ask := range planned {
+		owners[index] = refs.ItemAsk.WindowOwnerKey(ask)
+	}
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
+		b.Queue("mark the asks whose wordings are restored owed their windows in every vector set",
+			`select public.embedding_windows_owe_owners($1, $2::text[])`, refs.ItemAsk.WindowKind(), owners)
 		b.Queue("restore decided asks' wordings", decidedWordingRestore, planned, answers).Query(func(rows pgx.Rows) error {
 			written, err := pgx.CollectRows(rows, pgx.RowTo[string])
 			if err != nil {

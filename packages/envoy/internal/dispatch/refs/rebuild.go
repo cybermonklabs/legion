@@ -131,22 +131,44 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 	// Both markers: rebuild-refs re-derives every item from its stored text, its windows
 	// included, so the windows an item holds now stand for nothing until that re-index writes
 	// them again (ItemsOwedWindows). The one statement that writes them clears both.
-	for _, mark := range []struct{ kind, query string }{
+	//
+	// Each mark statement sets windows_owed_at on every item of its kind, and the trigger on the
+	// state tables marks each item for every live vector set of the new store in the order the
+	// statement writes its rows, which is no set order. So each runs in a transaction that first
+	// takes those marks in the mark order every statement takes them in, (set_id, kind,
+	// owner_key) (embedding_windows_owe_owners, migration 20261130135509): a retitle or a rename
+	// that marks some of the same items never holds one this statement waits for while it waits
+	// on this one. With no set of the new store the first statement reads the catalog alone.
+	for _, mark := range []struct{ kind, premark, query string }{
 		{"comment", `
+			select public.embedding_windows_owe_owners('comment_block', array(select 'comment/' || id::text from comments))
+			where exists (select 1 from embedding_sets where store = 'embedding_set_rows' and dropped_at is null)`, `
 			insert into comment_block_state (comment_id, owed_at, windows_owed_at) select id, now(), now() from comments
 			on conflict (comment_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
 		{"message", `
+			select public.embedding_windows_owe_owners('message_block', array(select 'message/' || id::text from messages))
+			where exists (select 1 from embedding_sets where store = 'embedding_set_rows' and dropped_at is null)`, `
 			insert into message_block_state (message_id, owed_at, windows_owed_at) select id, now(), now() from messages
 			on conflict (message_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
 		{"ask", `
+			select public.embedding_windows_owe_owners('ask_part', array(select 'ask/' || id::text from asks))
+			where exists (select 1 from embedding_sets where store = 'embedding_set_rows' and dropped_at is null)`, `
 			insert into ask_block_state (ask_id, owed_at, windows_owed_at) select id, now(), now() from asks
 			on conflict (ask_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
 	} {
-		owed, err := pool.Exec(ctx, mark.query)
-		if err != nil {
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, mark.premark); err != nil {
+				return err
+			}
+			owed, err := tx.Exec(ctx, mark.query)
+			if err != nil {
+				return err
+			}
+			report.ItemsOwed += int(owed.RowsAffected())
+			return nil
+		}); err != nil {
 			return report, fmt.Errorf("mark every %s owed a block index: %w", mark.kind, err)
 		}
-		report.ItemsOwed += int(owed.RowsAffected())
 	}
 	if err := pool.QueryRow(ctx, `select count(*) from refs`).Scan(&report.Edges); err != nil {
 		return report, fmt.Errorf("count references: %w", err)

@@ -477,10 +477,14 @@ type windowOwner struct {
 var windowItemKinds = []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk}
 
 // windowOwners is the owners the window arm serves, in order: the documents, then the comments,
-// the messages and the asks. The documents are held to blockIndexDocumentBatch of the shared
-// batch, the bound the owed-document arm reads under, because a document's windows cost the
-// same read of the document that arm makes; an item's windows are one transaction of its own,
-// so its kind may take the whole batch.
+// the messages and the asks windows_owed_at lists, and then the same four kinds a set of the new
+// store is owed the windows of with no windows_owed_at set (refs.DocumentsMarkedWindows,
+// refs.ItemsMarkedWindows; dispatch://INFRA-5538), each kind of owner under a cursor of its own.
+// The marked owners come last, so the owners the embeddings store's set is owed take the batch
+// first, as on main, and a next set fills in what a tick leaves of it. The documents are held to
+// blockIndexDocumentBatch of the shared batch, the bound the owed-document arm reads under,
+// because a document's windows cost the same read of the document that arm makes; an item's
+// windows are one transaction of its own, so its kind may take the whole batch.
 func (s *Service) windowOwners() []windowOwner {
 	owners := []windowOwner{{
 		name:  "document",
@@ -496,6 +500,26 @@ func (s *Service) windowOwners() []windowOwner {
 			batch: blockIndexWindowBatch,
 			list: func(ctx context.Context, after string, limit int) ([]string, error) {
 				return refs.ItemsOwedWindows(ctx, s.store.Pool, kind, after, limit)
+			},
+			window: func(ctx context.Context, id string) (bool, error) {
+				return s.windowItem(ctx, kind, id)
+			},
+		})
+	}
+	owners = append(owners, windowOwner{
+		name:  "document marked",
+		batch: blockIndexDocumentBatch,
+		list: func(ctx context.Context, after string, limit int) ([]string, error) {
+			return refs.DocumentsMarkedWindows(ctx, s.store.Pool, after, limit)
+		},
+		window: s.windowDocument,
+	})
+	for _, kind := range windowItemKinds {
+		owners = append(owners, windowOwner{
+			name:  string(kind) + " marked",
+			batch: blockIndexWindowBatch,
+			list: func(ctx context.Context, after string, limit int) ([]string, error) {
+				return refs.ItemsMarkedWindows(ctx, s.store.Pool, kind, after, limit)
 			},
 			window: func(ctx context.Context, id string) (bool, error) {
 				return s.windowItem(ctx, kind, id)
@@ -530,7 +554,7 @@ func (s *Service) windowOwners() []windowOwner {
 // document whose markdown is empty, as the spec.md of an issue created with no spec is, a
 // comment carrying only a suggestion, and an owner whose last block a write removed, which
 // still holds the windows of the text it had. The write below is what deletes those
-// (refs.writeWindows' `dropped`), and it clears the marker in the same statement, so such an
+// (refs.windowsStatement's `dropped`), and it clears the marker in the same statement, so such an
 // owner is served once rather than left marked for ever
 // (refs.DocumentsOwedWindows, refs.ItemsOwedWindows, INFRA-988).
 func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, tick *BlockIndexTick) (bool, error) {

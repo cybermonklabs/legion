@@ -346,17 +346,17 @@ var vectorSetWriters = map[string]map[string]string{
 		"scanPending":      "writes the embeddings store's set alone: the queue's claim of the rows due now, and its settle of those with nothing to embed",
 	},
 	"internal/dispatch/refs/blocks.go": {
-		"windowsStatement": "writes the embeddings store's set alone: an owner's windows, through embeddings_enqueue_window, and the delete of the windows it no longer has",
+		"windowsStatement": "writes each set owed an owner's windows, in one statement: the embeddings store's set as main writes it, through embeddings_enqueue_window and the delete of the windows it no longer has, unless the owner is owed them for its marks alone; each set of the new store that held a mark of the owner when the writer's read step read it (refs.readWindowTargets), at the set's own text version, through embedding_set_enqueue_window and the delete of the set's windows it no longer has; and, for the delete of a post, every set of the new store",
 	},
 	"internal/dispatch/store/embedding_project_key_fill.go": {
 		"fillEmbeddingProjectKeysBatchQuery": "writes the embeddings store's set alone: the boot fill's batch, which labels each row with its owner's project_key",
 	},
 	writerMigrationsPath + "20261130135509_embedding_sets.up.sql": {
-		"embeddings_enqueue_issue":      "writes the embeddings store's set through embeddings_enqueue, as 0140 does, and every live set of the new store through embedding_set_enqueue_issue: the trigger of an issue's insert and of a change to its title",
+		"embeddings_enqueue_issue":      "writes the embeddings store's set through embeddings_enqueue, as 0140 does, and every live set of the new store through embedding_set_enqueue_issue: the trigger of an issue's insert and of a change to its title, which on a changed title also marks, for every live set of the new store at text version 2, the owners whose context names the title (embedding_windows_owe_issue)",
 		"embeddings_enqueue_issue_spec": "writes the embeddings store's set through embeddings_enqueue, as 0140 does, and every live set of the new store through embedding_set_enqueue_issue: the trigger of a version of an issue's primary document",
-		"embedding_set_enqueue":         "writes one set of the new store, the one its caller names: the upsert of one row, which the two functions below call for each live set",
+		"embedding_set_enqueue":         "writes one set of the new store, the one its caller names: the upsert of one row, which embedding_set_enqueue_issue calls for each live set and embedding_set_enqueue_window for the set its caller names",
 		"embedding_set_enqueue_issue":   "writes every live set of the new store, each at the issue text of its own text version (embedding_issue_text): the issue triggers' send to the new store",
-		"embedding_set_enqueue_window":  "writes every live set of the new store at the text version its caller names: the enqueue of one window at that version",
+		"embedding_set_enqueue_window":  "writes the one set of the new store its caller names: the enqueue of one window, which refs' windowsStatement calls for each set owed the owner's windows, at that set's text version",
 	},
 	writerMigrationsPath + "20261109120000_embeddings_project_key.up.sql": {
 		"embeddings_enqueue":        "writes the embeddings store's set alone: the enqueue of an issue's whole text, which the two issue triggers call",

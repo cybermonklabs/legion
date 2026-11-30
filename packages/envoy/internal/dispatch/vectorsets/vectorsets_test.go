@@ -10,12 +10,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -584,5 +588,224 @@ func TestReloadReadsAMoveFromTheCurrentSetToTheNext(t *testing.T) {
 	}
 	if moved := sets.State(); !moved.Moved || *moved.Read() != *state.Next {
 		t.Errorf("after the move and a reload the state is %+v and search reads %s, want the next set %s", moved, moved.Read(), state.Next)
+	}
+}
+
+// windowedDocument is one document the backfill row below windows: its id, and the markdown and
+// blocks the window arm windows it from (docs.windowDocument hands refs.WriteDocumentWindows the
+// same).
+type windowedDocument struct {
+	id       string
+	markdown string
+	blocks   []model.ArtifactBlock
+}
+
+// markdownOf renders paragraphs, each a block id, a node type and a text, as one markdown
+// document, a blank line between each, with each block's offsets into it, as a renderer hands
+// them to the block index.
+func markdownOf(paragraphs ...[3]string) (string, []model.ArtifactBlock) {
+	var markdown strings.Builder
+	blocks := make([]model.ArtifactBlock, len(paragraphs))
+	for i, paragraph := range paragraphs {
+		if i > 0 {
+			markdown.WriteString("\n\n")
+		}
+		from := markdown.Len()
+		markdown.WriteString(paragraph[2])
+		blocks[i] = model.ArtifactBlock{ID: paragraph[0], Type: paragraph[1], From: from, To: markdown.Len()}
+	}
+	return markdown.String(), blocks
+}
+
+// readLines is every row statement answers, each as one line of text.
+func readLines(t *testing.T, database *store.Store, statement string, args ...any) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), statement, args...)
+	if err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return lines
+}
+
+// The state table's row "next set at text version 1 and 1,024 dimensions, registered; backfill and
+// window arm to the end; every owner windowed in the next set at version 1, and no row of
+// embeddings changes" (dispatch://INFRA-5538's plan). Owners written and windowed before the next
+// set exists are owed nothing by any write after its registration, so only the backfill marks them
+// (MarkOwners), and it marks them whatever the set's text version, then records marked_at. The
+// window arm's walk over the marked owners (refs.DocumentsMarkedWindows, refs.ItemsMarkedWindows,
+// and the writers it calls) then writes every owner's windows in the next set at main's text, under
+// the embeddings store's ids, covers and texts, and leaves no mark; and nothing of it rewrites a row
+// of embeddings, whose windows are main's already.
+//
+// The control is a backfill that marks the owners of a set at text version 2 alone: the next set
+// here holds no window at all.
+func TestANextSetAtTextOneAndAnotherSizeIsWindowedForEveryOwnerAndLeavesEmbeddings(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	origins := text.NewOrigins("https://dispatch.example")
+	var documents []windowedDocument
+	items := map[refs.ItemKind][]string{}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`insert into projects (key, name, default_assignee) values ('NEXT', 'NEXT project', 'alice')`,
+			`insert into issues (key, project_key, number, title, created_by, rank)
+			 values ('NEXT-1', 'NEXT', 1, 'Fill the next set', '{"kind":"user","id":"alice"}', 'U')`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		markdown, blocks := markdownOf(
+			[3]string{"b1", "paragraph", "What the next set holds."},
+			[3]string{"b2", "heading", "## Requirements"},
+			[3]string{"b3", "paragraph", "Every owner is windowed in it."},
+		)
+		for _, insert := range []string{
+			`insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			 values ('NEXT-1', 'NEXT', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}') returning id::text`,
+			`insert into artifacts (project_key, slug, name, kind, created_by)
+			 values ('NEXT', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}') returning id::text`,
+		} {
+			document := windowedDocument{markdown: markdown, blocks: blocks}
+			if err := tx.QueryRow(ctx, insert).Scan(&document.id); err != nil {
+				return err
+			}
+			if _, _, _, err := refs.IndexBlocks(ctx, tx, document.id, 1, time.Now(), markdown, blocks, nil, nil, text.Origins{}); err != nil {
+				return err
+			}
+			documents = append(documents, document)
+		}
+		for _, item := range []struct {
+			kind   refs.ItemKind
+			insert string
+		}{
+			{refs.ItemComment, `insert into comments (issue_key, author, body) values ('NEXT-1', '{"kind":"user","id":"alice"}', 'A comment on the issue.') returning id::text`},
+			{refs.ItemComment, `insert into comments (artifact_id, author, body) select id, '{"kind":"user","id":"alice"}', 'A comment on the notes.' from artifacts where ref_key = 'NEXT/notes' returning id::text`},
+			{refs.ItemMessage, `insert into messages (issue_key, author, body) values ('NEXT-1', '{"kind":"session","id":"s1"}', 'A message on the issue.') returning id::text`},
+			{refs.ItemMessage, `insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A direct message.', 'session:s1') returning id::text`},
+			{refs.ItemAsk, `insert into asks (issue_key, author, question) values ('NEXT-1', '{"kind":"user","id":"alice"}', 'Which size?') returning id::text`},
+			{refs.ItemAsk, `insert into asks (artifact_id, author, question) select id, '{"kind":"user","id":"alice"}', 'Which model?' from artifacts where ref_key = 'NEXT/notes' returning id::text`},
+		} {
+			var id string
+			if err := tx.QueryRow(ctx, item.insert).Scan(&id); err != nil {
+				return err
+			}
+			if indexed, err := refs.IndexItemIfOwed(ctx, tx, item.kind, id, origins); err != nil || !indexed {
+				return fmt.Errorf("index %s %s = %v: %w", item.kind, id, indexed, err)
+			}
+			items[item.kind] = append(items[item.kind], id)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write the owners: %v", err)
+	}
+	window := func(what string, write func(tx pgx.Tx) error) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, database.Pool, write); err != nil {
+			t.Fatalf("window %s: %v", what, err)
+		}
+	}
+	windowDocument := func(id string) {
+		t.Helper()
+		for _, document := range documents {
+			if document.id == id {
+				window("document "+id, func(tx pgx.Tx) error {
+					return refs.WriteDocumentWindows(ctx, tx, id, document.markdown, document.blocks)
+				})
+				return
+			}
+		}
+		t.Fatalf("the window arm lists the document %s, which the test did not write", id)
+	}
+	windowItem := func(kind refs.ItemKind, id string) {
+		t.Helper()
+		window(string(kind)+" "+id, func(tx pgx.Tx) error {
+			written, err := refs.WriteItemWindows(ctx, tx, kind, id)
+			if err == nil && !written {
+				err = fmt.Errorf("the write answered that it wrote no window")
+			}
+			return err
+		})
+	}
+	// Main's windows, written before the next set exists, as the arm of the build before it wrote
+	// them.
+	for _, document := range documents {
+		windowDocument(document.id)
+	}
+	kinds := []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk}
+	for _, kind := range kinds {
+		for _, id := range items[kind] {
+			windowItem(kind, id)
+		}
+	}
+	const embeddingsRows = `select kind || ' ' || id || ' ' || content_hash || ' ' || xmin::text from embeddings order by kind, id`
+	before := readLines(t, database, embeddingsRows)
+	const windows = `select kind || ' ' || id || ' ' || coalesce(array_to_string(covers, ','), '') || ' ' || text_snapshot from %s
+		where kind in ` + refs.WindowKinds + ` order by kind, id`
+	mainWindows := readLines(t, database, fmt.Sprintf(windows, "embeddings"))
+	if len(mainWindows) < len(documents)+len(items[refs.ItemComment])+len(items[refs.ItemMessage])+len(items[refs.ItemAsk]) {
+		t.Fatalf("main's windows are %q, want one or more for each owner", mainWindows)
+	}
+
+	next := *register(t, database, Setup{
+		Current: key("azure:example.services.ai.azure.com/embed-v-4-0", itemblocks.TextOne, 1536),
+		Next:    key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextOne, 1024),
+	}).State().Next
+	if err := MarkOwners(ctx, database); err != nil {
+		t.Fatalf("mark the owners of the new sets: %v", err)
+	}
+	var marked bool
+	if err := database.Pool.QueryRow(ctx, `select marked_at is not null from embedding_sets where id = $1`, next.ID).Scan(&marked); err != nil {
+		t.Fatal(err)
+	}
+	if !marked {
+		t.Errorf("the backfill left %s without marked_at", next)
+	}
+	for pass := 0; ; pass++ {
+		if pass > 10 {
+			t.Fatalf("the window arm still lists marked owners after %d passes", pass)
+		}
+		listed := 0
+		ids, err := refs.DocumentsMarkedWindows(ctx, database.Pool, "", 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range ids {
+			windowDocument(id)
+		}
+		listed += len(ids)
+		for _, kind := range kinds {
+			ids, err := refs.ItemsMarkedWindows(ctx, database.Pool, kind, "", 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range ids {
+				windowItem(kind, id)
+			}
+			listed += len(ids)
+		}
+		if listed == 0 {
+			break
+		}
+	}
+
+	if got := readLines(t, database, fmt.Sprintf(windows, "embedding_set_rows")); !slices.Equal(got, mainWindows) {
+		t.Errorf("after the backfill and the window arm the next set holds the windows\n\t%s\nwant main's\n\t%s",
+			strings.Join(got, "\n\t"), strings.Join(mainWindows, "\n\t"))
+	}
+	if got := readLines(t, database, `select set_id::text from embedding_set_rows where set_id <> $1 group by 1`, next.ID); len(got) != 0 {
+		t.Errorf("the window arm wrote the sets %v beside the next set", got)
+	}
+	if after := readLines(t, database, embeddingsRows); !slices.Equal(after, before) {
+		t.Errorf("the backfill and the window arm changed the embeddings store:\n\t%s\nthen\n\t%s",
+			strings.Join(before, "\n\t"), strings.Join(after, "\n\t"))
+	}
+	if marks := readLines(t, database, `select kind || ' ' || owner_key from embedding_windows_owed`); len(marks) != 0 {
+		t.Errorf("marks %v remain once the window arm has run to the end", marks)
 	}
 }

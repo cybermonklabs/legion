@@ -700,9 +700,12 @@ func main() {
 	// 20261130135509): the current embedder, at main's text (text version 1) and size
 	// (embed.Dimension), which registers the embeddings store's set, and none with no embedder. A
 	// set of the new store that holds no counts, as a set restored from a night does, is recounted
-	// before the process serves, so no count of it is read before it is counted; and every live set
+	// before the process serves, so no count of it is read before it is counted; every live set
 	// of the new store takes the indexes it lacks from the builder, which runs beside the rest of
-	// the boot because a concurrent build waits for every older transaction.
+	// the boot because a concurrent build waits for every older transaction; and every live set of
+	// the new store not yet marked marks every owner the window arm would take for it, whose
+	// windows the arm then writes in it, beside the rest of the boot too, since that backfill pages
+	// through the deployment's owners.
 	var vectorSetup vectorsets.Setup
 	if embedder != nil {
 		vectorSetup.Current = &vectorsets.Key{Identity: embedder.Identity(), TextVersion: itemblocks.TextOne, Dimension: embed.Dimension}
@@ -719,6 +722,11 @@ func main() {
 	go func() {
 		if err := vectorsets.BuildIndexes(ctx, database); err != nil && ctx.Err() == nil {
 			slog.Error("dispatch: build the vector sets' indexes", "error", err)
+		}
+	}()
+	go func() {
+		if err := vectorsets.MarkOwners(ctx, database); err != nil && ctx.Err() == nil {
+			slog.Error("dispatch: mark the owners of the new vector sets owed their windows", "error", err)
 		}
 	}()
 

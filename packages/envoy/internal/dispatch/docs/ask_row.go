@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -138,13 +139,25 @@ func queueAskResolution(b *store.WriteBatch, within, id string, encoded []byte) 
 // other reads of the asks restored: its mark of the documents whose blocks wait for it, and its
 // follow of the versions written while the issue was closed (MarkReopenOwedAskDocuments,
 // FollowClosedIssueVersions), which read an approval request and the asks' events.
+//
+// The update of the answer marks each ask owed its windows (asks_item_blocks_owed), and so owed
+// them in every live vector set of the new store, in the order the update takes its rows, which is
+// no set order. So the marks are taken first, queued before the update in the mark order every
+// statement takes them in, (set_id, kind, owner_key) (embedding_windows_owe_owners, migration
+// 20261130135509), and the update's marks are rows this transaction then holds already.
 func WriteRestoredAsks(ctx context.Context, tx pgx.Tx, restored []model.Ask) error {
 	if len(restored) == 0 {
 		return nil
 	}
 	ids := make([]string, len(restored))
+	owners := make([]string, len(restored))
 	for index, ask := range restored {
 		ids[index] = ask.ID
+		owners[index] = refs.ItemAsk.WindowOwnerKey(ask.ID)
+	}
+	if err := writeExec(ctx, tx, "mark the restored asks owed their windows in every vector set",
+		`select public.embedding_windows_owe_owners($1, $2::text[])`, refs.ItemAsk.WindowKind(), owners); err != nil {
+		return err
 	}
 	if err := writeExec(ctx, tx, "restore withdrawn ask",
 		`update asks set state = 'open', answer = null, resolution = null where id = any($1::uuid[])`, ids); err != nil {
