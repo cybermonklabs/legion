@@ -3863,16 +3863,16 @@ test("every way a document opens but a chip's makes Documents the active control
         return `${spec}?v=1`;
       },
     };
-    for (const opening of DOCUMENT_OPENINGS) {
-      const { back, name, way } = opening;
-      const where = `INV-10's (${way}), ${name}, at ${size.width} px`;
+    // One way of the list as the reader takes it, with its readings: soft, so a reading that fails
+    // leaves the way's other readings to be read.
+    const readWay = async (opening: (typeof DOCUMENT_OPENINGS)[number], where: string) => {
       if (opening.back === "chip") {
         await underSpec();
         const chip = statement.locator(`a[data-row-chip][href="${notes}"]`);
         await chip.click();
-        await expect(page, `${where} does not open the notes`).toHaveURL(
-          (url) => url.pathname === notes
-        );
+        await expect
+          .soft(page, `${where} does not open the notes`)
+          .toHaveURL((url) => url.pathname === notes);
         await expectActiveControl(page, "spec");
         // Escape until the chip's row is drawn again: one for a caret the document took, one
         // for the document, each waited out before the next, and one to spare.
@@ -3880,25 +3880,25 @@ test("every way a document opens but a chip's makes Documents the active control
           await page.keyboard.press("Escape");
           await statement.waitFor({ state: "visible", timeout: 2_000 }).catch(() => undefined);
         }
-        await expect(page, `${where}: Escape does not return to the chip's address`).toHaveURL(
-          (url) => `${url.pathname}${url.search}` === spec
-        );
-        await expect(chip, `${where}: Escape leaves the focus off the chip`).toBeFocused();
-        continue;
+        await expect
+          .soft(page, `${where}: Escape does not return to the chip's address`)
+          .toHaveURL((url) => `${url.pathname}${url.search}` === spec);
+        await expect.soft(chip, `${where}: Escape leaves the focus off the chip`).toBeFocused();
+        return;
       }
       const taken = await takes[opening.way]();
-      await expect(
-        openedArtifact(page),
-        `${where} opens no document in place of the outline`
-      ).toBeVisible();
-      await expect(tree(page), `${where}: the outline is drawn beside the document`).toHaveCount(0);
+      await expect
+        .soft(openedArtifact(page), `${where} opens no document in place of the outline`)
+        .toBeVisible();
+      await expect
+        .soft(tree(page), `${where}: the outline is drawn beside the document`)
+        .toHaveCount(0);
       await expectActiveControl(page, "documents");
-      await expect(heldFilterControl(page), `${where}: a Filter is drawn`).toHaveCount(0);
-      await expect(filterBox(page), `${where}: the words box is drawn`).toHaveCount(0);
-      await expect(
-        outlineControl(page),
-        `${where}: an Outline sheet, which holds a Filter, is drawn`
-      ).toHaveCount(0);
+      await expect.soft(heldFilterControl(page), `${where}: a Filter is drawn`).toHaveCount(0);
+      await expect.soft(filterBox(page), `${where}: the words box is drawn`).toHaveCount(0);
+      await expect
+        .soft(outlineControl(page), `${where}: an Outline sheet, which holds a Filter, is drawn`)
+        .toHaveCount(0);
       // Escape until Documents' list is drawn: one for a caret the document took, one for
       // Details or the version control where either is open, and one for the document, each
       // waited out before the next, and one to spare. No press is made once the list is drawn.
@@ -3908,19 +3908,39 @@ test("every way a document opens but a chip's makes Documents the active control
           .waitFor({ state: "visible", timeout: 2_000 })
           .catch(() => undefined);
       }
-      await expect(
-        documentsList(page),
-        `${where}: Escape does not draw Documents' list`
-      ).toBeVisible();
+      await expect
+        .soft(documentsList(page), `${where}: Escape does not draw Documents' list`)
+        .toBeVisible();
       await page.keyboard.press("Escape");
-      await expect(
-        page,
-        `${where}: Escape on Documents' list does not return where the way was taken`
-      ).toHaveURL((url) => `${url.pathname}${url.search}` === taken);
+      await expect
+        .soft(page, `${where}: Escape on Documents' list does not return where the way was taken`)
+        .toHaveURL((url) => `${url.pathname}${url.search}` === taken);
       await expectActiveControl(
         page,
-        back === "conversation" ? "conversation" : back === "document" ? "documents" : "spec"
+        opening.back === "conversation"
+          ? "conversation"
+          : opening.back === "document"
+            ? "documents"
+            : "spec"
       );
+    };
+    // Each way is a step of its own, so a way that fails does not stop the row, and a negative
+    // control's failures name every way it reaches (the architect, 2026-11-30 20:19Z). A press or
+    // a shared helper's reading (`expectActiveControl`) that throws ends its own way alone, and
+    // is recorded as that way's soft failure.
+    for (const opening of DOCUMENT_OPENINGS) {
+      const where = `INV-10's (${opening.way}), ${opening.name}, at ${size.width} px`;
+      await test.step(where, async () => {
+        try {
+          await readWay(opening, where);
+        } catch (error) {
+          expect
+            .soft(() => {
+              throw error;
+            }, `${where} stopped`)
+            .not.toThrow();
+        }
+      });
     }
   });
 });
