@@ -41,7 +41,7 @@ import {
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
 import { isFilter } from "../web/src/features/issue-page/presets";
-import { ROW_CONTROL_ATTRIBUTE } from "../web/src/features/issue-page/row-fit";
+import { ROW_CONTROL_ATTRIBUTE, ROW_MORE_ATTRIBUTE } from "../web/src/features/issue-page/row-fit";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
@@ -59,7 +59,9 @@ import {
   getArtifactBlocks,
   getArtifactText,
   getIssue,
+  getIssueDecisions,
   listComments,
+  listMyReplies,
   patchIssue,
   requestApproval,
   uploadIssueFile,
@@ -77,7 +79,7 @@ import {
   seedWholeIssueAdvancing,
   type WholeIssueSeed,
 } from "./issue-layout-seed";
-import { asPlanner, plannerActor } from "./issue-layout-seed-support";
+import { asPlanner, PROJECT, plannerActor } from "./issue-layout-seed-support";
 import {
   checkBlockId,
   OPEN_QUESTION_BLOCK_ID,
@@ -197,12 +199,20 @@ import {
 } from "./issue-page-n-documents";
 import { withIssuePage } from "./issue-page-option";
 import { IPHONE_13, MEASURED_TITLE, viewportAt } from "./issue-page-p";
-import { expectThreadsDrawn, threadsView } from "./issue-page-threads";
+import { decisionsBody } from "./issue-page-q";
+import {
+  expectThreadsDrawn,
+  isDaemon,
+  NEW_REPLIES,
+  threadRows,
+  threadsView,
+} from "./issue-page-threads";
 import { TYPEFACE, typefaceStatuses } from "./issue-page-typeface";
+import { verificationBody } from "./issue-page-v";
 import { seedLegionState } from "./legion-state-seed";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
-import { settledState } from "./settled";
+import { settledState, settledValue } from "./settled";
 import {
   type Browser,
   type BrowserContext,
@@ -1228,6 +1238,523 @@ test("the view row draws no More where every control fits", async ({ browser }) 
     expect
       .soft(notWhole(controls, row, toolbar), "at 1920 px a control of the view row is not whole")
       .toEqual([]);
+  });
+});
+
+/** The marks `readViewRow` finds the view row's controls by: each control's own (`row-fit.ts`'s
+ *  `ROW_CONTROL_ATTRIBUTE`) and More's box's (`ROW_MORE_ATTRIBUTE`). */
+const ROW_MARKS = { control: ROW_CONTROL_ATTRIBUTE, more: ROW_MORE_ATTRIBUTE } as const;
+
+/** One control of the view row as `readViewRow` reads it, in CSS pixels of the window: the token
+ *  it carries (`ROW_CONTROL_ATTRIBUTE`, which More's box does not carry), its box's left and right
+ *  edges, the left and right edges of what it draws with its own padding and border (null where
+ *  it draws nothing), and the words it draws. */
+interface DrawnRowControl {
+  readonly box: { readonly left: number; readonly right: number };
+  readonly drawn: { readonly left: number; readonly right: number } | null;
+  readonly token: string | null;
+  readonly words: string;
+}
+
+/** The view row as `readViewRow` reads it: the view's controls drawn on it, in its order; the
+ *  controls drawn at its end - the version control, Filter, Keys and More - in its order; and the
+ *  words each item of More's menu draws, while the menu is open. */
+interface DrawnViewRow {
+  readonly end: readonly DrawnRowControl[];
+  readonly items: readonly string[];
+  readonly views: readonly DrawnRowControl[];
+}
+
+/**
+ * Reads the view row `row` in the page (`evaluate`), as `DrawnViewRow` gives it. A control moved
+ * into More (`row-fit.ts`'s `IN_MORE`, drawn `visibility: hidden`) is no control of the row, and
+ * More is one only where it is drawn. What a control draws is its text and its icons: the glyphs
+ * of each text node, read through a `Range` without the whitespace at either end, and each `svg`
+ * and `img`; each only where it is drawn - not hidden, not transparent, and in no box that clips
+ * it to a pixel or less, as words for screen readers alone are - and none of More's open menu,
+ * which hangs below More and takes no part of its box. A control's drawn edges are the union of
+ * those boxes with its own padding and border: the computed padding and border of each element
+ * from the control's box down to the element that holds its leftmost box, at the left, and down
+ * to the one that holds its rightmost box, at the right. Its words are its drawn text nodes', in
+ * their order.
+ */
+function readViewRow(
+  row: Element,
+  marks: { readonly control: string; readonly more: string }
+): DrawnViewRow {
+  const menu = '[role="menu"]';
+  // Whether `element`, inside `scope`, is drawn.
+  const drawnIn = (element: Element, scope: Element): boolean => {
+    if (element.closest(menu) !== null && scope.closest(menu) === null) return false;
+    if (!element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    for (let at: Element | null = element; at !== null; at = at.parentElement) {
+      const style = getComputedStyle(at);
+      const box = at.getBoundingClientRect();
+      const clips = style.overflowX !== "visible" || style.overflowY !== "visible";
+      if (clips && box.width <= 1 && box.height <= 1) return false;
+      if (at === scope) break;
+    }
+    return true;
+  };
+  // The padding and border on `side` of each element from `from` up to `scope`, both counted.
+  const edge = (from: Element, scope: Element, side: "left" | "right"): number => {
+    let sum = 0;
+    for (let at: Element | null = from; at !== null; at = at.parentElement) {
+      const style = getComputedStyle(at);
+      sum +=
+        Number.parseFloat(style.getPropertyValue(`padding-${side}`)) +
+        Number.parseFloat(style.getPropertyValue(`border-${side}-width`));
+      if (at === scope) break;
+    }
+    return sum;
+  };
+  // Each text node `scope` draws, with the element that holds it and its glyphs' boxes.
+  const textsOf = (scope: Element) => {
+    const texts: { readonly boxes: DOMRect[]; readonly owner: Element; readonly text: string }[] =
+      [];
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const text = node.textContent ?? "";
+      const start = text.search(/\S/u);
+      const owner = node.parentElement;
+      if (start < 0 || owner === null || !drawnIn(owner, scope)) continue;
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, text.trimEnd().length);
+      const boxes = [...range.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
+      if (boxes.length > 0) texts.push({ boxes, owner, text });
+    }
+    return texts;
+  };
+  const read = (control: Element): DrawnRowControl => {
+    const texts = textsOf(control);
+    const pieces = texts.flatMap(({ boxes, owner }) =>
+      boxes.map((box) => ({ left: box.left, owner, right: box.right }))
+    );
+    for (const icon of control.querySelectorAll("svg, img")) {
+      const iconBox = icon.getBoundingClientRect();
+      const owner = icon.parentElement;
+      if (iconBox.width === 0 || iconBox.height === 0) continue;
+      if (owner === null || !drawnIn(icon, control)) continue;
+      pieces.push({ left: iconBox.left, owner, right: iconBox.right });
+    }
+    const leftmost = [...pieces].sort((one, other) => one.left - other.left).at(0);
+    const rightmost = [...pieces].sort((one, other) => other.right - one.right).at(0);
+    const box = control.getBoundingClientRect();
+    return {
+      box: { left: box.left, right: box.right },
+      drawn:
+        leftmost === undefined || rightmost === undefined
+          ? null
+          : {
+              left: leftmost.left - edge(leftmost.owner, control, "left"),
+              right: rightmost.right + edge(rightmost.owner, control, "right"),
+            },
+      token: control.getAttribute(marks.control),
+      words: texts
+        .map(({ text }) => text)
+        .join(" ")
+        .replace(/\s+/gu, " ")
+        .trim(),
+    };
+  };
+  const toolbar = row.querySelector('[role="toolbar"]');
+  return {
+    end: [...row.querySelectorAll(`[${marks.control}], [${marks.more}]`)]
+      .filter(
+        (element) =>
+          toolbar?.contains(element) !== true &&
+          element.checkVisibility({ visibilityProperty: true })
+      )
+      .map(read),
+    items: [...row.querySelectorAll(`${menu} [role^="menuitem"]`)].map((item) => read(item).words),
+    views: [...(toolbar?.querySelectorAll(`[${marks.control}]`) ?? [])]
+      .filter((element) => element.checkVisibility({ visibilityProperty: true }))
+      .map(read),
+  };
+}
+
+/** The name a failure gives a control of the view row, by its token (`ROW_CONTROL_ATTRIBUTE`): a
+ *  view's name, a small control's, or More's, whose box carries none. */
+function rowControlName(token: string | null): string {
+  if (token === null) return CONTROL_LABELS.more;
+  const preset = PRESET_ORDER.find((one) => one === token);
+  if (preset !== undefined) return PRESET_NAMES[preset];
+  return token === "version" || token === "filter" || token === "keys"
+    ? CONTROL_LABELS[token]
+    : token;
+}
+
+/** Every name an item of More's menu can draw first: each view's and each small control's. */
+const MENU_ITEM_NAMES: readonly string[] = [
+  ...PRESET_ORDER.map((preset) => PRESET_NAMES[preset]),
+  CONTROL_LABELS.version,
+  CONTROL_LABELS.filter,
+  CONTROL_LABELS.keys,
+];
+
+/** A mark drawn before a name, as the dot More's menu draws before the view that is on: no word. */
+const MARK_BEFORE_NAME = /^[^\p{L}\p{N}]+/u;
+
+/** The name the item of More's menu that draws `words` draws first. */
+function menuItemName(words: string): string {
+  const drawn = words.replace(MARK_BEFORE_NAME, "");
+  return (
+    MENU_ITEM_NAMES.find((name) => drawn === name || drawn.startsWith(`${name} `)) ??
+    drawn.split(" ")[0] ??
+    ""
+  );
+}
+
+/** Each gap of `group` - from one control's drawn right edge to the next one's drawn left edge -
+ *  that is not the group's first gap, within 1 px, as part N's R4 names it `where`. */
+function unequalGaps(group: readonly DrawnRowControl[], where: string): string[] {
+  const drawn = group.flatMap(({ drawn: edges, token }) =>
+    edges === null ? [] : [{ edges, name: rowControlName(token) }]
+  );
+  const gaps = drawn.slice(1).map(({ edges }, index) => ({
+    after: drawn[index].name,
+    gap: edges.left - drawn[index].edges.right,
+  }));
+  const [first, ...rest] = gaps;
+  if (first === undefined) return [];
+  return rest
+    .filter(({ gap }) => Math.abs(gap - first.gap) > 1)
+    .map(
+      ({ after, gap }) =>
+        `${where}, the gap after ${after} is ${gap.toFixed(1)} px and the gap after ${first.after} is ${first.gap.toFixed(1)} px`
+    );
+}
+
+/** Each control of `controls`, by its name and the words it draws, that draws more than its name
+ *  and at most one count after it, as part N's R4 names it `where`, with the words beside the
+ *  count. A mark before the name is no word. */
+function wordsBesideCounts(
+  controls: readonly { readonly name: string; readonly words: string }[],
+  where: string
+): string[] {
+  return controls.flatMap(({ name, words }) => {
+    const drawn = words.replace(MARK_BEFORE_NAME, "");
+    const beside =
+      drawn === name || drawn.startsWith(`${name} `)
+        ? drawn
+            .slice(name.length)
+            .trim()
+            .replace(/^\d+(?:\s+|$)/u, "")
+        : drawn;
+    return beside === ""
+      ? []
+      : [`${name}'s control draws words beside its count ${where}: "${beside}"`];
+  });
+}
+
+/**
+ * Holds the view row, drawn `where` on `seed` and settled, to part N's R4 (c-row-gaps), each
+ * reading soft and in this order: in each group - the view's controls, and the controls at the
+ * row's end - one equal gap between any two next to each other; each control as wide as what it
+ * draws; and each view's control, on the row and, where More is drawn, in More's menu, drawing
+ * its name and at most one count and no other words. `end` is what the row's end holds where
+ * every control fits on the row, as at 1920 px (`the view row draws no More where every control
+ * fits`), and is undefined where a control may stand in More. Logs every control's box and what
+ * it draws.
+ */
+async function expectRowDrawsWhatItHolds(
+  page: Page,
+  where: string,
+  seed: string,
+  end: readonly string[] | undefined
+): Promise<void> {
+  const row = await settledValue(`the view row ${where}`, () =>
+    filterRow(page).evaluate(readViewRow, ROW_MARKS)
+  );
+  const measured = (
+    [
+      ["the view's controls", row.views],
+      ["the row's end", row.end],
+    ] as const
+  )
+    .map(
+      ([group, controls]) =>
+        `${group} ${controls
+          .map(
+            ({ box, drawn, token }) =>
+              `${rowControlName(token)} ${box.left.toFixed(1)}-${box.right.toFixed(1)} drawing ${
+                drawn === null ? "nothing" : `${drawn.left.toFixed(1)}-${drawn.right.toFixed(1)}`
+              }`
+          )
+          .join(", ")}`
+    )
+    .join("; ");
+  console.log(`view row ${where} on ${seed}: ${measured}`);
+  test.info().annotations.push({
+    description: `${where} on ${seed}: ${measured}`,
+    type: "view-row-gaps",
+  });
+  expect
+    .soft(row.views.length, `fewer than three of the view's controls are drawn on the row ${where}`)
+    .toBeGreaterThanOrEqual(3);
+  if (end !== undefined) {
+    expect
+      .soft(
+        row.end.map(({ token }) => rowControlName(token)),
+        `the row's end is not ${end.join(", ")} ${where}`
+      )
+      .toEqual(end);
+  }
+  const blank = [...row.views, ...row.end]
+    .filter(({ drawn }) => drawn === null)
+    .map(({ token }) => `${rowControlName(token)} draws no text and no icon ${where}`);
+  expect.soft(blank, blank[0] ?? "").toEqual([]);
+  const gaps = [...unequalGaps(row.views, where), ...unequalGaps(row.end, where)];
+  expect.soft(gaps, gaps[0] ?? "").toEqual([]);
+  const wider = [...row.views, ...row.end].flatMap(({ box, drawn, token }) => {
+    if (drawn === null) return [];
+    const boxWidth = box.right - box.left;
+    const drawnWidth = drawn.right - drawn.left;
+    return Math.abs(boxWidth - drawnWidth) <= 1
+      ? []
+      : [
+          `${rowControlName(token)} is wider than what it draws ${where}: ${boxWidth.toFixed(1)} px against ${drawnWidth.toFixed(1)} px`,
+        ];
+  });
+  expect.soft(wider, wider[0] ?? "").toEqual([]);
+  const worded = wordsBesideCounts(
+    row.views.map(({ token, words }) => ({ name: rowControlName(token), words })),
+    where
+  );
+  expect.soft(worded, worded[0] ?? "").toEqual([]);
+  // More is drawn where a control is in it; where none is, Keys, the row's last control, is drawn
+  // on the row, since the controls move into More from the row's end.
+  const more = await settledState(`${where}: More or Keys on the row`, [
+    ["drawn", moreControl(page)],
+    ["not drawn", filterRow(page).locator(`[${ROW_CONTROL_ATTRIBUTE}="keys"]`)],
+  ]);
+  if (more === "not drawn") return;
+  await moreControl(page).click();
+  await expect(openMenu(page), `${where}: More opens no menu`).toBeVisible();
+  const { items } = await settledValue(`More's menu ${where}`, () =>
+    filterRow(page).evaluate(readViewRow, ROW_MARKS)
+  );
+  await page.keyboard.press("Escape");
+  await expect(openMenu(page), `${where}: Escape leaves More's menu open`).toBeHidden();
+  expect.soft(items.length, `More's menu draws no item ${where}`).toBeGreaterThan(0);
+  const inMore = wordsBesideCounts(
+    items.map((words) => ({ name: menuItemName(words), words })),
+    `in More's menu ${where}`
+  );
+  expect.soft(inMore, inMore[0] ?? "").toEqual([]);
+}
+
+/** The mark part N's R4 gives a view's own header: drawn in the stage above the view's content
+ *  while the view is open, it holds the words the view's control drew beside its count. */
+const VIEW_SIGNAL_HEAD = "[data-view-signal-head]";
+
+/** R7's seed with one remark of the reader's that another person has answered and the reader has
+ *  not read, so the Threads control draws a count and its words at every load, as
+ *  `seedLongCounts` gives it fifteen. */
+async function seedWholeIssueWithNewReply(): Promise<WholeIssueSeed> {
+  const seeded = await seedWholeIssue();
+  const remark = await createComment(seeded.key, { body: "The reader's remark on the view row." });
+  await createComment(
+    seeded.key,
+    { body: "An answer to the reader's remark.", reply_to: remark.id },
+    { login: "bob" }
+  );
+  return seeded;
+}
+
+/** An issue that holds nothing a filter counts - no statement, no check, no plan task, no
+ *  decision and no question - and no reply to the reader: each filter's count is 0, with no check
+ *  failing and no decision to review, and Threads has no count (`presets.ts`'s `filterSignals`,
+ *  `IssuePresets.tsx`'s `drawnSignal`). */
+async function seedNothingToCount(): Promise<{ readonly key: string }> {
+  await createProject({ key: "CORE", name: "Core" });
+  return await createIssue({ project: "CORE", title: "Draw the view row with nothing to count" });
+}
+
+/** The states the row of one equal gap reads the view row in: each control that is on, with the
+ *  words its failures name it by, and the small controls the row's end holds where every control
+ *  fits. */
+const GAP_VIEWS = [
+  {
+    preset: "conversation",
+    small: [CONTROL_LABELS.filter, CONTROL_LABELS.keys],
+    under: "Conversation",
+  },
+  {
+    preset: "spec",
+    small: [CONTROL_LABELS.version, CONTROL_LABELS.filter, CONTROL_LABELS.keys],
+    under: "the Spec view",
+  },
+] as const;
+
+/** The widths it reads them at: from 1280 px, where the view row is its controls in a line, to
+ *  1920 px, where every control fits on it. */
+const GAP_WIDTHS = [1280, 1440, 1920] as const;
+
+// Part N's R4 (c-row-gaps): from 1280 px the view's controls stand one after another with one
+// equal gap between any two, and the version control, Filter, Keys and More, each where it is
+// drawn, stand at the row's end in that order with one equal gap of their own; each control is as
+// wide as what it draws - its text and its icons, with its own padding and border - so none keeps
+// room for a count or words it does not draw (`readViewRow`); each view's control, on the row and
+// in More's menu, draws its name and at most one count and no other words; and the words the
+// controls drew after a count stand in the open view's own header, above its content: under
+// Verification its failing checks, under Decisions its decisions to review, and under Threads its
+// words beside its count. The row is read at 1280, 1440 and 1920 px, under Conversation and under
+// the Spec view, each load waited out until the page has stopped reading: on R7's seed, with one
+// of the reader's remarks answered so Threads draws its count, and on an issue whose filters
+// count nothing. Then on R7's seed each of the three views is opened at its address at 1280 px
+// and its header read. Every reading is soft, the gaps first, then the widths, then the words,
+// then the headers, and each state logs every control's box and what it draws.
+// SLOW(>=2s): R7's seed and an issue of its own; on each, at three widths, a load of Conversation
+// and of the Spec view, each waited out until the page has stopped reading for 1.5 s; then three
+// loads of a view on R7's seed.
+test("the view row's controls stand with one equal gap and each is as wide as what it draws", async ({
+  browser,
+}) => {
+  // Fifteen loads, each waited out until nothing has been in flight for 1.5 s, and two seeds; on
+  // a page that draws no view header, each of the three readings of one waits out the 15 s expect
+  // timeout. By that sum the row takes about two minutes, which no run has measured yet, and the
+  // bound is over twice that.
+  test.setTimeout(300_000);
+  /** Reads the view row of `key`, on `seed`, in each state at each width, once the page has
+   *  stopped reading, `counts` holds there and the page's face has loaded. */
+  const readEveryState = async (
+    page: Page,
+    traffic: ApiRequests,
+    key: string,
+    seed: string,
+    counts: (where: string) => Promise<void>
+  ): Promise<void> => {
+    for (const width of GAP_WIDTHS) {
+      await page.setViewportSize(viewportAt(width));
+      for (const { preset, small, under } of GAP_VIEWS) {
+        const where = `at ${width} px under ${under}`;
+        await gotoIssue(page, presetPath(key, preset));
+        await expectActiveControl(page, preset);
+        await expectLoadSettled(traffic);
+        await counts(where);
+        await expect
+          .poll(() => typefaceStatuses(page), {
+            message: `${where}: the ${TYPEFACE} face did not load`,
+          })
+          .toEqual(["loaded"]);
+        await expectRowDrawsWhatItHolds(page, where, seed, width === 1920 ? small : undefined);
+      }
+    }
+  };
+
+  await phase(browser, seedWholeIssueWithNewReply, async (page, seeded) => {
+    // The page marks a thread read once its newest reply has stood on the screen for a second
+    // (`useMarkThreadRead`, `PUT /api/v1/me/threads/{id}/read`), which a load of Conversation can
+    // do to the remark the seed answered, and Threads' count would be 0 from then on. Each mark is
+    // answered here and never reaches the server, so every load draws the seed's count.
+    await page.route(
+      (url) => /^\/api\/v1\/me\/threads\/[^/]+\/read$/u.test(url.pathname),
+      (route) =>
+        route.request().method() === "PUT" ? route.fulfill({ status: 204 }) : route.continue()
+    );
+    const traffic = watchApiRequests(page);
+    // Threads' count by its own rule: the reader's unread threads, less those the Legion daemon
+    // began (`issue-page-threads.ts`'s `waitingPages`).
+    const newReplies = (
+      (await listMyReplies({ issue: seeded.key, state: "unread" })).rows ?? []
+    ).filter((row) => !isDaemon(row.root_author, PROJECT)).length;
+    expect(newReplies, "the seed holds no reply new to the reader").toBeGreaterThan(0);
+    // Decisions' to review by the tree's rule (`decision-review.ts`'s `inReviewList`): an agent's
+    // decision that waits for the reader's review and that a link ties to a statement - on R7's
+    // seed the first, the fifth and the sixth of its `decisions.md`, three.
+    const toReview = ((await getIssueDecisions(seeded.key)).decisions ?? []).filter(
+      (decision) => decision.waiting_review && (decision.links ?? []).length > 0
+    ).length;
+    expect(toReview, "R7's seed holds no decision to review").toBeGreaterThan(0);
+    await test.step("R7's seed", () =>
+      readEveryState(page, traffic, seeded.key, "R7's seed", async (where) => {
+        for (const preset of PRESET_ORDER.filter(isFilter)) {
+          await expect(
+            presetCount(page, preset),
+            `${where}: ${PRESET_NAMES[preset]} draws no count`
+          ).toHaveText(/^\d+$/u);
+        }
+        await expect(
+          presetCount(page, "threads"),
+          `${where}: Threads does not draw its count of ${newReplies}`
+        ).toHaveText(String(newReplies));
+      }));
+    await test.step("R7's seed, each view's own header", async () => {
+      await page.setViewportSize(viewportAt(1280));
+      // R7's seed fails one check, its second (`checks.failed`).
+      const heads = [
+        {
+          content: verificationBody(page).locator("[data-verification-card]"),
+          count: 1,
+          preset: "verification",
+          words: "failing",
+        },
+        {
+          content: decisionsBody(page).locator("[data-node-row]"),
+          count: toReview,
+          preset: "decisions",
+          words: "to review",
+        },
+        { content: threadRows(page), count: newReplies, preset: "threads", words: NEW_REPLIES },
+      ] as const;
+      for (const { content, count, preset, words } of heads) {
+        const name = PRESET_NAMES[preset];
+        const drawn = `${count} ${words}`;
+        await gotoIssue(page, presetPath(seeded.key, preset));
+        await expect(content.first(), `the ${name} view draws no content`).toBeVisible();
+        await expectLoadSettled(traffic);
+        const head = issuePage(page).locator(VIEW_SIGNAL_HEAD);
+        await expect
+          .soft(head.first(), `the ${name} view's header does not draw ${drawn}`)
+          .toHaveText(new RegExp(`(?<!\\d)${drawn}(?![\\p{L}\\p{N}])`, "u"));
+        const placed = await settledValue(`the ${name} view's header`, async () => {
+          const top = await content
+            .first()
+            .evaluate((element) => element.getBoundingClientRect().top);
+          return await head.evaluateAll(
+            (found, view) => [
+              ...(found.length > 1 ? [`the ${view.name} view draws ${found.length} headers`] : []),
+              ...found.flatMap((one) => [
+                ...(one.closest(
+                  "[data-filter-row], header[data-issue-header], aside[data-details]"
+                ) === null
+                  ? []
+                  : [`the ${view.name} view's header is drawn outside the stage`]),
+                ...(one.getBoundingClientRect().bottom <= view.top + 1
+                  ? []
+                  : [`the ${view.name} view's header does not stand above its content`]),
+              ]),
+            ],
+            { name, top }
+          );
+        });
+        expect.soft(placed, placed[0] ?? "").toEqual([]);
+      }
+    });
+  });
+
+  await phase(browser, seedNothingToCount, async (page, seeded) => {
+    const traffic = watchApiRequests(page);
+    const seed = "an issue with nothing to count";
+    await test.step(seed, () =>
+      readEveryState(page, traffic, seeded.key, seed, async (where) => {
+        for (const preset of PRESET_ORDER.filter(isFilter)) {
+          await expect(
+            presetCount(page, preset),
+            `${where}: ${PRESET_NAMES[preset]} draws no count of 0`
+          ).toHaveText("0");
+        }
+        await expect(presetCount(page, "threads"), `${where}: Threads draws a count`).toHaveCount(
+          0
+        );
+        await expect(
+          presetRow(page).locator("[data-preset-flag]"),
+          `${where}: a control draws words of a check failing or a decision to review`
+        ).toHaveCount(0);
+      })
+    );
   });
 });
 
