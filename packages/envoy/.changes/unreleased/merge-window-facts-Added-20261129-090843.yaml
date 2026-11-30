@@ -7,9 +7,9 @@ body: |-
   Dispatch keeps check results by head and preserves failures missing from a partial settlement.
   An approval counts only once a writers-only read of GitHub returns it, since GitHub counts no
   approval from an account that cannot write to the repository: a review event's approval wakes
-  that read, and a read that fails leaves the reviews unread. A queue move wakes a queue read
-  without asserting membership. A failed queue read leaves the last membership unread. A complete
-  reconcile runs every five minutes under the same lease.
+  that read, and a read that fails, or a refresh that stops before it, leaves the reviews unread.
+  A queue move wakes a queue read without asserting membership. A failed queue read leaves the last
+  membership unread. A complete reconcile runs every five minutes under the same lease.
   The lease pool grows from 29 to 30 connections, so a process opens at most 121.
 
   The listener's pull request payload carries `draft`, `stack_read` and the stack's fields, and it

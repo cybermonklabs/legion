@@ -16,9 +16,10 @@ package delivery
 // no opinion and is left out.
 //
 // Between passes, an event that asks for a read wakes a refresh (Refresh, from Run), under the same
-// lease, the same deadline and the same GraphQL pace: it reads the merge queue of each repository
-// with a queue move due (window_queue.go), and directly each pull request with an approval no
-// writers-only read has answered.
+// lease, the same deadline and the same GraphQL pace: it reads directly each pull request with an
+// approval no writers-only read has answered, then the merge queue of each repository with a
+// queue move due (window_queue.go). A refresh that stops leaves each approval it did not read
+// unknown.
 
 import (
 	"cmp"
@@ -191,8 +192,9 @@ const (
 //     another process served by a refresh at once. An attempt that runs neither, its lease held
 //     elsewhere, is tried again a gap later, each try writing duty.Exclusive's skip line, as every
 //     leased woken loop's does. A refresh selects what is due from the facts rows, so a wake whose
-//     refresh did not run is not lost. A refresh that fails is not tried again on its own: the next
-//     wake or the next complete pass reads again.
+//     refresh did not run is not lost. A refresh that fails is not tried again on its own. An
+//     approval it did not read has its reviews unread until a complete pass reads it; another
+//     read waits for the next wake or pass.
 func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	if r == nil || len(r.repos) == 0 {
 		return
@@ -253,22 +255,24 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 }
 
 // Refresh reads, for each repository of the reconcile, what an event left due between complete
-// passes, and nothing else:
+// passes, and nothing else, in this order:
 //
-//   - the merge queue, where a queue move waits for a read (pull_request_window_facts.queue_request)
-//     and no failed read holds the repository's refreshes off (queue_retry_at): readQueue's read,
-//     which answers every move recorded before it began;
 //   - directly (readDirect), with the writers-only read of every pass, each open pull request that
 //     holds an approval a review event recorded and no writers-only read has answered
 //     (recordWindowReview), so a writer's approval counts once GitHub says the reviewer can write
-//     to the repository, and an approval of an account that cannot write never does.
+//     to the repository, and an approval of an account that cannot write never does;
+//   - the merge queue, where a queue move waits for a read (pull_request_window_facts.queue_request)
+//     and no failed read holds the repository's refreshes off (queue_retry_at): readQueue's read,
+//     which answers every move recorded before it began.
 //
 // A pull request whose reviews are unread waits for the complete pass, which reads it, by the
 // search or directly (readRetained), whether or not it still holds an approval or a queue place: a
 // read that failed or was refused, or one past windowReviewPages, is not read again on every wake.
 // One deadline (windowPassTimeout), one pace and one log line cover the whole refresh. A rate limit
-// or the deadline ends it; any other failure of one read leaves the other reads to run. Run calls
-// it under the lease; a caller that runs no Run, a test harness, may call it directly.
+// or the deadline ends it, and each approval left unread in that repository and the repositories
+// after it has its reviews marked unread. Any other failure of one read leaves the other reads to
+// run. Run calls it under the lease; a caller that runs no Run, a test harness, may call it
+// directly.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -281,7 +285,8 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 		_, limited := githubapp.AsRateLimit(err)
 		return limited || ctx.Err() != nil
 	}
-	for _, full := range r.repos {
+	var stopped []string
+	for i, full := range r.repos {
 		repo, err := settingRepo(full)
 		if err != nil {
 			errs = append(errs, err)
@@ -301,25 +306,36 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 					order by r.number)`, full, mergewindow.UnreadReviews).Scan(&queueDue, &approvals); err != nil {
 			errs = append(errs, fmt.Errorf("merge window refresh %s: %w", full, err))
 			if ctx.Err() != nil {
+				stopped = r.repos[i:]
 				break
 			}
-			continue
-		}
-		if queueDue {
-			if _, err := r.readQueue(ctx, repo, &cost); err != nil {
-				errs = append(errs, fmt.Errorf("merge window queue %s: %w", full, err))
-				if ends(err) {
-					break
-				}
+			if err := r.markApprovalsUnread(ctx, full); err != nil {
+				errs = append(errs, fmt.Errorf("merge window approvals %s: %w", full, err))
 			}
+			continue
 		}
 		if len(approvals) > 0 {
 			if err := r.readDirect(ctx, repo, approvals, &cost); err != nil {
 				errs = append(errs, fmt.Errorf("merge window approvals %s: %w", full, err))
 				if ends(err) {
+					stopped = r.repos[i+1:]
 					break
 				}
 			}
+		}
+		if queueDue {
+			if _, err := r.readQueue(ctx, repo, &cost); err != nil {
+				errs = append(errs, fmt.Errorf("merge window queue %s: %w", full, err))
+				if ends(err) {
+					stopped = r.repos[i+1:]
+					break
+				}
+			}
+		}
+	}
+	if len(stopped) > 0 {
+		if err := r.markApprovalsUnread(ctx, stopped...); err != nil {
+			errs = append(errs, fmt.Errorf("merge window approvals left unread: %w", err))
 		}
 	}
 	if cost.queries > 0 {
@@ -328,6 +344,24 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			"queue_entries_unread", cost.queueEntriesUnread, "heads_written", cost.headsWritten)
 	}
 	return errors.Join(errs...)
+}
+
+// markApprovalsUnread marks unread the reviews of each open pull request of repos that holds an
+// approval no writers-only read has answered, after a refresh stopped before reading them. It
+// writes on a context of its own, as markReviewsUnread does, and leaves updated_at as it is: the
+// mark is no read of the pull request, and only an answered read clears it.
+func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, repos ...string) error {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	_, err := r.pool.Exec(writeCtx, `
+		update pull_request_window_facts f set unread = `+unreadEdit("$2", "$3")+`
+		where f.repo = any($1::text[]) and not ($4 = any(f.unread))
+			and exists (select from pull_request_reviews r
+				where r.repo = f.repo and r.number = f.number and r.state = 'APPROVED' and not r.write_access)
+			and not exists (select from pull_request_heads h
+				where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state <> 'open')`,
+		repos, windowNames(mergewindow.UnreadReviews), windowNames(), mergewindow.UnreadReviews)
+	return err
 }
 
 // Pass reads every repository once, within windowPassTimeout. A repository whose read
@@ -680,7 +714,7 @@ func (r *WindowReconcile) readApproved(ctx context.Context, repo windowRepo, cos
 				return nil, errors.New("the approval search returned a node that is no pull request")
 			}
 			seen[pull.Number] = true
-			if err := r.readPull(ctx, repo, pull, started, cost); err != nil {
+			if _, err := r.readPull(ctx, repo, pull, started, cost); err != nil {
 				return nil, err
 			}
 		}
@@ -718,12 +752,16 @@ func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, see
 // readDirect reads numbers directly, 20 to a query as aliased pullRequest fields of
 // windowPullSelection beside the repository's nameWithOwner, and records each pull request GitHub
 // answers (readPull) under that name, which the listener keys its CI records by. A pull request
-// GitHub answers null for has its state and reviews marked unread. A query that fails, a refusal,
-// a rate limit and a deadline among them, marks the reviews of every pull request it asked for
-// unread (markReviewsUnread): what it would have read is unknown, never an answer that no writer
-// approved.
+// GitHub answers null for has its state and reviews marked unread, unless an event reached its row
+// since the read began (markUnread). Any error, a refused or rate-limited query, a deadline or a
+// failed write among them, marks unread the reviews of every number this read did not write, the
+// rest of its batch and every later batch included (markReviewsUnread): what it would have read
+// is unknown, never an answer that no writer approved. A pull request written before the error
+// keeps what its writers-only read returned.
 func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbers []int, cost *windowPassCost) error {
-	for batch := range slices.Chunk(numbers, 20) {
+	const perQuery = 20
+	for start := 0; start < len(numbers); start += perQuery {
+		batch := numbers[start:min(start+perQuery, len(numbers))]
 		vars := map[string]any{"owner": repo.owner, "name": repo.name}
 		var declared, fields strings.Builder
 		for i, number := range batch {
@@ -742,21 +780,26 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 			answered, err = repo.spelledAs(data.Repository.NameWithOwner)
 		}
 		if err != nil {
-			return errors.Join(err, r.markReviewsUnread(ctx, repo, batch...))
+			return errors.Join(err, r.markReviewsUnread(ctx, repo, numbers[start:]...))
 		}
 		for i, number := range batch {
+			left := numbers[start+i:]
 			pull := data.Repository.Pulls["p"+strconv.Itoa(i)]
 			if pull == nil {
 				if err := r.markUnread(ctx, repo, number, started, mergewindow.UnreadState, mergewindow.UnreadReviews); err != nil {
-					return err
+					return errors.Join(err, r.markReviewsUnread(ctx, repo, left...))
 				}
 				continue
 			}
 			if pull.Number != number {
-				return fmt.Errorf("the direct read of #%d answered #%d", number, pull.Number)
+				return errors.Join(fmt.Errorf("the direct read of #%d answered #%d", number, pull.Number), r.markReviewsUnread(ctx, repo, left...))
 			}
-			if err := r.readPull(ctx, answered, *pull, started, cost); err != nil {
-				return err
+			wrote, err := r.readPull(ctx, answered, *pull, started, cost)
+			if err != nil {
+				if wrote {
+					left = left[1:]
+				}
+				return errors.Join(err, r.markReviewsUnread(ctx, repo, left...))
 			}
 		}
 	}
@@ -770,6 +813,9 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 // from unread. The opinions Dispatch holds stay as they are; the next writers-only read that
 // answers clears the mark.
 func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo, numbers ...int) error {
+	if len(numbers) == 0 {
+		return nil
+	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	_, err := r.pool.Exec(writeCtx, `
@@ -782,16 +828,17 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 // readPull records one pull request GitHub answered, read at started, after reading the rest of
 // its reviews, at most windowReviewPages pages in all: a pull request with more has its reviews
 // marked unread and nothing of this read written, and so does one whose further page fails
-// (markReviewsUnread). Nothing is written over an event that reached the row since started. A
-// pull request that is no longer open loses its reviews, so it leaves the retained set. An open
-// one gets a head row where none is open (headRow), and, approved at any commit, has its head's
-// checks read when this read wrote its row: a row an event reached since started keeps what the
-// event wrote, and its checks wait for the next read.
-func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) error {
+// (markReviewsUnread). Nothing is written over an event that reached the row since started. It
+// answers whether it wrote the pull request's reviews from this read, also when a later step
+// fails. A pull request that is no longer open loses its reviews, so it leaves the retained set. An
+// open one gets a head row where none is open (headRow), and, approved at any commit, has its
+// head's checks read when this read wrote its row: a row an event reached since started keeps what
+// the event wrote, and its checks wait for the next read.
+func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) (bool, error) {
 	var cursor *string
 	for page := 1; p.Reviews.PageInfo.HasNextPage; page++ {
 		if page >= windowReviewPages {
-			return r.markUnread(ctx, repo, p.Number, started, mergewindow.UnreadReviews)
+			return false, r.markUnread(ctx, repo, p.Number, started, mergewindow.UnreadReviews)
 		}
 		var data struct {
 			Repository *struct {
@@ -802,14 +849,14 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		}
 		var err error
 		if cursor, err = nextWindowCursor(cursor, p.Reviews.PageInfo); err != nil {
-			return fmt.Errorf("the reviews of #%d: %w", p.Number, err)
+			return false, fmt.Errorf("the reviews of #%d: %w", p.Number, err)
 		}
 		if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+windowReviewNodes+`}}}rateLimit{cost}}`,
 			map[string]any{"owner": repo.owner, "name": repo.name, "number": p.Number, "cursor": *cursor}, &data, cost); err != nil {
-			return errors.Join(err, r.markReviewsUnread(ctx, repo, p.Number))
+			return false, errors.Join(err, r.markReviewsUnread(ctx, repo, p.Number))
 		}
 		if data.Repository == nil || data.Repository.Pull == nil {
-			return r.markUnread(ctx, repo, p.Number, started, mergewindow.UnreadReviews)
+			return false, r.markUnread(ctx, repo, p.Number, started, mergewindow.UnreadReviews)
 		}
 		p.Reviews.Nodes = append(p.Reviews.Nodes, data.Repository.Pull.Reviews.Nodes...)
 		p.Reviews.PageInfo = data.Repository.Pull.Reviews.PageInfo
@@ -821,16 +868,16 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	open := p.State == "" || strings.EqualFold(p.State, "OPEN")
 	wrote, err := r.writePull(ctx, repo, p, open, started)
 	if err != nil || !open {
-		return err
+		return wrote, err
 	}
 	if err := r.headRow(ctx, repo, p.Number, cost); err != nil {
-		return err
+		return wrote, err
 	}
 	approved := slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool { return v.opinion() && v.State == "APPROVED" })
 	if wrote && approved {
-		return r.readChecks(ctx, repo, p.Number, p.Head, cost)
+		return true, r.readChecks(ctx, repo, p.Number, p.Head, cost)
 	}
-	return nil
+	return wrote, nil
 }
 
 // writePull writes one pull request's reviews and facts in one transaction, unless an event
@@ -965,11 +1012,24 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 }
 
 // markUnread adds entries to a pull request's unread facts, unless an event reached its row
-// after started.
+// after started. A mark that event fenced off asks for another refresh while the entries name the
+// reviews, the row does not, and an approval no writers-only read has answered is pending, as
+// writePull's fenced read does: an event that touches the row again fences that read too, so the
+// reads go on only while events do.
 func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, number int, started time.Time, entries ...string) error {
 	_, err := r.pool.Exec(ctx, `
-		update pull_request_window_facts set unread = `+unreadEdit("$3", "$5")+`, updated_at = now()
-		where repo = $1 and number = $2 and updated_at < $4`, repo.full, number, windowNames(entries...), started, windowNames())
+		with marked as (
+			update pull_request_window_facts set unread = `+unreadEdit("$3", "$5")+`, updated_at = now()
+			where repo = $1 and number = $2 and updated_at < $4
+			returning 1)
+		select pg_notify($6, $1)
+		where not exists (select from marked)
+			and $7 = any($3::text[])
+			and exists (select from pull_request_window_facts
+				where repo = $1 and number = $2 and updated_at >= $4 and not ($7 = any(unread)))
+			and exists (select from pull_request_reviews
+				where repo = $1 and number = $2 and state = 'APPROVED' and not write_access)`,
+		repo.full, number, windowNames(entries...), started, windowNames(), MergeWindowRefreshChannel, mergewindow.UnreadReviews)
 	return err
 }
 

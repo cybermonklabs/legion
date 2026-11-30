@@ -29,8 +29,9 @@ import (
 const MergeWindowChannel = "dispatch_merge_window"
 
 // MergeWindowRefreshChannel wakes a GitHub read between complete passes. A queue move
-// requests queue membership. A submitted approval, or an interrupted read with a pending
-// approval, requests a writers-only review read. The payload names the repository.
+// requests queue membership. A submitted approval, or a read an event fenced off (writePull or
+// markUnread) while an unconfirmed approval is pending, requests a writers-only review read. The
+// payload names the repository.
 // MergeWindowChannel instead wakes the evaluator when stored facts change.
 const MergeWindowRefreshChannel = "dispatch_merge_window_refresh"
 
