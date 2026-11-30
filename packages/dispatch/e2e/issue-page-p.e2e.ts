@@ -71,6 +71,7 @@ import {
 } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
 import { boxesApart } from "./layout";
+import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
@@ -3833,6 +3834,64 @@ test("a copy of the issue key whose clipboard refuses after a live update took a
     ).toEqual(["the body"]);
     await expectStillOnBody(page, offsets, before, "the copy's clipboard refused");
     await expect(copy, "the refused copy moved the focus to Copy issue key").not.toBeFocused();
+  });
+});
+
+// The reader's own copy keeps its hand-back in every browser. Safari focuses no button a pointer
+// press lands on, so a pointer press of Copy issue key leaves the focus on the page's body from
+// the press on, and where the clipboard then refuses, `copyText`'s fallback box takes the focus
+// from the body and leaves the page. No control took the focus between the press and the box:
+// the loss is the copy's own, and the copy gives the focus to Copy issue key, as it does after a
+// keyboard press. Each press is made as Safari makes it (`safariPress`), since Playwright's WebKit
+// on Linux focuses a pressed button; the row above is the case the reader moved the focus and a
+// live update took it away, where the body keeps it.
+// SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
+// refused, with the fallback box's focus read.
+test("a pointer press of Copy issue key, as Safari makes it, whose clipboard refuses gives the focus back to Copy issue key @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const clipboard = await holdClipboard(page);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    await openDetails(page);
+    const header = issueHeader(page);
+    const copy = header.getByRole("button", { name: new RegExp(`^Copy issue key ${seeded.key} `) });
+    const copied = header.getByText("Copied", { exact: true });
+    const failed = header.getByText(/^Copy failed - /);
+    // What each focus the fallback's text box takes was taken from. A box that takes no focus,
+    // or takes it from a control, would leave this row nothing to prove, so it fails here.
+    const boxTookFrom = await page.evaluateHandle((attribute) => {
+      const from: string[] = [];
+      document.addEventListener("focusin", (event) => {
+        if (!(event.target instanceof Element) || !event.target.hasAttribute(attribute)) return;
+        const taken = event.relatedTarget;
+        from.push(taken instanceof Element ? taken.outerHTML : "the body");
+      });
+      return from;
+    }, COPY_FALLBACK_ATTRIBUTE);
+
+    await safariPress(copy);
+    await expect
+      .poll(() => clipboard.writes(), {
+        message: "a pointer press of Copy issue key wrote nothing to the clipboard",
+      })
+      .toBe(1);
+    await clipboard.refuse();
+    await settledState("Copy issue key's line once its clipboard refused", [
+      ["Copied", copied],
+      ["Copy failed", failed],
+    ]);
+    expect(
+      await boxTookFrom.evaluate((from) => [...from]),
+      "the fallback's text box took the focus from a control, or took none"
+    ).toEqual(["the body"]);
+    await expect(
+      copy,
+      "the reader's own copy, pressed as Safari presses, left the focus off Copy issue key"
+    ).toBeFocused();
   });
 });
 
