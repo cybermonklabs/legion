@@ -109,7 +109,9 @@ func RunCommand(ctx context.Context, command Command) (CommandResult, error) {
 	}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// A session of its own, as on a runner: a new process group, and no controlling terminal, so a
+	// program that would prompt fails at once instead of stopping in the background.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
 	r := CommandResult{ExitCode: -1, Started: time.Now()}
 	if err := ctx.Err(); err != nil {

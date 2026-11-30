@@ -154,3 +154,14 @@ func keys(m map[string][]byte) []string {
 	}
 	return out
 }
+
+// The tool's own git never prompts: no terminal prompt for a credential, and ssh in batch mode.
+func TestGitNeverPrompts(t *testing.T) {
+	t.Setenv("GIT_SSH_COMMAND", "")
+	env := strings.Join(repoEnv(), "\n")
+	for _, want := range []string{"GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -o BatchMode=yes"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("git's environment holds no %s", want)
+		}
+	}
+}

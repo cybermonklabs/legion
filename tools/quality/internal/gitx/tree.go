@@ -508,14 +508,22 @@ func treeGit(ctx context.Context, dir string, extra []string, args ...string) ([
 	return output(ctx, dir, append(treeEnv(), extra...), nil, append(treeOptions, args...)...)
 }
 
-// repoEnv is this process's environment without repositoryVariables.
+// repoEnv is this process's environment without repositoryVariables, where git never prompts: no
+// terminal prompt for a credential, and ssh in batch mode unless the caller names its own ssh. A
+// run's git works in the background, where a prompt would stop it with nothing to answer it.
 func repoEnv() []string {
-	var env []string
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	ssh := false
 	for _, kv := range os.Environ() {
-		name, _, _ := strings.Cut(kv, "=")
-		if !repositoryVariables[name] {
-			env = append(env, kv)
+		name, value, _ := strings.Cut(kv, "=")
+		if repositoryVariables[name] || name == "GIT_TERMINAL_PROMPT" || (name == "GIT_SSH_COMMAND" && value == "") {
+			continue
 		}
+		ssh = ssh || name == "GIT_SSH_COMMAND"
+		env = append(env, kv)
+	}
+	if !ssh {
+		env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
 	}
 	return env
 }

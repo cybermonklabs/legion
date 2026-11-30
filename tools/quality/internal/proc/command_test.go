@@ -222,3 +222,12 @@ func TestRunCommandStartedHearsTheGroup(t *testing.T) {
 		t.Fatal("Started was not called")
 	}
 }
+
+// A command runs in a session of its own, with no controlling terminal, as on a GitHub runner: a
+// program that would prompt on the terminal fails at once instead of stopping in the background.
+func TestRunCommandHasASessionOfItsOwn(t *testing.T) {
+	r := runOK(t, Command{ID: "session", Shell: "bash", Body: `set -- $(sed 's/.*) //' /proc/$$/stat); test "$4" = "$$"`})
+	if r.ExitCode != 0 {
+		t.Fatalf("the command's session is not its own: exit %d %s", r.ExitCode, r.Stderr)
+	}
+}
