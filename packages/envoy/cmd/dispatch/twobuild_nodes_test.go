@@ -25,10 +25,10 @@ import (
 )
 
 // A document's node is addressed by its ref_key. The test first reads, before this build starts,
-// which of two writers the previous build is (previousWritesDocumentNodes), and holds each order
-// to what that writer leaves. A build from before document nodes, such as the newest release CI's
-// dispatch-two-builds job pairs this tree with, writes no document node and states none gone. A
-// build that writes them, such as this tree built as the previous build in the merge group's
+// which of two writers the previous build is (previousWritesDocumentNodes), and holds each order to
+// what that writer leaves. A build from before document nodes writes no document node and states
+// none gone. A build that writes them, such as the newest release CI's dispatch-two-builds job
+// pairs this tree with, or this tree built as the previous build in the merge group's
 // dispatch-two-builds-same, writes a document's node in the transaction that makes its row and
 // states it gone in the one that removes it.
 //

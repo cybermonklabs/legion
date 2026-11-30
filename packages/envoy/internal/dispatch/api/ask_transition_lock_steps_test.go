@@ -13,15 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestEveryAskTransitionAndKeepTakesTheStoreLockOrder holds the routes of this package that write
-// an ask's answer state through asks' one writer (asks.PlanSettle, queued) to the store's lock
-// order, with the machinery of TestEveryApiStoreWriterTakesTheStoreLockOrder: each path lists its
-// steps in the order it takes them, the list is checked against the order written on
-// api/inbox_read.go's markInboxReadThreads (requireTheWrittenOrderAdmits), and each step is held
-// in turn while the path's own backend is read at the statement it waits at, at the table locks it
-// holds and at the rows it has locked (requireEachStepIsWaitedAtInTurn). Each path takes its
-// owner's lock first, reads under it holding no transaction id, and writes in one write phase, the
-// batch its ledger or its own store.RunWrite sends. The paths are:
+// TestEveryAskTransitionTakesTheStoreLockOrder holds the routes of this package that write an ask's
+// answer state through asks' one writer (asks.PlanSettle, queued) to the store's lock order, with
+// the machinery of TestEveryApiStoreWriterTakesTheStoreLockOrder: each path lists its steps in the
+// order it takes them, the list is checked against the order written on api/inbox_read.go's
+// markInboxReadThreads (requireTheWrittenOrderAdmits), and each step is held in turn while the
+// path's own backend is read at the statement it waits at, at the table locks it holds and at the
+// rows it has locked (requireEachStepIsWaitedAtInTurn). Each path takes its owner's lock first,
+// reads under it holding no transaction id, and writes in one write phase, the batch its ledger or
+// its own store.RunWrite sends. The paths are:
 //
 //   - a person's answer of an open ask (closeAskTx, through the answer route): the issue's owner
 //     lock, then in the write phase the answerer's node, which the settle writes before the row it
@@ -41,10 +41,8 @@ import (
 // answers or closes something of its own, made just before it through the rig's own server; the
 // answer is a person's no write has recorded, whose node is held as a row another transaction
 // inserted and has not committed. Every other write of a step is the path's first of its table,
-// held as that table. No Keep of an agent's decision, the other half of the name, is driven here:
-// the one keep this tree has, writeDecisionKeep, writes a decision_keeps row and no ask's answer
-// state.
-func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
+// held as that table.
+func TestEveryAskTransitionTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newStoreWriterRig(t)
