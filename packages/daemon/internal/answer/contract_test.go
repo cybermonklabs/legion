@@ -92,8 +92,8 @@ func TestAnswerReplyOutOfFormIsAnErrorResult(t *testing.T) {
 }
 
 // TestAnswerWithoutAReplyInFormPostsNothing ends runs with no reply in form: one whose replies are
-// all out of form (Malformed), and one with no reply call at all, only text (NoReply). Each posts
-// nothing and passes the question to the controller.
+// all out of form (Malformed), and one with no reply call at all, only text (NoReply). Each run
+// returns its fault with Kind NotAnswered and no text of the model's.
 func TestAnswerWithoutAReplyInFormPostsNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
