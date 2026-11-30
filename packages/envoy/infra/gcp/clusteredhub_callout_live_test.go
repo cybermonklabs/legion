@@ -149,8 +149,8 @@ func startRefusingAuthService(t *testing.T, uri, serviceSeed string, issuer, cur
 // service that counts and refuses every authorization request. The listener's seeded user, whose key
 // core lists in auth_users, is admitted by its nkey with its listener grant, and the server asks the
 // auth service nothing: the callout changes nothing for it. A client presenting no credential is
-// sent to the auth service, which refuses it: the hub has no session user beside the callout
-// (dispatch://INFRA-6737), so such a client reads no session's relay subject. The control takes
+// sent to the auth service, which refuses it: the hub has no session user beside the callout,
+// so such a client reads no session's relay subject. The control takes
 // the listener's key out of auth_users in the same text: the server then sends the listener to the
 // callout, the stub counts exactly that one request, and the listener is refused. Counting the
 // requests rather than timing an unanswered one keeps the control from racing the server's first

@@ -224,7 +224,7 @@ no_auth_user: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"
 // gains the auth_callout block, listing every keyed user's key, and no authorization timeout;
 // without one it is byte for byte the script the command printed before the callout existed. A
 // callout without an xkey is refused, and so are a noAuthUser beside the callout
-// (dispatch://INFRA-6737) and privateProjects beside a service user granted more than an auth
+// and privateProjects beside a service user granted more than an auth
 // service needs, each named.
 func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	render := func(t *testing.T, authorization string) (string, string, int) {

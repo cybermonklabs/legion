@@ -121,7 +121,7 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 	})
 }
 
-// aws:NatsService refuses a noAuthUser beside its callout (dispatch://INFRA-6737) as a
+// aws:NatsService refuses a noAuthUser beside its callout as a
 // core.InputError naming authorization, and registers nothing: a client presenting no credential
 // would become that user with no request to the auth service.
 func TestNatsServiceRefusesANoAuthUserBesideTheCallout(t *testing.T) {

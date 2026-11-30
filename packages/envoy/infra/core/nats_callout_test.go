@@ -249,7 +249,7 @@ func TestValidateAcceptsACallout(t *testing.T) {
 	}
 }
 
-// A server with an auth service admits every client through it (dispatch://INFRA-6737, R2), so an
+// A server with an auth service admits every client through it, so an
 // authorization with a callout and a noAuthUser is refused: nats-server gives a client presenting no
 // credential the noAuthUser's key, which auth_users lists, so such a client becomes that user with
 // no request to the auth service and holds its grant, which on a hub is every session's relay

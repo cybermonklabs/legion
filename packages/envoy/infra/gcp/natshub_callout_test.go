@@ -190,7 +190,7 @@ func TestAHubRefusesACalloutCoreRefuses(t *testing.T) {
 	}
 }
 
-// A hub behind the auth service declares no session user (dispatch://INFRA-6737, R2): core refuses
+// A hub behind the auth service declares no session user: core refuses
 // a noAuthUser beside a callout, since a client presenting no credential would become that user
 // with no request to the auth service and hold every session's relay subject. Both hubs refuse
 // sessionUser beside authCallout as a core.InputError naming sessionUser, before they register

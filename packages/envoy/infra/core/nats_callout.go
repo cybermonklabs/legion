@@ -147,7 +147,7 @@ func (c AuthCallout) validate(a Authorization) error {
 	return nil
 }
 
-// validateCallout refuses, beside a callout, a noAuthUser (dispatch://INFRA-6737): nats-server
+// validateCallout refuses, beside a callout, a noAuthUser: nats-server
 // gives a client presenting no credential the noAuthUser's key, and that key is in auth_users, so
 // such a client becomes the user with no request to the auth service and holds its grant (v2.15.1
 // server/auth.go processClientOrLeafAuthentication: "Check if we have nkeys or users for client",
@@ -155,8 +155,8 @@ func (c AuthCallout) validate(a Authorization) error {
 // client through it. The refusal names the user by its label (its index, or its input) and name, as
 // a refusal of any user does, and is no core.InputError, so a component that labels the user by
 // its own input names that input. Then it refuses the callout itself (AuthCallout.validate) and,
-// with PrivateProjects, every authorization that could admit a client past the auth service (R12
-// of dispatch://INFRA-3862): no callout; a service user granted more than the auth service's grant
+// with PrivateProjects, every authorization that could admit a client past the auth service: no
+// callout; a service user granted more than the auth service's grant
 // (serviceGrantRefusal), which nats-server admits by its seed alone and so would be a client past
 // the service; and any user but the service's, each a static client user whose seed a client
 // stores or could store, a pending one included. Each refusal of those names the field, and a user
