@@ -446,10 +446,10 @@ export const PriorityUpdatedEventPayloadSchema = z
 
 export type PriorityUpdatedEventPayload = z.output<typeof PriorityUpdatedEventPayloadSchema>;
 
-/** `project.access_changed`: one write of a project's owner, visibility, access list or Slack
- *  channels committed. It names the project and which change it was, and nothing else: no email,
- *  group name or channel id, since every reader of the project's events reads it. It is owned by
- *  the project and wakes nobody. */
+/** `project.access_changed`: a project's owner, visibility, access list or Slack channels
+ *  changed, or a group on its access list changed members. It names the project and the kind
+ *  of change, not an email, group name or channel id, since every reader of the project's
+ *  events reads it. It is owned by the project and wakes nobody. */
 export const ProjectAccessChangedEventPayloadSchema = z
   .strictObject({
     project: z.string(),
@@ -460,6 +460,7 @@ export const ProjectAccessChangedEventPayloadSchema = z
       "person_removed",
       "group_added",
       "group_removed",
+      "group_members",
       "slack_channels",
     ]),
   })
