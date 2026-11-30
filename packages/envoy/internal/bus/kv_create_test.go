@@ -27,17 +27,13 @@ import (
 //
 // Each row publishes a marker on the connection that sends its requests. The watcher receives
 // those requests before it receives the marker, so the row can count them without a quiet wait.
+//
+// Each row has a JetStream account of its own. After a stream's delete, nats-server removes the
+// account's streams directory in a goroutine of its own when it is empty (stream.go:8926-8930 of
+// nats-server v2.15.1), so a sibling row's cleanup in a shared account can remove the directory
+// that this row's first file-stored create has just made, and fail that create.
 func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	t.Parallel()
-	uri := testnats.URL(t)
-	conn := testnats.Connect(t, uri)
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	watcher := testnats.Connect(t, uri)
-	t.Cleanup(watcher.Close)
 	start := time.Unix(1_700_000_000, 0)
 	for index, row := range []struct {
 		name   string
@@ -67,6 +63,15 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			uri := testnats.URL(t)
+			conn := testnats.Connect(t, uri)
+			t.Cleanup(conn.Close)
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open JetStream: %v", err)
+			}
+			watcher := testnats.Connect(t, uri)
+			t.Cleanup(watcher.Close)
 			bucket := fmt.Sprintf("envoy_create_as_natsgo_%d", index)
 			stream := "KV_" + bucket
 			marker := "envoy.test.kv_create.done." + bucket
