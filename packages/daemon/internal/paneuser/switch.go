@@ -29,6 +29,15 @@ const (
 	// OpRun runs one program as the pane user and answers its two streams and its status
 	// (RunRequest, RunAnswer): the Oh My Pi runs of the capability reads and the role overlays.
 	OpRun = "run"
+	// OpWorkspace makes one act on a workspace as the pane user (WorkspaceRequest): a provision,
+	// a removal, the read of whether a checkout finished, or the read of why a workspace needs
+	// provisioning. The daemon keeps the store lock, the checkout place and the GitHub token,
+	// which the helper asks it for while the act runs (ActLine, ActReply).
+	OpWorkspace = "workspace"
+	// OpConfigureCredential brings every shared clone under the state directory to the git
+	// credential helper every clone gets now, as the pane user, which owns them
+	// (ConfigureCredentialRequest). It asks the daemon nothing and answers the clone it rewrote.
+	OpConfigureCredential = "configure-credential"
 )
 
 // Switch is how the daemon makes an act as the pane user: it sends one op with its request and
@@ -120,6 +129,113 @@ type RunAnswer struct {
 	Stderr string `json:"stderr"`
 	Exit   int    `json:"exit"`
 	Error  string `json:"error,omitempty"`
+}
+
+// The acts of the workspace op (WorkspaceRequest.Act), one per thing the daemon does to a
+// workspace of its own host: internal/workspace's Provision, Remove and CheckedOut, and the read
+// of why a workspace needs provisioning (Unprovisioned), which a launch makes before it starts a
+// pane.
+const (
+	ActProvision  = "provision"
+	ActRemove     = "remove"
+	ActCheckedOut = "checked-out"
+	ActState      = "state"
+)
+
+// WorkspaceRequest is the workspace op: which act, on which workspace, with which tools. The
+// tools are the git and jj boot resolved, each by its absolute path, because the PATH a pane
+// gets leads with the launcher directory, whose git and jj are wrappers for the agents and not
+// the programs provisioning runs.
+//
+// A provision is named by StateDir, Repo, Issue and DefaultBranch, which is what the daemon's own
+// provision names (internal/workspace's Request), and the helper locates the workspace itself.
+// Every other act names the workspace the daemon located (Workspace). CredentialDir is where the
+// provision's one-shot credential is made, `<state_dir>/panes/credentials`, the pane user's own.
+type WorkspaceRequest struct {
+	Act              string            `json:"act"`
+	Tools            map[string]string `json:"tools"`
+	StateDir         string            `json:"state_dir,omitempty"`
+	Repo             string            `json:"repo,omitempty"`
+	Issue            string            `json:"issue,omitempty"`
+	DefaultBranch    string            `json:"default_branch,omitempty"`
+	CredentialHelper string            `json:"credential_helper,omitempty"`
+	CredentialDir    string            `json:"credential_dir,omitempty"`
+	Workspace        WorkspaceAt       `json:"workspace,omitempty"`
+}
+
+// WorkspaceAt is one workspace as the daemon located it (internal/workspace's Workspace): the
+// issue's own directory, the bookmark of its branch, the shared clone it is a jj workspace of,
+// the repository as `owner/name`, and that repository's default branch. The helper builds the
+// package's own value from it, so that neither end locates a workspace the other did not name.
+type WorkspaceAt struct {
+	Dir           string `json:"dir,omitempty"`
+	Bookmark      string `json:"bookmark,omitempty"`
+	Clone         string `json:"clone,omitempty"`
+	Repo          string `json:"repo,omitempty"`
+	DefaultBranch string `json:"default_branch,omitempty"`
+}
+
+// ConfigureCredentialRequest is the configure-credential op: every shared clone under StateDir,
+// which the helper finds itself, run through the git the tools name.
+type ConfigureCredentialRequest struct {
+	StateDir string            `json:"state_dir"`
+	Tools    map[string]string `json:"tools"`
+}
+
+// The kinds of line an act writes (ActLine.Kind). The first five are questions, each answered by
+// an ActReply of the same kind on the helper's own standard input, and the exchange is ordered:
+// the helper writes one question and waits for its answer, and each end refuses a line it does
+// not expect by naming the op and the kind, never a token.
+const (
+	// LineLock and LineUnlock take and let go of the repository's store lock, which the daemon
+	// holds for every act on the shared clone of one repository.
+	LineLock   = "lock"
+	LineUnlock = "unlock"
+	// LineSlot and LineRelease take and let go of one of the places the daemon bounds its
+	// checkouts by.
+	LineSlot    = "slot"
+	LineRelease = "release"
+	// LineToken asks for a GitHub App token, which the daemon mints and sends on this pipe
+	// alone: it is in no argv and no environment of the helper or of anything it starts.
+	LineToken = "token"
+	// LineLog is a line the act logged, which the daemon hands to the request's own Log, and
+	// LineStep the name of a step it began, which the daemon begins on the request's own Steps.
+	LineLog  = "log"
+	LineStep = "step"
+	// LineClone is one shared clone the configure-credential act rewrote.
+	LineClone = "clone"
+	// LineDone is the act's own answer, and the last line of every act that ran at all: the
+	// workspace a provision made, whether a checkout finished, why a workspace needs
+	// provisioning, or the act's error. A helper that ends without one ended mid-act, which is
+	// the act's error.
+	LineDone = "done"
+)
+
+// ActLine is one line an act of the workspace or configure-credential op writes: a question for
+// the daemon, something it logged, or its own answer (the Line constants).
+type ActLine struct {
+	Kind string `json:"kind"`
+	// Text is what a log, step or clone line carries: the line the act logged, the name of the
+	// step it began, or the clone it rewrote.
+	Text string `json:"text,omitempty"`
+	// Workspace is the workspace a finished provision made, Whole whether a checkout finished,
+	// and Reason why a workspace needs provisioning ("" where it needs none): the answer of the
+	// act the request named, on its done line.
+	Workspace WorkspaceAt `json:"workspace,omitempty"`
+	Whole     bool        `json:"whole,omitempty"`
+	Reason    string      `json:"reason,omitempty"`
+	// Error is why the act failed, on its done line, and "" where it did not. It is the act's own
+	// words, which the daemon gives back to its caller.
+	Error string `json:"error,omitempty"`
+}
+
+// ActReply is the daemon's answer to one question of an act's, written on the helper's own
+// standard input (Replies): the kind it answers, the token a token question asked for, and the
+// reason the daemon could not answer it, which the act then fails with.
+type ActReply struct {
+	Kind  string `json:"kind"`
+	Token string `json:"token,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // Replies is the daemon's end of an op that asks it questions while it runs: the helper's own

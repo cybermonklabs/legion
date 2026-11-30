@@ -251,6 +251,23 @@ type gitHubSource struct {
 	credentialDir string
 }
 
+// GitHubSource is what FromGitHub answers, read by a caller that must make the provision in
+// another process and keep the token in its own: a daemon whose panes run as a Unix user of
+// their own provisions in that user's helper, and the GitHub App token stays the daemon's, minted
+// here and sent to the helper on the one pipe between them, never in its argv or its environment
+// (internal/daemon's paneActs). The helper opens a source of its own over the two.
+type GitHubSource interface {
+	Source
+	// Mint is the token function FromGitHub was given, which answers a token of the moment it is
+	// called, and Credentials the directory the one-shot credential is made in.
+	Mint() func() (string, error)
+	Credentials() string
+}
+
+func (s gitHubSource) Mint() func() (string, error) { return s.token }
+
+func (s gitHubSource) Credentials() string { return s.credentialDir }
+
 func (s gitHubSource) check(ghrepo.Repository) error {
 	if s.credentialDir == "" {
 		return errors.New("workspace credential directory is required")

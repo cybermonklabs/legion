@@ -15,14 +15,22 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubgittest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // hostEnviron is the environment a helper these tests start runs under: a PATH, a home of the
@@ -406,9 +414,8 @@ func paneDir(t *testing.T, under, name string, mode os.FileMode) string {
 // reads that none of the three reached the helper.
 //
 // The rows of the ops a later work item adds — `gate`, `warm-codegraph`, `warm-codegraph-run`,
-// `workspace` (with the lock, slot and token the daemon answers on the helper's own input),
-// `configure-credential`, `find-session` and `carry-session` — belong here beside these, and are
-// written with those ops. None of them is written yet, and nothing here stands in for one.
+// `find-session` and `carry-session` — belong here beside these, and are written with those ops.
+// None of them is written yet, and nothing here stands in for one.
 func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	t.Parallel()
 	account, sudo := paneUserForTheSwitch(t)
@@ -637,4 +644,405 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			t.Errorf("the helper's command line is %q, want the op it was started for", argv)
 		}
 	})
+
+	t.Run("configure-credential", func(t *testing.T) {
+		t.Parallel()
+		row := paneDir(t, under, "credential", 0o777)
+		state := paneDir(t, row, "state", 0o777)
+		git := fixturegit.CompiledGit(t)
+		host := paneSwitchOn(t, account, sudo, legion, paneEnviron, fixtureenv.Isolated(paneDir(t, row, "home", 0o777))...)
+		fixture := fixturegit.Isolated(t, paneDir(t, row, "fixture-home", 0o700))
+
+		// Two clones an earlier daemon provisioned, each naming the helper of that daemon.
+		var clones []string
+		for _, name := range []string{"acme/widgets", "zeta/tools"} {
+			located, err := workspace.Location(state, ghrepo.MustParse(name), "WIDGETS-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(located.Clone, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(located.Clone, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			fixture.Run(located.Clone, append([]string{git}, fixturegit.InitWorkTree(located.Clone, "main")[1:]...)...)
+			fixture.Run(located.Clone, git, "--git-dir="+filepath.Join(located.Clone, ".git"), "config", "--add", "credential.helper", "!gh auth git-credential")
+			clones = append(clones, located.Clone)
+		}
+
+		var wrote []string
+		line, err := daemon.PaneAct(t.Context(), host, paneuser.OpConfigureCredential,
+			paneuser.ConfigureCredentialRequest{StateDir: state, Tools: map[string]string{"git": git}},
+			daemon.PaneAnswers{Wrote: func(clone string) { wrote = append(wrote, clone) }})
+		if err != nil {
+			t.Fatalf("the configure-credential op: %v", err)
+		}
+		if line.Kind != paneuser.LineDone {
+			t.Errorf("the act answered a %s line, want its done line", line.Kind)
+		}
+		if !slices.Equal(wrote, clones) {
+			t.Errorf("the helper named the clones %q, want both of them, %q", wrote, clones)
+		}
+		for _, clone := range clones {
+			helper := fixture.Run(clone, git, "--git-dir="+filepath.Join(clone, ".git"), "config", "--get-all", "credential.helper")
+			if !strings.HasSuffix(helper, workspace.GitHubCredentialHelper) {
+				t.Errorf("the credential helper of %s reads %q, want it to end in %q", clone, helper, workspace.GitHubCredentialHelper)
+			}
+			if path := fixture.Run(clone, git, "--git-dir="+filepath.Join(clone, ".git"), "config", "credential.useHttpPath"); path != "true" {
+				t.Errorf("credential.useHttpPath of %s = %q, want true", clone, path)
+			}
+		}
+	})
+
+	t.Run("workspace", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneWorkspaceRig(t, under, account, sudo, legion, paneEnviron)
+
+		t.Run("a provision takes the daemon's store lock, checkout place and token", func(t *testing.T) {
+			store, places := &countingLock{}, &countingPlaces{}
+			line, err := rig.provision(t, daemon.PaneAnswers{Store: store, Slot: places.take, Token: rig.mint})
+			if err != nil {
+				t.Fatalf("the workspace provision: %v", err)
+			}
+			if line.Workspace.Dir != rig.located.Dir || line.Workspace.Clone != rig.located.Clone {
+				t.Errorf("the provision answered %+v, want the workspace %+v", line.Workspace, rig.located)
+			}
+			if store.held() != 0 || store.taken() == 0 {
+				t.Errorf("the helper took the store lock %d times and holds it %d times over at the end; want it taken and let go", store.taken(), store.held())
+			}
+			if places.held() != 0 || places.taken() != 1 {
+				t.Errorf("the helper took %d checkout places and holds %d at the end; want one taken for the checkout and let go", places.taken(), places.held())
+			}
+			if rig.minted() == 0 {
+				t.Error("the helper minted no token: a provision reaches GitHub under the daemon's own App token")
+			}
+			// The tree GitHub holds is in the workspace, and the clone is beside it.
+			if body, err := os.ReadFile(filepath.Join(rig.located.Dir, "tracked.txt")); err != nil || string(body) != "tracked\n" {
+				t.Errorf("the workspace holds tracked.txt = %q, %v; want the file the stand-in's repository holds", body, err)
+			}
+			if _, err := os.Stat(filepath.Join(rig.located.Clone, ".jj")); err != nil {
+				t.Errorf("the shared clone was not made: %v", err)
+			}
+			if steps := rig.steps(); !slices.Contains(steps, "workspace-registration") || !slices.Contains(steps, "checkout") {
+				t.Errorf("the provision began the steps %q, want the registration and the checkout among them", steps)
+			}
+		})
+
+		t.Run("the git child runs on the pane's own environment and never on the token", func(t *testing.T) {
+			recorded, err := os.ReadFile(rig.record)
+			if err != nil {
+				t.Fatalf("the recording git wrote nothing: %v", err)
+			}
+			ran := string(recorded)
+			for _, name := range theDaemonsKeys {
+				if slices.Contains(strings.Fields(ran), name) {
+					t.Errorf("a git of the provision was given %s, which is the daemon's own", name)
+				}
+			}
+			if !strings.Contains(ran, "GIT_ASKPASS") {
+				t.Errorf("the provision's git holds none of the one-shot credential's names: %s", ran)
+			}
+			// The token in an argument, and the line the recording git writes where it finds the
+			// token anywhere in the environment it was given: it travels on the helper's own pipe
+			// and from there into a 0700 file of the provision's own.
+			if strings.Contains(ran, rig.token) || strings.Contains(ran, "the token was in") {
+				t.Errorf("the provision's git was given the token in its argv or its environment: %s", ran)
+			}
+		})
+
+		t.Run("the log and step lines reach the request's Log and Steps", func(t *testing.T) {
+			// A provision over a workspace whose git worktree entry is gone — a bare `git
+			// worktree prune` that could not see it deletes one — restores it and logs that it
+			// did, which is a line a provision sends the daemon while it runs.
+			entry := filepath.Join(rig.located.Clone, ".git", "worktrees", filepath.Base(rig.located.Dir))
+			if err := os.RemoveAll(entry); err != nil {
+				t.Fatal(err)
+			}
+			rig.logged, rig.begun = nil, nil
+			store := &countingLock{}
+			if _, err := rig.provision(t, daemon.PaneAnswers{Store: store, Token: rig.mint}); err != nil {
+				t.Fatalf("the second provision: %v", err)
+			}
+			if !slices.ContainsFunc(rig.logged, func(line string) bool { return strings.Contains(line, "had lost its git worktree entry") }) {
+				t.Errorf("the request's Log was given %q, want the line the restore logs", rig.logged)
+			}
+			if steps := rig.steps(); !slices.Contains(steps, "configuration") {
+				t.Errorf("the request's Steps began %q, want the provision's own steps", steps)
+			}
+		})
+
+		t.Run("the checkout read and the state read", func(t *testing.T) {
+			whole, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
+				paneuser.WorkspaceRequest{Act: paneuser.ActCheckedOut, Tools: rig.tools, Workspace: rig.at()},
+				daemon.PaneAnswers{})
+			if err != nil || !whole.Whole {
+				t.Errorf("the checked-out act answered %t, %v; want a workspace whose checkout finished", whole.Whole, err)
+			}
+			state, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
+				paneuser.WorkspaceRequest{Act: paneuser.ActState, Tools: rig.tools, Workspace: rig.at()},
+				daemon.PaneAnswers{})
+			if err != nil || state.Reason != "" {
+				t.Errorf("the state act answered %q, %v; want nothing to provision", state.Reason, err)
+			}
+			// The same read of an issue with no workspace of its own.
+			absent := rig.at()
+			absent.Dir = filepath.Join(filepath.Dir(absent.Dir), "widgets-43")
+			missing, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
+				paneuser.WorkspaceRequest{Act: paneuser.ActState, Tools: rig.tools, Workspace: absent},
+				daemon.PaneAnswers{})
+			if err != nil || missing.Reason != "missing" {
+				t.Errorf("the state act answered %q, %v for a workspace that is not there; want \"missing\"", missing.Reason, err)
+			}
+		})
+
+		t.Run("a removal takes the workspace off this host", func(t *testing.T) {
+			store := &countingLock{}
+			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
+				paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: rig.tools, Workspace: rig.at()},
+				daemon.PaneAnswers{Store: store}); err != nil {
+				t.Fatalf("the workspace removal: %v", err)
+			}
+			if _, err := os.Stat(rig.located.Dir); !os.IsNotExist(err) {
+				t.Errorf("the workspace %s is still there after the removal: %v", rig.located.Dir, err)
+			}
+			if store.held() != 0 || store.taken() == 0 {
+				t.Errorf("the removal took the store lock %d times and holds it %d times over at the end", store.taken(), store.held())
+			}
+		})
+	})
+}
+
+// paneSwitchOn is a switch of one row's own: the pane environment every row's helper runs under,
+// with the row's own values after it, which outrank it where they name the same variable (os/exec
+// keeps the last). A row whose helper writes files of a user's home, or reaches a GitHub stand-in
+// of its own, gives them here rather than to the switch every row shares.
+func paneSwitchOn(t *testing.T, account paneuser.Account, sudo, legion string, environ []string, add ...string) paneuser.Switch {
+	t.Helper()
+	host, err := paneuser.NewSwitch(account, append(slices.Clone(environ), add...), sudo, legion)
+	if err != nil {
+		t.Fatalf("the switch: %v", err)
+	}
+	return host
+}
+
+// countingLock is the daemon's store lock as a row hands it over: it counts what the helper took
+// and what it let go of again.
+type countingLock struct {
+	mu    sync.Mutex
+	locks int
+	net   int
+}
+
+func (l *countingLock) Lock() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.locks, l.net = l.locks+1, l.net+1
+}
+
+func (l *countingLock) Unlock() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.net--
+}
+
+func (l *countingLock) taken() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.locks
+}
+
+func (l *countingLock) held() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.net
+}
+
+// countingPlaces is the daemon's bound on checkouts as a row hands it over: every place is free,
+// and it counts the ones the helper took and the ones it let go of.
+type countingPlaces struct {
+	mu    sync.Mutex
+	slots int
+	net   int
+}
+
+func (p *countingPlaces) take(context.Context) (func(), error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.slots, p.net = p.slots+1, p.net+1
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.net--
+	}, nil
+}
+
+func (p *countingPlaces) taken() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.slots
+}
+
+func (p *countingPlaces) held() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.net
+}
+
+// paneWorkspaceRig is what the workspace rows provision from and into: a GitHub stand-in that a
+// real git reaches as https://github.com/acme/widgets (internal/githubgittest), a state directory
+// the helper writes its clone and its workspace into as the pane user, the real jj and a git that
+// records what it was given before it runs, and a switch whose helpers reach all three.
+type paneWorkspaceRig struct {
+	host     paneuser.Switch
+	stateDir string
+	tools    map[string]string
+	located  workspace.Workspace
+	// record is the file the recording git writes its argv and the names of its environment to,
+	// and token the one the stand-in accepts, which the daemon mints and no argv or environment
+	// may hold.
+	record string
+	token  string
+
+	mu     sync.Mutex
+	mints  int
+	logged []string
+	begun  []string
+}
+
+// recordsThenRunsGit is the git every provisioning command runs: it writes its own argv and the
+// names of its environment to the file it is made with, and one line of its own where the token
+// the daemon minted is anywhere in that environment, and then runs the real git with what it was
+// given. The three paths and the token are written into the script as it is made, because a
+// variable it read them from would itself be part of the environment this row reads.
+const recordsThenRunsGit = "#!/bin/sh\n" +
+	"{ echo \"argv: $*\"; env | sed 's/=.*//' | sort | tr '\\n' ' '; echo; } >>@record@\n" +
+	"env | grep -qF -- @minted@ && echo 'the token was in this process environment' >>@record@\n" +
+	"exec @git@ \"$@\"\n"
+
+// newPaneWorkspaceRig stands up one row's GitHub, its state directory and its switch.
+func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, sudo, legion string, environ []string) *paneWorkspaceRig {
+	t.Helper()
+	row := paneDir(t, under, "workspace", 0o777)
+	rig := &paneWorkspaceRig{
+		stateDir: paneDir(t, row, "state", 0o777),
+		record:   filepath.Join(paneDir(t, row, "record", 0o777), "git"),
+		token:    "ghs_" + strings.Repeat("w", 16),
+	}
+	home := paneDir(t, row, "home", 0o777)
+	seeded := seedGitHubRepository(t, paneDir(t, row, "github", 0o700))
+	github := githubgittest.New(t, githubgittest.Spec{Remote: seeded, Dir: paneDir(t, row, "certificate", 0o755), Token: rig.token})
+
+	// The git every provisioning command runs is the recording one, by its absolute path, as the
+	// daemon hands the helper the git it resolved at boot; the real git it runs is the one this
+	// test process found.
+	recording := filepath.Join(paneDir(t, row, "bin", 0o755), "git")
+	script := strings.NewReplacer(
+		"@record@", shellprefix.Literal(rig.record),
+		"@minted@", shellprefix.Literal(rig.token),
+		"@git@", shellprefix.Literal(fixturegit.CompiledGit(t)),
+	).Replace(recordsThenRunsGit)
+	if err := execfile.Write(recording, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rig.tools = map[string]string{"git": recording, "jj": fixturegit.CompiledJJ(t)}
+	rig.host = paneSwitchOn(t, account, sudo, legion, environ, slices.Concat(
+		fixtureenv.Home(home),
+		[]string{
+			"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid",
+			"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		},
+		github.Env(),
+	)...)
+
+	// The directories of the layout are the boot's, as they are on a daemon's host
+	// (paneuser.PrepareStateDir), and the clone and the workspace below them are the helper's.
+	if err := paneuser.PrepareStateDir(rig.stateDir, paneuser.ModesFor(account)); err != nil {
+		t.Fatalf("prepare the state directory: %v", err)
+	}
+	located, err := workspace.Location(rig.stateDir, ghrepo.MustParse("acme/widgets"), "WIDGETS-42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.located = located
+	for _, dir := range []string{filepath.Dir(located.Dir), filepath.Dir(located.Clone)} {
+		if err := os.MkdirAll(dir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return rig
+}
+
+// provision runs the provision act with answers, which the row fills with what the daemon keeps,
+// and records every line the act logged and every step it began.
+func (r *paneWorkspaceRig) provision(t *testing.T, answers daemon.PaneAnswers) (paneuser.ActLine, error) {
+	t.Helper()
+	answers.Log = func(line string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.logged = append(r.logged, line)
+	}
+	answers.Step = func(name string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.begun = append(r.begun, name)
+	}
+	return daemon.PaneAct(t.Context(), r.host, paneuser.OpWorkspace, paneuser.WorkspaceRequest{
+		Act: paneuser.ActProvision, Tools: r.tools, StateDir: r.stateDir,
+		Repo: r.located.Repo.String(), Issue: "WIDGETS-42", DefaultBranch: "main",
+		CredentialHelper: workspace.GitHubCredentialHelper,
+		CredentialDir:    paneuser.CredentialsDir(r.stateDir),
+	}, answers)
+}
+
+// mint is the GitHub App token the daemon answers the helper's token question with: the stand-in
+// accepts it, and it is this process's to hold.
+func (r *paneWorkspaceRig) mint() (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.mints++
+	return r.token, nil
+}
+
+func (r *paneWorkspaceRig) minted() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.mints
+}
+
+func (r *paneWorkspaceRig) steps() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.begun)
+}
+
+// at is the workspace as a request names it.
+func (r *paneWorkspaceRig) at() paneuser.WorkspaceAt {
+	return paneuser.WorkspaceAt{
+		Dir: r.located.Dir, Bookmark: r.located.Bookmark, Clone: r.located.Clone,
+		Repo: r.located.Repo.String(), DefaultBranch: "main",
+	}
+}
+
+// seedGitHubRepository is the bare repository the stand-in serves as acme/widgets: one commit on
+// main holding tracked.txt, pushed from a colocated jj repository, as the daemon's own tests seed
+// a remote.
+func seedGitHubRepository(t *testing.T, root string) string {
+	t.Helper()
+	fixture := fixturegit.Isolated(t, filepath.Join(root, "home"))
+	remote := filepath.Join(root, "remote.git")
+	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
+	seed := filepath.Join(root, "seed")
+	fixture.Run(root, fixturegit.JJInit(seed, true)...)
+	if err := os.WriteFile(filepath.Join(seed, "tracked.txt"), []byte("tracked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fixture.Run(seed, "jj", "describe", "-m", "the tree GitHub holds", "-R", seed)
+	fixture.Run(seed, "jj", "git", "remote", "add", "origin", remote, "-R", seed)
+	fixture.Run(seed, "jj", "bookmark", "set", "main", "-R", seed)
+	fixture.Run(seed, "jj", "git", "push", "--remote", "origin", "--bookmark", "exact:main", "--allow-empty-description", "-R", seed)
+	return remote
 }

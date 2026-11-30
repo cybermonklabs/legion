@@ -59,9 +59,12 @@ func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 	tools := map[string]string{"git": realGit}
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// The acts of a daemon with no pane user: the fix-up runs in this process, over the git the
+	// tools name, as a tmux daemon whose panes are its own user runs it.
+	acts := newPaneActs(nil, tools, "")
 
 	// No clone yet: a daemon that has provisioned nothing skips the fix-up without a word.
-	if err := reconfigureCloneCredential(context.Background(), cfg, tools, log); err != nil {
+	if err := reconfigureCloneCredential(context.Background(), cfg, tools, acts, log); err != nil {
 		t.Fatalf("reconfigureCloneCredential with no clone = %v, want nothing to do", err)
 	}
 	if logs.Len() != 0 {
@@ -87,7 +90,7 @@ func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 		clones = append(clones, located.Clone)
 	}
 
-	if err := reconfigureCloneCredential(context.Background(), cfg, tools, log); err != nil {
+	if err := reconfigureCloneCredential(context.Background(), cfg, tools, acts, log); err != nil {
 		t.Fatalf("reconfigureCloneCredential: %v", err)
 	}
 	want := "\n" + workspace.GitHubCredentialHelper + "\n"
@@ -117,7 +120,7 @@ func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 	for _, clone := range clones {
 		before = append(before, git(t, clone, "config", "--list", "--local"))
 	}
-	if err := reconfigureCloneCredential(context.Background(), cfg, tools, log); err != nil {
+	if err := reconfigureCloneCredential(context.Background(), cfg, tools, acts, log); err != nil {
 		t.Fatalf("reconfigureCloneCredential on current clones: %v", err)
 	}
 	for i, clone := range clones {
@@ -133,7 +136,7 @@ func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 	// owner's token, so it is rewritten too.
 	git(t, clones[1], "config", "--unset", "credential.useHttpPath")
 	logs.Reset()
-	if err := reconfigureCloneCredential(context.Background(), cfg, tools, log); err != nil {
+	if err := reconfigureCloneCredential(context.Background(), cfg, tools, acts, log); err != nil {
 		t.Fatalf("reconfigureCloneCredential on a clone without useHttpPath: %v", err)
 	}
 	if got := strings.TrimSpace(git(t, clones[1], "config", "credential.useHttpPath")); got != "true" || !strings.Contains(logs.String(), clones[1]) {

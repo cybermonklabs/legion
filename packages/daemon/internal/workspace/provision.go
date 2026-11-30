@@ -272,6 +272,41 @@ func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, err
 	return strings.TrimSpace(listed.Stdout) != "", nil
 }
 
+// Unprovisioned is why workspace needs a provision before a role works in it, or "" when it is
+// whole and carries no checkout marker: its directory is not there ("missing"), its checkout
+// never finished ("not checked out", CheckedOut), or its checkout finished and the marker the
+// provision removes after it is still there ("checkout marker left", HasCheckoutMarker), which
+// the provision then removes before the pane starts, as an issue pod's provision at each pod
+// start removes it.
+//
+// The three reads are one answer because they are one question — whether a launch may start in
+// this workspace — and because every one of them belongs to whoever owns the workspace: under a
+// pane user the daemon may enter neither the workspace's `.jj` directory nor its jj repository,
+// so the whole read runs in that user's helper (`legion worker-shim host workspace`) and answers
+// this one word (the daemon's outbox.unprovisioned).
+func Unprovisioned(ctx context.Context, run Runner, workspace Workspace) (string, error) {
+	if _, err := os.Stat(workspace.Dir); errors.Is(err, fs.ErrNotExist) {
+		return "missing", nil
+	} else if err != nil {
+		return "", fmt.Errorf("read the workspace %s: %w", workspace.Dir, err)
+	}
+	whole, err := CheckedOut(ctx, run, workspace)
+	if err != nil {
+		return "", fmt.Errorf("read whether the workspace %s finished its checkout: %w", workspace.Dir, err)
+	}
+	if !whole {
+		return "not checked out", nil
+	}
+	marked, err := HasCheckoutMarker(workspace.Dir)
+	if err != nil {
+		return "", fmt.Errorf("read whether the workspace %s kept a checkout marker: %w", workspace.Dir, err)
+	}
+	if marked {
+		return "checkout marker left", nil
+	}
+	return "", nil
+}
+
 // whyACloneHasNoAnswer is the tail of both CheckedOut refusals.
 const whyACloneHasNoAnswer = " A clone holds no sparse pattern by design, because it carries no working tree. An answer of false here reads as an unfinished checkout, and the caller then writes the whole tree into the clone"
 

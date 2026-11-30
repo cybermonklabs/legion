@@ -245,8 +245,16 @@ func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 			// marker in it.
 			return located, os.MkdirAll(filepath.Join(located.Dir, ".jj"), 0o700)
 		},
-		// The stand-in provision leaves the workspace checked out.
-		checkedOut: func(context.Context, workspace.Workspace) (bool, error) { return true, nil },
+		// The stand-in provision leaves the workspace there and checked out, so the second
+		// launch's state read finds nothing to provision.
+		needsProvision: func(_ context.Context, working workspace.Workspace) (string, error) {
+			if _, err := os.Stat(working.Dir); errors.Is(err, os.ErrNotExist) {
+				return "missing", nil
+			} else if err != nil {
+				return "", err
+			}
+			return "", nil
+		},
 	}
 	var wg sync.WaitGroup
 	for range 2 {
@@ -301,17 +309,20 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 			checkedOut = true
 			return located, nil
 		},
-		checkedOut: func(_ context.Context, working workspace.Workspace) (bool, error) {
+		needsProvision: func(_ context.Context, working workspace.Workspace) (string, error) {
 			if working != located {
-				t.Errorf("read the checkout of %#v, want the issue's workspace %#v", working, located)
+				t.Errorf("read the state of %#v, want the issue's workspace %#v", working, located)
 			}
 			turn, release := r.provisions.issues.take(located.Dir)
 			defer release()
 			if turn.TryLock() {
 				turn.Unlock()
-				t.Error("the launch read the workspace's checkout outside its issue's turn")
+				t.Error("the launch read the workspace's state outside its issue's turn")
 			}
-			return checkedOut, nil
+			if !checkedOut {
+				return "not checked out", nil
+			}
+			return "", nil
 		},
 	}
 	// The issue's first provision, a new claim's, registers the workspace and fails to check it out.
@@ -368,8 +379,8 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 			provisions++
 			return workspace.Provision(ctx, run, request)
 		},
-		checkedOut: func(ctx context.Context, working workspace.Workspace) (bool, error) {
-			return workspace.CheckedOut(ctx, run, working)
+		needsProvision: func(ctx context.Context, working workspace.Workspace) (string, error) {
+			return workspace.Unprovisioned(ctx, run, working)
 		},
 	}
 	ctx := context.Background()

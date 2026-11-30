@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -712,7 +713,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			st.Close()
 			return err
 		}
-		if err := reconfigureCloneCredential(boot, cfg, plan.tools, log); err != nil {
+		if err := reconfigureCloneCredential(boot, cfg, plan.tools, plan.paneActs, log); err != nil {
 			workflow.stop()
 			st.Close()
 			return err
@@ -1548,6 +1549,12 @@ type plan struct {
 	// The zero Modes is a deployment with no pane user, under which every writer keeps the
 	// owner-only modes it has always written, and it is what a Kubernetes daemon carries.
 	paneModes paneuser.Modes
+	// paneActs is how the daemon makes every act on a workspace of its own host: in its own
+	// process without a pane user, and in that user's helper with one (newPaneActs). The outbox
+	// and the boot's clone credential fix-up are its callers. The zero value, which a Kubernetes
+	// daemon carries, makes every act in this process over no tools, as a daemon that provisions
+	// no workspace of its own does.
+	paneActs paneActs
 }
 
 // appOwners is, for a daemon of runtimeName, the owner accounts the addressing of every launch
@@ -1750,6 +1757,11 @@ func warnWhatEveryPaneReaches(cfg config.Config, reads bootReads, log *slog.Logg
 // Launcher for each backend readBoot resolved (tmuxReads.launches); the gate and the model-fallback
 // read are Oh My Pi's, since the architect runs on it alone (runtime.Backends).
 func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken string, reads tmuxReads, p *plan) error {
+	if err := refuseWhatThePaneUserDoesNotOwn(cfg.StateDir, reads.paneUser); err != nil {
+		return err
+	}
+	path, _ := environLookup(o.environment())("PATH")
+	p.paneActs = newPaneActs(reads.host, p.tools, path)
 	invocation := reads.launches[runtime.BackendOmp].invocation
 	p.newRuntime, p.gate = o.runtime, o.gate
 	p.stream = "unix://" + filepath.Join(cfg.StateDir, streamSocket)
@@ -2024,25 +2036,19 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 // its own gh files names that daemon's `legion credential` by the pane launcher's path, which
 // answers no pane now, so its first push would fail. It runs the git boot resolved (tools), as the
 // outbox's provisioning does, and logs each clone it rewrote. A state directory with no clone yet
-// is nothing to do: provisioning writes the helper into a clone it makes.
-func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, log *slog.Logger) error {
+// is nothing to do: provisioning writes the helper into a clone it makes, and a configuration with
+// no repository resolved no git to run.
+//
+// Under a pane user the whole of it runs in that user's own helper (acts): the clones belong to
+// it, and git answers nothing of a clone the daemon cannot enter. The daemon logs each clone the
+// helper names, as it logs each one it rewrote itself.
+func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, acts paneActs, log *slog.Logger) error {
 	if tools == nil {
 		return nil
 	}
-	clones, err := sharedClones(cfg.StateDir)
-	if err != nil {
-		return err
-	}
-	for _, clone := range clones {
-		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), clone.Clone)
-		if err != nil {
-			return fmt.Errorf("set the shared clone %s's git credential helper: %w", clone.Clone, err)
-		}
-		if changed {
-			log.Info("legion daemon set the shared clone's git credential helper", "clone", clone.Clone, "helper", workspace.GitHubCredentialHelper)
-		}
-	}
-	return nil
+	return acts.ConfigureCloneCredential(ctx, cfg.StateDir, func(clone string) {
+		log.Info("legion daemon set the shared clone's git credential helper", "clone", clone, "helper", workspace.GitHubCredentialHelper)
+	})
 }
 
 // sharedClones is every shared clone a daemon provisioned under stateDir, one per repository,
@@ -2068,6 +2074,49 @@ func sharedClones(stateDir string) ([]workspace.Workspace, error) {
 		clones = append(clones, workspace.Workspace{Clone: path, Repo: repo})
 	}
 	return clones, nil
+}
+
+// refuseWhatThePaneUserDoesNotOwn refuses a boot that finds, under stateDir, a shared clone or an
+// issue's workspace that the pane user does not own, naming the one command that puts it right.
+// Under a pane user every clone and every workspace is made by that user's helper and belongs to
+// it; one an earlier daemon made belongs to the daemon's own user, which that helper may not
+// write, so its first provision would fail halfway through a repository's clone. A deployment
+// that names no pane user is told nothing here: every clone is the daemon's own, as it always was.
+//
+// Nothing is walked and nothing re-owned: each top directory is read once, and the ownership of
+// what is below it is the operator's `chown -R` to change while the daemon is stopped. A walk of
+// every clone at each boot would cost a whole-tree walk of the volume, and one stopped partway
+// would leave a tree half of each user's.
+func refuseWhatThePaneUserDoesNotOwn(stateDir string, account paneuser.Account) error {
+	if account == (paneuser.Account{}) {
+		return nil
+	}
+	clones, workspaces := workspace.CloneRoot(stateDir), filepath.Join(stateDir, "workspaces")
+	for _, found := range []struct {
+		what  string
+		paths string
+	}{
+		{"shared clone", filepath.Join(clones, "*", "*")},
+		{"workspace", filepath.Join(workspaces, "*", "*", "*")},
+	} {
+		paths, err := filepath.Glob(found.paths)
+		if err != nil {
+			return fmt.Errorf("list every %s under %s: %w", found.what, stateDir, err)
+		}
+		for _, path := range paths {
+			info, err := os.Stat(path)
+			if err != nil {
+				return fmt.Errorf("read the %s %s: %w", found.what, path, err)
+			}
+			stat, ok := info.Sys().(*syscall.Stat_t)
+			if !ok || !info.IsDir() || int(stat.Uid) == account.UID {
+				continue
+			}
+			return fmt.Errorf("runtime.tmux.pane_user is %s (uid %d), and the %s %s belongs to uid %d: under a pane user every clone and workspace on this host is that user's, made and written by its own helper, and this daemon writes none of them. Stop the daemon and run, as root, `chown -R %s: %s %s`, then start it again (docs/deployment.md). This daemon re-owns nothing itself: a walk of every clone at each boot costs a walk of the whole volume, and one stopped partway leaves a tree half of each user's",
+				account.Name, account.UID, found.what, path, stat.Uid, account.Name, clones, workspaces)
+		}
+	}
+	return nil
 }
 
 // supervision is everything that runs a claim: the worker stream, the runtime, and the machines,

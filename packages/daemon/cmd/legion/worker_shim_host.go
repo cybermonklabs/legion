@@ -12,18 +12,22 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/legion/daemon/internal/daemon"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // hostOps is every op this helper runs, which is every case of hostOp below. A later work item
-// adds the ops that act on a workspace, run the boot gate and search a recorded session; each is
-// one more constant of internal/paneuser and one more case there.
-var hostOps = []string{paneuser.OpSelfTest, paneuser.OpCanRead, paneuser.OpRun}
+// adds the ops that run the boot gate, warm a codegraph index and search a recorded session; each
+// is one more constant of internal/paneuser and one more case there.
+var hostOps = []string{paneuser.OpSelfTest, paneuser.OpCanRead, paneuser.OpRun, paneuser.OpWorkspace, paneuser.OpConfigureCredential}
 
 // newWorkerShimHostCommand is `legion worker-shim host <op>`, the one entry an operator's sudo
 // rule admits: a deployment that names `runtime.tmux.pane_user` lets the daemon's user run this
@@ -92,7 +96,7 @@ func hostOp(ctx context.Context, op string, stdin io.Reader, stdout io.Writer) e
 		ctx, passed = context.WithDeadline(ctx, asked.Deadline)
 		defer passed()
 	}
-	session := &hostSession{out: stdout, replies: watchTheDaemon(ctx, stop, reading)}
+	session := &hostSession{out: stdout, replies: watchTheDaemon(ctx, stop, reading), stop: stop}
 	switch op {
 	case paneuser.OpSelfTest:
 		return session.selfTest()
@@ -100,20 +104,31 @@ func hostOp(ctx context.Context, op string, stdin io.Reader, stdout io.Writer) e
 		return session.canRead(asked)
 	case paneuser.OpRun:
 		return session.run(ctx, asked)
+	case paneuser.OpWorkspace:
+		return session.workspace(ctx, asked)
+	case paneuser.OpConfigureCredential:
+		return session.configureCredential(ctx, asked)
 	}
 	return fmt.Errorf("this helper makes no op %q", op)
 }
 
-// hostSession is the one helper's run: where its answers go, and what the daemon says back.
+// hostSession is the one helper's run: where its answers go, what the daemon says back, and how
+// this helper ends itself.
 type hostSession struct {
 	// out is this helper's standard output, where each answer is one JSON line.
 	out io.Writer
 	// replies is each line the daemon wrote after its request. An op that asks the daemon a
-	// question while it runs reads its answer here: the `workspace` op of a later work item asks
-	// the daemon for the provisioning lock, for a slot and for a token, writing each question as
-	// an answer line of its own (D13 of the plan of dispatch://INFRA-3930). The ops below ask
-	// nothing, so a line written to a helper running one of them waits until that op is over.
+	// question while it runs reads its answer here: the `workspace` op asks the daemon for the
+	// repository's store lock, for a checkout place and for a GitHub token, writing each question
+	// as an answer line of its own (D13 of the plan of dispatch://INFRA-3930). An op that asks
+	// nothing never reads this, so a line written to a helper running one of those waits until
+	// that op is over.
 	replies <-chan json.RawMessage
+	// stop ends this helper's context, and with it the process group of every child an op
+	// started: an act whose exchange with the daemon broke — a reply that never came, a question
+	// the daemon refused — ends every command it still has running rather than let it run on
+	// without the lock or the token the act was holding.
+	stop context.CancelFunc
 }
 
 // watchTheDaemon reads what the daemon writes after its request: each reply line, which the op
@@ -241,4 +256,264 @@ func environmentWith(additions map[string]string) []string {
 		env = append(env, name+"="+additions[name])
 	}
 	return env
+}
+
+// workspace makes one act on a workspace as this user: the provision, the removal, the read of
+// whether a checkout finished, or the read of why a workspace needs provisioning
+// (internal/workspace). Under a pane user the clones and the workspaces belong to this user and
+// the daemon writes none of them, so the whole act runs here, while what stays the daemon's —
+// the repository's store lock, the place it bounds checkouts by and the GitHub App token — is
+// asked for on this helper's own output and answered on its input (theDaemonsOwn).
+//
+// A request this helper cannot read at all is refused on standard error; an act that ran and
+// failed answers its own words on its done line, which is the daemon's error for it.
+func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) error {
+	var wanted paneuser.WorkspaceRequest
+	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
+		return fmt.Errorf("read the workspace request: %w", err)
+	}
+	if len(wanted.Tools) == 0 {
+		return errors.New("the workspace request names no tool: it carries the git and jj the daemon resolved at boot, each by its absolute path, because the PATH a pane gets leads with the launcher directory's wrappers")
+	}
+	daemons := &theDaemonsOwn{session: s, op: paneuser.OpWorkspace, ctx: ctx}
+	run := workspace.NewRunner(workspace.CommandTimeout, wanted.Tools)
+	done := paneuser.ActLine{Kind: paneuser.LineDone}
+	var err error
+	switch wanted.Act {
+	case paneuser.ActProvision:
+		var request workspace.Request
+		if request, err = provisionRequestOf(wanted, daemons); err == nil {
+			var made workspace.Workspace
+			if made, err = workspace.Provision(ctx, run, request); err == nil {
+				done.Workspace, err = workspaceAt(made), shareWithTheDaemon(made)
+			}
+		}
+	case paneuser.ActRemove:
+		var located workspace.Workspace
+		if located, err = workspaceOf(wanted.Workspace); err == nil {
+			err = workspace.Remove(ctx, run, located, daemons)
+		}
+	case paneuser.ActCheckedOut:
+		var located workspace.Workspace
+		if located, err = workspaceOf(wanted.Workspace); err == nil {
+			done.Whole, err = workspace.CheckedOut(ctx, run, located)
+		}
+	case paneuser.ActState:
+		var located workspace.Workspace
+		if located, err = workspaceOf(wanted.Workspace); err == nil {
+			done.Reason, err = workspace.Unprovisioned(ctx, run, located)
+		}
+	default:
+		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove, checked-out and state", wanted.Act)
+	}
+	// An exchange with the daemon that broke is the act's error, not the error the act then
+	// failed with: a command killed because this helper's context ended says so, and what the
+	// daemon refused says why.
+	if broke := daemons.broke(); broke != nil {
+		err = broke
+	}
+	if err != nil {
+		done.Error = err.Error()
+	}
+	return s.say(done)
+}
+
+// configureCredential brings every shared clone under the request's state directory to the git
+// credential helper every clone gets now, as this user, which owns them
+// (daemon.ConfigureCloneCredentials). It asks the daemon nothing: it names each clone it rewrote,
+// which the daemon logs, and then answers.
+func (s *hostSession) configureCredential(ctx context.Context, asked paneuser.Request) error {
+	var wanted paneuser.ConfigureCredentialRequest
+	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
+		return fmt.Errorf("read the configure-credential request: %w", err)
+	}
+	switch {
+	case wanted.StateDir == "":
+		return errors.New("the configure-credential request names no state directory, which is where every shared clone of this host stands")
+	case len(wanted.Tools) == 0:
+		return errors.New("the configure-credential request names no tool: it carries the git the daemon resolved at boot, by its absolute path")
+	}
+	daemons := &theDaemonsOwn{session: s, op: paneuser.OpConfigureCredential, ctx: ctx}
+	run := workspace.NewRunner(workspace.CommandTimeout, wanted.Tools)
+	done := paneuser.ActLine{Kind: paneuser.LineDone}
+	err := daemon.ConfigureCloneCredentials(ctx, run, wanted.StateDir, daemons.wrote)
+	if broke := daemons.broke(); broke != nil {
+		err = broke
+	}
+	if err != nil {
+		done.Error = err.Error()
+	}
+	return s.say(done)
+}
+
+// provisionRequestOf is the provision the daemon asked for, with everything that stays the
+// daemon's taken from it while the provision runs: its store lock, its checkout place, the token
+// its one-shot credential is written with, the lines it logs and the steps it begins.
+func provisionRequestOf(wanted paneuser.WorkspaceRequest, daemons *theDaemonsOwn) (workspace.Request, error) {
+	repo, err := ghrepo.Parse("the workspace request's repository", wanted.Repo)
+	if err != nil {
+		return workspace.Request{}, err
+	}
+	return workspace.Request{
+		StateDir: wanted.StateDir, Repo: repo, Issue: wanted.Issue, DefaultBranch: wanted.DefaultBranch,
+		CredentialHelper: wanted.CredentialHelper,
+		Source:           workspace.FromGitHub(daemons.token, wanted.CredentialDir),
+		Log:              daemons.log,
+		StoreLock:        daemons,
+		CheckoutSlot:     daemons.slot,
+		Steps:            workspace.NewStepsReportedTo(daemons.step),
+	}, nil
+}
+
+// workspaceAt is a workspace as this helper answers it, and workspaceOf the workspace the daemon
+// named in its request. The repository travels as `owner/name`.
+func workspaceAt(working workspace.Workspace) paneuser.WorkspaceAt {
+	return paneuser.WorkspaceAt{
+		Dir: working.Dir, Bookmark: working.Bookmark, Clone: working.Clone,
+		Repo: working.Repo.String(), DefaultBranch: working.DefaultBranch,
+	}
+}
+
+func workspaceOf(at paneuser.WorkspaceAt) (workspace.Workspace, error) {
+	if at.Dir == "" {
+		return workspace.Workspace{}, errors.New("the workspace request names no workspace directory")
+	}
+	repo, err := ghrepo.Parse("the workspace request's repository", at.Repo)
+	if err != nil {
+		return workspace.Workspace{}, err
+	}
+	return workspace.Workspace{Dir: at.Dir, Bookmark: at.Bookmark, Clone: at.Clone, Repo: repo, DefaultBranch: at.DefaultBranch}, nil
+}
+
+// shareWithTheDaemon gives the clone and the workspace this act made the mode the daemon reads
+// them by: 02750, so the daemon, a member of this user's group, still stats the workspace and the
+// clone's .git, and no other user of the host enters either (decision D14 of the plan of
+// dispatch://INFRA-3930). The group is the one the layout directory above them holds, which every
+// directory made under a setgid directory takes, and this user's own; the files below them stay
+// as jj and git wrote them, which no other user reaches through a directory closed to it.
+func shareWithTheDaemon(made workspace.Workspace) error {
+	for _, dir := range []string{made.Clone, made.Dir} {
+		if err := os.Chmod(dir, 0o750|os.ModeSetgid); err != nil {
+			return fmt.Errorf("give %s the mode the daemon reads it by: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+// theDaemonsOwn is what the daemon keeps while an act runs as this user: the repository's store
+// lock, the place it bounds its checkouts by, and the GitHub App token, which reaches this
+// process on its standard input alone and is written from there into the act's own 0700
+// credential directory — it is in no argv and no environment, here or in anything this helper
+// starts. It is also how the act's own lines reach the daemon: what it logged, and the name of
+// each step it began.
+//
+// Each question is one line, and this helper then waits for the daemon's answer to that question:
+// one act runs at a time in one helper, so the exchange is in order, and an answer of another
+// kind ends the act, naming the op and the kind it asked about and nothing the answer carried.
+type theDaemonsOwn struct {
+	session *hostSession
+	op      string
+	ctx     context.Context
+	// broken is the first exchange that failed, which the act answers with. The store lock is a
+	// sync.Locker, whose Lock and Unlock can return nothing, so a failure there is kept here and
+	// ends this helper's context, which ends every command the act still has running.
+	mu     sync.Mutex
+	broken error
+}
+
+// Lock and Unlock take and let go of the repository's store lock, which the daemon holds for
+// every act on one repository's shared clone.
+func (d *theDaemonsOwn) Lock() { d.takeOrBreak(paneuser.LineLock) }
+
+func (d *theDaemonsOwn) Unlock() { d.takeOrBreak(paneuser.LineUnlock) }
+
+// slot waits for one of the places the daemon bounds its checkouts by and answers the release of
+// the place it took, which the provision calls once the checkout is over.
+func (d *theDaemonsOwn) slot(ctx context.Context) (func(), error) {
+	if _, err := d.ask(ctx, paneuser.LineSlot); err != nil {
+		return nil, err
+	}
+	return func() { d.takeOrBreak(paneuser.LineRelease) }, nil
+}
+
+// token is the GitHub App token the act presents, minted by the daemon when the act asks for it.
+func (d *theDaemonsOwn) token() (string, error) {
+	reply, err := d.ask(d.ctx, paneuser.LineToken)
+	if err != nil {
+		return "", err
+	}
+	if reply.Token == "" {
+		return "", fmt.Errorf("the daemon answered the %s act's token with no token", d.op)
+	}
+	return reply.Token, nil
+}
+
+// log, step and wrote are the lines an act sends the daemon as it runs: what it logged, the name
+// of each step it began, and each shared clone it rewrote. None is a question, so none waits.
+func (d *theDaemonsOwn) log(line string) { d.sayOrBreak(paneuser.LineLog, line) }
+
+func (d *theDaemonsOwn) step(name string) { d.sayOrBreak(paneuser.LineStep, name) }
+
+func (d *theDaemonsOwn) wrote(clone string) { d.sayOrBreak(paneuser.LineClone, clone) }
+
+// ask writes one question and waits for the daemon's answer to it.
+func (d *theDaemonsOwn) ask(ctx context.Context, kind string) (paneuser.ActReply, error) {
+	var reply paneuser.ActReply
+	if err := d.session.say(paneuser.ActLine{Kind: kind}); err != nil {
+		return reply, err
+	}
+	select {
+	case raw, open := <-d.session.replies:
+		if !open {
+			return reply, fmt.Errorf("the daemon ended this helper's input before it answered the %s act's %s", d.op, kind)
+		}
+		if err := json.Unmarshal(raw, &reply); err != nil {
+			return reply, fmt.Errorf("read the daemon's answer to the %s act's %s: %w", d.op, kind, err)
+		}
+		switch {
+		case reply.Kind != kind:
+			return reply, fmt.Errorf("the %s act asked the daemon for the %s and was answered a %s", d.op, kind, reply.Kind)
+		case reply.Error != "":
+			return reply, fmt.Errorf("the daemon refused the %s act's %s: %s", d.op, kind, reply.Error)
+		}
+		return reply, nil
+	case <-ctx.Done():
+		return reply, fmt.Errorf("wait for the daemon's answer to the %s act's %s: %w", d.op, kind, ctx.Err())
+	}
+}
+
+// takeOrBreak asks for something whose answer its caller cannot be given — the store lock's Lock
+// and Unlock, and a checkout place's release, which all answer nothing — and breaks the act where
+// the exchange fails.
+func (d *theDaemonsOwn) takeOrBreak(kind string) {
+	if _, err := d.ask(d.ctx, kind); err != nil {
+		d.breakAct(err)
+	}
+}
+
+// sayOrBreak writes one line that asks nothing, and breaks the act where the daemon is no longer
+// reading: an act whose lines no longer arrive is one whose daemon has gone.
+func (d *theDaemonsOwn) sayOrBreak(kind, text string) {
+	if err := d.session.say(paneuser.ActLine{Kind: kind, Text: text}); err != nil {
+		d.breakAct(err)
+	}
+}
+
+// breakAct keeps the first failed exchange and ends this helper's context, so every command the
+// act still has running stops rather than run on without the lock, the place or the token it was
+// holding.
+func (d *theDaemonsOwn) breakAct(err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.broken == nil {
+		d.broken = err
+	}
+	d.session.stop()
+}
+
+// broke is the first exchange that failed, and nil where none did.
+func (d *theDaemonsOwn) broke() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.broken
 }

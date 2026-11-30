@@ -26,6 +26,10 @@ import (
 type Steps struct {
 	clock Clock
 	log   func(string)
+	// begun, where it is set, is the whole of this clock: each step is reported by name as it
+	// begins and nothing is timed or logged here, because the steps belong to another process
+	// (NewStepsReportedTo). clock and log are then nil.
+	begun func(name string)
 	// name is the open step's, and opened when it opened; started is when the first step opened.
 	name    string
 	opened  time.Time
@@ -48,6 +52,17 @@ func NewSteps(clock Clock, log func(string)) *Steps {
 	return &Steps{clock: clock, log: log, name: firstStep, opened: now, started: now}
 }
 
+// NewStepsReportedTo is the step clock of a provision whose steps belong to another process:
+// each step it begins is reported to begun by name, as it begins, and nothing is timed or logged
+// here. A daemon whose panes run as a Unix user of their own runs the provision in that user's
+// helper (`legion worker-shim host workspace`), which carries one of these and sends each name
+// to the daemon, where the request's own Steps begins the step on the daemon's clock. End and
+// Fail close such a clock as they close any other, and report nothing: the step the act ended in
+// is the last name the daemon was sent, and the act's own answer says whether it failed.
+func NewStepsReportedTo(begun func(name string)) *Steps {
+	return &Steps{begun: begun}
+}
+
 // Begin ends the open step, logging `step <its name> took <seconds>s`, and opens the step name at
 // the same instant. A name that is not lower-case words joined by hyphens is a mistake in the code
 // that names it, and panics, on a nil *Steps too, so the first test that runs that code names it.
@@ -56,6 +71,10 @@ func (s *Steps) Begin(name string) {
 		panic(fmt.Sprintf("workspace: the step name %q is not lower-case words joined by hyphens", name))
 	}
 	if s == nil || s.ended {
+		return
+	}
+	if s.begun != nil {
+		s.begun(name)
 		return
 	}
 	now := s.clock.Now()
@@ -70,6 +89,9 @@ func (s *Steps) Fail() {
 		return
 	}
 	s.ended = true
+	if s.begun != nil {
+		return
+	}
 	s.log("step " + s.name + " failed after " + seconds(s.clock.Now().Sub(s.opened)))
 }
 
@@ -80,6 +102,9 @@ func (s *Steps) End() {
 		return
 	}
 	s.ended = true
+	if s.begun != nil {
+		return
+	}
 	now := s.clock.Now()
 	s.log("step " + s.name + " took " + seconds(now.Sub(s.opened)))
 	s.log("steps took " + seconds(now.Sub(s.started)))
