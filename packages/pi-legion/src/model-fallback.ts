@@ -23,7 +23,7 @@ import type {
   ThinkingLevelChangeEntry,
 } from "@legion/pi-shared/pi-types";
 import { classifyProviderError, classifyTurnEnd } from "@legion/pi-shared/provider-refusal";
-import { turnGoesOn } from "./turn-end";
+import { createRunEnds, turnGoesOn } from "./turn-end";
 
 /**
  * The session's model across a provider's refusal (INFRA-956 R1): a content filter that refuses a
@@ -66,7 +66,7 @@ export interface ModelFallbackDeps {
   /** `pi.setThinkingLevel`: sets the session's thinking level as `/thinking` does. `setModel`
    * keeps the level the session runs at, the fallback model's, for a model that names no default
    * level of its own (`#reapplyThinkingLevel`, `session/model-controls.ts:347-349` at tag
-   * `v18.18.6-sami.20261127-055727`), so the return sets the level after the model. */
+   * `v18.18.6-sami.20261128-225428`), so the return sets the level after the model. */
   readonly setThinkingLevel: (level: string) => void;
   /** Persists the state where a relaunch of this worker reads it again (the Oh My Pi transcript
    * entry `LEGION_FALLBACK_ENTRY`), on every change of it. */
@@ -232,11 +232,22 @@ export interface ModelFallback {
   /** The host's `retry_fallback_applied`: the host walked the chain itself, and its own reason
    * says whether a content filter is what it walked for. */
   readonly armFromEvent: (event: RetryFallbackAppliedEvent, ctx: ModelFallbackContext) => void;
+  /** The host's `agent_start` of one of this pane's own runs. The host drops a deferred end when a
+   * run starts, so no end after it repeats an end before it (`createRunEnds` in `./turn-end`). */
+  readonly runStarted: () => void;
+  /** The host's `session_stop` pass tells whether the run produced a reply of its own. */
+  readonly stopPassed: (lastAssistantMessage: unknown) => void;
   /** The host's `agent_end`: a turn that has settled, which the provider ended cleanly, with a
    * content filter, or with some other failure. That is every end but one the host goes on from
-   * itself; an end that waits only on a background job's result has settled. It makes no return:
-   * a return the timer found the pane too busy for is made at the timer's first firing on an idle
-   * pane (`maybeRestore`). */
+   * itself; an end that waits only on a background job's result has settled. An end the pinned
+   * host publishes again (`createRunEnds`) is not read when the end it repeats was read: that
+   * would step the session down a second time for the same refusal. It is read when the end it
+   * repeats went on, as when the host drops the retry it had scheduled for a refusal: it is then
+   * the run's first settled end. If the host already walked for that refusal, the plugin keeps
+   * that step and does not take another. A run with no reply of its own (`createRunEnds`)
+   * neither walks the fallback chain nor resets a cooldown. It makes no return: a return the
+   * timer found the pane too busy for is made at the timer's first firing on an idle pane
+   * (`maybeRestore`). */
   readonly turnSettled: (event: AgentEndEvent, ctx: ModelFallbackContext) => Promise<void>;
   /**
    * The return to the model the session fell back from, at the thinking level the session ran at
@@ -353,12 +364,12 @@ function modelChangeBefore(branch: readonly unknown[], end: number): number {
  * before that index names, undefined when that entry names no level (a model that does not
  * think), and `auto` when the branch holds no such entry there. The host writes the entry each
  * time the level changes (`setThinkingLevel`, `session/model-controls.ts:576-626` at tag
- * `v18.18.6-sami.20261127-055727`), and each switch of the model writes its `model_change` before
+ * `v18.18.6-sami.20261128-225428`), and each switch of the model writes its `model_change` before
  * the level it sets (`:331` and `:349`, and `session/turn-recovery.ts:3153-3155` for the host's
  * own walk), so the newest entry before a walk's first step is the level the session ran at before
  * that walk. `configured` is read first: it keeps `auto`, which `thinkingLevel` names as the level
  * one turn resolved it to. A new session writes its level at once unless it starts on `auto`, which
- * writes nothing until a turn resolves it (`sdk.ts:5581-5585`), so a branch with no entry is one
+ * writes nothing until a turn resolves it (`sdk.ts:5594-5598`), so a branch with no entry is one
  * still on `auto`.
  */
 function levelBefore(branch: readonly unknown[], end: number): string | undefined {
@@ -455,8 +466,14 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
   const claimed = new Set<string>();
   /** The fallback the host applied since the last settled turn: the `model_change` entry its walk
    * wrote, and whether the event said what it walked for. An event that named a reason has
-   * already answered the refusal it walked, so a filter that settles after it is another one. */
+   * already answered the refusal it walked, so a filter that settles after it is another one,
+   * unless the end is the host's republication of the original refusal. */
   let appliedThisTurn: { readonly entryId: string; readonly reasoned: boolean } | undefined;
+  /** The pane's runs' ends, which tell an end the host publishes again (`./turn-end`). */
+  const runEnds = createRunEnds();
+  /** Whether the last end read was a settled one, which this runner read; the host's republish
+   * of that end is then not read again. */
+  let lastEndSettled = false;
 
   /** Keeps the state and persists it, and only when the step changed it: every unchanged step of
    * the machine answers the state it was given. */
@@ -622,7 +639,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    * The plugin's own step down the chain, for a content filter the host did not walk: the host
    * leaves a refusal that lands after the model has already sent text where it is
    * (`turn-recovery.ts:2177-2211` and `:3605-3615` at tag
-   * `v18.18.6-sami.20261127-055727`).
+   * `v18.18.6-sami.20261128-225428`).
    *
    * The arming names the `model_change` entry **this** call wrote, read back from `getBranch()`
    * after it. The host's own fallback claim would not do: `pi.setModel` clears the active retry
@@ -716,20 +733,24 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     );
   };
 
-  const settled = async (event: AgentEndEvent, ctx: ModelFallbackContext): Promise<void> => {
+  const settled = async (
+    event: AgentEndEvent,
+    ctx: ModelFallbackContext,
+    republished: boolean
+  ): Promise<void> => {
     // The host is about to go on with this turn itself (`turnGoesOn`), so it has not settled;
-    // acting on it would step the session down twice (`session/agent-session.ts:6359-6367` at the
+    // acting on it would step the session down twice (`session/agent-session.ts:6470-6478` at the
     // pinned tag). An end that waits only on a background job's result has settled, and the job's
     // result starts the next turn on the model this end leaves the session on.
     //
     // One window stays open there. The host does not wait for this handler (it fires the
-    // extensions' `agent_end` without awaiting them, `session/agent-session.ts:7091` at the pinned
+    // extensions' `agent_end` without awaiting them, `session/agent-session.ts:7218` at the pinned
     // tag), and it picks each request's model before that request's `context` hook runs
     // (`agent/src/agent-loop.ts:2090-2093`). What a request does wait for is a switch already under
     // way: `pi.setModel` runs the switch inside `trackModelSwitch`
     // (`session/model-controls.ts:329-351`), and each main request waits for it before the host
     // reads its model (`settleModelSwitch`, `session/session-tools.ts:2406-2417`, a hook that
-    // `agent-session.ts:3947` registers and `agent-loop.ts:1469` runs before each model call). So a
+    // `agent-session.ts:4000` registers and `agent-loop.ts:1469` runs before each model call). So a
     // request of a run a job's result starts goes to the model that refused only when the host
     // selects it before the switch has started: while the walk below still awaits the chain's next
     // model, the model's key or its metadata (`refreshSelectedModelMetadata`,
@@ -769,6 +790,10 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         );
         return;
       }
+      // A dropped retry republishes the original end, not a reply from the fallback model
+      // (`session/agent-session.ts:7277-7284, 7309-7324` at the pinned tag). When the host
+      // already walked for this refusal, it needs no second step.
+      if (republished && applied !== undefined) return;
       // Every other filter that ended a settling turn is one no fallback was applied **for**,
       // and the plugin steps the session down itself. A refusal of the fallback model after the
       // host walked an earlier one in the same turn is one of those: the host's own event said
@@ -940,7 +965,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         appliedThisTurn = { entryId: own.entry.id, reasoned: event.reason !== undefined };
         // What the host walked for, in the provider's own words: it names the reason as
         // `Request failed: ` and the error text of the message that failed
-        // (`session/turn-recovery.ts` at tag `v18.18.6-sami.20261127-055727`), so
+        // (`session/turn-recovery.ts` at tag `v18.18.6-sami.20261128-225428`), so
         // `Request failed: Refusal (cyber): Declined` reads as Anthropic's `cyber` filter and
         // arms the same refusal the plugin's own walk arms, category and all.
         //
@@ -956,7 +981,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         // `settled` keeps the path that re-arms such a fallback as a refusal once the turn ends
         // on the filter's own message. That is why both paths exist, and why `appliedThisTurn`
         // carries which build this is: after an event that named its reason, a filter that ends
-        // the turn is a second refusal and `settled` steps the session down for it.
+        // the turn is a second refusal and `settled` steps the session down for it, unless the
+        // host republishes the original refusal after dropping the retry.
         const refusal =
           event.reason === undefined ? undefined : classifyProviderError(event.reason);
         save(
@@ -973,9 +999,19 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         contained("arm the cooldown of a fallback the host applied", error);
       }
     },
+    runStarted: runEnds.started,
+    stopPassed: runEnds.stopPassed,
     turnSettled: async (event, ctx) => {
+      const end = runEnds.ended(event);
+      const republished = end === "republished";
+      if (republished && lastEndSettled) return;
+      lastEndSettled = !turnGoesOn(event);
+      if (end === "no-reply") {
+        appliedThisTurn = undefined;
+        return;
+      }
       try {
-        await settled(event, ctx);
+        await settled(event, ctx, republished);
       } catch (error) {
         contained("read how the provider ended this turn", error);
       }
