@@ -741,6 +741,125 @@ test("an outdent from under a post of a long issue is drawn after the issue's la
   expect(reads.cursors, "a page was read twice, or the outline again").toEqual([firstPage.cursor]);
 });
 
+const LAST_OWN = "<tree/code_block>";
+const LATER_BAND = `${KEY}/tree#<verification-prose>`;
+
+/** Verification prose has a rank in that document's band but no `document` on the wire.
+ *  The tree read only includes document positions for typed blocks. */
+function longIssueAtBandEnd() {
+  const long = longIssue();
+  const parent = nodeOf(long.firstPage, STATEMENT_2).parent;
+  const lastOwn = { ...nodeOf(converted, LAST_OWN), parent, rank: "2V" };
+  const later = { ...lastOwn, block_id: "<verification-prose>", id: LATER_BAND, rank: "3V" };
+  const row = nodeOf(long.secondPage, ROW);
+  const placed = { ...row, rank: "2k" };
+  const answer = {
+    body: { after: LAST_OWN, parent: `issue/${KEY}`, placement_seq: row.placement_seq },
+    status: 200,
+  };
+  const { firstPage } = long;
+  const secondPage: TreeAnswer = {
+    ...long.secondPage,
+    nodes: [lastOwn, placed, later],
+  };
+  // A new first-page read sees the row at the server's position, with no stale copy under the post.
+  const fresh: TreeAnswer = {
+    ...firstPage,
+    cursor: null,
+    nodes: [...(firstPage.nodes ?? []).filter((node) => node.id !== ROW), lastOwn, placed, later],
+    remaining: 0,
+  };
+  return { answer, firstPage, fresh, lastOwn, later, secondPage };
+}
+
+async function outdentToLaterBandEnd() {
+  const { answer, firstPage, fresh, secondPage } = longIssueAtBandEnd();
+  const page = Promise.withResolvers<void>();
+  const reads = answerTreeReads([firstPage, secondPage], page.promise);
+  const reply = Promise.withResolvers<void>();
+  const patches = answerPatches({ ...answer, gate: reply.promise });
+  const { client, writes } = mount(firstPage);
+  const before = graphRows(client);
+  let taken: Promise<MoveOutcome> | undefined;
+  act(() => {
+    taken = writes().move(ROW, "outdent");
+  });
+  const pressed = graphRows(client);
+  expect(pressed, "the press does not draw the row last at its new level").toEqual([
+    ...before.filter((row) => row !== `3 ${ROW}`),
+    `2 ${ROW}`,
+  ]);
+  await waitFor(() =>
+    expect(patches.calls.map((call) => call.body)).toEqual([{ parent: `issue/${KEY}` }])
+  );
+  await waitFor(() => expect(reads.cursors).toEqual([firstPage.cursor]));
+  await act(async () => {
+    reply.resolve();
+    expect(await taken).toEqual({ status: "taken" });
+  });
+  expect(graphRows(client), "the answer changes the drawn rows").toEqual(pressed);
+  await act(async () => {
+    page.resolve();
+    await waitFor(() => expect(graphRows(client)).toContain(`2 ${LATER_BAND}`));
+  });
+  expect(reads.cursors).toEqual([firstPage.cursor]);
+  return { client, fresh };
+}
+
+test("an outdent with no sibling moves from the end of the loaded rows to the end of its band", async () => {
+  const { client } = await outdentToLaterBandEnd();
+  expect(
+    graphRows(client).slice(-3),
+    "the page does not draw the row at its band boundary"
+  ).toEqual([`2 ${LAST_OWN}`, `2 ${ROW}`, `2 ${LATER_BAND}`]);
+});
+
+test("a first-page read after an outdent with no sibling keeps every row in place", async () => {
+  const { client, fresh } = await outdentToLaterBandEnd();
+  const before = graphRows(client);
+  const reads = answerTreeReads([fresh]);
+  await act(async () => {
+    const query = outlineQuery(KEY, "graph");
+    await client.fetchQuery({ ...query, staleTime: 0 });
+  });
+  expect(reads.cursors).toEqual([null]);
+  expect(changesOf(client, KEY).taken).toEqual([]);
+  expect(graphRows(client), "the first-page read moves a row").toEqual(before);
+});
+
+test("an outdent with no sibling is drawn at its band's end at the press when that end is loaded", async () => {
+  const { answer, firstPage, lastOwn, later, secondPage } = longIssueAtBandEnd();
+  const held = { ...firstPage, nodes: [...(firstPage.nodes ?? []), lastOwn, later] };
+  const reads = answerTreeReads([held, { ...secondPage, nodes: [] }]);
+  const reply = Promise.withResolvers<void>();
+  // The answer can name a gone sibling. It must not change the place drawn at the press.
+  const patches = answerPatches({
+    ...answer,
+    body: { ...answer.body, after: "<gone-own-block>" },
+    gate: reply.promise,
+  });
+  const { client, writes } = mount(held);
+  let taken: Promise<MoveOutcome> | undefined;
+  act(() => {
+    taken = writes().move(ROW, "outdent");
+  });
+  const pressed = graphRows(client);
+  expect(pressed.slice(-3), "the press does not draw the row at its band boundary").toEqual([
+    `2 ${LAST_OWN}`,
+    `2 ${ROW}`,
+    `2 ${LATER_BAND}`,
+  ]);
+  await waitFor(() =>
+    expect(patches.calls.map((call) => call.body)).toEqual([{ parent: `issue/${KEY}` }])
+  );
+  await act(async () => {
+    reply.resolve();
+    expect(await taken).toEqual({ status: "taken" });
+  });
+  expect(graphRows(client)).toEqual(pressed);
+  expect(reads.cursors).toEqual([]);
+});
+
 // R2: the same Outdent on a first page that holds the issue's memo at its rank, right after the
 // posts, where the server read it: a callout of the spec, the issue's first child past its
 // conversation. The answer names a sibling past that page, so the server's read does not show its

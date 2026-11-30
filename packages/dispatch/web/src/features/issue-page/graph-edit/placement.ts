@@ -521,8 +521,20 @@ function childrenIn(walk: Walk, parent: string): readonly TreeAnswerNode[] {
   return walk.children.get(parent) ?? NONE;
 }
 
-/** The band of `node` among its parent's children (the tree model's R7). */
+/** The band of `node` among its parent's children (the tree model's R7).
+ *  The first byte of a saved rank gives its band (`refs/block_nodes.go`). The tree read
+ *  can omit `document` even for ranked blocks outside the issue's own fragment. */
 export function bandOf(node: TreeAnswerNode): number {
+  switch (node.rank?.[0]) {
+    case "1":
+      return BAND.spec;
+    case "2":
+      return BAND.own;
+    case "3":
+      return BAND.verification;
+    case "4":
+      return BAND.plan;
+  }
   const slug = node.document?.slug;
   if (slug === undefined) return BAND.own;
   if (slug === VERIFICATION_SLUG) return BAND.verification;
