@@ -65,21 +65,17 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 	rerole := (step || lookStart(payload) || retro) && held.Role != payload.Role
 	var reason string
 	switch {
-	case !step && !retro && !rerole:
-		return nil
 	case rerole:
 		if err := r.reroleWaitsForCredential(ctx, row, issue, token, payload.Role); err != nil {
 			return err
 		}
 		reason = fmt.Sprintf("its agent's next work on %s is the %s's", issue.Key, payload.Role)
-	case held.SessionOfAnotherAgent(work.Agent):
+	case (step || retro) && held.SessionOfAnotherAgent(work.Agent):
 		reason = fmt.Sprintf("its claim's next step on %s is another agent's", issue.Key)
 		if retro {
 			reason = fmt.Sprintf("its claim's next work on %s is another agent's", issue.Key)
 		}
-	case !step:
-		return nil
-	default:
+	case step:
 		changed, err := r.roleDefinitionChanged(ctx, machine)
 		if err != nil {
 			return err
@@ -88,6 +84,8 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 			return nil
 		}
 		reason = changed
+	default:
+		return nil
 	}
 	if !held.RunsNothing() {
 		err := suspendUntilIdle(ctx, machine, token, reason, func(held supervise.Claim) error {

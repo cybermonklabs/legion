@@ -4632,9 +4632,10 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		for _, role := range w.Roles {
-			// A name the deployment and the plan in force both hold is the plan's (plan.Overrides),
-			// which is what makes the deployment's role a shadowed one on this issue.
-			if _, deployed := e.cfg.Deployment.Roles[role.Role]; !deployed || !plan.Overrides(role.Role, true) {
+			// A role of the plan in force whose name the deployment holds too, and that is none of
+			// Legion's, is the plan's (plan.Overrides of a planned name), which is what makes the
+			// deployment's role a shadowed one on this issue.
+			if _, deployed := e.cfg.Deployment.Roles[role.Role]; !deployed || plan.IsLegionName(role.Role) {
 				continue
 			}
 			if _, seen := shadowed[role.Role]; !seen {

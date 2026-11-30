@@ -349,7 +349,9 @@ func TestAWaitOnAPodIsToldByTheClaimsTokenAndWhatThePodLacksOfIt(t *testing.T) {
 		awaiting(inReviewer, checkerRole, podUpdatePod),
 		awaiting(keyedToken(t, claim.RoleMerger), checkerRole, "another-pod"),
 	}
-	waiters := awaitingWaiters(rt, podUpdateIssue, podUpdatePod, group)
+	// The plan defines no role here, so checker, a role of the deployment, is judged as the role of
+	// its step.
+	waiters := awaitingWaiters(rt, podUpdateIssue, podUpdatePod, group, podPlanRoles{})
 	want := []podWaiter{
 		{key: string(inChecker), role: claim.RoleTester, made: "without checker, the slot of the claim's agent"},
 		{key: string(inImplementer), role: checkerRole, made: "before the deployment defined checker, the role of its step"},

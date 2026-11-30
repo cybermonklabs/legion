@@ -73,7 +73,7 @@ func TestAnOwnersActOnALauncherThatCannotCheckOpensThePodsRound(t *testing.T) {
 		if drift.reading != podRead || !slices.Equal(drift.reasons, want) || !drift.reasons.OpensRound() || drift.reasons.Breaks() {
 			t.Fatalf("the sweep reads the pod the owner-step waits on as %+v, want the reasons %+v, which open a round and break nothing", drift, want)
 		}
-		if began := waitBegan(r.runner.supervisor.deps.Runtime, r.runner.supervisor, "LEGION-1", "pod-1", nil, nil); began.IsZero() {
+		if began := waitBegan(r.runner.supervisor.deps.Runtime, r.runner.supervisor, "LEGION-1", "pod-1", nil, nil, podPlanRoles{}); began.IsZero() {
 			t.Fatalf("the waits on the pod began at the zero time, want the owner-step's ask")
 		}
 
@@ -138,7 +138,7 @@ func TestADeclineThatHoldsBackTheRoundTellsTheOwnersActThatWaitsOnTheCheck(t *te
 	}
 	declined := pods.IdleDecline{PodUID: "pod-1", Reason: pods.DeclineUnpushedWork, At: time.Now().Add(-time.Minute)}
 
-	s.tellWaitHeld(context.Background(), "LEGION-1", "pod-1", group, declined)
+	s.tellWaitHeld(context.Background(), "LEGION-1", "pod-1", group, podPlanRoles{}, declined)
 	if len(told) != 1 || told[0].Kind != record.PodWaitHeldNotice {
 		t.Fatalf("the sweep under the decline told the controller %+v, want one pod-wait-held notice", told)
 	}
@@ -157,7 +157,7 @@ func TestADeclineThatHoldsBackTheRoundTellsTheOwnersActThatWaitsOnTheCheck(t *te
 		t.Errorf("the notice %q says the architect cannot start, want its act named: its claim runs", told[0].Reason)
 	}
 
-	s.tellWaitHeld(context.Background(), "LEGION-1", "pod-1", group, declined)
+	s.tellWaitHeld(context.Background(), "LEGION-1", "pod-1", group, podPlanRoles{}, declined)
 	if len(told) != 1 {
 		t.Fatalf("the next sweep under the same decline told the controller %d notices, want the one: each wait is told once for each decline", len(told))
 	}

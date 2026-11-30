@@ -159,9 +159,10 @@ type podWaiter struct {
 // podWaitPrefix), which marks the row. The mark of this telling is the supervision's
 // (podWaitHeldTold), so a restart tells again; a restart also begins each such wait again
 // (supervise.Claim.AwaitsPodSince, slotCheckWaits), so the round opens first over a decline read
-// before it.
-func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, declined pods.IdleDecline) {
-	waiters := append(awaitingWaiters(s.runtime, issue, pod, group), ownerCheckWaiters(s.runtime, s.supervisor, issue, pod)...)
+// before it. plans is the sweep's one reading of the issue's plan (podDrift.plans), which judges
+// each wait.
+func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, plans podPlanRoles, declined pods.IdleDecline) {
+	waiters := append(awaitingWaiters(s.runtime, issue, pod, group, plans), ownerCheckWaiters(s.runtime, s.supervisor, issue, pod)...)
 	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: declined.PodUID, holder: declined.Reason, at: declined.At}, waiters,
 		func(starts, acts []claim.Role, made string) string {
 			return podWaitDeclinedWords(issue, pod, starts, acts, made, declined, true)
@@ -171,16 +172,23 @@ func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group
 
 // awaitingWaiters is each claim of group that records no process and whose launch waits on pod
 // (awaitsPod), by its token, in the group's order, with how pod, issue's pod, was made (podMade)
-// of what it lacks of the claim's slot and its step's role, as the runtime's refusal of its launch
-// named it (podLacking); of the claim's role where the runtime answers nothing it lacks.
-func awaitingWaiters(rt runtime.Runtime, issue, pod string, group []supervise.Claim) []podWaiter {
+// of what it lacks of the claim's slot and of the role the claim is judged by, as the runtime's
+// refusal of its launch named it (podLacking, of the role plans judges it by: the slot where the
+// issue's plan defines the role); of the claim's role where the runtime answers nothing it lacks.
+// A claim in a slot of another name whose role's read failed is told of nowhere this sweep
+// (podPlanRoles.judged): its words are unknown. A claim in its own role's slot needs no read.
+func awaitingWaiters(rt runtime.Runtime, issue, pod string, group []supervise.Claim, plans podPlanRoles) []podWaiter {
 	var waiters []podWaiter
 	for _, c := range group {
 		if !awaitsPod(c, pod) {
 			continue
 		}
 		slot := waitSlot(c.Token, c.Role)
-		waiters = append(waiters, podWaiter{key: string(c.Token), role: c.Role, made: podMade(slot, c.Role, podLacking(rt, issue, pod, slot, c.Role))})
+		judged, read := plans.judged(slot, c.Role)
+		if !read {
+			continue
+		}
+		waiters = append(waiters, podWaiter{key: string(c.Token), role: c.Role, made: podMade(slot, c.Role, podLacking(rt, issue, pod, slot, judged))})
 	}
 	return waiters
 }
@@ -251,16 +259,17 @@ func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holde
 // pause that has ended still holds it (roundClock.held): each start of waiting that waits on the
 // pod (startWait: a slot or role the pod was built without, or a slot whose launcher was built
 // before the credential wait), by the claim it starts, and each claim of group whose launch waits
-// on the pod (awaitingWaiters). The resume ends the hold of a pod only where a role of it is live
+// on the pod (awaitingWaiters), each judged by plans, the sweep's one reading of the issue's plan
+// (podDrift.plans). The resume ends the hold of a pod only where a role of it is live
 // (store.Store.EndLivePausePodHold), and a role that waits on the pod is never live in it, so where
 // it is the only role the pause owes a launch in the pod the hold stands until another role of the
 // pod is ready or the pod is deleted, and no round opens meanwhile (section C of INFRA-4333's table
 // of paths). While the pause is open nothing is told: the pause holds every pod of the project, and
 // its resume is what ends the holds. A pause that cannot be read tells nothing this sweep.
-func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingClaim, holds podHolds) {
+func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingClaim, plans podPlanRoles, holds podHolds) {
 	var waiters []podWaiter
 	for _, w := range waiting {
-		slot, lacking, credential := startWait(s.runtime, s.supervisor, issue, pod, w)
+		slot, lacking, credential := startWait(s.runtime, s.supervisor, issue, pod, w, plans)
 		key := string(w.Token)
 		switch {
 		case lacking != "":
@@ -269,7 +278,7 @@ func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, 
 			waiters = append(waiters, podWaiter{key: key, role: w.Role, made: "before " + launchersWaitedForCredential})
 		}
 	}
-	waiters = append(waiters, awaitingWaiters(s.runtime, issue, pod, group)...)
+	waiters = append(waiters, awaitingWaiters(s.runtime, issue, pod, group, plans)...)
 	standing := slices.IndexFunc(holds, func(h store.PausePodHold) bool { return h.EndedAt.IsZero() })
 	if len(waiters) == 0 || standing < 0 {
 		return

@@ -7,13 +7,10 @@
 -- `plan_role` block is a role an owner's plan defines: the block's id is the role's name, `type`
 -- the type of its step, `model` its model and its text its prompt. A build of this release reads a
 -- document that holds one and refuses to put one into a document that holds none (pmdoc's
--- refuseUncreatable); the next release creates it. Version 7 is 20261127114415's, and version 8
--- is 20261128205540's, which gave `plan_task` its `owner` attribute. Open changes claim versions 9
--- and 10, and version 11 is main's 20261129030553_graph_supertags_plan_task_merges
--- (cybermonklabs/legion#6114), which gives `plan_task` its `merges` attribute: of two changes that
--- each raise the schema's version, the one that merges second takes the next number, so this one
--- takes 12, and its number sorts above 20261129030553, so that it runs after that one, which moves
--- every block type from 8 to 11 on every store; so this one moves them from 11 to 12. At 12 a build
+-- refuseUncreatable); the next release creates it. Version 11 is
+-- 20261129030553_graph_supertags_plan_task_merges's, which gives `plan_task` its `merges`
+-- attribute, and this migration's number sorts above it, so that it runs after that one, which
+-- moves every block type to 11 on every store; so this one moves them from 11 to 12. At 12 a build
 -- creates `plan_task`'s `merges`, which 20261129030553 declared read from 11 and created from 12:
 -- that migration wrote it as the attribute node `plan_task/merges`, with `creatable_since` 12, and
 -- left the `plan_task` type node as it was but for the version, and this one leaves that attribute
@@ -23,13 +20,13 @@
 -- this one a binary built for version 12 installs version 11, which declares no `plan_role`, so a
 -- document that holds one is a document this build cannot read.
 --
--- It sorts above 20261129030553_graph_supertags_plan_task_merges (cybermonklabs/legion#6114), the
--- type migration that moved every block type to version 11 for the task block's `merges`, which
--- itself sorts above 20261128205540_graph_supertags_plan_task_owner (cybermonklabs/legion#6130),
--- the one that moved them to 8, and above 20261127114415_graph_supertags_plan_task_parent, the one
--- that moved them to 7, so it runs after all three on every store: the runner applies the pending
--- migrations in ascending order, so the store of the release before, which ran 20261129030553,
--- meets this one as its one pending type migration, and an older store runs 20261129030553 first
+-- It sorts above 20261129030553_graph_supertags_plan_task_merges, the type migration that moved
+-- every block type to version 11 for the task block's `merges`, which itself sorts above
+-- 20261128205540_graph_supertags_plan_task_owner, the one that moved them to 8, and above
+-- 20261127114415_graph_supertags_plan_task_parent, the one that moved them to 7, so it runs after
+-- all three on every store: the runner applies the pending migrations in ascending order, so the
+-- store of the release before, which ran 20261129030553, meets this one as its one pending type
+-- migration, and an older store runs 20261129030553 first
 -- in the same run. On every store it so moves the five other block types from 11 to 12. It must
 -- run after the migration that left them where they stand: run before 20261129030553, the 11 that
 -- migration then writes on them would stand below the 12 of `plan_role`. The attributes it writes

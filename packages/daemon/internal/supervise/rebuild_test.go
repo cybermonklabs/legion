@@ -357,7 +357,7 @@ var rebuildFields = map[string]string{
 	"helloKey":              "kept: where the row records its process",
 	"podLoad":               "kept: where the row records its process, since a load has a bound once started",
 	"askDelivered":          "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
-	"builtDefinition":       "kept: each start's spawnSpec sets it before its runtime call, and only that start's write of the process it started reads it (launchTries), so no value an earlier launch left is read",
+	"builtDefinition":       "kept: the definition the newest spawnSpec built for the launch in flight, which launchTries writes onto the claim at the locator write; a rebuild between the two that set it to \"\" would record no definition for a plan role's process, and roleDefinitionChanged would relaunch it at its next step",
 	"refusal":               "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":            "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":         "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",

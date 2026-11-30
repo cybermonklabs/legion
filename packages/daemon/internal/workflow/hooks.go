@@ -84,7 +84,7 @@ func hookCount(hook Hook, counts map[string]int) int {
 // rule every reader of a role asks), and it takes none of the settings the deployment keys by that
 // name, a hook's prompt among them, so the firing passes it over on that issue: w, the walk of the
 // issue's run the move read, holds the roles of that plan (Walk.planRole). Legion's names are no
-// plan's and read no plan.
+// plan's.
 //
 // Each prompt names the claim of the agent that does its role's work in the round the move opened,
 // read once the move's start has written that agent, and the outbox publishes on that claim's
@@ -120,7 +120,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 		if slices.Contains(prompted, string(role)) {
 			continue
 		}
-		if !plan.IsLegionName(string(role)) && plan.Overrides(string(role), w.planRole(string(role)) != nil) {
+		if plan.Overrides(string(role), w.planRole(string(role)) != nil) {
 			continue
 		}
 		var worker claim.Token
