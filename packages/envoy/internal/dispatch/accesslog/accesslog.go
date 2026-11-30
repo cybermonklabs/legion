@@ -496,7 +496,9 @@ func peerAddress(r *http.Request) string {
 
 // Clip cuts caller-written text to fieldBytes, dropping a rune the cut splits. It is the line's
 // cut of every field a caller wrote, exported so a store that keeps such text beside the line (a
-// search's record: its caller id and its client) keeps what the line names, byte for byte.
+// search's record: its caller id and its client) keeps what the line names: byte for byte for text
+// a database column can store, and with each byte it cannot (one that is not UTF-8, or U+0000)
+// replaced before the cut (searchorigin).
 func Clip(text string) string {
 	if len(text) <= fieldBytes {
 		return text

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -265,10 +266,19 @@ func (t *searchTrace) recordID() string {
 }
 
 // take records that runSearch took the search, from origin, with parameters' words, filters and
-// page.
+// page. The words are text a caller wrote, which may hold bytes that are not UTF-8 (Latin-1's é,
+// 0xE9) or U+0000, and the record's text column refuses both, failing its whole insert. A route's
+// words never do, since the API's input layer refuses such a query parameter, 400 INVALID_UTF8 or
+// its U+0000 refusal, before the handler runs (storable_text.go), but the answerer's words reach
+// runSearch through no such layer (goingSearch). So the trace keeps the words as text a column
+// stores (text.StorableReplacement: each such byte replaced by U+FFFD), as the origin keeps its
+// caller id and client (searchorigin), and such a search, whatever it answers, stores its record.
+// The filters need nothing of the kind: the record stores them as JSON, json.Marshal makes bytes
+// that are not UTF-8 U+FFFD itself, and each filter's text is a value the search's own parsing has
+// held to a pattern or a set of values (a project key, an issue status, an actor id).
 func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParameters) {
 	t.origin = origin
-	t.words, t.filters = parameters.text, searchRecordFiltersOf(parameters)
+	t.words, t.filters = text.StorableReplacement(parameters.text), searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.keywordsOnly, parameters.limit, parameters.offset
 }
 
@@ -564,8 +574,11 @@ func (rec *searchRouteRecord) finish() {
 }
 
 // searchStatusWriter is a route search's writer: the handler's own, keeping the first status the
-// handler wrote, which the search's record names. It unwraps to the writer it wraps, so
-// accesslog.MarkClosedByClient and http.ResponseController still reach the layers below it.
+// handler wrote through WriteHeader, which the search's record names. A body written with no
+// status is a 200, as net/http answers it, so the writer keeps no status for it and finish reads
+// the status of 0 as 200; its Write is the embedded writer's own. It unwraps to the writer it
+// wraps, so accesslog.MarkClosedByClient and http.ResponseController still reach the layers below
+// it.
 type searchStatusWriter struct {
 	http.ResponseWriter
 	status int
@@ -576,13 +589,6 @@ func (w *searchStatusWriter) WriteHeader(status int) {
 		w.status = status
 	}
 	w.ResponseWriter.WriteHeader(status)
-}
-
-func (w *searchStatusWriter) Write(body []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	return w.ResponseWriter.Write(body)
 }
 
 // Unwrap is the writer this one wraps (http.ResponseController's convention).

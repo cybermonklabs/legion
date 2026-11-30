@@ -15,6 +15,15 @@ import (
 // request's line cuts (accesslog.Clip): an origin keeps the same cut of it.
 var long = strings.Repeat("a", 255) + "€" + strings.Repeat("b", 42)
 
+// latin1 is text a caller wrote that is not UTF-8, Latin-1's é (0xE9) where UTF-8 wants two bytes,
+// which an origin keeps as valid UTF-8 with U+FFFD in the byte's place (keptLatin1).
+const latin1, keptLatin1 = "dispatch/1.4.0 (caf\xe9)", "dispatch/1.4.0 (caf\uFFFD)"
+
+// longLatin1 is 300 bytes that are not UTF-8, 0xE9 at byte 255: U+FFFD, three bytes, takes its
+// place and then lies across byte 256, so the line's cut drops it and an origin keeps the 254
+// bytes before it (keptLongLatin1), valid UTF-8 within the bound.
+var longLatin1, keptLongLatin1 = strings.Repeat("a", 254) + "\xe9" + strings.Repeat("b", 45), strings.Repeat("a", 254)
+
 // request is a request of method to path that sends agent as its User-Agent, and none where agent
 // is empty, as a run's in-process call sends none.
 func request(method, path, agent string) *http.Request {
@@ -54,7 +63,8 @@ func fieldsOf(origin searchorigin.Origin) fields {
 // A search a route serves names that route's path as its source, which is one of the four
 // sources a search's record may hold, the caller the authentication layer noted on the request,
 // and the request's User-Agent as its client; a request nothing was noted on is the anonymous
-// caller's, and the caller id and the client are cut as the request's line cuts them.
+// caller's, and the caller id and the client are cut as the request's line cuts them, made valid
+// UTF-8 first where the caller sent bytes that are not, so a record's text column takes them.
 func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 	for _, row := range []struct {
 		name            string
@@ -78,6 +88,12 @@ func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 		{"a caller id and a User-Agent of 300 bytes", searchorigin.V2SearchResults, "/api/v2/search-results",
 			accesslog.KindSession, long, long,
 			fields{"/api/v2/search-results", "session", accesslog.Clip(long), accesslog.Clip(long)}},
+		{"a caller id and a User-Agent that are not UTF-8", searchorigin.V1Search, "/api/v1/search",
+			accesslog.KindUser, latin1, latin1,
+			fields{"/api/v1/search", "user", keptLatin1, keptLatin1}},
+		{"a caller id and a User-Agent of 300 bytes that are not UTF-8", searchorigin.V1SearchResults, "/api/v1/search/results",
+			accesslog.KindSession, longLatin1, longLatin1,
+			fields{"/api/v1/search/results", "session", keptLongLatin1, keptLongLatin1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := row.route.String(); got != row.path {
@@ -121,7 +137,8 @@ func TestFromRoutePrefersTheAnswererOriginItsContextCarries(t *testing.T) {
 
 // An answer run's searches are the answerer's, source answerer, whichever route asked for the
 // run, and each names the caller and the User-Agent of the request that asked, read while that
-// request is served, cut as the request's line cuts them.
+// request is served, cut as the request's line cuts them and made valid UTF-8 first where they
+// are not.
 func TestForAnswerRunNamesTheAnswererAndTheAskingClient(t *testing.T) {
 	for _, row := range []struct {
 		name            string
@@ -141,6 +158,12 @@ func TestForAnswerRunNamesTheAnswererAndTheAskingClient(t *testing.T) {
 		{"a caller id and a User-Agent of 300 bytes", "/api/v2/going-requests",
 			accesslog.KindSession, long, long,
 			fields{"answerer", "session", accesslog.Clip(long), accesslog.Clip(long)}},
+		{"a caller id and a User-Agent that are not UTF-8", "/api/v1/going/requests",
+			accesslog.KindUser, latin1, latin1,
+			fields{"answerer", "user", keptLatin1, keptLatin1}},
+		{"a caller id and a User-Agent of 300 bytes that are not UTF-8", "/api/v2/going-requests",
+			accesslog.KindSession, longLatin1, longLatin1,
+			fields{"answerer", "session", keptLongLatin1, keptLongLatin1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			origin := served(request(http.MethodPost, row.path, row.agent), row.kind, row.id, searchorigin.ForAnswerRun)

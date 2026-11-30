@@ -748,6 +748,52 @@ func TestASearchRecordIsStoredForAUserAgentThatIsNotUTF8(t *testing.T) {
 	}
 }
 
+// The words are text a caller wrote too, and may hold what a text column cannot store: q=heron%E9
+// decodes to "heron" and Latin-1's é (0xE9), a byte that is not UTF-8. A route never takes such
+// words: the API's input layer refuses a query parameter holding such a byte, 400 INVALID_UTF8,
+// before the handler runs (storable_text.go), so that search, refused before runSearch took it,
+// stores no record. The answerer's words reach runSearch through no such layer (goingSearch), so
+// its search of such words, a byte that is not UTF-8 or a U+0000, still stores its one record,
+// whatever it answers: words a column stores that keep the valid start of what was searched, and
+// the status of what the search answered, ok where it answered and failed where Postgres refused
+// the statement's parameter, with no HTTP status.
+func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "WORDS", "Heron nesting survey", "The herons nest by the reeds.")
+	refused := serveSearch(handler, searchAs("/api/v1/search?q=heron%E9", "alice", ""))
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_UTF8" {
+		t.Errorf("the route search of q=heron%%E9 answered %d %s, want 400 INVALID_UTF8 from the input layer", refused.Code, refused.Body.String())
+	}
+	served.detached.wait()
+	if routed := searchRecordsWhere(t, database, "source = $1", searchorigin.V1Search.String()); len(routed) != 0 {
+		t.Errorf("the refused route search stored %d records, want none: %+v", len(routed), routed)
+	}
+	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	search := served.goingSearch(searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{Kind: "user", ID: "alice"})
+	for _, row := range []struct{ name, start, rest string }{
+		{"a byte that is not UTF-8", "heron", "\xe9"},
+		{"a U+0000", "egret", "\x00"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := search(context.Background(), row.start+row.rest)
+			served.detached.wait()
+			record := oneSearchRecord(t, database, "source = $1 and starts_with(words, $2)", searchorigin.AnswererSource, row.start)
+			if !utf8.ValidString(record.Words) || strings.IndexByte(record.Words, 0) >= 0 {
+				t.Errorf("the answerer's words are stored as %q, want text a column stores", record.Words)
+			}
+			outcome := searchOutcomeOK
+			if err != nil {
+				outcome = searchOutcomeFailed
+			}
+			if record.Status != outcome || record.HTTPStatus != nil {
+				t.Errorf("the answerer's search answered %v and its record's status and HTTP status are %s and %v, want %s and none",
+					err, record.Status, record.HTTPStatus, outcome)
+			}
+		})
+	}
+}
+
 // Each search of an answer run is the answerer's: source answerer, with the caller and the client
 // of the request that asked the question, whichever version of the route asked it.
 func TestAnAnswerersSearchRecordsTheClientOfTheQuestion(t *testing.T) {

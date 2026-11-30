@@ -77,9 +77,10 @@ func (s *server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
 // input's rank (OPENED_HIT_NOT_AT_RANK).
 //
 // The caller is the one the authentication layer noted on the request's access-log line, as the
-// search's origin names its own and so as its record keeps it (searchorigin.Caller): its id cut as
-// the line cuts it, so the two compare as they are. The rank is read against the record's page:
-// the hit at rank r is the record's result r - page_offset, counted from 1.
+// search's origin names its own and so as its record keeps it (searchorigin.Caller): its id made
+// valid UTF-8 and cut as the line cuts it, so the two compare as they are. The rank is read
+// against the record's page: the hit at rank r is the record's result r - page_offset, counted
+// from 1.
 //
 // The read and the insert are one transaction of the shared pool (s.begin), so the keyed layer
 // marks the request's Idempotency-Key committed with the row (markRequestKeyCommitted), and the

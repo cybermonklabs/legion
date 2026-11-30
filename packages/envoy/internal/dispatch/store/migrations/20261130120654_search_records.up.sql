@@ -43,7 +43,7 @@ create table search_records (
     source text not null check (source in ('/api/v1/search', '/api/v1/search/results', '/api/v2/search-results', 'answerer')),
     -- The caller as the request's access-log line names it, the id and the client (the request's
     -- User-Agent; for an answerer search, the asking request's) cut to 256 bytes as the line cuts
-    -- them.
+    -- them, each byte this column cannot store (not UTF-8, or U+0000) replaced by U+FFFD first.
     caller_kind text not null,
     caller_id text not null,
     client text not null,
