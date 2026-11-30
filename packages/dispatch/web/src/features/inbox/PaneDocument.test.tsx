@@ -12,6 +12,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installInboxApiMocks } from "./inbox-fixture";
+import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ThreadPane } from "./ThreadPane";
 
 /**
@@ -27,9 +28,6 @@ beforeAll(async () => {
 });
 
 installInboxApiMocks();
-
-/** How long the pane waits for the selection to stand still (`DOCUMENT_SETTLE_MS`). */
-const SETTLE_MS = 200;
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
@@ -242,9 +240,9 @@ test("a row left within the settle time reads no document", async () => {
   jest.useFakeTimers();
   const { rerender, view } = renderPane(issueThread());
   try {
-    await tick(SETTLE_MS / 2);
+    await tick(DOCUMENT_SETTLE_MS / 2);
     rerender(NOTES_THREAD);
-    await tick(SETTLE_MS * 2);
+    await tick(DOCUMENT_SETTLE_MS * 2);
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-2"));
     // The first row was left before the pane settled on it, so its document was never read.
     expect(getArtifact.mock.calls).toEqual([["artifact-2"]]);
@@ -260,18 +258,18 @@ test("a settled row reads its document once", async () => {
   getArtifact.mockImplementation(() => held.promise);
   const { view } = renderPane(issueThread());
   try {
-    await tick(SETTLE_MS - 50);
+    await tick(DOCUMENT_SETTLE_MS - 50);
     expect(getArtifact).not.toHaveBeenCalled();
-    await tick(SETTLE_MS);
+    await tick(DOCUMENT_SETTLE_MS);
     expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
     // While the read is out, the pane says which document it is opening: the issue's, since the
     // anchor names no document.
-    expect(screen.getByRole("status", { name: "Opening CORE-1's document" })).toBeDefined();
+    screen.getByRole("status", { name: "Opening CORE-1's document" });
     await act(async () => {
       held.resolve(spec("artifact-1"));
       await held.promise;
     });
-    await tick(SETTLE_MS * 2);
+    await tick(DOCUMENT_SETTLE_MS * 2);
     expect(screen.queryByRole("status", { name: "Opening CORE-1's document" })).toBeNull();
     expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
   } finally {
