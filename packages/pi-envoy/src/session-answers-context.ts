@@ -81,7 +81,7 @@ function isSideTurn(messages: readonly unknown[]): boolean {
 /**
  * The context message a branch entry becomes, as far as matching reads it, or undefined for an
  * entry that becomes none. Oh My Pi builds a compaction's messages from the branch with
- * `getMessageFromEntry` (`packages/agent/src/compaction/messages.ts:302-320` at the pinned tag;
+ * `getMessageFromEntry` (`packages/agent/src/compaction/messages.ts:311-329` at the pinned tag;
  * 18.12.2's bundle named it `MI`, and the two constructors `yu` and `hm`):
  *   if (entry.type === "message") return entry.message;
  *   if (entry.type === "custom_message") return createCustomMessage(entry.customType, entry.content,

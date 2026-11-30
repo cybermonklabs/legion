@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
+import { requireEventReload } from "../../api/event-compatibility";
 import * as markdownEngine from "../refs/markdown-engine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
@@ -533,6 +534,30 @@ test("shows a reloadable update notice when one build other than the tab's is li
     fetch.mockRestore();
     currentScript.remove();
     view.unmount();
+  }
+});
+
+test("an unknown event offers Reload without a build check or automatic reload", async () => {
+  const user = userEvent.setup();
+  const fetch = spyOn(globalThis, "fetch");
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(<DeploymentResilience />);
+  try {
+    act(() => requireEventReload());
+    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Dismiss update notice" }));
+    act(() => {
+      requireEventReload();
+      requireEventReload();
+    });
+    expect(screen.queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    reload.mockRestore();
+    fetch.mockRestore();
   }
 });
 
