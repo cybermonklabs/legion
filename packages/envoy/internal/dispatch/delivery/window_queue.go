@@ -1,13 +1,13 @@
 package delivery
 
 // The merge window's read of each repository's merge queue: the one writer of a pull request's
-// queue place (readQueue), read by every complete pass (WindowReconcile.repository) and between
-// passes for each queue move an event recorded (RefreshQueues).
+// queue place (readQueue), read by every complete pass (WindowReconcile.repository) and by a
+// refresh between passes where a queue move an event recorded waits for it
+// (WindowReconcile.Refresh).
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -15,10 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// windowQueue is a read of a repository's default branch and merge queue.
+// windowQueue is a read of a repository's default branch and merge queue, and of the repository's
+// name as GitHub spells it (nameWithOwner), by which the rest of a complete pass records what it
+// reads.
 type windowQueue struct {
-	branch, base string
-	started      time.Time
+	branch, base  string
+	nameWithOwner string
+	started       time.Time
 }
 
 // readQueue reads the default branch, its head and every page of its merge queue, and records
@@ -111,12 +114,11 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		if data.Repository == nil || data.Repository.Default == nil || data.Repository.Default.Target == nil {
 			return read, errors.New("the default branch could not be read")
 		}
-		read.branch, read.base = data.Repository.Default.Name, data.Repository.Default.Target.OID
-		if _, _, splitErr := refs.SplitGitHubRepo(data.Repository.NameWithOwner); splitErr == nil {
-			r.mu.Lock()
-			r.spelled[repo.full] = data.Repository.NameWithOwner
-			r.mu.Unlock()
+		if _, _, splitErr := refs.SplitGitHubRepo(data.Repository.NameWithOwner); splitErr != nil {
+			return read, errors.New("the repository's name could not be read")
 		}
+		read.branch, read.base = data.Repository.Default.Name, data.Repository.Default.Target.OID
+		read.nameWithOwner = data.Repository.NameWithOwner
 		// A null queue is a repository with no merge queue: a read, not a refusal.
 		if data.Repository.Queue == nil {
 			break
@@ -210,42 +212,4 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		return read, err
 	}
 	return read, tx.Commit(ctx)
-}
-
-// RefreshQueues reads the merge queue of each repository of the reconcile that a queue move left
-// due (pull_request_window_facts.queue_request), and nothing else: readQueue's read, which answers
-// every move recorded before it began. A repository whose last read of the queue failed is not
-// read again before its queue_retry_at (readQueue), which the next complete pass clears. Run calls
-// it under the lease; a caller that runs no Run, a test harness, may call it directly.
-func (r *WindowReconcile) RefreshQueues(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, windowPassTimeout)
-	defer cancel()
-	var errs []error
-	var cost windowPassCost
-	for _, full := range r.repos {
-		var due bool
-		if err := r.pool.QueryRow(ctx, `
-			select exists (select from pull_request_window_facts where repo = $1 and queue_request is not null)
-			and not exists (select from pull_request_window_facts where repo = $1 and queue_retry_at > clock_timestamp())`, full).Scan(&due); err != nil {
-			return errors.Join(append(errs, err)...)
-		}
-		if !due {
-			continue
-		}
-		repo, err := r.windowRepoOf(full)
-		if err == nil {
-			_, err = r.readQueue(ctx, repo, &cost)
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("merge window queue %s: %w", full, err))
-			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
-				break
-			}
-		}
-	}
-	if cost.queries > 0 {
-		r.logger.Info("dispatch: merge window queue refresh", "failed", len(errs), "queries", cost.queries, "points", cost.points,
-			"github_time", cost.github, "wait", cost.wait, "queue_entries_unread", cost.queueEntriesUnread)
-	}
-	return errors.Join(errs...)
 }

@@ -14,9 +14,7 @@
 --                  one evidence the window takes that the reviewer can write to the repository,
 --                  as GitHub counts an approval only from such an account. An approval counts only
 --                  where it is true. An opinion a review event recorded is false until such a read
---                  answers it: the event's author_association does not prove write access, since
---                  an organization's member or an invited collaborator may hold read or triage
---                  access alone.
+--                  answers it, since a review event proves no write access.
 --
 -- merge_window_notify() is the trigger function of the window's tables: every statement that
 -- changes a row of one of them notifies the channel dispatch_merge_window

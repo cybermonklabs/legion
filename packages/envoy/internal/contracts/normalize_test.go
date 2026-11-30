@@ -4407,10 +4407,6 @@ func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 	if p["stack_read"] != "true" || p["draft"] != "false" {
 		t.Errorf("a pull request in no stack: stack_read %q, draft %q; want true and false", p["stack_read"], p["draft"])
 	}
-	p = decodePayload(t, githubPayload("pull_request_review", map[string]any{"action": "submitted", "repository": repo, "pull_request": pull, "review": map[string]any{"author_association": "MEMBER"}}))
-	if p["author_association"] != "MEMBER" {
-		t.Errorf("a review's author_association = %q, want MEMBER", p["author_association"])
-	}
 	group := map[string]any{"head_sha": "group", "head_ref": "refs/heads/gh-readonly-queue/main/pr-7", "base_sha": "base", "base_ref": "refs/heads/main"}
 	for _, action := range []string{"checks_requested", "destroyed"} {
 		envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "merge_group", Body: map[string]any{"action": action, "repository": repo, "merge_group": group}}, "@legion")

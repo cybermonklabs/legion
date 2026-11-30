@@ -243,7 +243,7 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		fake.queue = []any{map[string]any{"pullRequest": map[string]any{"number": 7, "headRefOid": "head-7"}, "headCommit": map[string]any{"oid": "group-7"}}}
 		fake.mu.Unlock()
 		record(t, r, move("enqueued"))
-		if err := r.RefreshQueues(ctx); err != nil {
+		if err := r.Refresh(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if got, want := windowQueueBasis(t, r, 7), `queued=true unread=false basis="queued"`; got != want {
@@ -253,7 +253,7 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		fake.queue, fake.queueRefused = nil, true
 		fake.mu.Unlock()
 		record(t, r, move("dequeued"))
-		if err := r.RefreshQueues(ctx); err == nil {
+		if err := r.Refresh(ctx); err == nil {
 			t.Fatal("a refused queue read returned success")
 		}
 		const pending = `queued=true unread=true basis=""`
@@ -263,7 +263,7 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		fake.mu.Lock()
 		reads := fake.queueReads
 		fake.mu.Unlock()
-		if err := r.RefreshQueues(ctx); err != nil {
+		if err := r.Refresh(ctx); err != nil {
 			t.Fatalf("wake during retry delay: %v", err)
 		}
 		fake.mu.Lock()
@@ -287,7 +287,7 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		fake.mu.Lock()
 		fake.beforeQueue = nil
 		fake.mu.Unlock()
-		if err := r.RefreshQueues(ctx); err != nil {
+		if err := r.Refresh(ctx); err != nil {
 			t.Fatal(err)
 		}
 		fake.mu.Lock()
@@ -343,8 +343,8 @@ func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 		}
 	}
 	for range 2 {
-		if err := r.RefreshQueues(t.Context()); err != nil {
-			t.Fatalf("RefreshQueues: %v", err)
+		if err := r.Refresh(t.Context()); err != nil {
+			t.Fatalf("Refresh: %v", err)
 		}
 	}
 	var waiting int
@@ -358,5 +358,40 @@ func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 	defer mu.Unlock()
 	if reads != 1 || !slices.Equal(waits, []time.Duration{2 * took}) {
 		t.Fatalf("two refreshes after three moves read the queue %d times with waits %v, want one read and a wait of %s", reads, waits, 2*took)
+	}
+}
+
+// A queue read whose answer leaves every row as it was writes no row, so it wakes no evaluator:
+// the window's tables notify MergeWindowChannel only for a statement that changed a row, and each
+// notification makes the evaluator read the window again. #7 is queued and #8 is not; the first
+// read, which queues #7, is heard, and a second read of the same queue is heard by no listener.
+// Negative control: a read that rewrote #7's unchanged row would be heard the second time.
+func TestAnUnchangedQueueReadWakesNoEvaluator(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
+	recordWindowPayload(t, t.Context(), r.pool, map[string]any{"kind": "pr", "action": "labeled", "number": "8", "head_sha": "head-8", "base_ref": "main", "draft": "false"})
+	fake.mu.Lock()
+	fake.queue = []any{map[string]any{"headCommit": map[string]any{"oid": "group-7"}, "pullRequest": map[string]any{"number": 7, "headRefOid": "head-7"}}}
+	fake.mu.Unlock()
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []struct {
+		name  string
+		heard bool
+	}{{"the first read, which queues #7", true}, {"a second read of the same queue", false}} {
+		conn := listenConn(t, t.Context(), r.pool, MergeWindowChannel)
+		if _, err := r.readQueue(t.Context(), repo, &windowPassCost{}); err != nil {
+			t.Fatalf("%s: %v", read.name, err)
+		}
+		wait := 2 * time.Second
+		if !read.heard {
+			wait = 500 * time.Millisecond
+		}
+		if heard := nextNotification(t, t.Context(), conn, wait) != nil; heard != read.heard {
+			t.Fatalf("%s: notified %t, want %t", read.name, heard, read.heard)
+		}
 	}
 }

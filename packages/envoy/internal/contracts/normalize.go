@@ -1057,11 +1057,10 @@ func githubPayload(event string, body map[string]any) string {
 			// Consumers order reviews by submitted_at, then review_id, rather than by delivery. The id
 			// alone is not enough: GitHub assigns it when a review is created, and a pending review
 			// keeps it when it is submitted later.
-			"review_id":          GithubPRNumber(nested(body, "review", "id")),
-			"submitted_at":       nestedString(body, "review", "submitted_at"),
-			"author_association": nestedString(body, "review", "author_association"),
-			"commit_id":          nestedString(body, "review", "commit_id"),
-			"head_sha":           nestedString(body, "pull_request", "head", "sha"),
+			"review_id":    GithubPRNumber(nested(body, "review", "id")),
+			"submitted_at": nestedString(body, "review", "submitted_at"),
+			"commit_id":    nestedString(body, "review", "commit_id"),
+			"head_sha":     nestedString(body, "pull_request", "head", "sha"),
 		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody)

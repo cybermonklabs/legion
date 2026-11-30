@@ -401,7 +401,7 @@ func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, num
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if err := writeWindowReview(ctx, tx, PullRequestReview{Repo: "acme/widgets", Number: number, Reviewer: reviewer, ReviewID: int64(number),
-		State: "APPROVED", CommitSHA: commit, SubmittedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), WriteAccess: true}); err != nil {
+		State: "APPROVED", CommitSHA: commit, SubmittedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
