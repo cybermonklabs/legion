@@ -90,7 +90,8 @@ export function classifyProviderTurn(message: unknown): ProviderTurnOutcome {
 /** The last assistant message an `agent_end` event carries, undefined where it carries none. The
  * event carries the context's messages, so this is the message that says how the run ended only
  * for a run that added one: for a run that added none it is an earlier run's, which
- * `createRunEnds` (`packages/pi-legion/src/turn-end.ts`) tells as a `"no-reply"` end. */
+ * `createRunEnds` (`packages/pi-legion/src/turn-end.ts`) tells as a `"no-reply"` end where the
+ * run's pass, or an earlier end it was given, shows it. */
 export function lastAssistantMessage(event: AgentEndEvent): AgentEndMessage | undefined {
   return event.messages?.findLast((message) => message.role === "assistant");
 }

@@ -138,8 +138,9 @@ export interface PhaseReminder {
    * whose `backgroundWork` is set is a turn ending with the session's own background job still
    * running, which buys the same quiet wait a WAITING line does. */
   readonly settle: (turn: TurnEnd) => Promise<string | undefined>;
-  /** The `agent_end` of a turn the host closed with no `session_stop` pass (`endClosedTurn` in
-   * `packages/pi-legion/extensions/legion.ts`): `settle`'s every outcome but one, and whether
+  /** The `agent_end` of a turn that no `session_stop` pass reported (`endClosedTurn` in
+   * `packages/pi-legion/extensions/legion.ts`: the host closed it with no pass, the pass was
+   * aborted, or the runner stopped waiting for it): `settle`'s every outcome but one, and whether
    * that one, the run's first reminder, was due. No pass can hand that reminder to the host as
    * the run's continuation, so it is not given: it is not counted, since the count moves only on
    * a reminder put in front of the worker (`stepPhaseStall`); the run is not marked as continued,
