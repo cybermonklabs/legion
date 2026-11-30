@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -29,7 +31,9 @@ const liveRepo = "acme/widgets"
 // Dispatch chain to the top) and 404s an issue it does not hold, records every status and message
 // the daemon posted, so a step can read back what the daemon told Dispatch and tell a write that
 // never came from one it cannot see, serves the handoff records a step seeds (handoff), which a
-// phase completion names and the daemon reads back, and takes the record of each step the daemon
+// phase completion names and the daemon reads back, serves the event log a test seeds of an issue
+// (logEvents) to the daemon's read of it after a cursor, recording each such read (logReads), and
+// takes the record of each step the daemon
 // writes (putStep), the rating a retro gave the plan (putRating), the experiment and the variant of
 // the record's issue (putExperiment) and the plan of each run (putPlan) from the daemon's own
 // session alone, as Dispatch's routes take them, and refuses a write whose id names another issue's
@@ -58,6 +62,10 @@ type liveDispatch struct {
 	stepOrder []string
 	// plans is each plan the daemon wrote, by its id, its fields as the first write set them.
 	plans map[string]map[string]any
+	// logs is the event log a test seeded of each issue (logEvents), oldest first, and reads is
+	// every read the daemon made of an issue's log after a cursor, as key>after, in order.
+	logs  map[string][]json.RawMessage
+	reads []string
 	// approvals is the approval of each document a test showed (shownApprovals.approve).
 	approvals shownApprovals
 }
@@ -151,7 +159,7 @@ type liveDispatchWrite struct {
 func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	t.Helper()
 	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
-		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}}
+		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{}}
 	server := httptest.NewServer(b)
 	t.Cleanup(server.Close)
 	b.url = server.URL
@@ -208,7 +216,83 @@ func (b *liveDispatch) handoff(key, word, session string) string {
 	return id
 }
 
+// logEvents appends events to key's event log, each in the shape Dispatch's events route serves
+// it, its seq above the seq of the event before it.
+func (b *liveDispatch) logEvents(key string, events ...json.RawMessage) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.logs[key] = append(b.logs[key], events...)
+}
+
+// serveLog answers GET /api/v1/issues/{key}/events?after=…&limit=…, the read of key's event log
+// after a cursor, as Dispatch's events route does: the events of the log the test seeded whose seq
+// is above after, oldest first, at most limit of them, and an empty page for an issue it seeded no
+// log of. It records the read as key>after.
+func (b *liveDispatch) serveLog(key string, req *http.Request, w http.ResponseWriter) {
+	query := req.URL.Query()
+	after, err := strconv.ParseInt(query.Get("after"), 10, 64)
+	if err != nil {
+		b.t.Errorf("Dispatch request = %s %s with after %q, not a sequence", req.Method, req.URL, query.Get("after"))
+		http.Error(w, "after is no sequence", http.StatusBadRequest)
+		return
+	}
+	limit, err := strconv.Atoi(query.Get("limit"))
+	if err != nil || limit <= 0 {
+		limit = math.MaxInt
+	}
+	b.mu.Lock()
+	b.reads = append(b.reads, fmt.Sprintf("%s>%d", key, after))
+	page := []json.RawMessage{}
+	for _, raw := range b.logs[key] {
+		var event struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			b.mu.Unlock()
+			b.t.Errorf("the event log of %s holds an event that names no seq: %v", key, err)
+			http.Error(w, "unreadable event", http.StatusInternalServerError)
+			return
+		}
+		if event.Seq > after && len(page) < limit {
+			page = append(page, raw)
+		}
+	}
+	b.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(page); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the Dispatch event log of %s: %v", key, err)
+	}
+}
+
+// logReads is every read the daemon made of key's event log after a cursor, as key>after, in
+// order.
+func (b *liveDispatch) logReads(key string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var reads []string
+	for _, read := range b.reads {
+		if strings.HasPrefix(read, key+">") {
+			reads = append(reads, read)
+		}
+	}
+	return reads
+}
+
+// allLogReads is every read the daemon made of any issue's event log after a cursor, in order.
+func (b *liveDispatch) allLogReads() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.reads...)
+}
+
 func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	// The read of an issue's event log after a cursor, which every boot makes (servedBootCall), is
+	// answered from the log the test seeded, before servedBootCall answers it as an empty log.
+	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
+		req.URL.Query().Has("after") {
+		b.serveLog(key, req, w)
+		return
+	}
 	// A document's approval the test showed (approve), as Dispatch answers it with no hash-gate
 	// field: the read before each start the design gate holds (the outbox's
 	// designGateStandsInDispatch), the boot's gate seed and the catch-up read it.

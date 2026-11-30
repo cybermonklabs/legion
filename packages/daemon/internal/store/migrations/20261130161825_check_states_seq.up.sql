@@ -1,0 +1,33 @@
+-- 20261130161825_check_states_seq.up.sql — the cursor of the boot's catch-up of check states.
+--
+-- issues.check_states_seq is the sequence of the issue's Dispatch event log up to which the
+-- daemon's boot has read its check.state_changed events (the daemon's catchUpCheckStates,
+-- record.Store.CheckStatesSeqs and SetCheckStatesSeq). Every row the table holds takes 0, so the
+-- first catch-up of each issue reads its log from the start, and a state event Dispatch published
+-- while a release before this one ran, which no live consumer delivered to it, is held too. The
+-- column is nullable, with 0 for its default and its check kept: the release before names each
+-- column of issues it reads and writes, so it neither reads nor writes this one, and still runs on
+-- the database this one migrated, during a roll or a rollback. No statement of this release writes
+-- a null, and its read of the cursor takes one as 0 (record.Postgres.CheckStatesSeqs).
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists. A rollback to the release before needs no step. The way back below, run
+-- with this release's daemon stopped and before the release before starts, drops the column and
+-- deletes this migration's version row:
+--
+--   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
+--   begin;
+--   alter table issues drop column if exists check_states_seq;
+--   delete from schema_version where version = 20261130161825;
+--   commit;
+--   SQL
+--
+-- The drop and the delete of this migration's row go together, and are owed to the roll-forward
+-- rather than to the release before, which needs neither. With the column gone and the row
+-- deleted, store.apply finds no row of this version and runs this file again, which adds the
+-- column at 0, so the roll-forward's first catch-up reads each issue's event log from the start.
+-- The way back of 20261126110300_check_states drops the states and leaves this cursor, so that way
+-- back runs with this one: with the cursor kept, the roll-forward's catch-up would read each log
+-- only after it, and the states the drop took would be held again only when each check's next
+-- event arrives.
+alter table issues add column check_states_seq bigint default 0 check (check_states_seq >= 0);

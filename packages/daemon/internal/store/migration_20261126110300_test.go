@@ -15,18 +15,18 @@ import (
 // through everything before it whatever lands beside it.
 const checkStatesVersion = 20261126110300
 
-// checkStatesWayBack is the transaction the header of checkStatesVersion gives an operator to run
+// checkStatesWayBack is the transaction the header of migration version gives an operator to run
 // through psql: its lines from `begin;` through `commit;`, each without the header's marker. A
 // header that carries no such block stops the test, since a block this cannot find is one it would
 // pass while running nothing.
-func checkStatesWayBack(t *testing.T) string {
+func checkStatesWayBack(t *testing.T, version int) string {
 	t.Helper()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if migration.Version != checkStatesVersion {
+		if migration.Version != version {
 			continue
 		}
 		var block []string
@@ -46,7 +46,7 @@ func checkStatesWayBack(t *testing.T) string {
 		}
 		t.Fatalf("the header of %s carries no transaction from begin; through commit;", migration.Name)
 	}
-	t.Fatalf("no embedded migration is %d", checkStatesVersion)
+	t.Fatalf("no embedded migration is %d", version)
 	return ""
 }
 
@@ -84,7 +84,7 @@ func TestTheCheckStatesMigrationAndItsWayBack(t *testing.T) {
 	exec(`insert into check_states (issue, repo, head, check_id, state, dispatch_seq) values ('ACME-1', 'acme/widgets', 'h', 'k1', 'yes', 5)`)
 	exec(`insert into check_state_sets (issue, repo, head, checks, dispatch_seq) values ('ACME-1', 'acme/widgets', 'h', '{k1}', 5)`)
 
-	exec(checkStatesWayBack(t))
+	exec(checkStatesWayBack(t, checkStatesVersion))
 	const left = `select row((select count(*) from issues), (select count(*) from schema_version where version = 20261126110300))::text`
 	if got, want := rowsAsText(t, store, tables), []string{"", ""}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the tables after the way back = %v, want neither", got)

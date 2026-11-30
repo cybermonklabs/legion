@@ -4739,6 +4739,9 @@ The way back in the migration's own header, run with this release's daemon stopp
 The phase entry block does not touch the column.
 To return to a release before the notice, run this migration's way back first with every daemon stopped.
 It removes the queued notices the earlier daemon cannot decode, drops the column and deletes the version row.
+20261130161825_check_states_seq adds `issues.check_states_seq`, the cursor of the boot's catch-up of check states, 0 on every row it finds, and touches none of the six, so the block holds over it and leaves the column standing, which the earlier release names in no statement; a rollback to a release before it needs no step for it.
+The way back in the migration's own header, run with this release's daemon stopped before the earlier release starts, drops the column and deletes its version row, so the roll-forward adds it again at 0 and its first catch-up reads each issue's event log from the start.
+That way back runs with the way back of 20261126110300_check_states whenever that one runs: with the cursor kept, the roll-forward's catch-up would read each log only after it.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:

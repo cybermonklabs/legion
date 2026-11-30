@@ -163,3 +163,52 @@ func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
 		t.Fatalf("the set of H3 = %#v, want none: no set of H3 was put", got)
 	}
 }
+
+// The cursor of the boot's catch-up of check states reads 0 for an issue whose cursor was never
+// set, and for one that holds no value, which the migration's nullable column lets a release that
+// names no cursor leave. A raise lifts it from no value, a raise to a lower sequence leaves it where
+// it stands, and a negative sequence is refused.
+func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	var records Store = NewStore()
+	issue := issueFixture("LEGION-286")
+	cursor := func() int64 {
+		t.Helper()
+		var cursors map[string]int64
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			cursors, err = records.CheckStatesSeqs(ctx, tx, []string{issue.Key})
+			must(t, err)
+		})
+		seq, ok := cursors[issue.Key]
+		if !ok {
+			t.Fatalf("the cursors %v hold no row of %s, which the store records", cursors, issue.Key)
+		}
+		return seq
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issue)) })
+	if got := cursor(); got != 0 {
+		t.Fatalf("the cursor of an issue never read = %d, want 0", got)
+	}
+	if _, err := st.Pool().Exec(ctx, `update issues set check_states_seq = null where key = $1`, issue.Key); err != nil {
+		t.Fatalf("clear the issue's cursor: %v", err)
+	}
+	if got := cursor(); got != 0 {
+		t.Fatalf("the cursor with no value = %d, want 0", got)
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 7)) })
+	if got := cursor(); got != 7 {
+		t.Fatalf("the cursor raised from no value = %d, want 7", got)
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 3)) })
+	if got := cursor(); got != 7 {
+		t.Fatalf("the cursor after a raise to 3 = %d, want 7: it is never lowered", got)
+	}
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.SetCheckStatesSeq(ctx, tx, issue.Key, -1)
+	}); err == nil {
+		t.Fatal("SetCheckStatesSeq took -1, want a negative sequence refused")
+	}
+}
