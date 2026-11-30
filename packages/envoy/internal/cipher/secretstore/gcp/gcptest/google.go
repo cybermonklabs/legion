@@ -113,45 +113,24 @@ const MetadataEmailPath = "/computeMetadata/v1/instance/service-accounts/default
 // it.
 const metadataAccessToken = `{"access_token":"metadata-not-a-secret","expires_in":3600,"token_type":"Bearer"}`
 
-// StartMetadataServer serves, at the address GCE_METADATA_HOST names for the rest of t, a
-// metadata server that answers the instance's default service account's access token
-// (metadata-not-a-secret), its email (email), its identity token and the project id, each with the
-// Metadata-Flavor: Google header the real one sends, and answers 404 to any other path and to a
-// request without that header.
+// StartMetadataServer serves ServeMetadata's metadata server for email and sets
+// GCE_METADATA_HOST to its host for the rest of t.
 func StartMetadataServer(t *testing.T, email string) *MetadataServer {
 	t.Helper()
-	m := &MetadataServer{requests: map[string]int{}}
-	answers := map[string]string{
-		MetadataTokenPath:                        metadataAccessToken,
-		MetadataEmailPath:                        email,
-		metadataIdentityPath:                     "metadata-identity-token",
-		"/computeMetadata/v1/project/project-id": "acme-deployment",
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		m.count(r)
-		w.Header().Set("Metadata-Flavor", "Google")
-		answer, ok := answers[r.URL.Path]
-		if !ok || r.Header.Get("Metadata-Flavor") != "Google" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(answer))
-	}))
-	t.Cleanup(server.Close)
-	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(server.URL, "http://"))
+	m, host := ServeMetadata(t, email)
+	t.Setenv("GCE_METADATA_HOST", host)
 	return m
 }
 
-// ServeMetadata serves the metadata server StartMetadataServer serves, with the same answers, and
-// answers its host, the value GCE_METADATA_HOST takes to name it, where StartMetadataServer sets
-// that variable: it sets no variable of the test process, so a test that gives the host to a child
-// process alone can run in parallel.
+// ServeMetadata serves a metadata server that answers the instance's default service account's
+// access token (metadata-not-a-secret), its email (email), its identity token and the project id,
+// each with the Metadata-Flavor: Google header the real one sends, and answers 404 to any other
+// path and to a request without that header. It answers its host, the value GCE_METADATA_HOST
+// takes to name it, and sets no variable of the test process, so a test that gives the host to a
+// child process alone can run in parallel.
 func ServeMetadata(t *testing.T, email string) (*MetadataServer, string) {
 	t.Helper()
 	m := &MetadataServer{requests: map[string]int{}}
-	// The answers and their handler are StartMetadataServer's, written again rather than shared:
-	// its body stays as it is, so the reasons that name its t.Setenv by its line stay true, and the
-	// gcp package's tests keep the helper they ran on.
 	answers := map[string]string{
 		MetadataTokenPath:                        metadataAccessToken,
 		MetadataEmailPath:                        email,
