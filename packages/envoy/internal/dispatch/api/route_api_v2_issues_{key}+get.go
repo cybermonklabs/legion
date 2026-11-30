@@ -10,7 +10,13 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
 		// The includes read issue facts, reach, design gates and sampled Legion state.
-		Read: answersAtACut(readNoHistory, asOfNotReadYet, "include=legion"),
+		Read: answersAtACut(readNoHistory, "At a cut the route reads the issue from its newest state event at or before the cut, "+
+			"with the documents that existed then. include=open_asks and include=children give the asks and the children "+
+			"that existed then, and include=progress counts in tasks the task items of the primary document's newest version at the cut. "+
+			"The design gates and the references to the issue keep no history, so include=design_gates and include=referenced_by_count "+
+			"leave their member out, and the route roster keeps no past state, so include=reach leaves out the route's reach of an issue "+
+			"with a route and the holder's liveness of an issue a session holds. An issue made after the cut is 404 ISSUE_NOT_FOUND.",
+			"include=legion"),
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. It carries " + issuePriorityFields +
 			". include= adds, each as a member of its " +

@@ -93,20 +93,22 @@ const malformedAsOf = "yesterday"
 // versions, taken from the mounted routes' declarations (declaredClass), with a read-only token cut
 // at the cut. The world is the t-routes harness's (seedAsOfWorld), written again after the cut
 // (writeAfterTheCut). Each read of a /api/v1 route is the harness's read of that route
-// (asOfEqualityRows), and each read of a /api/v2 route is the read of each /api/v1 row that names
-// it as its successor, at the /api/v2 target the /api/v1 answer at the cut links (its Link header,
-// linkSuccessor). For each read, the read-only token that holds person and no cut, sent as_of at
-// the cut, gives the answer the cut token must give: 200 naming the cut in Dispatch-As-Of, or 404
-// for what the world holds only after the cut. The cut token, the same token but for its cut,
-// sends the read four times: with no as_of, with an as_of an hour before the cut, before the world
-// was written, with an as_of later than the cut, the database's clock after the later writes, and
-// with an as_of that is no time (yesterday), which a token with no cut is refused 400. Each answer
-// must be that answer: the same status, the same Dispatch-As-Of and Dispatch-As-Of-Absent, and the
-// same body but for took_ms. A token whose cut lost to its as_of, whose as_of was read at all, or
-// that was answered the present, answers otherwise. A /api/v2 route whose row says its handler
-// reads no record at a cut yet (asOfNotReadYet) is held to answer the as_of 400
-// AS_OF_NOT_SERVED, and the token alike. The routes read are held to the plan's table
-// (thePlansAnswersRows).
+// (asOfEqualityRows), and each read of a /api/v2 route is the harness's read of that route and the
+// read of each /api/v1 row that names it as its successor, at the /api/v2 target the /api/v1
+// answer at the cut links (its Link header, linkSuccessor). A link whose target the route refuses
+// 400 at the present too names the route and no read of it, and adds none: the /api/v1 searches
+// link GET /api/v2/search-results, whose q their link does not carry. For each read, the read-only
+// token that holds person and no cut, sent as_of at the cut, gives the answer the cut token must
+// give: 200 naming the cut in Dispatch-As-Of, or 404 for what the world holds only after the cut.
+// The cut token, the same token but for its cut, sends the read four times: with no as_of, with an
+// as_of an hour before the cut, before the world was written, with an as_of later than the cut,
+// the database's clock after the later writes, and with an as_of that is no time (yesterday),
+// which a token with no cut is refused 400. Each answer must be that answer: the same status, the
+// same Dispatch-As-Of and Dispatch-As-Of-Absent, and the same body but for took_ms. A token whose
+// cut lost to its as_of, whose as_of was read at all, or that was answered the present, answers
+// otherwise. A /api/v2 route whose row says its handler reads no record at a cut yet
+// (asOfNotReadYet) is held to answer the as_of 400 AS_OF_NOT_SERVED, and the token alike. The
+// routes read are held to the plan's table (thePlansAnswersRows).
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -141,6 +143,9 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 			linked := successorTarget(rig.read(t, reference, withAsOf(t, read.target, cut), false).header)
 			if linked == "" {
 				t.Errorf("%s, read at %s as of the cut, links no /api/v2 target of %s", row.route, read.target, successor)
+				continue
+			}
+			if present := rig.read(t, reference, linked, false); present.status == http.StatusBadRequest {
 				continue
 			}
 			if !slices.ContainsFunc(reads[successor], func(listed asOfRead) bool { return listed.target == linked }) {

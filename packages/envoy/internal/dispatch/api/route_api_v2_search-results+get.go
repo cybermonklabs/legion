@@ -7,7 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-results", Auth: authAny, Versions: onlyV2,
-		Read:        answersAtACut(declaredRead("GET /api/v1/search/results"), asOfNotReadYet, "project twice", "to"),
+		Read:        answersAtACut(declaredRead("GET /api/v1/search/results"), asOfSearchV2AtACut, "project twice", "to"),
 		Description: searchResultsV2Description,
 		Handler:     s.searchResultsV2,
 		Resource:    "search-results", Kind: kindCollection,

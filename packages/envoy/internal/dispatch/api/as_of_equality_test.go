@@ -73,10 +73,12 @@ const (
 	// that no item holds together at the cut, the first held at the cut and the second only by
 	// text written after it: at the cut the search broadens to the first word.
 	// asOfEditedMessageWord is a word only the text the edited message had at the cut holds: its
-	// first body and its body after the cut hold others.
+	// first body and its body after the cut hold others. asOfBlockAskWord is a word only the
+	// blocker's typed ask holds (asOfBlockAsk): its question, and the blocker's spec that holds it.
 	asOfSearchWord        = "lighthouse"
 	asOfBroadenedQuery    = "lighthouse marmalade"
 	asOfEditedMessageWord = "plover"
+	asOfBlockAskWord      = "sextant"
 	// asOfOtherPerson is the second person among the callers (asOfRig.callers), the other one
 	// newTestServer seeds beside brokerTestPerson, and asOfOtherSession the session their machine
 	// login's token acts for. The comment brokerTestPerson keeps to herself (asOfWorld.hidden) is
@@ -84,6 +86,11 @@ const (
 	asOfOtherPerson  = "bob"
 	asOfOtherSession = "ses_f6e5d4c3b2a1"
 )
+
+// asOfBlockAsk is the typed ask the blocker's spec holds, a question block of the document (an ask
+// its document's settlement opens), whose block a search hit links while the block is a node of the
+// reference graph.
+const asOfBlockAsk = ":::ask{#bearing urgency=\"med\" multiple=\"false\"}\nWhich " + asOfBlockAskWord + " takes the bearing?\n:::\n"
 
 // asOfAgentSession is the session that asks the world's questions and requests its approval, the
 // one sessionActor names, and whose conversation holds the agent upload.
@@ -95,12 +102,13 @@ type asOfWorld struct {
 	parent, child, other string
 	// The artifacts: the parent's spec, an issue document with versions, the Verification
 	// document, the empty document removed after the cut and the project document, and the
-	// slugs the rows read them by.
-	spec, notes, verification, removed, handbook string
-	notesSlug, handbookSlug, uploadSlug          string
-	threadRoot, longComment                      string
-	delivered, editedMessage                     string
-	approval                                     string
+	// slugs the rows read them by; and the blocker's spec, which holds its typed ask
+	// (asOfBlockAsk) and changes after the cut.
+	spec, notes, verification, removed, handbook, otherSpec string
+	notesSlug, handbookSlug, uploadSlug                     string
+	threadRoot, longComment                                 string
+	delivered, editedMessage                                string
+	approval                                                string
 	// since is the start of the answers row's own window: a time before the world, within the
 	// week the route reads back.
 	since string
@@ -164,7 +172,8 @@ func asOfUpload(t *testing.T, handler http.Handler, owner, name, content string)
 
 // seedAsOfWorld writes the world the rows read at the cut, through the routes: two projects whose
 // default assignees a settings event names, issues with a parent and a child, labels, a claim, a
-// blocked_by link, an advance and an external link; a comment thread with a reply, a comment
+// blocked_by link, an advance and an external link, the child's blocker in the other project with
+// a typed ask in its spec (asOfBlockAsk); a comment thread with a reply, a comment
 // edited before the cut, a comment longer than 32,000 UTF-16 units and one deleted after the cut;
 // an issue message delivered to a live session that replies, one edited before the cut and again
 // after it, and one deleted after the cut whose reply froze a preview of it; a question answered
@@ -183,10 +192,10 @@ func seedAsOfWorld(t *testing.T, handler http.Handler) *asOfWorld {
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+asOfOtherProject+"/default-assignee", map[string]any{"assignee": "bob"}, "alice")
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": asOfKeptPriority, "title": "Keep the record"}, "alice")
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": asOfAddedPriority, "title": "Answer the past"}, "alice")
-
-	w.other = asOfIssue(t, handler, map[string]any{
-		"project": asOfOtherProject, "title": "The other project's blocker", "spec": "The blocker's spec.\n",
-	}).Key
+	blocker := asOfIssue(t, handler, map[string]any{
+		"project": asOfOtherProject, "title": "The other project's blocker", "spec": "The blocker's spec.\n\n" + asOfBlockAsk,
+	})
+	w.other, w.otherSpec = blocker.Key, blocker.PrimaryArtifactID
 	parent := asOfIssue(t, handler, map[string]any{
 		"project": asOfProject, "title": "Read the past as it was", "labels": []string{"history"},
 		"spec": "# Spec\n\nThe parent's spec, as first written.\n", "advances": []string{asOfKeptPriority},
@@ -335,6 +344,28 @@ func (w *asOfWorld) seedHiddenComment(t *testing.T, handler http.Handler, databa
 	}
 }
 
+// attachComponents gives the child an explicit component attachment, of a component of the
+// world's project, through the route. Only a sync from GitHub writes a component model, so the
+// test writes the project's itself, as TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen
+// writes one. The present component model splits such an attachment's members and keeps no
+// history of them (reason M), so each read of the child at a cut leaves them out and names them.
+func (w *asOfWorld) attachComponents(t *testing.T, handler http.Handler, database *store.Store) {
+	t.Helper()
+	for _, statement := range []string{
+		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+			values ('` + asOfProject + `', 1, 'example/architecture', 'main', 1, '{"kind":"system","id":"test"}')`,
+		`insert into architecture_snapshots (id, project_key, commit, files) values (901, '` + asOfProject + `', 'c1', '{}')`,
+		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
+			values ('` + asOfProject + `', 'platform', 'The platform', '', null, 901, 1)`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("write the world's component model: %v", err)
+		}
+	}
+	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child,
+		map[string]any{"components": map[string]any{"mode": "explicit", "ids": []string{"platform"}}}, "alice")
+}
+
 // restoreWordingAfterTheCut writes, after the cut, the answered question's row
 // (asOfWorld.restored) as the restore of a decided ask's wording writes one (docs'
 // decidedWordingRestore): its wording changed, and no event appended, so the present row's
@@ -357,8 +388,9 @@ func (w *asOfWorld) restoreWordingAfterTheCut(t *testing.T, database *store.Stor
 // adds: edits, new comments, messages, asks and answers, a closed ask, an issue status change, a
 // new document version, a new check result, a document removed, a comment and an issue message
 // deleted by their author, the issue message edited before the cut edited again, text that
-// matches the search queries, an advance asserted and one retracted, and a project's default
-// assignee moved.
+// matches the search queries, an advance asserted and one retracted, a project's default assignee
+// moved, and a version of the blocker's spec, whose typed ask a search hit links while its
+// document's newest version is the one the graph indexed (searchAsksAtTheCut).
 func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 	t.Helper()
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+w.threadRoot,
@@ -407,6 +439,10 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The handbook after the cut.\n"}},
 		"summary": "The handbook after the cut",
 	}, "alice")
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.otherSpec+"/edits", map[string]any{
+		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The blocker's spec after the cut.\n"}},
+		"summary": "The blocker's spec after the cut",
+	}, "alice")
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/comments", map[string]any{"body": "A remark after the cut."}, "alice")
 	if again := multipartRequest(t, handler, "/api/v1/agents/"+asOfAgentSession+"/artifacts", map[string]string{"name": "brief.txt"},
 		"brief.txt", "text/plain", []byte("The brief as sent again after the cut."), "alice"); again.Code != http.StatusCreated {
@@ -428,13 +464,17 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 // a /api/v2 route, v1, the target of the /api/v1 read it answers for, whose answer at the same
 // cut each member the read carries (asOfRow.carriedBy) is held to. carried, where it is set, is
 // the members the read carries in place of its row's: a /api/v2 route that answers for two
-// /api/v1 reads of two shapes carries each one's members from its own answer.
+// /api/v1 reads of two shapes carries each one's members from its own answer. absent, on a read
+// that seeds a case a cut leaves a member out of, is the members its answer at the cut must leave
+// out and name in Dispatch-As-Of-Absent, as asof.AbsentFields writes them (absentUnnamed), so the
+// read cannot pass because its world held no such case.
 type asOfRead struct {
 	target  string
 	removed bool
 	missing bool
 	hidden  bool
 	v1      string
+	absent  []string
 	carried map[string]string
 }
 
@@ -574,17 +614,87 @@ var (
 	asOfCarriedBlocks = map[string]string{"/blocks": "/blocks"}
 )
 
-// asOfSearchReads is a search route's three reads: a query the world's text matched at the cut,
-// the comment reserved for its author among it (asOfWorld.hidden); two words that matched nothing
-// together at the cut, which the read at the cut broadened; and a word only the edited message's
-// text at the cut holds, which the fill reads from its edit (message.edited).
-func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
-	return func(*asOfWorld) []asOfRead {
-		return []asOfRead{
-			{target: path + "?" + url.Values{"q": {asOfSearchWord}, "keywords_only": {"true"}}.Encode(), hidden: true},
-			{target: path + "?" + url.Values{"q": {asOfBroadenedQuery}, "keywords_only": {"true"}}.Encode()},
-			{target: path + "?" + url.Values{"q": {asOfEditedMessageWord}, "keywords_only": {"true"}}.Encode()},
+// asOfIssueMembers are the members of an issue that GET /api/v2/issues/{key} carries from GET
+// /api/v1/issues/{key}: the issue's own (model.Issue), its component attachment among them, which
+// /api/v2 shapes with the same members (componentsV2). asOfIssueIncludes are the members include=
+// adds to it that a read at a cut answers: include=legion is refused at a cut.
+var (
+	asOfIssueMembers = []string{
+		"key", "project", "number", "title", "status", "priority", "resolved_priority", "priority_from", "rank", "labels",
+		"parent", "blocked_by", "advances", "advances_revision", "assignee", "claim", "components", "external_links", "route",
+		"repo", "resolved_repo", "created_by", "created_at", "updated_at", "closed_at", "primary_artifact_id",
+		"verification_artifact_id", "plan_artifact_id", "decisions_artifact_id", "last_seq",
+	}
+	asOfIssueIncludes = []string{"blocks", "comment_count", "open_asks", "children", "progress", "design_gates", "reach", "referenced_by_count"}
+)
+
+// asOfCarriedIssue is what GET /api/v2/issues/{key} with include= naming include carries from GET
+// /api/v1/issues/{key}: the issue's own members (asOfIssueMembers), its documents' own members
+// (asOfArtifactMembers), and each member include names, at the top of both answers but for two:
+// reach, whose members /api/v1 answers at its top, and open_asks, of each ask the members an ask
+// row holds (asOfCarriedAsks) and its newest reply.
+func asOfCarriedIssue(include ...string) map[string]string {
+	carried := asOfCarriedArtifacts("/artifacts/*", "/artifacts/*")
+	for _, member := range asOfIssueMembers {
+		carried["/"+member] = "/" + member
+	}
+	for _, member := range include {
+		switch member {
+		case "reach":
+			for _, reach := range []string{"route_status", "route_holder", "route_status_reason", "holder_state", "last_seen", "takeable_at"} {
+				carried["/reach/"+reach] = "/" + reach
+			}
+		case "open_asks":
+			maps.Copy(carried, asOfCarriedAsks("/open_asks/*", "/open_asks/*", "last_reply"))
+		default:
+			carried["/"+member] = "/" + member
 		}
+	}
+	return carried
+}
+
+// The members of the other /api/v2 answers of this file carried from their /api/v1 reads: a page
+// of issues, whose items are the issues of GET /api/v1/issues's page and whose total is its total
+// (asOfCarriedIssuePage); an issue's checks, the items of the one and the checks of the other,
+// beside the issue and its Verification document (asOfCarriedChecks); and a search's hits, the
+// items of GET /api/v2/search-results and the results of GET /api/v1/search/results, each hit
+// with the members of a hit in both, beside its counts and its reading of the query
+// (asOfCarriedSearch).
+var (
+	asOfCarriedIssuePage = map[string]string{"/items": "/issues", "/total": "/total"}
+	asOfCarriedChecks    = map[string]string{"/items": "/checks", "/issue": "/issue", "/verification_artifact_id": "/verification_artifact_id"}
+	asOfCarriedSearch    = map[string]string{"/items": "/results", "/total": "/total", "/reachable": "/reachable", "/query": "/query"}
+)
+
+// asOfSearchReads is a search route's four reads: a query the world's text matched at the cut,
+// the comment reserved for its author among it (asOfWorld.hidden); two words that matched nothing
+// together at the cut, which the read at the cut broadened; a word only the edited message's
+// text at the cut holds, which the fill reads from its edit (message.edited); and a word only the
+// blocker's typed ask holds (asOfBlockAskWord), whose hit links the ask's block, in a document
+// that changed after the cut, so the answer at the cut leaves its href out (searchAsksAtTheCut).
+// Each leaves out query.broadened, since a search at a cut does not broaden. On a /api/v2 route,
+// v1 is the path of the /api/v1 search each read answers for (asOfRead.v1), sent the same query,
+// and the hits are the page's items, where they are the results of a /api/v1 search.
+func asOfSearchReads(path, v1 string) func(w *asOfWorld) []asOfRead {
+	hits := "/results"
+	if v1 != "" {
+		hits = "/items"
+	}
+	return func(*asOfWorld) []asOfRead {
+		reads := []asOfRead{
+			{target: url.Values{"q": {asOfSearchWord}, "keywords_only": {"true"}}.Encode(), hidden: true},
+			{target: url.Values{"q": {asOfBroadenedQuery}, "keywords_only": {"true"}}.Encode()},
+			{target: url.Values{"q": {asOfEditedMessageWord}, "keywords_only": {"true"}}.Encode()},
+			{target: url.Values{"q": {asOfBlockAskWord}, "keywords_only": {"true"}}.Encode(), absent: []string{hits + "/*/href"}},
+		}
+		for index, read := range reads {
+			reads[index].target = path + "?" + read.target
+			reads[index].absent = append(reads[index].absent, "/query/broadened")
+			if v1 != "" {
+				reads[index].v1 = v1 + "?" + read.target
+			}
+		}
+		return reads
 	}
 }
 
@@ -594,8 +704,11 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 // that its answer can hold: a post edited after the cut, whose body is the one the records give,
 // a post deleted after the cut, which reads as deleted with its body left out and named, an ask
 // whose wording a write with no event gave back after the cut (asOfWorld.restored), whose wording
-// is left out and named, and a document's blocks, whose tokens, embedding states and anchored
-// counts no version records and which are left out and named.
+// is left out and named, a document's blocks, whose tokens, embedding states and anchored
+// counts no version records and which are left out and named, an issue whose component
+// attachment is explicit (attachComponents), whose members are left out and named, and a search
+// hit of an ask whose block's document changed after the cut (asOfBlockAsk), whose href is left
+// out and named.
 var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v1/issues/{key}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent })},
 	{route: "GET /api/v1/issues", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/issues?project=" + asOfProject })},
@@ -645,8 +758,8 @@ var asOfEqualityRows = []asOfRow{
 		return "/api/v1/projects/" + asOfProject + "/artifacts/" + w.handbookSlug + "/blocks"
 	})},
 	{route: "GET /api/v1/issues/{key}/results", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent + "/results" })},
-	{route: "GET /api/v1/search", reads: asOfSearchReads("/api/v1/search")},
-	{route: "GET /api/v1/search/results", reads: asOfSearchReads("/api/v1/search/results")},
+	{route: "GET /api/v1/search", reads: asOfSearchReads("/api/v1/search", "")},
+	{route: "GET /api/v1/search/results", reads: asOfSearchReads("/api/v1/search/results", "")},
 	{route: "GET /api/v1/agents/{session_id}/answers", reads: asOfOne(func(w *asOfWorld) string {
 		return "/api/v1/agents/" + asOfListenerSession + "/answers?" + url.Values{"since": {w.since}}.Encode()
 	})},
@@ -761,6 +874,36 @@ var asOfEqualityRows = []asOfRow{
 			"/api/v1/agents/" + asOfAgentSession + "/artifacts/" + w.uploadSlug,
 		}}
 	}), carried: asOfCarriedArtifacts("/items/0", "")},
+	{route: "GET /api/v2/issues/{key}", reads: func(w *asOfWorld) []asOfRead {
+		return []asOfRead{
+			{target: "/api/v2/issues/" + w.parent + "?include=" + strings.Join(asOfIssueIncludes, ","), v1: "/api/v1/issues/" + w.parent,
+				carried: asOfCarriedIssue(asOfIssueIncludes...), absent: []string{"/design_gates", "/referenced_by_count"}},
+			{target: "/api/v2/issues/" + w.child + "?include=reach", v1: "/api/v1/issues/" + w.child, carried: asOfCarriedIssue("reach"),
+				absent: []string{"/components/ids", "/components/unknown", "/reach/holder_state", "/reach/last_seen", "/reach/takeable_at"}},
+		}
+	}},
+	{route: "GET /api/v2/issues", reads: func(*asOfWorld) []asOfRead {
+		listing := func(filters url.Values) (string, string) {
+			filters.Set("project", asOfProject)
+			filters.Set("limit", "50")
+			return "/api/v2/issues?" + filters.Encode(), "/api/v1/issues?" + filters.Encode()
+		}
+		every, everyV1 := listing(url.Values{})
+		advancing, advancingV1 := listing(url.Values{"advances": {asOfKeptPriority}})
+		return []asOfRead{
+			{target: every, v1: everyV1, carried: asOfCarriedIssuePage, absent: []string{"/items/*/components/ids", "/items/*/components/unknown"}},
+			{target: advancing, v1: advancingV1, carried: asOfCarriedIssuePage},
+			{target: "/api/v2/issues?" + url.Values{"ref": {asOfExternalRef}}.Encode(),
+				v1: "/api/v1/issues/resolve?" + url.Values{"ref": {asOfExternalRef}}.Encode(), carried: map[string]string{"/items/0/key": "/key"}},
+		}
+	}},
+	{route: "GET /api/v2/issues/{key}/checks", reads: func(w *asOfWorld) []asOfRead {
+		return []asOfRead{{target: "/api/v2/issues/" + w.parent + "/checks", v1: "/api/v1/issues/" + w.parent + "/results", absent: []string{
+			"/items/*/version", "/items/*/sha256", "/items/*/compared_with", "/items/*/compared_nothing", "/items/*/pass_stands",
+			"/items/*/results/*/commit_stands",
+		}}}
+	}, carried: asOfCarriedChecks},
+	{route: "GET /api/v2/search-results", reads: asOfSearchReads("/api/v2/search-results", "/api/v1/search/results"), carried: asOfCarriedSearch},
 }
 
 // asOfReader is one credential the rows are read with: what a failure calls it, the token the
@@ -970,21 +1113,26 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // declares for the route's 200, the document declares each member the answer names absent and
 // requires none of them, and each member the read carries from the /api/v1 read it answers for
 // (asOfRow.carriedBy) is the member the same caller's /api/v1 answer at the same cut gives
-// (carriedProblems).
+// (carriedProblems). A read that seeds a case a cut leaves a member out of names that member in
+// Dispatch-As-Of-Absent in each answer at the cut, the as_of read's and the cut token's
+// (asOfRead.absent, absentUnnamed).
 //
 // Before the cut, the world gains a comment of alice's that its search word matches and whose
 // node is reserved for her (seedHiddenComment), so INFRA-1149's visibility hides it from one of
 // the callers, bob's (asOfOtherPerson). Each search read whose query matches it (asOfRead.hidden)
 // must show it to alice's caller and not to bob's, at the cut and as of it (hiddenShown), so a
 // search row cannot pass because the comment matched nothing or because no caller had it hidden.
-// After the cut, an answered question's wording is given back with no event, as the restore of a
-// decided ask's wording gives it back (restoreWordingAfterTheCut), so no record gives that ask's
-// wording at the cut, and each read of it leaves the wording out and names it.
+// The child gains an explicit component attachment (attachComponents), whose members each read of
+// the child at a cut leaves out and names. After the cut, an answered question's wording is given
+// back with no event, as the restore of a decided ask's wording gives it back
+// (restoreWordingAfterTheCut), so no record gives that ask's wording at the cut, and each read of
+// it leaves the wording out and names it.
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
 	world := seedAsOfWorld(t, rig.handler)
 	world.seedHiddenComment(t, rig.handler, rig.database)
+	world.attachComponents(t, rig.handler, rig.database)
 	callers := rig.callers(t)
 	author := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.login == brokerTestPerson })
 	if author < 0 || !slices.ContainsFunc(callers, func(caller asOfReader) bool { return caller.login == asOfOtherPerson }) {
@@ -1039,6 +1187,7 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 					comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window, removed: read.removed}
 					problems := comparison.problems(atTheCut, answer)
 					problems = append(problems, asOfReadWrites(rig.statements.take())...)
+					problems = append(problems, absentUnnamed(read, answer)...)
 					if problem := world.hiddenShown(read, caller, answer); problem != "" {
 						problems = append(problems, "as of the cut, "+problem)
 					}
@@ -1055,6 +1204,7 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 				comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window, removed: read.removed}
 				problems := comparison.problems(then[readKey{rowIndex, readIndex, author}], answer)
 				problems = append(problems, asOfReadWrites(rig.statements.take())...)
+				problems = append(problems, absentUnnamed(read, answer)...)
 				if read.v1 != "" {
 					problems = append(problems, v2AtTheCutProblems(t, contract, row, read, answer, rig.read(t, cutCaller, read.v1, false))...)
 				}
@@ -1069,20 +1219,43 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	}
 }
 
+// absentUnnamed names each member of read.absent that answer, a 200 to read at the cut, does not
+// name in Dispatch-As-Of-Absent: each is a member the records at the cut do not give in the case
+// the read's world seeds (asOfRead.absent). An answer that is no 200, such as a caller's refusal,
+// holds no member.
+func absentUnnamed(read asOfRead, answer asOfAnswer) []string {
+	if answer.status != http.StatusOK {
+		return nil
+	}
+	named := absentPointers(answer.header.Get(contracts.DispatchAsOfAbsentHeader))
+	var problems []string
+	for _, pointer := range read.absent {
+		if !slices.Contains(named, pointer) {
+			problems = append(problems, fmt.Sprintf("it does not name %s absent, which the records at the cut do not give in the case the read seeds; it names %v",
+				pointer, named))
+		}
+	}
+	return problems
+}
+
 // hiddenShown says how answer, caller's answer to read at the cut or as of it, fails to show the
 // comment reserved for its author (asOfWorld.hidden) to that author, brokerTestPerson, or fails to
 // hide it from asOfOtherPerson, and is empty when it does both. It holds nothing of a read whose
 // query does not match the comment (asOfRead.hidden) or of a caller that names neither person.
-// The comment is shown when the search's page holds a comment hit of its id.
+// The comment is shown when the search's page holds a comment hit of its id, among the results of
+// a /api/v1 search or the items of a /api/v2 one.
 func (w *asOfWorld) hiddenShown(read asOfRead, caller asOfReader, answer asOfAnswer) string {
 	if !read.hidden || (caller.login != brokerTestPerson && caller.login != asOfOtherPerson) {
 		return ""
 	}
-	var page model.SearchResponse
+	var page struct {
+		Results []model.SearchResult `json:"results"`
+		Items   []model.SearchResult `json:"items"`
+	}
 	if err := json.Unmarshal(answer.body, &page); answer.status != http.StatusOK || err != nil {
 		return fmt.Sprintf("the search answered %d %s (%v), want 200 with a page of hits", answer.status, abbreviateAnswer(answer.body), err)
 	}
-	shown := slices.ContainsFunc(page.Results, func(hit model.SearchResult) bool { return hit.Kind == "comment" && hit.ID == w.hidden })
+	shown := slices.ContainsFunc(slices.Concat(page.Results, page.Items), func(hit model.SearchResult) bool { return hit.Kind == "comment" && hit.ID == w.hidden })
 	switch author := caller.login == brokerTestPerson; {
 	case author && !shown:
 		return fmt.Sprintf("the answer lacks the comment %s, which %s keeps to herself and this caller, %s, may see: %s",
@@ -1627,7 +1800,8 @@ func dropAbsent(then, asOf any, pointers []string) {
 // broadenedAtTheCut makes a search answer that broadened at the cut the answer the plan gives as
 // of it: a query that matched nothing at the cut answers no results, since broadening picks words
 // by counts of the present text (search_term_stats), which keep no history (D2). query.broadened
-// itself is named absent, which dropAbsent reads.
+// itself is named absent, which dropAbsent reads. The hits are /api/v1's results, or the items of
+// a /api/v2 page.
 func broadenedAtTheCut(doc any) {
 	root, ok := doc.(map[string]any)
 	if !ok {
@@ -1637,7 +1811,11 @@ func broadenedAtTheCut(doc any) {
 	if broadened, _ := query["broadened"].(bool); !broadened {
 		return
 	}
-	root["results"] = []any{}
+	hits := "results"
+	if _, paged := root["items"]; paged {
+		hits = "items"
+	}
+	root[hits] = []any{}
 	root["total"] = json.Number("0")
 	root["reachable"] = json.Number("0")
 }

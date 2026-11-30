@@ -7,7 +7,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues", Auth: authAny, Versions: onlyV2,
-		Read: answersAtACut(declaredRead("GET /api/v1/issues"), asOfNotReadYet, "pinned", "project twice",
+		Read: answersAtACut(declaredRead("GET /api/v1/issues"), "At a cut the route lists the issues that existed then, each as it stood, "+
+			"under the same filters, order and pages as now: each filter reads the issues as they stood at the cut, "+
+			"and ref= resolves owner/repo#n by the external links that the issues held at the cut.", "pinned", "project twice",
 			"route_status=holder_unresponsive", "route_status=live", "route_status=no_holder", "route_status=unknown", "updated_to"),
 		Description: "List the issues, filtered. project=<key>, repeatable, keeps those projects' " +
 			"issues, with no default project; GET /api/v2/projects/{key}/issues lists one project's. ref=<KEY or " +

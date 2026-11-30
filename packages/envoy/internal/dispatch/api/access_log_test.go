@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -737,15 +738,27 @@ func TestAV2SearchsLineNamesItsKeyAndShape(t *testing.T) {
 // Each member a /api/v2 search adds to the normalized request moves its key (R8). Two searches
 // that each name two project values and differ in one of them are named by two search_key values,
 // and so are a search of two projects and the same search of one, two that differ only in to,
-// over two projects or over every project, and a search with to and the same without it. The same
-// search sent again is named by one key, and so are two spellings the handler reads as one
-// request: a project named twice, and a to in another zone at the same instant. Each key is the
-// HMAC under the server's key of the normalized request searchNormalizedRequest writes, the
-// projects and to among its members, and the line holds no hash of that request a reader could
-// make without the key (unkeyedHashes).
+// over two projects or over every project, a search with to and the same without it, and two
+// searches of one project that differ only in as_of, the cut each is answered at. The same
+// search sent again is named by one key, the same search at the same cut among them, and so are
+// two spellings the handler reads as one request: a project named twice, and a to in another zone
+// at the same instant. Each key is the HMAC under the server's key of the normalized request
+// searchNormalizedRequest writes, the projects, to and as_of among its members, and the line holds
+// no hash of that request a reader could make without the key (unkeyedHashes).
+//
+// A search at a cut is answered only once the keyword table's fill has reached the cut
+// (store.TextVersionsAt), so the test takes its two cuts, the later 5 ms after the earlier, and
+// fills the table past the later before it searches, as TestEachSearchParameterMovesTheKey does.
 func TestEachV2SearchMemberMovesTheKey(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "MOVEA", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	earlierCut := databaseCut(t, database)
+	time.Sleep(5 * time.Millisecond)
+	laterCut := databaseCut(t, database)
+	fillTextVersionsPast(t, database, laterCut)
 	logged := captureLog(t)
 	const route = "/api/v2/search-results"
 	const to, later, elsewhere = "2026-01-02T03:04:05Z", "2026-01-02T03:04:06Z", "2026-01-02T05:04:05+02:00"
@@ -769,6 +782,12 @@ func TestEachV2SearchMemberMovesTheKey(t *testing.T) {
 		}
 		return query
 	}
+	// at is a search for lighthouse over one project at cut, which a cut answers.
+	at := func(cut asof.Cut) url.Values {
+		query := v2("", "MOVEA")
+		query.Set(asOfParameter, cut.String())
+		return query
+	}
 	for _, pair := range []struct {
 		name          string
 		first, second url.Values
@@ -782,6 +801,8 @@ func TestEachV2SearchMemberMovesTheKey(t *testing.T) {
 		{"the same search sent again", v2(to, "MOVEA", "MOVEB"), v2(to, "MOVEA", "MOVEB"), true},
 		{"a project named twice", v2(to, "MOVEA", "MOVEB", "MOVEB"), v2(to, "MOVEA", "MOVEB"), true},
 		{"to in another zone at the same instant", v2(to, "MOVEA", "MOVEB"), v2(elsewhere, "MOVEA", "MOVEB"), true},
+		{"only as_of, over one project", at(earlierCut), at(laterCut), false},
+		{"the same search at the same cut sent again", at(laterCut), at(laterCut), true},
 	} {
 		t.Run(pair.name, func(t *testing.T) {
 			first, second := search(t, pair.first), search(t, pair.second)

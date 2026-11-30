@@ -1232,3 +1232,71 @@ func TestAV2SessionAnswersAtACutBeforeTheOutboxSettledIsRefused(t *testing.T) {
 	settlement := asof.CutAt(*published)
 	page(t, "the default window as of the settlement", rig.read(t, reference, withAsOf(t, target, settlement), false), settlement, late, settled)
 }
+
+// TestAV2SearchAtACutAnswersOneProjectAndRefusesSeveralAndAWindowEnd reads GET
+// /api/v2/search-results at a cut, beside GET /api/v1/search/results at the same cut, in a world
+// of one project's issue with a comment written before the cut and one after it. Before the
+// keyword table's fill has reached any time, both versions answer the search at the cut 409
+// AS_OF_SEARCH_NOT_FILLED with no result (writeSearchNotFilled). Once the fill has reached the
+// cut, the search of that one project and the search of every project each answer 200 naming the
+// cut in Dispatch-As-Of, with the hits the /api/v1 search answers at the same cut: the comment
+// written before the cut and not the one after it. A search of two projects and one with a to,
+// which no /api/v1 search answers, each answer 400 AS_OF_NOT_SERVED naming as_of and no cut.
+func TestAV2SearchAtACutAnswersOneProjectAndRefusesSeveralAndAWindowEnd(t *testing.T) {
+	t.Parallel()
+	const project, other = "AVSC", "AVSD"
+	w := newSearchAtCutWorld(t, project, "Chart the reef", "The reef's first notes.")
+	kept := w.comment(t, "The lighthouse log, written before the cut.")
+	cut := w.cut(t)
+	for _, path := range []string{"/api/v1/search/results", "/api/v2/search-results"} {
+		requireNotFilled(t, w.handler, withAsOf(t, path+"?"+keywords("lighthouse").Encode(), cut))
+	}
+	time.Sleep(5 * time.Millisecond)
+	later := w.comment(t, "The lighthouse log, written after the cut.")
+	w.fill(t, cut)
+
+	var want []string
+	for _, hit := range w.searchAt(t, keywords("lighthouse"), cut).Results {
+		want = append(want, hit.Kind+" "+hit.ID)
+	}
+	if !slices.Contains(want, "comment "+kept) || slices.Contains(want, "comment "+later) {
+		t.Fatalf("GET /api/v1/search/results as of the cut answers the hits %v, want the comment %s and not %s: the cut does not hold the world this test reads",
+			want, kept, later)
+	}
+	search := func(query url.Values) *httptest.ResponseRecorder {
+		return dispatchRequest(t, w.handler, http.MethodGet, withAsOf(t, "/api/v2/search-results?"+query.Encode(), cut), nil, "alice")
+	}
+	for _, projects := range [][]string{{project}, nil} {
+		query := keywords("lighthouse")
+		query["project"] = projects
+		response := search(query)
+		var page struct {
+			Items []model.SearchResult `json:"items"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || response.Code != http.StatusOK {
+			t.Errorf("GET /api/v2/search-results?%s as of the cut answered %d %s (%v), want 200", query.Encode(), response.Code, response.Body.String(), err)
+			continue
+		}
+		var got []string
+		for _, hit := range page.Items {
+			got = append(got, hit.Kind+" "+hit.ID)
+		}
+		if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() || !slices.Equal(got, want) {
+			t.Errorf("GET /api/v2/search-results?%s as of the cut answered the hits %v naming the cut %q, want %v, the /api/v1 search's at the cut, naming %s",
+				query.Encode(), got, named, want, cut)
+		}
+	}
+	for _, refused := range []url.Values{
+		{"q": {"lighthouse"}, "keywords_only": {"true"}, "project": {project, other}},
+		{"q": {"lighthouse"}, "keywords_only": {"true"}, "to": {time.Now().UTC().Format(time.RFC3339)}},
+	} {
+		response := search(refused)
+		var refusal refusalAnswer
+		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+		if response.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || !strings.HasPrefix(refusal.Error, asOfParameter+": ") ||
+			response.Header().Get(contracts.DispatchAsOfHeader) != "" {
+			t.Errorf("GET /api/v2/search-results?%s as of the cut answered %d %s naming the cut %q, want 400 %s naming as_of and no cut",
+				refused.Encode(), response.Code, response.Body.String(), response.Header().Get(contracts.DispatchAsOfHeader), contracts.DispatchAsOfNotServed)
+		}
+	}
+}

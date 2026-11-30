@@ -1651,30 +1651,12 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	parameters := searchParameters{text: searchText, project: project, numberProject: numberProject,
 		status: status, author: author, since: since, kinds: kinds, limit: limit, offset: offset,
 		keywordsOnly: keywordsOnly, trees: wantsDisplayTrees(r), reading: &reading, who: who}
-	// At a cut the search reads the keyword table at the cut, which the fill must have reached
-	// (decision 7). The reach is read with no cut on the context: the fill's row and the open
-	// transactions decide whether the cut can be answered, and are no content of it. A search at a
-	// cut does not broaden, so the answer leaves query.broadened out (D2). Only this version's
-	// route reads at a cut: GET /api/v2/search-results holds no history (its row's Read), so no cut
-	// reaches its handler.
-	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
-		var notReached *store.TextVersionsNotReachedError
-		switch {
-		case errors.As(err, &notReached):
-			writeSearchNotFilled(w, r, cut, notReached)
-			return
-		case err != nil:
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		parameters.versions = &versions
-		leaveOut(r.Context(), "/query/broadened")
+	// At a cut the search reads the keyword table at the cut, and the key is made once the cut is
+	// read (readSearchCut).
+	if !s.readSearchCut(w, r, &parameters) {
+		return
 	}
-	// The key is made once the cut is read, since the cut is a member of the request it hashes
-	// (searchRequestKey): a search at a cut and the same search of the present are two searches.
-	parameters.logKey = s.searchRequestKey(parameters)
-	response, err := s.searchAnswer(r, parameters)
+	response, err := s.searchAnswer(r, parameters, "/results")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1701,11 +1683,12 @@ func searchTextProblem(searchText string) *apiError {
 }
 
 // searchAnswer is what both versions of the search route answer for parameters, once each has
-// read its own query into them.
+// read its own query into them and the cut of the request (readSearchCut).
 // Each version writes it in its own shape, with the filters it narrowed by as
-// that version names them. A statement its bound ended (errSearchTimedOut) is answered 503
-// SEARCH_TIMEOUT in both.
-func (s *server) searchAnswer(r *http.Request, parameters searchParameters) (model.SearchResponse, error) {
+// that version names them, its results at the array hits names (/results on /api/v1, /items on
+// /api/v2), where a search at a cut names what it leaves out of them (searchAsksAtTheCut). A
+// statement its bound ended (errSearchTimedOut) is answered 503 SEARCH_TIMEOUT in both.
+func (s *server) searchAnswer(r *http.Request, parameters searchParameters, hits string) (model.SearchResponse, error) {
 	response, err := s.runSearch(r.Context(), parameters)
 	// A statement its bound ended found nothing, and a later search, or a narrower one, may
 	// answer: 503, naming the bound, so a caller tells it from a failure and does not send the
@@ -1717,7 +1700,7 @@ func (s *server) searchAnswer(r *http.Request, parameters searchParameters) (mod
 	if err != nil {
 		return model.SearchResponse{}, err
 	}
-	if err := s.searchAsksAtTheCut(r.Context(), response.Results, parameters.trees); err != nil {
+	if err := s.searchAsksAtTheCut(r.Context(), response.Results, hits, parameters.trees); err != nil {
 		return model.SearchResponse{}, err
 	}
 	// What search made of the words, for a caller that shows a person what it did with them;

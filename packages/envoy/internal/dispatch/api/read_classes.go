@@ -209,14 +209,22 @@ const asOfNoHistoryWriteDescription = "This route keeps no history and answers t
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ". " +
 	"As a GET that writes, it refuses every read-only token with 403 " + contracts.DispatchReadOnlyToken + ", a token that carries a cut too."
 
-// asOfSearchAtACut is what both search rows answer at a cut (search.go, the past-time legs).
-const asOfSearchAtACut = "At a cut the search reads the text that each item had at the cut: the keyword legs read the keyword table of past text, " +
-	"and the document leg reads each document's newest version at the cut. " +
-	"The meaning legs use the window of an item only when the item did not change after the cut, and the window was embedded by then with the query's model. " +
-	"A post deleted after the cut gives no hit and no snippet. " +
-	"A search at a cut does not broaden a query that matches nothing. " +
-	"Until the fill of the keyword table reaches the cut, a search at the cut is 409 " + contracts.DispatchAsOfSearchNotFilled + ". " +
-	"Its " + contracts.DispatchAsOfFilledThroughHeader + " header names the time that the fill reached, where the fill reached a time."
+// asOfSearchAtACut is what both search rows answer at a cut (search.go, the past-time legs), and
+// asOfSearchV2AtACut what GET /api/v2/search-results answers at a cut (searchResultsV2,
+// readSearchCut): the same search, of one project or of every project. asOfSearchTextAtACut is
+// the text both say of what a search reads at a cut.
+const (
+	asOfSearchAtACut   = "At a cut the search reads the text that each item had at the cut: " + asOfSearchTextAtACut
+	asOfSearchV2AtACut = "At a cut the route searches one project, or every project where it names none, " +
+		"in the text that each item had at the cut: " + asOfSearchTextAtACut
+	asOfSearchTextAtACut = "the keyword legs read the keyword table of past text, " +
+		"and the document leg reads each document's newest version at the cut. " +
+		"The meaning legs use the window of an item only when the item did not change after the cut, and the window was embedded by then with the query's model. " +
+		"A post deleted after the cut gives no hit and no snippet. " +
+		"A search at a cut does not broaden a query that matches nothing. " +
+		"Until the fill of the keyword table reaches the cut, a search at the cut is 409 " + contracts.DispatchAsOfSearchNotFilled + ". " +
+		"Its " + contracts.DispatchAsOfFilledThroughHeader + " header names the time that the fill reached, where the fill reached a time."
+)
 
 // asOfEventLogAtACut is what the three event logs answer at a cut beside their own sentence.
 const asOfEventLogAtACut = "A post deleted after the cut answers its own events with no body, as it does now. " +

@@ -2,10 +2,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -666,8 +666,9 @@ const searchAskBlocksMovedStatement = `select k.id::text from asks k
 	  and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
 	      is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id)`
 
-// searchAsksAtTheCut names what a search at a cut leaves out of each ask hit of results, from one
-// reading of the hits' asks:
+// searchAsksAtTheCut names what a search at a cut leaves out of each ask hit of results, which the
+// answer lists at the array hits names (/results on /api/v1, /items on /api/v2), from one reading
+// of the hits' asks:
 //   - the href, where the ask's typed block is in a document that changed after the cut
 //     (searchAskBlocksMovedStatement), with reason G. Such a hit's href links the block only while
 //     the block is a node of the reference graph (askBlockNodeSQL), and the graph is the graph
@@ -684,7 +685,7 @@ const searchAskBlocksMovedStatement = `select k.id::text from asks k
 //     back. The snippet is left out whichever arm found the hit.
 //
 // A request at no cut leaves out nothing and sends no statement.
-func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchResult, trees bool) error {
+func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchResult, hits string, trees bool) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil
@@ -710,11 +711,12 @@ func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchR
 	if err != nil {
 		return fmt.Errorf("read which asks of a search have no wording at the cut: %w", err)
 	}
+	at := elementsOf(hits)
 	for index, result := range results {
 		if result.Kind != "ask" {
 			continue
 		}
-		place := "/results/" + strconv.Itoa(index)
+		place := at(index)
 		if slices.Contains(moved, result.ID) {
 			leaveOut(ctx, place+"/href")
 		}
@@ -726,6 +728,35 @@ func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchR
 		}
 	}
 	return nil
+}
+
+// readSearchCut completes parameters, the search either version of the route read from its own
+// query, for the cut the request carries, and then takes the search's key (searchRequestKey): the
+// cut is a member of the request the key hashes, so a search at a cut and the same search of the
+// present, or at another cut, are two searches. At a cut the search reads the keyword table at the
+// cut, which the fill must have reached (decision 7): a cut it has not reached is refused 409
+// AS_OF_SEARCH_NOT_FILLED (writeSearchNotFilled). The reach is read with no cut on the context:
+// the fill's row and the open transactions decide whether the cut can be answered, and are no
+// content of it. A search at a cut does not broaden, so the answer leaves query.broadened out
+// (D2), the member both versions answer at /query/broadened. It reports whether the search goes
+// on, and writes the refusal itself where it does not.
+func (s *server) readSearchCut(w http.ResponseWriter, r *http.Request, parameters *searchParameters) bool {
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
+		var notReached *store.TextVersionsNotReachedError
+		switch {
+		case errors.As(err, &notReached):
+			writeSearchNotFilled(w, r, cut, notReached)
+			return false
+		case err != nil:
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		parameters.versions = &versions
+		leaveOut(r.Context(), "/query/broadened")
+	}
+	parameters.logKey = s.searchRequestKey(*parameters)
+	return true
 }
 
 // writeSearchNotFilled refuses a search at a cut that the keyword table's fill has not reached

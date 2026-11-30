@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -595,11 +596,10 @@ type retractResultStateInput struct {
 
 // listIssuesV2 answers GET /api/v2/issues: the listing GET /api/v1/issues reads (readIssueListing),
 // across the projects named, or every project, and the issues an issue reference names where ref=
-// gives one.
+// gives one. At a cut it lists them as GET /api/v1/issues lists them at the cut (answerIssueListV2),
+// and ref= resolves a reference by the external links the issues held at the cut, as GET
+// /api/v1/issues/resolve does (issueRefKeys).
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
-	if refuseACutNotReadYet(w, r) {
-		return
-	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -637,7 +637,11 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 // answerIssueListV2 answers one page of the issues of projects - every project where it names
 // none - that filters keep, and of keys alone where keys is not nil (ref=), through the statement
 // /api/v1 runs with the filters of /api/v2 (issueListFiltersV2). The caller has already been held
-// to a credential that resolves.
+// to a credential that resolves. At a cut, which only GET /api/v2/issues answers, the request
+// names neither pinned nor route_status, which a cut refuses before the handler runs
+// (refuseCutElements), so the statement is the paged text written for a cut, as GET
+// /api/v1/issues runs for a page at a cut, and each row leaves out what the records at the cut do
+// not give of it (readIssueListing, issueSummariesAtTheCut).
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, projects, keys []string, filters issueFiltersV2) {
 	login := ""
 	if filters.Pinned {
@@ -689,8 +693,11 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
+	_, atCut := asof.CutFrom(r.Context())
 	listQuery := listIssuesV2Query
 	switch {
+	case atCut:
+		listQuery = listIssuesV2PageQueryAtCut
 	case filters.Pinned && inSQL:
 		listQuery = listPinnedIssuesV2PageQuery
 	case filters.Pinned:
@@ -701,7 +708,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, "/items")
 	if !ok {
 		return
 	}
@@ -723,11 +730,11 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 
 // getIssueV2 answers GET /api/v2/issues/{key}: the issue's row and artifacts, read as GET
 // /api/v1/issues/{key} reads them (readIssueParts), and each member include= names, read only
-// where it names it.
+// where it names it. At a cut it reads them as that route reads them at the cut, an issue made
+// after the cut being 404 ISSUE_NOT_FOUND, with no route roster read for reach, and leaves out
+// what the records at the cut do not give (issueV2AtTheCut); include=legion is refused before the
+// handler runs (refuseCutElements).
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
-	if refuseACutNotReadYet(w, r) {
-		return
-	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -778,11 +785,13 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 		answer.OpenAsks = &asks
 	}
+	_, atCut := asof.CutFrom(r.Context())
 	if wants("reach") {
 		// One roster read serves both, as GET /api/v1/issues/{key} reads it, and an issue with
-		// neither a route nor a session's claim costs no listener call.
+		// neither a route nor a session's claim costs no listener call. At a cut the read reads no
+		// roster, which keeps no past state (issueV2AtTheCut).
 		reach := issueReachV2{IssueRouteReach: &model.IssueRouteReach{}, IssueClaimLiveness: &model.IssueClaimLiveness{}}
-		if parts.issue.Route != nil || issueClaimSession(parts.issue.Claim) != "" {
+		if !atCut && (parts.issue.Route != nil || issueClaimSession(parts.issue.Claim) != "") {
 			roster := s.routeRosterOrUnknown(r.Context())
 			*reach.IssueRouteReach = roster.reach(parts.issue.Route)
 			*reach.IssueClaimLiveness = roster.claimLiveness(parts.issue.Claim, time.Now())
@@ -797,10 +806,15 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 		answer.Legion = &state
 	}
+	trees := wantsDisplayTrees(r)
 	if parts.issue.Components.Mode == "none" {
-		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+		reader := s.readDisplayTrees(r.Context(), trees)
 		reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
 		reader.resolve()
+	}
+	if err := s.issueV2AtTheCut(r.Context(), &answer, parts.artifacts, wants, trees); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
@@ -1086,11 +1100,12 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 // listIssueChecksV2 answers GET /api/v2/issues/{key}/checks: one page of the checks GET
 // /api/v1/issues/{key}/results reads (readIssueChecks), each check that compared with nothing for
 // want of anything to compare with naming which of the cases stopped it
-// (comparedNothingV2), and no result answering /api/v1's compatibility currency.
+// (comparedNothingV2), and no result answering /api/v1's compatibility currency. At a cut it reads
+// them as that route reads them at the cut, an issue made after the cut being 404 ISSUE_NOT_FOUND
+// (requireIssueV2): a check compares nothing then, so none names a reason, and each check of the
+// page leaves out what the read at the cut does not give of it (checksAtTheCut). at is refused at
+// a cut before the handler runs (refuseCutElements).
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
-	if refuseACutNotReadYet(w, r) {
-		return
-	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -1112,12 +1127,15 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	// Each check's tree is filled in the row the read registered it in, so the rows are copied
 	// into the page's shape only once it is.
 	trees.resolve()
-	checks := make([]checkV2, len(read.Checks))
-	for index, check := range read.Checks {
+	listed := pageOf(read.Checks, query.pageQuery)
+	checksAtTheCut(r.Context(), listed.Items, "/items")
+	checks := make([]checkV2, len(listed.Items))
+	for index, check := range listed.Items {
 		checks[index] = newCheckV2(check, comparedNothingV2(r.Context(), reader, check))
 	}
 	WriteJSON(w, http.StatusOK, issueChecksV2{
-		page: pageOf(checks, query.pageQuery), Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
+		page:  page[checkV2]{Items: checks, Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset},
+		Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
 	})
 }
 

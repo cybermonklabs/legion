@@ -335,10 +335,13 @@ type searchResultsV2 struct {
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
 // (searchAnswer), over the projects the request names, read as the acting person (actingReader),
 // as /api/v1's is.
+//
+// At a cut it searches as /api/v1's search does at the cut (readSearchCut): one project or every
+// project, since two or more project values and a to are refused before the handler runs
+// (refuseCutElements), the keyword table read at the cut once its fill has reached it, and each
+// ask hit leaving out what the records at the cut do not give of it, at its place among the items
+// (searchAsksAtTheCut).
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
-	if refuseACutNotReadYet(w, r) {
-		return
-	}
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
@@ -350,9 +353,12 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parameters.who = who
-	// The line names the search's key beside its shape, as /api/v1's does (searchRequestKey).
-	parameters.logKey = s.searchRequestKey(parameters)
-	response, err := s.searchAnswer(r, parameters)
+	// The line names the search's key beside its shape, as /api/v1's does (searchRequestKey), the
+	// key taken once the cut is read.
+	if !s.readSearchCut(w, r, &parameters) {
+		return
+	}
+	response, err := s.searchAnswer(r, parameters, "/items")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
