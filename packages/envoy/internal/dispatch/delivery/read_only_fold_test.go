@@ -565,7 +565,8 @@ func (q foldQuestion) String() string {
 // TestTheReadOnlyFoldAnswersAsTheWritersPath holds the read-only form of each read of the results
 // path (resultsHeadsReads) to the writer's own path, history by history (foldHistories, plan D30).
 // A history is the writers' writes, each run through the writer's own statement on the history's
-// database, and then the answers one read-only request learned from GitHub, in the order it read
+// database, with any rule-0 step (foldLegacyRule) run through stampLegacyAttributionRule among
+// them, and then the answers one read-only request learned from GitHub, in the order it read
 // them (foldSetup). The oracle is the writer's own path (foldOracle): the request's answers stored
 // on the rows the writers left, as a writer's read-throughs store them, in a transaction rolled
 // back once the writer's read has run in it. The read-only form runs on the rows the writers left,
@@ -818,10 +819,11 @@ func manyAnswers() []foldStep {
 }
 
 // foldSetup makes one history's database, which the test owns: the fold issues (seedFoldIssues)
-// and then each writer's step, run through the writer's own statement (foldWrite). It answers the
+// and then each step that comes before the answers, a writer's step run through the writer's own
+// statement and a rule-0 step through stampLegacyAttributionRule (foldWrite). It answers the
 // pool, the test's context, the Attributor of the rename pairs the fold issues seed, and the
-// request's answers, added in the order the request read them. It fails where a writer's step
-// comes after an answer of the request.
+// request's answers, added in the order the request read them. It fails where a writer's step or
+// a rule-0 step comes after an answer of the request.
 func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, *Attributor, HeadAnswers) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -959,7 +961,8 @@ func seedFoldIssues(t *testing.T, ctx context.Context, pool *store.Pool) *Attrib
 	return attributor
 }
 
-// foldWrite runs a writer's step through the writer's own statement.
+// foldWrite runs a step that comes before the answers: a writer's step through the writer's own
+// statement, and foldLegacyRule's through stampLegacyAttributionRule.
 func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldStep) {
 	t.Helper()
 	switch step.writer {
