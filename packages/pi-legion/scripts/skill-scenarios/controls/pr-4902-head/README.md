@@ -1,10 +1,15 @@
-# COPIES of two files of #4902's plan guidance change, at its head `f199155b05f9`
+# COPIES of two files of #4902's plan guidance change, at its head `42755fbd74db`
 
 `architect-common.md` and `plan.md` here are copies, byte for byte, of
 `packages/daemon/internal/prompts/go/architect-common.md` and
 `skills/legion-architect/references/plan.md` at the change's head
-`f199155b05f9a9ca3e93a52f21ff50b5d63b62d6`, the commit of branch `legion/INFRA-4115` that merges
-`main` `9504b010a246` into `da4b657fc9a2`. `main`'s #6207, #6233, #6192 and #6353 changed the
+`42755fbd74dbabd172ca8636ba974b5a3bbf78cf`, the commit of branch `legion/INFRA-4115` that merges
+`main` `8d354c25fb1e` into `bdb4587cce42`. `main`'s #6386, which this merge brought in, changes no
+prompt or skill. The merge `f9c72136be0f` before `bdb4587cce42` merges `main` `36267ca7f326` into
+`55f7449e7400`. `main`'s #6133 changed the `phase-finished` paragraph of `architect-common.md` and
+added its `owner-step` paragraph, both outside the change's lines, and this merge brought them in.
+The merge `f199155b05f9` before `55f7449e7400` merges `main` `9504b010a246` into `da4b657fc9a2`.
+`main`'s #6207, #6233, #6192 and #6353 changed the
 `phase-finished` and `checks-red` paragraphs of `architect-common.md` and its paragraph "The
 remedy on that third case, …", and #6353, #6244 and #5879 added the paragraph "Never wait for,
 watch or poll CI or a pull request …" and the `merge-window` and `claim-write-refused`
