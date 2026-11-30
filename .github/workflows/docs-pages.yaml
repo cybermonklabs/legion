@@ -71,7 +71,7 @@ on:
       - 'packages/daemon/internal/capabilities/*'
       - 'packages/daemon/internal/cipher/**'
       - 'packages/daemon/internal/claim/**'
-      - 'packages/daemon/internal/classify/**'
+      - 'packages/daemon/internal/classify/*'
       - 'packages/daemon/internal/claudebridge/*'
       - 'packages/daemon/internal/claudelaunch/**'
       - 'packages/daemon/internal/clock/*'
