@@ -66,8 +66,9 @@ func (wallClock) Sleep(ctx context.Context, wait time.Duration) error {
 // kept answer, GitHub's GraphQL API, git's ls-remote, or GitHub's REST API through curl. GraphQL
 // and ls-remote are the reads the guard makes when the REST read is refused for a spent rate limit
 // it does not wait for (Guard.Visibility). curl and ls-remote are the reads it makes when gh's REST
-// read failed on its connection to GitHub (Guard.readWithoutGh); where curl meets a spent core
-// limit there, the GraphQL read through gh follows, as it follows gh's (readWithoutREST).
+// read failed on its connection to GitHub, or a bound the caller's deadline shortened stopped it
+// (Guard.readWithoutGh); where curl meets a spent core limit there, the GraphQL read through gh
+// follows, as it follows gh's (readWithoutREST).
 // ls-remote is also the one read it makes when `legion gh` refuses the REST read because the
 // project's gh bundle holds no directory for the repository's owner (Guard.readUnservedOwner).
 type VisibilitySource string
@@ -90,7 +91,8 @@ const (
 // internal/githubrest's model (rateLimitFrom), is read once more after the wait GitHub asks for,
 // where waitFits allows that wait. A limit still spent after it, and one not waited for, is read
 // another way (readWithoutREST). A gh read that failed on its connection to GitHub, with no answer
-// from GitHub (ghTransportFailure), is read without gh (readWithoutGh). A read `legion gh` refuses
+// from GitHub (ghTransportFailure), and one that a bound of the guard's own stopped as
+// ghStoppedByItsBound says, are read without gh (readWithoutGh). A read `legion gh` refuses
 // because the project's gh bundle holds no directory for the repository's owner
 // (Guard.unservedOwner), as the line it prints or as the caller's GhRead refusal
 // (Guard.ghReadRefused), is read with no credential (readUnservedOwner). A read GitHub answered
@@ -146,12 +148,15 @@ func (g *Guard) visibility(ctx context.Context, slug string, kept bool) (Visibil
 	}
 	source := VisibilityFromGitHub
 	var unreached *transportError
+	var stoppedAfterAnswer *stoppedAfterAnswerError
 	var unserved *unservedOwnerError
 	switch {
 	case errors.As(err, &limited):
 		visibility, source, err = g.readWithoutREST(ctx, slug, limited)
 	case errors.As(err, &unreached):
 		visibility, source, err = g.readWithoutGh(ctx, slug, unreached)
+	case errors.As(err, &stoppedAfterAnswer):
+		visibility, source, err = g.readWithoutGh(ctx, slug, stoppedAfterAnswer)
 	case errors.As(err, &unserved):
 		visibility, source, err = g.readUnservedOwner(ctx, slug, unserved)
 	}
@@ -615,16 +620,17 @@ func (g *Guard) ghReadRefused(slug string, err error) error {
 // own: `gh` from PATH, or the gh the caller answers for the read (Options.GhRead, ghReadChild),
 // whose refusal is read as `legion gh`'s is (ghReadRefused). gh runs under a bound of the guard's
 // own (ghReadContext), which leaves part of the caller's bound to the read through curl. A rate
-// limit is a *rateLimitError. A *transportError, which the read through curl follows, is one of
-// three: a failure on gh's connection to GitHub with no answer from GitHub that gh reports
-// (ghTransportFailure); a stop by ghReadBound itself before GitHub sent a status line; and any stop
-// by a bound the caller's deadline shortened, whether or not gh printed GitHub's status line before
-// it (ghStoppedByItsBound, given wholeBound). Two of these are told to the caller as they are met,
-// each as its event (tellTLSTimeout): a reported failure that is a TLS handshake timeout, with the
-// host of gh's line (tlstimeout.HostInLine), and the stop by ghReadBound itself, with
-// gitHubAPIHost, the host gh asked. That stop is the same fault met sooner: the real gh prints its
-// TLS handshake timeout only once net/http's 10 s have run out, after ghReadBound. A stop by a
-// shortened bound is told to nobody: it can come after a few seconds, which a gh slowed by a busy
+// limit is a *rateLimitError. The read through curl follows two errors. A *transportError is a
+// failure on gh's connection to GitHub with no answer from GitHub that gh reports
+// (ghTransportFailure), or a stop by the guard's own bound, ghReadBound itself or one the caller's
+// deadline shortened, before gh printed GitHub's status line. A *stoppedAfterAnswerError is a stop
+// by a bound the caller's deadline shortened after gh printed that line (ghStoppedByItsBound,
+// given wholeBound). Two of these outcomes are told to the caller as they are met, each as its
+// event (tellTLSTimeout): a reported failure that is a TLS handshake timeout, with the host of
+// gh's line (tlstimeout.HostInLine), and the stop by ghReadBound itself, with gitHubAPIHost, the
+// host gh asked. That stop is the same fault met sooner: the real gh prints its TLS handshake
+// timeout only once net/http's 10 s have run out, after ghReadBound. A stop by a shortened bound,
+// either error, is told to nobody: it can come after a few seconds, which a gh slowed by a busy
 // CPU alone can take after GitHub's status line reached it as well as before (ghReadContext). A gh
 // that exited non-zero after GitHub's status line 404, and was no rate limit, is a
 // *notFoundError. A gh that heard GitHub's status line and then ran until ghReadBound itself
@@ -639,11 +645,11 @@ func (g *Guard) ghVisibility(ctx context.Context, slug string) (Visibility, erro
 	defer cancel()
 	status, printed, err := g.run(bounded, read)
 	if err != nil {
-		if unreached := ghStoppedByItsBound(ctx, err, printed, wholeBound); unreached != nil {
+		if stop := ghStoppedByItsBound(ctx, err, printed, wholeBound); stop != nil {
 			if wholeBound {
 				g.tellTLSTimeout(gitHubAPIHost, tlstimeout.GuardBound)
 			}
-			return "", unreached
+			return "", stop
 		}
 		return "", procgroup.Said(err, printed)
 	}

@@ -868,6 +868,48 @@ func TestTransportBoundRefusesAGhThatHeardGitHub(t *testing.T) {
 	}
 }
 
+// A bound the caller's deadline shortened that stops a gh after GitHub's status line reached it
+// sends the read on to curl; where curl's TLS handshake then times out and ls-remote cannot
+// resolve github.com, the call is refused within the caller's deadline. The refusal says that the
+// bound stopped gh's read after GitHub answered, with GitHub's status line, and then what curl and
+// ls-remote said; it never says that gh could not reach GitHub, which gh did. The guard's whole
+// bound (ghReadBound) is a minute here, so only the caller's deadline of 12 s less a reserve of
+// 9 s stops gh, 3 s in, and curl and git each run once.
+func TestARefusalAfterAShortenedBoundsStopSaysGitHubAnswered(t *testing.T) {
+	shorten(t, &ghReadBound, time.Minute)
+	shorten(t, &curlReserve, 9*time.Second)
+	caller := 12 * time.Second
+	rig := newTransportRig(t, "printf 'HTTP/2.0 200 OK\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n'\nexec sleep 30\n",
+		noGraphQL, curlTimesOut, cannotConnect)
+	ctx, cancel := context.WithTimeout(context.Background(), caller)
+	t.Cleanup(cancel)
+	began := time.Now()
+	visibility, err := rig.guard.Visibility(ctx, theRepo)
+	if took := time.Since(began); took >= caller {
+		t.Errorf("the call answered after %s, want within the caller's %s", took.Round(time.Millisecond), caller)
+	}
+	if err == nil {
+		t.Fatalf("read %q, want the call refused", visibility)
+	}
+	t.Logf("the refusal: %s", err)
+	for _, want := range []string{
+		"gh's read was stopped by its bound after GitHub answered (HTTP/2.0 200 OK): gh ran ",
+		"curl could not reach GitHub: exit 28: curl: (28) SSL connection timeout",
+		"git ls-remote could not answer",
+		"Could not resolve host",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the failure %q does not say %q", err, want)
+		}
+	}
+	if unreached := "gh could not reach GitHub"; strings.Contains(err.Error(), unreached) {
+		t.Errorf("the failure %q says %q, but GitHub answered gh", err, unreached)
+	}
+	if _, _, curl, git := rig.runs(t); curl != 1 || git != 1 {
+		t.Errorf("curl ran %d times and git %d, want each once", curl, git)
+	}
+}
+
 // Where less than curlLeast of the caller's bound is left after gh's transport failure, the call
 // is refused as it was before the reads after gh existed, naming gh's failure, and neither the
 // token read, nor curl, nor git runs. The caller's deadline is 1 s away, and its context does not

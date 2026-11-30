@@ -94,8 +94,10 @@ type Options struct {
 	// Visibility is the REST read of what GitHub reports a repository slug ("owner/name"). Nil is
 	// the ordinary case, gh's REST read with headers (Guard.ghVisibility). It replaces that first
 	// read alone: a read it refuses for a spent rate limit still goes on to the GraphQL read and
-	// ls-remote, and one that failed on its connection (a *transportError) to curl and ls-remote
-	// (Guard.Visibility), which a test stands gh, curl and git in for on Env's PATH.
+	// ls-remote, and one that failed on its connection (a *transportError), or that a bound the
+	// caller's deadline shortened stopped after GitHub answered (a *stoppedAfterAnswerError), to
+	// curl and ls-remote (Guard.Visibility), which a test stands gh, curl and git in for on Env's
+	// PATH.
 	Visibility func(ctx context.Context, slug string) (Visibility, error)
 	// GhRead is the gh of the guard's own two reads through gh, the REST read with headers and
 	// the GraphQL read (Guard.ghVisibility, Guard.graphQLVisibility): asked for slug, it answers
