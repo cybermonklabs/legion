@@ -149,7 +149,6 @@ export function stackBus(options: {
       if (logDir !== undefined) mkdirSync(logDir, { recursive: true });
       let clientPort: number | undefined;
       let ready = false;
-      // natsd's lines are read for its client port and its readiness.
       const output = watchOutput(running, log, (line) => {
         const match = clientPort === undefined ? clientLine.exec(line) : null;
         if (match !== null) clientPort = Number(match[1]);
