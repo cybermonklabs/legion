@@ -54,8 +54,10 @@ func (m *Machine) launchedAt(head string) bool {
 // for each head the record holds: where the launch it made still gave the reviewer another head
 // (the spec builder gave none, which it does for an issue whose repository it cannot read), a
 // second would do the same, so the task is refused instead, unsent, with one error line, until
-// the record holds another head. An error is the record's read, and holds nothing. The caller
-// holds mu.
+// the record holds another head. A launch that gave the reviewer some other head read a record that
+// had moved on, and lifts that refusal (spawnSpec), so the head it was raised for raises a relaunch
+// again when the record holds it again. An error is the record's read, and holds nothing. The
+// caller holds mu.
 func (m *Machine) reviewHeadHolds(ctx context.Context) (bool, error) {
 	if m.claim.Role != claim.RoleReviewer || m.deps.ReviewHead == nil {
 		return true, nil

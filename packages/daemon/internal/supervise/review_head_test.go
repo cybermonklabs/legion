@@ -250,6 +250,35 @@ func TestARelaunchWhoseDecisionFailedIsRaisedAgain(t *testing.T) {
 	}
 }
 
+// A relaunch raised for one head whose launch read another records that other head, and the next
+// time the record holds the first head again the relaunch is raised again rather than refused: the
+// refusal of a second relaunch for one head (reviewHeadHolds) is for a launch that still gave the
+// reviewer another head when it read the record at that head, not for one that read a record that
+// had moved on. Here the relaunch is raised for head-2, the record moves to head-3 before the
+// launch reads it, and back to head-2 before anything is sent at head-3.
+func TestARelaunchRaisedForAHeadIsRaisedAgainOnceALaunchRecordsAnother(t *testing.T) {
+	h, recorded := newReviewerHarness(t, "head-1")
+	h.reach(StateIdle)
+	recorded.set("head-2")
+	h.specs.setReviewHead("head-3")
+	h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
+	h.m.Wait()
+	if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-3" {
+		t.Fatalf("the relaunch gave the reviewer head %q, want head-3, which the record held when the launch read it", got)
+	}
+	h.specs.setReviewHead("head-2")
+	h.relaunched()
+	h.m.Wait()
+	if got := h.wantCalls("Resume", 2)[1].Spec.ReviewHead; got != "head-2" {
+		t.Fatalf("the second relaunch gave the reviewer head %q, want head-2", got)
+	}
+	h.relaunched()
+	h.m.Wait()
+	if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review round two") {
+		t.Fatalf("the reviewer launched at head-2 was sent %q, want the round's task", prompts[1].Message)
+	}
+}
+
 // Only a reviewer's task asks for the head: every other role works the issue's shared workspace,
 // which every push reaches, and its task reads no record of a head.
 func TestOnlyAReviewersTaskReadsTheHead(t *testing.T) {

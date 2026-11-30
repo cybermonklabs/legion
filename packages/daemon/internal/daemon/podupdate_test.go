@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -223,7 +224,7 @@ type podUpdateRigOptions struct {
 	beforeDecision func(claim.Token, supervise.Event)
 	wakePace       func(supervise.Clock) supervise.WakePace
 	paused         func() (int64, bool)
-	reviewerPods   func(*fake.Runtime) issuePodContracts
+	reviewerPods   func(*fake.Runtime) func(issue string) (sandbox.PodContract, bool)
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.

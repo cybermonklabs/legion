@@ -4751,6 +4751,13 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	// reads, since a send reads it only of the process the claim records (reviewHeadHolds).
 	if m.claim.Role == claim.RoleReviewer {
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
+		// A launch that gave the reviewer a head other than the one a relaunch was raised for read
+		// a record that had moved on from that head, and says nothing of it: the refusal of a second
+		// relaunch for that head (reviewHeadHolds) is for a launch that still gave the reviewer no
+		// head of it, which a launch given none ("", a repository the spec builder cannot read) is.
+		if m.reviewRaisedFor.known && spec.ReviewHead != "" && spec.ReviewHead != m.reviewRaisedFor.head {
+			m.reviewRaisedFor = reviewAt{}
+		}
 	}
 	return spec, nil
 }

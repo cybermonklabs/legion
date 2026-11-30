@@ -22,21 +22,10 @@ import (
 )
 
 // scriptedPodContracts is the Sandbox runtime's reading of the contract an issue's live pod
-// records (sandbox.Runtime.IssuePodContract), as a test scripts it: pod, live, for every issue.
-type scriptedPodContracts struct {
-	pod  sandbox.PodContract
-	live bool
+// records ((*sandbox.Runtime).IssuePodContract), as a test scripts it: pod, live, for every issue.
+func scriptedPodContracts(pod sandbox.PodContract, live bool) func(string) (sandbox.PodContract, bool) {
+	return func(string) (sandbox.PodContract, bool) { return pod, live }
 }
-
-func (s scriptedPodContracts) IssuePodContract(string) (sandbox.PodContract, bool) {
-	return s.pod, s.live
-}
-
-// podContractsFunc is the Sandbox runtime's reading of the contract an issue's live pod records
-// (sandbox.Runtime.IssuePodContract), answered by a func a test writes.
-type podContractsFunc func(issue string) (sandbox.PodContract, bool)
-
-func (f podContractsFunc) IssuePodContract(issue string) (sandbox.PodContract, bool) { return f(issue) }
 
 // beforeReviewerClone is the contract a pod a daemon just before the reviewer's own clone made
 // records: one below the number this build gives that entry (api.NumberedEntries, slug
@@ -79,7 +68,7 @@ func TestAReviewerStartInAPodBelowTheFloorReplacesThePodFirst(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(tc.role))
 			token := rig.tokens[tc.role]
 			rig.s.reviewerPods = newReviewerPods(rig.rt, contracts, rig.log)
-			rig.s.reviewerPods.pods = scriptedPodContracts{pod: made, live: true}
+			rig.s.reviewerPods.pods = scriptedPodContracts(made, true)
 			rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(0), new(0)
 			if below {
 				rig.driftsBy(reason)
@@ -176,7 +165,7 @@ func TestAReviewerInAPodBelowTheFloorIsHandedNothingThere(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pods := newReviewerPods(nil, contracts, quietLogger())
-			pods.pods = scriptedPodContracts{pod: tc.pod, live: tc.live}
+			pods.pods = scriptedPodContracts(tc.pod, tc.live)
 			err := pods.waits(tc.c)
 			if (err != nil) != tc.holding || pods.behind(tc.c) != tc.holding || pods.waitsFor(podUpdateIssue, "pod-a") != tc.holding {
 				t.Fatalf("waits = %v, behind %v, waitsFor %v; want each holding: %v", err, pods.behind(tc.c), pods.waitsFor(podUpdateIssue, "pod-a"), tc.holding)
@@ -213,13 +202,13 @@ func TestAReviewerBelowTheFloorIsToldItsTaskAndItsHeldMessageOnlyInThePodThatRep
 		t.Fatalf("a pod recorded at %s is not below the floor %d, so this test holds nothing", below.Recorded, contracts.Floor)
 	}
 	reviewer := claim.RoleReviewer
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{reviewerPods: func(rt *fake.Runtime) issuePodContracts {
-		return podContractsFunc(func(string) (sandbox.PodContract, bool) {
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{reviewerPods: func(rt *fake.Runtime) func(string) (sandbox.PodContract, bool) {
+		return func(string) (sandbox.PodContract, bool) {
 			if len(rt.CallsOf("ReplacePod")) == 0 {
 				return below, true
 			}
 			return sandbox.PodContract{Pod: podUpdateReplacementPod, Recorded: strconv.Itoa(contracts.Daemon), Present: true}, true
-		})
+		}
 	}}, readyWorker(reviewer))
 	token := rig.tokens[reviewer]
 	rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(0), new(0)

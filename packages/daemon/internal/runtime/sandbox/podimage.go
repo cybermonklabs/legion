@@ -3,8 +3,10 @@ package sandbox
 import (
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -56,10 +58,11 @@ func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
 // whether a live pod is there to read: the daemon reads it before it hands a reviewer a task, and
 // at each sweep, against its own floor (Contracts.Below), since a reviewer works only in a pod at
 // or above the floor (internal/daemon's reviewerPods). live is false where the Sandbox holds no
-// pod a launch would keep, read as relaunch reads its own `live`: no Sandbox, a suspended one, no
-// pod of its own, a pod that ended, whose init container failed, or that its node has not
-// started past the boot timeout (neverStarted). A launch then makes a fresh pod, which records
-// this daemon's contract. It is the informer's store and no decode (storedObject), as IssuePod is.
+// pod a launch would keep, by the one reading relaunch keeps a pod by (podLiveness): no Sandbox, a
+// suspended one, no pod of its own, a pod that ended, whose init container failed, or that its
+// node has not started past its start bound, the longer one of a Sandbox that owns a kept volume
+// (startBoundFor). A launch then makes a fresh pod, which records this daemon's contract. It is the
+// informer's store and no decode (storedObject), as IssuePod is.
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
@@ -69,16 +72,32 @@ func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 	if err != nil || u == nil {
 		return PodContract{}, false
 	}
-	if mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode"); mode == modeSuspended {
-		return PodContract{}, false
-	}
+	mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
 	pod := r.storedPod(name)
-	_, initExit := failedInit(pod)
-	if _, _, stuck := neverStarted(pod, r.now(), r.bootTimeout); !ownedBy(pod, u.GetUID()) || terminal(pod) || initExit != nil || stuck {
+	if liveness := r.podLiveness(pod, u.GetUID(), mode == modeSuspended, storedOwnsKeptVolume(u)); !liveness.live || liveness.stuck {
 		return PodContract{}, false
 	}
 	recorded, present, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "metadata", "annotations", contractAnnotation)
 	return PodContract{Pod: string(pod.UID), Recorded: recorded, Present: present}, true
+}
+
+// podLiveness is how a launch reads the pod a Sandbox holds, by the Sandbox's uid, whether it is
+// suspended and whether it owns a kept volume: live where the Sandbox is not suspended and the pod
+// is its own, has not ended and has no failed init container; stuck where its node has not
+// started it past its start bound (neverStarted over startBoundFor), with how long it has gone
+// unstarted and how long its node has had it. A launch keeps a pod that is live and not stuck
+// (relaunch), and IssuePodContract answers live by the same reading.
+type podLiveness struct {
+	live, stuck                    bool
+	unstarted, scheduledFor, bound time.Duration
+}
+
+func (r *Runtime) podLiveness(pod *corev1.Pod, uid types.UID, suspended, keptVolume bool) podLiveness {
+	_, initExit := failedInit(pod)
+	l := podLiveness{bound: r.startBoundFor(keptVolume)}
+	l.live = !suspended && ownedBy(pod, uid) && !terminal(pod) && initExit == nil
+	l.unstarted, l.scheduledFor, l.stuck = neverStarted(pod, r.now(), l.bound)
+	return l
 }
 
 // IssueSandbox says whether the runtime still holds the Sandbox of issue, and what that Sandbox

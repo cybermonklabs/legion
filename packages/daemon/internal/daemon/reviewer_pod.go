@@ -39,24 +39,14 @@ import (
 // contract floor.
 const reviewerPodReplacedLine = "supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor"
 
-// issuePodContracts is what a runtime that runs issue pods answers of the contract an issue's live
-// pod records its maker at (sandbox.Runtime.IssuePodContract). A runtime that runs no pods
-// implements none of it.
-type issuePodContracts interface {
-	IssuePodContract(issue string) (sandbox.PodContract, bool)
-}
-
-// The Sandbox runtime is the one that answers it: a signature that drifted would leave the rule
-// holding nothing in production while every test, which hands the reading in, still passed.
-var _ issuePodContracts = (*sandbox.Runtime)(nil)
-
 // reviewerPods is the daemon's reviewer floor rule: whether a reviewer's issue pod is below the
 // floor, and, by issue, the pod a reviewer waits on to be replaced, which the update-round sweep
 // reads (waitsFor). It keeps nothing in the store: a restarted daemon holds the reviewer again,
 // and records the pod again.
 type reviewerPods struct {
-	// pods is the runtime's reading, nil under a runtime that runs no issue pods.
-	pods      issuePodContracts
+	// pods is the Sandbox runtime's reading of the contract an issue's live pod records its maker
+	// at ((*sandbox.Runtime).IssuePodContract), nil under a runtime that runs no issue pods.
+	pods      func(issue string) (sandbox.PodContract, bool)
 	contracts sandbox.Contracts
 	log       *slog.Logger
 
@@ -65,8 +55,11 @@ type reviewerPods struct {
 }
 
 func newReviewerPods(rt runtime.Runtime, contracts sandbox.Contracts, log *slog.Logger) *reviewerPods {
-	pods, _ := rt.(issuePodContracts)
-	return &reviewerPods{pods: pods, contracts: contracts, log: log, waiting: map[string]string{}}
+	p := &reviewerPods{contracts: contracts, log: log, waiting: map[string]string{}}
+	if sandboxRuntime, ok := rt.(*sandbox.Runtime); ok {
+		p.pods = sandboxRuntime.IssuePodContract
+	}
+	return p
 }
 
 // belowFloor is the live pod of c's issue, the contract it records and the floor's reason, where c
@@ -77,7 +70,7 @@ func (p *reviewerPods) belowFloor(c supervise.Claim) (sandbox.PodContract, runti
 	if p == nil || p.pods == nil || c.Role != claim.RoleReviewer || c.Issue == "" {
 		return sandbox.PodContract{}, runtime.DriftReason{}, false
 	}
-	pod, live := p.pods.IssuePodContract(c.Issue)
+	pod, live := p.pods(c.Issue)
 	if !live {
 		return sandbox.PodContract{}, runtime.DriftReason{}, false
 	}
@@ -179,7 +172,7 @@ func (s *supervision) reviewerWaitsOnFloor(issue string, group []supervise.Claim
 	}
 	recorded := sandbox.PodContract{Pod: pod}
 	if s.reviewerPods != nil && s.reviewerPods.pods != nil {
-		if live, ok := s.reviewerPods.pods.IssuePodContract(issue); ok && live.Pod == pod {
+		if live, ok := s.reviewerPods.pods(issue); ok && live.Pod == pod {
 			recorded = live
 		}
 	}

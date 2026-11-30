@@ -264,20 +264,19 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return fail("ensure its sandbox", err)
 	}
 	pod := r.storedPod(s.Name)
-	_, initExit := failedInit(pod)
-	live := s.mode() != modeSuspended && ownedBy(pod, s.UID) && !terminal(pod) && initExit == nil
+	liveness := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, ownsKeptVolume(s))
+	live := liveness.live
 	// A pod its node never started (neverStarted) is not live either: no launcher connects from it,
 	// so a launch that kept it would wait out its start bound on it, be charged a launch failure,
 	// and leave it for the next try to find again. It is replaced as a pod whose init failed is,
 	// and names nothing displaced, since no role ever ran in it. The warning gives the pod's age,
 	// how long its node has had it and the bound it was judged by, which is what says whether that
 	// node is the one to look at. A pod with a kept volume gets the longer bound a move of its
-	// volume needs (startBound).
-	bound := r.startBound(s)
-	if unstarted, scheduledFor, stuck := neverStarted(pod, r.now(), bound); live && stuck {
+	// volume needs (startBound). IssuePodContract reads a pod live by the same reading.
+	if live && liveness.stuck {
 		r.log.Warn("sandbox runtime: replacing a pod older than its start bound that its node has not made ready to start its containers",
-			"pod", pod.Name, "uid", pod.UID, "node", pod.Spec.NodeName, "notStartedFor", unstarted.Round(time.Second),
-			"scheduledFor", scheduledFor.Round(time.Second), "startBound", bound, "claim", spec.Claim)
+			"pod", pod.Name, "uid", pod.UID, "node", pod.Spec.NodeName, "notStartedFor", liveness.unstarted.Round(time.Second),
+			"scheduledFor", liveness.scheduledFor.Round(time.Second), "startBound", liveness.bound, "claim", spec.Claim)
 		live = false
 	}
 	_, accountDrifted := accountDrift(pod, l.kind.serviceAccount(r))
@@ -902,7 +901,13 @@ func launcherBackstop(start, boot, bound time.Duration) time.Duration {
 // node that held it and attaches to the pod's. Every other Sandbox, the controller's included,
 // gets the boot timeout.
 func (r *Runtime) startBound(s *sandbox) time.Duration {
-	if ownsKeptVolume(s) {
+	return r.startBoundFor(ownsKeptVolume(s))
+}
+
+// startBoundFor is startBound for a Sandbox that owns a kept volume where keptVolume is set, as the
+// stored object says (storedOwnsKeptVolume) where no Sandbox is decoded.
+func (r *Runtime) startBoundFor(keptVolume bool) time.Duration {
+	if keptVolume {
 		return max(r.bootTimeout, r.keptVolumeBound)
 	}
 	return r.bootTimeout
