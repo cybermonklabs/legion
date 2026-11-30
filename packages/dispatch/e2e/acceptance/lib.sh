@@ -209,7 +209,8 @@ hold_roles() {
 # production's fleet serves a commit that carries MERGE_SHA. A look that cannot measure prints why
 # on stderr and exits 2, as a refusal above does; a look that waits prints its line on stdout and
 # exits 3. `fleet_commit` reads the caller's `base` and `work`, `carries` its `merge` (MERGE_SHA,
-# checked) and `work`, and `access_log` its `work` and LOGGING_PROJECT.
+# checked) and `work`, and `container_log`, through which `access_log` reads, its `work` and
+# LOGGING_PROJECT.
 
 # cannot_measure WHY: the look cannot measure (exit 2).
 cannot_measure() {
@@ -279,14 +280,26 @@ carries() {
   esac
 }
 
-# access_log TERM...: the lines of Dispatch's access log in production's container logs that each
-# TERM of a Logging filter matches as well, from `gcloud logging read` into $work/log. A read that
-# fails ends the look, which cannot measure.
-access_log() {
+# container_log [FLAG...] TERM...: the entries of production's container logs in Dispatch's
+# namespace that each TERM of a Logging filter matches as well, from `gcloud logging read` with each
+# FLAG (each starts with `--`, as `--format=...`) into $work/log. A read that fails ends the look,
+# which cannot measure.
+container_log() {
   local filter
+  local -a flags=()
+  while [[ "${1:-}" == --* ]]; do
+    flags+=("$1")
+    shift
+  done
   printf -v filter '%s AND ' 'resource.type="k8s_container"' \
-    'resource.labels.namespace_name="dispatch"' 'textPayload:"msg=\"dispatch: request\""' "$@"
-  gcloud logging read "${filter% AND }" --project "$LOGGING_PROJECT" --format='value(textPayload)' \
+    'resource.labels.namespace_name="dispatch"' "$@"
+  gcloud logging read "${filter% AND }" --project "$LOGGING_PROJECT" "${flags[@]}" \
     >"$work/log" 2>"$work/gcloud" </dev/null ||
     cannot_measure "gcloud logging read failed: $(head -c 600 "$work/gcloud" | tr '\n' ' ')"
+}
+
+# access_log TERM...: the lines of Dispatch's access log in production's container logs that each
+# TERM of a Logging filter matches as well, into $work/log (container_log).
+access_log() {
+  container_log --format='value(textPayload)' 'textPayload:"msg=\"dispatch: request\""' "$@"
 }

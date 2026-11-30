@@ -180,22 +180,23 @@ export function gcloudCalls(dir: string): string[][] {
     .map((call) => call.split("\0").slice(0, -1));
 }
 
+/** The arguments of the `gcloud logging read` a look runs, with each of `flags`, for the entries of
+ *  the container logs in Dispatch's namespace that each of `terms` matches, as `container_log` of
+ *  `e2e/acceptance/lib.sh` builds them. */
+export function containerLogRead(flags: readonly string[], ...terms: readonly string[]): string[] {
+  const resource = ['resource.type="k8s_container"', 'resource.labels.namespace_name="dispatch"'];
+  const filter = [...resource, ...terms].join(" AND ");
+  return ["logging", "read", filter, "--project", loggingProject, ...flags];
+}
+
 /** The arguments of the `gcloud logging read` a look runs for the access log lines that each of
  *  `terms` matches as well, as `access_log` of `e2e/acceptance/lib.sh` builds its filter. */
 export function accessLogRead(...terms: readonly string[]): string[] {
-  return [
-    "logging",
-    "read",
-    [
-      'resource.type="k8s_container"',
-      'resource.labels.namespace_name="dispatch"',
-      'textPayload:"msg=\\"dispatch: request\\""',
-      ...terms,
-    ].join(" AND "),
-    "--project",
-    loggingProject,
-    "--format=value(textPayload)",
-  ];
+  return containerLogRead(
+    ["--format=value(textPayload)"],
+    'textPayload:"msg=\\"dispatch: request\\""',
+    ...terms
+  );
 }
 
 /** One access log line as Dispatch's server writes it through slog's text handler (the example of
