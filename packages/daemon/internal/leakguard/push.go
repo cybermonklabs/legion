@@ -405,11 +405,9 @@ func filedByAnother(name string, files map[string][]string) bool {
 // for each held remote, and with no git at all where no remote is held. For a pattern that ends
 // in "/", git reads only that directory of loose refs, and no other ref of the repository: a
 // pod's clone holds a loose ref under refs/jj/keep for each commit jj wrote, thousands of small
-// files on a slow mount, and the `--remotes=<name>` of rev-list that this read replaces read
-// every one of them to keep the refs under refs/remotes/<name>/ (dispatch://INFRA-3873). A
-// symref there, such as refs/remotes/origin/HEAD, names the commit of the ref it points at, as it
-// did under --remotes. A line that is no full object id is refused rather than handed on, since
-// rev-list would read it as a revision of some other kind.
+// files on a slow mount. A symref under refs/remotes/<name>/, such as refs/remotes/origin/HEAD,
+// names the commit of the ref it points at. A line that is no full object id is refused rather
+// than handed on, since rev-list would read it as a revision of some other kind.
 func (g *Guard) heldTips(ctx context.Context, dir string, held []string) (string, error) {
 	if len(held) == 0 {
 		return "", nil

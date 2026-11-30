@@ -183,6 +183,66 @@ func PackRefsCommand(workspace Workspace) (args, env []string, dir string, err e
 	return args, slices.Clone(isolatedGitConfig), workspace.Clone, nil
 }
 
+// PackLeftoversOf is each file of workspace's clone that a pack of the refs under refs/jj
+// (PackRefsCommand) a signal ended can have left: the clone's top-level packed-refs.lock and
+// packed-refs.new, each where it is there and no directory, and every `*.lock` under .git/refs/jj,
+// the lock of a loose ref the pack was pruning or of a keep ref jj was writing. It answers the
+// paths alone, in that order, as GitLocksOf does: which of them the pack left, by how it ended and
+// by each file's age, is the caller's to decide (internal/launcher's cleanUpAfter), and the caller
+// removes what it decides was the pack's. That is why this is the only way to them, for the reason
+// GitLocksOf is the only way to its walk.
+//
+// It answers only once the layout guard has held the workspace and its clone to the directories
+// Location names (guardWorkspace, refuseSymlinkedLayout), on every call: the launcher asks once
+// the pack has ended, up to the pack's bound after the guard of its pass and of PackRefsCommand.
+// A .git, .git/refs or .git/refs/jj that is a symlink, none of which git creates, is refused
+// before anything is answered: each path answered runs through them, and the guard's own walk
+// from .git follows no link, so a link a role put at .git/refs would otherwise point the removal
+// at `*.lock` files outside the clone. A .git that is missing or no directory is refused as
+// PackRefsCommand refuses it; a missing refs or refs/jj holds no lock and is no error. What is
+// left open runs from these reads to the caller's first read of each file, the limit GitLocksOf
+// names.
+func PackLeftoversOf(workspace Workspace) ([]string, error) {
+	if workspace.Dir == "" || workspace.Clone == "" {
+		return nil, errors.New("refusing to look for what a pack of the refs left in no workspace and clone: no layout guard can hold an empty path")
+	}
+	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
+		return nil, err
+	}
+	gitDir := filepath.Join(workspace.Clone, ".git")
+	jjRefs := filepath.Join(gitDir, "refs", "jj")
+	for _, dir := range []string{gitDir, filepath.Dir(jjRefs), jjRefs} {
+		info, err := os.Lstat(dir)
+		switch {
+		case err == nil && info.Mode()&fs.ModeSymlink != 0:
+			return nil, fmt.Errorf("refusing the files a pack of the refs of %s left: %s is a symlink, which git never creates", workspace.Clone, dir)
+		case err == nil && dir == gitDir && !info.IsDir():
+			return nil, fmt.Errorf("refusing the files a pack of the refs of %s left: %s is no directory", workspace.Clone, dir)
+		case errors.Is(err, fs.ErrNotExist) && dir != gitDir:
+		case err != nil:
+			return nil, fmt.Errorf("refusing the files a pack of the refs of %s left: %w", workspace.Clone, err)
+		}
+	}
+	var left []string
+	for _, name := range []string{"packed-refs.lock", "packed-refs.new"} {
+		path := filepath.Join(gitDir, name)
+		switch info, err := os.Lstat(path); {
+		case err == nil && !info.IsDir():
+			left = append(left, path)
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			return nil, fmt.Errorf("look for a left %s in %s: %w", name, gitDir, err)
+		}
+	}
+	err := walkLocks(jjRefs, "", func(path string, _ fs.DirEntry) error {
+		left = append(left, path)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return left, nil
+}
+
 // RemoveStaleCacheLocks removes every git lock file in the repository cache's bare repository
 // gitDir: the `<file>.lock` a fetch killed mid-update leaves beside a ref, packed-refs, HEAD or the
 // shallow file, which blocks every later update of that file. It also removes the `tmp_pack_*` and

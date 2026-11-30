@@ -139,9 +139,9 @@ func (c *lockClone) plant(path, content string, age time.Duration) string {
 // package drives a sweep over a workspace that derivation accepted. The numbers are the
 // package's, which a row changes on the sweep it was given rather than on the package, since
 // nothing but its own sweep reads them here. Its pack runs the real git through
-// procgroup.NoReaper, since no test of this package runs as PID 1, under the package's bounds: a
-// zero bound would end at once. A clone with no ref under refs/jj, which newLockClone's is,
-// starts no git at all.
+// procgroup.NoReaper, since no test of this package runs as PID 1, under the package's first
+// pass's bound, which a zero field would end at once. A clone with no ref under refs/jj, which
+// newLockClone's is, starts no git at all.
 func (c *lockClone) sweep(log *lockedBuffer, proc string) *gitLockSweep {
 	c.t.Helper()
 	ws, err := workspace.WorkspaceOf(c.dir)
@@ -151,7 +151,7 @@ func (c *lockClone) sweep(log *lockedBuffer, proc string) *gitLockSweep {
 	return &gitLockSweep{
 		proc: proc, guard: gitLockGuard, interval: gitLockInterval, recheck: time.Millisecond,
 		remove: os.Remove, now: time.Now,
-		git: "git", start: procgroup.NoReaper, firstBound: gitLockFirstPassBound, packBound: gitPackBound,
+		git: "git", start: procgroup.NoReaper, firstBound: gitLockFirstPassBound,
 		log: (&roleLog{stdout: log, stderr: log}).linef, ws: ws,
 	}
 }
@@ -828,7 +828,7 @@ func TestALearnWhoseDerivationFailedLearnsNothingFromALaterStart(t *testing.T) {
 	s := &gitLockSweep{
 		proc: procRoot(t, os.Getpid()), guard: gitLockGuard, interval: gitLockInterval,
 		recheck: time.Millisecond, remove: os.Remove, now: time.Now,
-		git: "git", start: procgroup.NoReaper, firstBound: gitLockFirstPassBound, packBound: gitPackBound,
+		git: "git", start: procgroup.NoReaper, firstBound: gitLockFirstPassBound,
 		log: (&roleLog{stdout: log, stderr: log}).linef,
 	}
 	s.learn(context.Background(), broken.dir)

@@ -123,14 +123,15 @@ const gitLockFirstPassBound = 30 * time.Second
 // gave the sweep its workspace, and held in ws. log is the launcher's own log line,
 // roleLog.linef, which carries no role prefix: the sweep belongs to no role.
 //
-// git, start, firstBound, packBound and expire are the pack's (gitpack.go): the program it runs,
-// "git" from the launcher's PATH, where a test puts a stand-in; the start it runs through, the
-// launcher's pid guard's, so PID 1's reaper leaves its exit to its own wait, which no default
-// stands in for (newGitLockSweep); the bound of the launcher's first pass and that of every other
-// pack, which a test shortens; and the clock that ends each bound, context.WithTimeout unless a
-// test ends it at a fact of its own. packFailed and packSame are what the pack remembers from one
-// pass to the next: the pack of the pass before did not succeed, so this one packs whatever the
-// count; and the pack before left the count as it was, whose line was written.
+// git, start, firstBound and expire are the pack's (gitpack.go): the program it runs, "git" from
+// the launcher's PATH, where a test puts a stand-in; the start it runs through, the launcher's pid
+// guard's, so PID 1's reaper leaves its exit to its own wait, which no default stands in for
+// (newGitLockSweep); the bound of the launcher's first pass, which a test shortens (every other
+// pack's is gitPackBound, which a test ends through expire); and the clock that ends each bound,
+// context.WithTimeout unless a test ends it at a fact of its own. packFailed and packSame are what
+// the pack remembers from one pass to the next: the pack of the pass before did not succeed, so
+// this one packs whatever the count; and the pack before left the count as it was, whose line was
+// written.
 //
 // mu serializes the passes, each with its pack, and the learning, so the pod's roles never sweep
 // or pack one clone twice at once and a role start that arrives while the first pass runs waits
@@ -147,7 +148,6 @@ type gitLockSweep struct {
 	git        string
 	start      procgroup.Starter
 	firstBound time.Duration
-	packBound  time.Duration
 	// expire makes the bound of the launcher's first pass and of every other pack, d from ctx
 	// (gitLockSweep.bounded): nil is context.WithTimeout's clock. Only a test sets it, to end a
 	// bound at a fact of a stand-in pack's run, which no load can move
@@ -210,9 +210,9 @@ type gitLockSweep struct {
 	// than once a minute for the pod's life. Only a pass that made every read it meant to and
 	// was not stopped forgets it (sweep), so a clone that breaks again is reported again.
 	refusal string
-	// packFailed says the last pack did not end with exit 0, or that a first pass's pack, which
-	// R2 asks for, did not happen because the pass was refused: the next pass that gets past the
-	// layout guard packs whatever the count (gitLockSweep.pack). It is false at the start.
+	// packFailed says the last pack did not end with exit 0, or that a first pass's pack did not
+	// happen because the pass was refused: the next pass that gets past the layout guard packs
+	// whatever the count (gitLockSweep.pack). It is false at the start.
 	packFailed bool
 	// packSame says the last pack exited 0 and left the count under refs/jj as it was, and wrote
 	// its line, so the next such pack writes none: refs git does not pack, a broken one or a file
@@ -276,8 +276,9 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 // /proc a test points the sweep at are read here, in the caller's own goroutine, and never inside
 // the ticker's: they are package variables, and a goroutine still reading one after the test
 // restored it is a data race the race detector fails the test for (serveTestPG reads its
-// interval the same way). The guard and the two bounds of the pack, the first pass's and every
-// other pack's, are constants nothing writes; a test that varies one writes the sweep's own field.
+// interval the same way). The guard, the first pass's bound and every other pack's (gitPackBound)
+// are constants nothing writes; a test that varies the first two writes the sweep's own field, and
+// one that ends a pack's bound early ends it through expire.
 //
 // The pack's start is the caller's, start, and has no default: the launcher's is its pid guard's
 // (serveGitLockSweep) and a test's procgroup.NoReaper. A default here would be a start the
@@ -288,7 +289,7 @@ func newGitLockSweep(log func(format string, args ...any), start procgroup.Start
 	s := &gitLockSweep{
 		proc: gitLockProc, guard: gitLockGuard, interval: gitLockInterval, recheck: gitLockRecheck,
 		remove: gitLockRemove, now: time.Now, log: log,
-		git: "git", start: start, firstBound: gitLockFirstPassBound, packBound: gitPackBound,
+		git: "git", start: start, firstBound: gitLockFirstPassBound,
 	}
 	dir, err := os.Getwd()
 	if err != nil {
@@ -430,10 +431,10 @@ func (s *gitLockSweep) pass(ctx context.Context, first bool) bool {
 //
 // The pack of the loose refs under refs/jj runs after the locks are decided, in the same pass and
 // under mu, and only where the walk answered without an error: the walk is the layout guard, so a
-// pass it refused starts no git. Such a pass under the first pass's rule is a pack R2 asks for
-// that did not happen, so it sets packFailed and the next pass that gets past the guard packs
-// whatever the count; a refused clock pass leaves packFailed as it was. A pass whose /proc read
-// failed still packs: the pack reads no lock, and its own cleanup reads /proc again.
+// pass it refused starts no git. Such a pass under the first pass's rule is a pack that did not
+// happen, so it sets packFailed and the next pass that gets past the guard packs whatever the
+// count; a refused clock pass leaves packFailed as it was. A pass whose /proc read failed still
+// packs: the pack reads no lock, and its own cleanup reads /proc again.
 //
 // A pass that found no worktree entry whose gitdir names this workspace (workspace.GitLocksOf's
 // unswept, one of the cases of internal/workspace's gitWorktreeEntries table) decides the locks

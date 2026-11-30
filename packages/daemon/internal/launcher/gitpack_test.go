@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -22,11 +23,11 @@ import (
 )
 
 // The rows of this file are the sweep's pack of the loose refs under refs/jj of the clone
-// (gitpack.go), one row of INFRA-3873's state table each, all named TestRefPack… so that
-// `go test -run 'TestRefPack'` runs every one. Each works the real clone newJJClone builds, with its
-// refs written by `git update-ref --stdin`, a /proc root of its own (procRoot), and in the sweep's
-// git field either the real git or a stand-in the row writes; the sweep starts it through
-// procgroup.NoReaper, since no test of this package runs as PID 1 (lockClone.sweep).
+// (gitpack.go), all named TestRefPack… so that `go test -run 'TestRefPack'` runs every one. Each
+// works the real clone newJJClone builds, with its refs written by `git update-ref --stdin`, a
+// /proc root of its own (procRoot), and in the sweep's git field either the real git or a stand-in
+// the row writes; the sweep starts it through procgroup.NoReaper, since no test of this package
+// runs as PID 1 (lockClone.sweep).
 //
 // A row that stops a pack at its bound ends that bound at a fact of the stand-in's run, the moment
 // it has made its files, rather than at a time a loaded machine can reach first (standInBound).
@@ -182,10 +183,13 @@ func requireNoStart(t *testing.T, started string, log *lockedBuffer) {
 // leftRef is the keep ref whose lock a stand-in pack leaves under refs/jj.
 const leftRef = "k0"
 
-// leaveFiles is the part of a stand-in pack that leaves what a git stopped mid-pack leaves:
-// packed-refs.lock, which git closes as soon as it takes it (git 2.47.3 refs/packed-backend.c,
-// packed_refs_lock), packed-refs.new, and the lock of a ref under refs/jj; then ready, which says
-// all three are there. packed-refs itself it leaves as it was.
+// leaveFiles is the part of a stand-in pack that leaves what a git a SIGKILL ended mid-pack
+// leaves, since no handler of git's ran: packed-refs.lock, which git closes as soon as it takes it
+// (git 2.47.3 refs/packed-backend.c, packed_refs_lock), packed-refs.new, and the lock of a ref
+// under refs/jj; then ready, which says all three are there. packed-refs itself it leaves as it
+// was. A git a SIGTERM ends removes its packed-refs.lock and packed-refs.new first, so every
+// stand-in that runs it dies by SIGKILL: it ignores SIGTERM, which leaves it to the stop's
+// SIGKILL, or kills itself.
 func leaveFiles(ready string) string {
 	return ": > .git/packed-refs.lock\n: > .git/packed-refs.new\n: > .git/refs/jj/keep/" + leftRef + ".lock\n: > " + shellprefix.Literal(ready) + "\n"
 }
@@ -311,8 +315,7 @@ func readEpoch(t *testing.T, path string) time.Time {
 	return time.Unix(whole, fraction*int64(time.Microsecond))
 }
 
-// The state table's numbered parts, the six of the check c-pack-pass, each a subtest over a clone
-// of its own.
+// The sweep's pack in six parts, each a subtest over a clone of its own.
 func TestRefPack(t *testing.T) {
 	t.Parallel()
 
@@ -632,8 +635,83 @@ func TestRefPackReportsEachFailedPack(t *testing.T) {
 	}
 }
 
+// roleDelete is a role's `git update-ref --stdin` transaction in the clone that deletes a packed
+// ref: from its prepare to its commit git holds packed-refs.lock (lock), with no descriptor open
+// on it.
+type roleDelete struct {
+	c      *packClone
+	ref    string
+	lock   string
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.Reader
+}
+
+// startRoleDelete starts the transaction that deletes ref, its git run with args before
+// update-ref, and sends it start, delete and prepare. The row's cleanup kills it where it still
+// runs, as one that waits for a lock the row's pass holds does.
+func (c *packClone) startRoleDelete(ref string, args ...string) *roleDelete {
+	c.t.Helper()
+	cmd := exec.Command("git", append(args, "update-ref", "--stdin")...)
+	cmd.Dir, cmd.Env = c.clone, c.run.Env
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		c.t.Fatal(err)
+	}
+	c.t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	if _, err := fmt.Fprintf(stdin, "start\ndelete %s\nprepare\n", ref); err != nil {
+		c.t.Fatal(err)
+	}
+	return &roleDelete{c: c, ref: ref, lock: filepath.Join(c.gitDir, "packed-refs.lock"), cmd: cmd, stdin: stdin, stdout: stdout}
+}
+
+// prepared waits for the transaction's answer to its prepare, the moment it holds lock.
+func (r *roleDelete) prepared(t *testing.T) {
+	t.Helper()
+	said := make([]byte, 0, 64)
+	for !strings.Contains(string(said), "prepare: ok\n") {
+		chunk := make([]byte, 64)
+		n, err := r.stdout.Read(chunk)
+		if err != nil {
+			t.Fatalf("the role's git update-ref said %q and then: %v", said, err)
+		}
+		said = append(said, chunk[:n]...)
+	}
+	if swept(r.lock) {
+		t.Fatal("the role's transaction holds no packed-refs.lock after its prepare")
+	}
+}
+
+// requireCommits fails the row where the sweep's pass removed the role's lock, or where the role's
+// commit after it fails or leaves the ref it deleted.
+func (r *roleDelete) requireCommits(t *testing.T, log *lockedBuffer) {
+	t.Helper()
+	if swept(r.lock) || strings.Contains(log.String(), "removed the git lock "+strconv.Quote(r.lock)+",") {
+		t.Fatalf("the sweep removed the role's packed-refs.lock after the stopped pack; the log:\n%s", log.String())
+	}
+	if _, err := fmt.Fprint(r.stdin, "commit\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.cmd.Wait(); err != nil {
+		t.Fatalf("the role's transaction failed its commit after the sweep's pass: %v; the log:\n%s", err, log.String())
+	}
+	if refs := r.c.run.Run(r.c.clone, "git", "for-each-ref", r.ref); refs != "" {
+		t.Fatalf("the role's committed delete left %q", refs)
+	}
+}
+
 // git 2.47.3 holds packed-refs.lock with no open descriptor, so a role's live lock and a stopped
-// pack's look alike to /proc. A pack stopped after its commit and its unlock has let its lock go,
+// pack's look alike to /proc. A pack killed after its commit and its unlock has let its lock go,
 // and a packed-refs.lock then is a role's: newer than the packed-refs the pack wrote, it stays,
 // and the role's transaction commits.
 func TestRefPackLeavesARolesPackedRefsLockAfterTheStoppedPackCommitted(t *testing.T) {
@@ -646,66 +724,67 @@ func TestRefPackLeavesARolesPackedRefsLockAfterTheStoppedPackCommitted(t *testin
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t))
 	// Its commit (packed-refs.new renamed over packed-refs) and its unlock, then a wait to be
-	// stopped: the pack killed in its prune phase.
-	s.git = standInGit(t, ": > .git/packed-refs.lock\ncp .git/packed-refs .git/packed-refs.new\nmv -f .git/packed-refs.new .git/packed-refs\nrm -f .git/packed-refs.lock\n: > "+shellprefix.Literal(ready)+"\n"+waitForever)
+	// stopped that ignores SIGTERM: the pack killed in its prune phase by the stop's SIGKILL.
+	s.git = standInGit(t, "trap '' TERM\n: > .git/packed-refs.lock\ncp .git/packed-refs .git/packed-refs.new\nmv -f .git/packed-refs.new .git/packed-refs\nrm -f .git/packed-refs.lock\n: > "+shellprefix.Literal(ready)+"\n"+waitForever)
 	bound := newStandInBound()
 	s.expire = bound.expire
 	p := startPass(t, s, context.Background(), false, bound)
 	awaitFile(t, ready)
-
-	// The role's transaction: a delete of a packed ref holds packed-refs.lock from its prepare
-	// to its commit, with no descriptor open on it.
-	role := exec.Command("git", "update-ref", "--stdin")
-	role.Dir, role.Env = c.clone, c.run.Env
-	stdin, err := role.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := role.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := role.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = stdin.Close(); _ = role.Wait() })
-	if _, err := fmt.Fprint(stdin, "start\ndelete refs/heads/gone\nprepare\n"); err != nil {
-		t.Fatal(err)
-	}
-	said := make([]byte, 0, 64)
-	for !strings.Contains(string(said), "prepare: ok\n") {
-		chunk := make([]byte, 64)
-		n, err := stdout.Read(chunk)
-		if err != nil {
-			t.Fatalf("the role's git update-ref said %q and then: %v", said, err)
-		}
-		said = append(said, chunk[:n]...)
-	}
-	lock := filepath.Join(c.gitDir, "packed-refs.lock")
-	if swept(lock) {
-		t.Fatal("the role's transaction holds no packed-refs.lock after its prepare")
-	}
+	role := c.startRoleDelete("refs/heads/gone")
+	role.prepared(t)
 
 	bound.end()
 	p.wait(t)
-	if swept(lock) || strings.Contains(log.String(), "removed the git lock "+strconv.Quote(lock)+",") {
-		t.Fatalf("the sweep removed the role's packed-refs.lock after the stopped pack; the log:\n%s", log.String())
-	}
-	if _, err := fmt.Fprint(stdin, "commit\n"); err != nil {
-		t.Fatal(err)
-	}
-	if err := stdin.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := role.Wait(); err != nil {
-		t.Fatalf("the role's transaction failed its commit after the sweep's pass: %v; the log:\n%s", err, log.String())
-	}
-	if refs := c.run.Run(c.clone, "git", "for-each-ref", "refs/heads/gone"); refs != "" {
-		t.Fatalf("the role's committed delete left %q", refs)
-	}
+	requireLine(t, log, stoppedLine(s, gitPackBound, "signal: killed"))
+	role.requireCommits(t, log)
 }
 
-// A pack stopped between its commit and its unlock leaves its packed-refs.lock older than the
+// A pack a SIGTERM ended removed its own packed-refs.lock in git's handler before it died, so a
+// packed-refs.lock there at the clock pass's read is a role's: one a role's git, waiting for the
+// pack's lock, took in the gap between that removal and the read. It stays, as does the
+// packed-refs.new the role's prepare wrote, and the role's transaction commits; the lock under
+// refs/jj the pack left beside them goes.
+func TestRefPackLeavesARolesPackedRefsLockAfterTheStoppedPackDiedByTerm(t *testing.T) {
+	t.Parallel()
+	c := newPackClone(t)
+	c.writeRefs("refs/heads/gone")
+	c.run.Run(c.clone, "git", "pack-refs", "--all")
+	c.writeRefs(keepRefs("k", 64)...)
+	dir := t.TempDir()
+	ready, held := filepath.Join(dir, "ready"), filepath.Join(dir, "held")
+	log := &lockedBuffer{}
+	s := c.sweep(log, procRoot(t))
+	// Its packed-refs.lock and a prune lock under refs/jj, then a wait to be stopped. Its TERM trap
+	// is git's handler: it removes packed-refs.lock, and the stand-in then dies by SIGTERM. Between
+	// the two it waits for held, which the row writes once the role holds the lock, so the sweep
+	// reads the files only once the role's lock is there.
+	jjLock := filepath.Join(c.gitDir, "refs", "jj", "keep", leftRef+".lock")
+	s.git = standInGit(t, ": > .git/packed-refs.lock\n: > .git/refs/jj/keep/"+leftRef+".lock\n"+
+		"trap 'rm -f .git/packed-refs.lock; until [ -e "+shellprefix.Literal(held)+" ]; do sleep 0.01; done; trap - TERM; kill -TERM $$' TERM\n"+
+		": > "+shellprefix.Literal(ready)+"\n"+waitForever)
+	bound := newStandInBound()
+	s.expire = bound.expire
+	p := startPass(t, s, context.Background(), false, bound)
+	awaitFile(t, ready)
+	// The role's git waits for the pack's lock, as a role's git does, and for longer than git's
+	// own 1 s (core.packedRefsTimeout), so a loaded machine cannot end its wait before the stop.
+	role := c.startRoleDelete("refs/heads/gone", "-c", "core.packedRefsTimeout=60000")
+
+	bound.end()
+	role.prepared(t)
+	if err := os.WriteFile(held, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.wait(t)
+	requireLine(t, log, stoppedLine(s, gitPackBound, "signal: terminated"))
+	requireRemoved(t, log, jjLock)
+	if roleNew := filepath.Join(c.gitDir, "packed-refs.new"); swept(roleNew) {
+		t.Fatalf("the sweep removed the packed-refs.new the role's prepare wrote; the log:\n%s", log.String())
+	}
+	role.requireCommits(t, log)
+}
+
+// A pack killed between its commit and its unlock leaves its packed-refs.lock older than the
 // packed-refs it wrote: that lock is the pack's, and the pass removes it.
 func TestRefPackRemovesItsLockLeftBetweenItsCommitAndItsUnlock(t *testing.T) {
 	t.Parallel()
@@ -715,19 +794,22 @@ func TestRefPackRemovesItsLockLeftBetweenItsCommitAndItsUnlock(t *testing.T) {
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	// The lock's mtime is set a second back, still after the pack's start less the sweep's
-	// margin, so packed-refs, written after it, is newer than it on any file clock.
-	s.git = standInGit(t, ": > .git/packed-refs.lock\ntouch -d \"@$((EPOCHSECONDS - 1))\" .git/packed-refs.lock\ncp .git/packed-refs .git/packed-refs.new\nmv -f .git/packed-refs.new .git/packed-refs\n: > "+shellprefix.Literal(ready)+"\n"+waitForever)
+	// margin, so packed-refs, written after it, is newer than it on any file clock. It ignores
+	// SIGTERM, so the stop's SIGKILL ends it.
+	s.git = standInGit(t, "trap '' TERM\n: > .git/packed-refs.lock\ntouch -d \"@$((EPOCHSECONDS - 1))\" .git/packed-refs.lock\ncp .git/packed-refs .git/packed-refs.new\nmv -f .git/packed-refs.new .git/packed-refs\n: > "+shellprefix.Literal(ready)+"\n"+waitForever)
 	bound := newStandInBound()
 	s.expire = bound.expire
 	p := startPass(t, s, context.Background(), false, bound)
 	awaitFile(t, ready)
 	bound.end()
 	p.wait(t)
+	requireLine(t, log, stoppedLine(s, gitPackBound, "signal: killed"))
 	requireRemoved(t, log, filepath.Join(c.gitDir, "packed-refs.lock"))
 }
 
 // A packed-refs.lock already there before the pack started is no file the pack left, and stays
-// for the 15-minute rule; a packed-refs.new the pack left beside it goes.
+// for the 15-minute rule; a packed-refs.new the pack left beside it, killed by the stop's SIGKILL,
+// goes.
 func TestRefPackLeavesALockOlderThanItsStartToTheGuard(t *testing.T) {
 	t.Parallel()
 	c := newPackClone(t)
@@ -736,7 +818,7 @@ func TestRefPackLeavesALockOlderThanItsStartToTheGuard(t *testing.T) {
 	ready := filepath.Join(t.TempDir(), "ready")
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
-	s.git = standInGit(t, ": > .git/packed-refs.new\n: > "+shellprefix.Literal(ready)+"\n"+waitForever)
+	s.git = standInGit(t, "trap '' TERM\n: > .git/packed-refs.new\n: > "+shellprefix.Literal(ready)+"\n"+waitForever)
 	bound := newStandInBound()
 	s.expire = bound.expire
 	p := startPass(t, s, context.Background(), false, bound)
@@ -792,8 +874,37 @@ func TestRefPackRemovesNothingWhenItCannotReadProc(t *testing.T) {
 	}
 }
 
+// The cleanup reads the files a stopped pack left behind the layout guard
+// (workspace.PackLeftoversOf): a refs/jj that a role made a symlink while the pack ran removes
+// nothing, neither through the link nor beside it, and refuses with the sweep's own line; the
+// next pass packs and decides again.
+func TestRefPackCleanupRemovesNothingWhereTheLayoutGuardRefuses(t *testing.T) {
+	t.Parallel()
+	c := newPackClone(t)
+	c.writeRefs(keepRefs("k", 64)...)
+	log := &lockedBuffer{}
+	s := c.sweep(log, procRoot(t, os.Getpid()))
+	away := filepath.Join(t.TempDir(), "away")
+	link := filepath.Join(c.gitDir, "refs", "jj")
+	s.git = standInGit(t, leaveFiles(filepath.Join(t.TempDir(), "ready"))+
+		"mv .git/refs/jj "+shellprefix.Literal(away)+"\nln -s "+shellprefix.Literal(away)+" .git/refs/jj\nkill -KILL $$\n")
+	s.pass(context.Background(), false)
+	left := c.leftFiles()
+	left[2] = filepath.Join(away, "keep", leftRef+".lock")
+	for _, path := range left {
+		if swept(path) {
+			t.Fatalf("a cleanup the layout guard refused removed %s; the log:\n%s", path, log.String())
+		}
+	}
+	requireLine(t, log, fmt.Sprintf("launcher: the git lock sweep: %q", fmt.Sprintf("the clone of %s: refusing the files a pack of the refs of %s left: %s is a symlink, which git never creates", s.ws.Dir, s.ws.Clone, link)))
+	if !s.packFailed {
+		t.Fatalf("a pack a signal ended left packFailed clear; the log:\n%s", log.String())
+	}
+}
+
 // A pack the container's end stopped is cleaned up in that same pass, by the clock pass's rule,
-// under a bound of its own, and the pass returns within it.
+// under a bound of its own, and the pass returns within it. It ignores SIGTERM, so the stop's
+// SIGKILL ends it and its packed-refs.lock and packed-refs.new are its own.
 func TestRefPackStoppedByTheContainersEndCleansUpInThatPass(t *testing.T) {
 	t.Parallel()
 	c := newPackClone(t)
@@ -801,7 +912,7 @@ func TestRefPackStoppedByTheContainersEndCleansUpInThatPass(t *testing.T) {
 	ready := filepath.Join(t.TempDir(), "ready")
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
-	s.git = standInGit(t, leaveFiles(ready)+waitForever)
+	s.git = standInGit(t, "trap '' TERM\n"+leaveFiles(ready)+waitForever)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	p := startPass(t, s, ctx, false, nil)
@@ -813,7 +924,7 @@ func TestRefPackStoppedByTheContainersEndCleansUpInThatPass(t *testing.T) {
 		t.Fatalf("the pass returned %s after the container's end, past the %s its stop and its cleanup may take; the log:\n%s", returned.Sub(ended), limit, log.String())
 	}
 	requireLine(t, log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q was stopped at the container's end (SIGTERM, then SIGKILL after %s), which ended it with %q",
-		s.ws.Clone, procgroup.StopGrace, "signal: terminated"))
+		s.ws.Clone, procgroup.StopGrace, "signal: killed"))
 	for _, path := range c.leftFiles() {
 		requireRemoved(t, log, path)
 	}
@@ -892,8 +1003,8 @@ func TestRefPackKeepsARefNamedPackedRefsNew(t *testing.T) {
 }
 
 // The layout guard holds the pack as it holds the walk: a pass over a clone whose .git is a
-// symlink starts no git. At a first pass that is a pack R2 asks for that did not happen, so the
-// next pass that gets past the guard packs whatever the count; at a clock pass it changes nothing.
+// symlink starts no git. At a first pass that is a pack that did not happen, so the next pass
+// that gets past the guard packs whatever the count; at a clock pass it changes nothing.
 func TestRefPackNoPackWhereTheLayoutGuardRefuses(t *testing.T) {
 	t.Parallel()
 	for _, first := range []bool{true, false} {

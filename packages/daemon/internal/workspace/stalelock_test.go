@@ -261,6 +261,36 @@ func TestRemoveStaleGitLocksRemovesALeftPackedRefsNew(t *testing.T) {
 	})
 }
 
+// packLayout is a workspace and its clone where Location puts them, each a directory, with the
+// clone's .git one: the layout the guard holds the launcher's pack to.
+func packLayout(t *testing.T) Workspace {
+	t.Helper()
+	located, err := Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "infra-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Join(located.Clone, ".git"), located.Dir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return located
+}
+
+// linkedAside moves path aside and leaves a symlink to it in its place, as a role that can write
+// the volume could, and answers the link.
+func linkedAside(t *testing.T, path string) string {
+	t.Helper()
+	moved := filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, path); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // PackRefsCommand, the launcher's pack of the loose refs under refs/jj, answers its command only
 // once the layout guard holds the workspace and its clone to the layout, and a clone's .git to a
 // directory git made: a symlink at any of them is refused before anything is answered, so no pack
@@ -268,36 +298,10 @@ func TestRemoveStaleGitLocksRemovesALeftPackedRefsNew(t *testing.T) {
 // program, the configuration git reads (none of the system's or the user's), and the clone.
 func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 	t.Parallel()
-	layout := func(t *testing.T) Workspace {
-		t.Helper()
-		located, err := Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "infra-1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, dir := range []string{filepath.Join(located.Clone, ".git"), located.Dir} {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return located
-	}
-	// linked moves path aside and leaves a symlink to it in its place, as a role that can write
-	// the volume could, and answers the link.
-	linked := func(t *testing.T, path string) string {
-		t.Helper()
-		moved := filepath.Join(t.TempDir(), "moved")
-		if err := os.Rename(path, moved); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(moved, path); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
 
 	t.Run("a sound layout answers the command", func(t *testing.T) {
 		t.Parallel()
-		ws := layout(t)
+		ws := packLayout(t)
 		args, env, dir, err := PackRefsCommand(ws)
 		if err != nil {
 			t.Fatal(err)
@@ -315,13 +319,13 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 	})
 
 	for name, plant := range map[string]func(*testing.T, Workspace) string{
-		"a clone that is a symlink":     func(t *testing.T, ws Workspace) string { return linked(t, ws.Clone) },
-		"a workspace that is a symlink": func(t *testing.T, ws Workspace) string { return linked(t, ws.Dir) },
-		"a .git that is a symlink":      func(t *testing.T, ws Workspace) string { return linked(t, filepath.Join(ws.Clone, ".git")) },
+		"a clone that is a symlink":     func(t *testing.T, ws Workspace) string { return linkedAside(t, ws.Clone) },
+		"a workspace that is a symlink": func(t *testing.T, ws Workspace) string { return linkedAside(t, ws.Dir) },
+		"a .git that is a symlink":      func(t *testing.T, ws Workspace) string { return linkedAside(t, filepath.Join(ws.Clone, ".git")) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ws := layout(t)
+			ws := packLayout(t)
 			link := plant(t, ws)
 			args, env, dir, err := PackRefsCommand(ws)
 			if err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
@@ -337,6 +341,90 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 		t.Parallel()
 		if _, _, _, err := PackRefsCommand(Workspace{}); err == nil {
 			t.Fatal("PackRefsCommand answered a command for no workspace, which no guard held")
+		}
+	})
+}
+
+// PackLeftoversOf, where the launcher reads the files a stopped pack can have left, answers the
+// clone's top-level packed-refs.lock and packed-refs.new and every lock under refs/jj, and nothing
+// else: no other lock of the clone, no ref, no packed-refs.new that is a directory. It answers
+// them only once the layout guard holds the workspace and its clone to the layout, and refuses a
+// .git, .git/refs or .git/refs/jj that is a symlink before anything is answered, so no removal
+// follows a link a role put there to the locks of a directory outside the clone.
+func TestPackLeftoversOfRefusesASymlinkedLayout(t *testing.T) {
+	t.Parallel()
+	// plant writes an empty file at each of names under the clone's .git, with the directories
+	// above it, and answers their paths.
+	plant := func(t *testing.T, ws Workspace, names ...string) []string {
+		t.Helper()
+		paths := make([]string, len(names))
+		for i, name := range names {
+			paths[i] = filepath.Join(ws.Clone, ".git", filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(paths[i]), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(paths[i], nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return paths
+	}
+
+	t.Run("a sound layout answers the files a pack can leave", func(t *testing.T) {
+		t.Parallel()
+		ws := packLayout(t)
+		// In the order it answers them: the two top-level files, then refs/jj as WalkDir reads it.
+		want := plant(t, ws, "packed-refs.lock", "packed-refs.new", "refs/jj/b.lock", "refs/jj/keep/a.lock")
+		plant(t, ws, "index.lock", "refs/heads/main.lock", "refs/heads/packed-refs.new", "refs/jj/keep/c")
+		got, err := PackLeftoversOf(ws)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("PackLeftoversOf = %q, %v; want %q", got, err, want)
+		}
+	})
+
+	t.Run("a missing refs or refs/jj and a packed-refs.new that is a directory answer nothing", func(t *testing.T) {
+		t.Parallel()
+		ws := packLayout(t)
+		gitDir := filepath.Join(ws.Clone, ".git")
+		if err := os.Mkdir(filepath.Join(gitDir, "packed-refs.new"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := PackLeftoversOf(ws); err != nil || got != nil {
+			t.Fatalf("PackLeftoversOf with no .git/refs = %q, %v; want nothing and no error", got, err)
+		}
+		plant(t, ws, "refs/heads/main.lock")
+		if got, err := PackLeftoversOf(ws); err != nil || got != nil {
+			t.Fatalf("PackLeftoversOf with no .git/refs/jj = %q, %v; want nothing and no error", got, err)
+		}
+	})
+
+	for name, linked := range map[string]func(Workspace) string{
+		"a clone that is a symlink":        func(ws Workspace) string { return ws.Clone },
+		"a workspace that is a symlink":    func(ws Workspace) string { return ws.Dir },
+		"a .git that is a symlink":         func(ws Workspace) string { return filepath.Join(ws.Clone, ".git") },
+		"a .git/refs that is a symlink":    func(ws Workspace) string { return filepath.Join(ws.Clone, ".git", "refs") },
+		"a .git/refs/jj that is a symlink": func(ws Workspace) string { return filepath.Join(ws.Clone, ".git", "refs", "jj") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ws := packLayout(t)
+			// Files the link then names, each of which a walk through it would answer.
+			plant(t, ws, "packed-refs.lock", "refs/jj/keep/a.lock")
+			link := linkedAside(t, linked(ws))
+			got, err := PackLeftoversOf(ws)
+			if err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+				t.Fatalf("PackLeftoversOf over %s answered %v, want a refusal naming the link", link, err)
+			}
+			if got != nil {
+				t.Fatalf("a refused PackLeftoversOf answered %q beside its refusal", got)
+			}
+		})
+	}
+
+	t.Run("no workspace at all", func(t *testing.T) {
+		t.Parallel()
+		if _, err := PackLeftoversOf(Workspace{}); err == nil {
+			t.Fatal("PackLeftoversOf answered files for no workspace, which no guard held")
 		}
 	})
 }

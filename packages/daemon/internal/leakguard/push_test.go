@@ -854,15 +854,13 @@ func TestAPushReadsACommitOnlyAnotherRemoteHolds(t *testing.T) {
 }
 
 // The guard reads what a push's destination holds from the held remotes' own remote-tracking refs
-// and from no other ref (dispatch://INFRA-3873). A pod's clone holds a loose ref under
-// refs/jj/keep for each commit jj wrote, thousands of small files on a slow mount, and `git
-// rev-list <tip> --not --remotes=<remote>` read every ref of the clone, those included, to keep
-// the few under refs/remotes/<remote>/. The repository here holds 500 such refs; refs under
-// refs/remotes/origin/, a symref HEAD among them; refs under mirror, a second remote of the
+// and from no other ref. A pod's clone holds a loose ref under refs/jj/keep for each commit jj
+// wrote, thousands of small files on a slow mount. The repository here holds 500 such refs; refs
+// under refs/remotes/origin/, a symref HEAD among them; refs under mirror, a second remote of the
 // destination's URL; and, under other, a remote of another repository, a commit the pushed tip
-// reaches that neither of the destination's remotes holds, so a read of every remote's refs
-// reads other commits than a read of the held ones. Each row is a push the guard reads: to origin
-// by name, of a ref the destination has at a commit this repository holds and of a ref the push
+// reaches that neither of the destination's remotes holds, so a read of every remote's refs reads
+// other commits than a read of the held ones. Each row is a push the guard reads: to origin by
+// name, of a ref the destination has at a commit this repository holds and of a ref the push
 // creates; to the URL origin and mirror share, which holds both; and to a URL no remote names,
 // which holds none.
 //
