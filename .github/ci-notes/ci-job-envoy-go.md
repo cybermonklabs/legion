@@ -3,7 +3,8 @@
 Derivations of `.github/workflows/ci-job-envoy-go.yaml`. Three steps point here: the unit step,
 the backend count and the step that starts a second Postgres for envoy-go-race-impossible.
 Each step's `# why:` line names its section below. The workflow's other `# why:` lines name
-`.github/ci-notes/ci.md` or `docs/testing.md`. A value's own arithmetic stays beside the value.
+`.github/ci-notes/ci.md`, `.github/ci-notes/ci-job-envoy-go-race-api.md` or `docs/testing.md`.
+A value's own arithmetic stays beside the value.
 The legs themselves, and the rows that run alone, are
 `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`.
 

@@ -409,7 +409,6 @@ func indexRouteDeclarations(routes []routeDecl) map[string]*routeDecl {
 // declaredRoute is the declaration of one route, by "<method> <pattern>", test hooks included,
 // and false where no route file declares it: a routeRow that shares a core with a /api/v1 route
 // copies a fact of that route's declaration through it (declaredRead).
-// It reads the index from declaredRoutesByName.
 func declaredRoute(name string) (routeDecl, bool) {
 	if route := declaredRoutesByName()[name]; route != nil {
 		return *route, true
