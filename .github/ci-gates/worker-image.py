@@ -84,4 +84,5 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     'packages/envoy/fileerr/**',
     'packages/envoy/pgdsn/**',
     'packages/envoy/programfile/**',
+    'packages/envoy/cicase/**',
 ])
