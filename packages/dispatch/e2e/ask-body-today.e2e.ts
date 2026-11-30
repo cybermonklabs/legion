@@ -287,20 +287,18 @@ async function readFirstLine(
 /** An open ask's first line: the kind, the asker and the time, in that order, on a line of its
  *  own above the words, from the words' left edge, at every width of the body
  *  (dispatch://INFRA-6757/spec#b-r-source-line). In a body narrower than 32rem a part can take a
- *  line of its own, in the same order; the asker and the time share one line. */
-async function expectRow(
-  body: Locator,
-  question: string,
-  authorName: string | RegExp
-): Promise<void> {
+ *  line of its own, in the same order; the asker and the time share one line. `author` is the
+ *  asker's name, or the asker's own element where its words are not known ahead. */
+async function expectRow(body: Locator, question: string, author: string | Locator): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   const kind = body.getByText(KIND).first();
-  const author = body.getByText(authorName, { exact: true }).first();
+  const asker =
+    typeof author === "string" ? body.getByText(author, { exact: true }).first() : author;
   const time = body.locator("time").first();
-  for (const part of [words, kind, author, time]) await expect(part).toBeVisible();
+  for (const part of [words, kind, asker, time]) await expect(part).toBeVisible();
   // One read of one layout: the visibility waits above say each part is drawn, not that the rows
   // above the ask will not move before a later read.
-  const { first, parts: boxes, words: wordsBox } = await readFirstLine(words, [kind, author, time]);
+  const { first, parts: boxes, words: wordsBox } = await readFirstLine(words, [kind, asker, time]);
   const [kindBox, authorBox, timeBox] = boxes;
   // The line's foot first: beside the words, as the base drew it, it stands below their top.
   for (const box of boxes) {
@@ -483,10 +481,14 @@ interface LineSurface {
     page: Page,
     seed: AskTodaySeed,
     long: string
-  ): Promise<{ asker: string | RegExp; card: Locator; question: string }>;
+  ): Promise<{ asker?: string; card: Locator; question: string }>;
 }
 
-const CAROL = /^carol\b/;
+/** The asker's own element on an open ask's first line: the part the time shares a line with,
+ *  before it (`AskBody.tsx`'s `firstLine`). */
+function askerBesideTheTime(body: Locator): Locator {
+  return body.locator("time").first().locator("xpath=../*[1]");
+}
 
 const LINE_SURFACES: readonly LineSurface[] = [
   {
@@ -499,7 +501,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
         await wide(page);
         await page.goto(inboxAt(long));
       }
-      return { asker: CAROL, card: ask(inboxPane(page), long), question: LONG_QUESTION };
+      return { card: ask(inboxPane(page), long), question: LONG_QUESTION };
     },
   },
   {
@@ -509,7 +511,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
       await wide(page);
       await page.goto("/agents");
       await peekTrigger(page).click();
-      return { asker: CAROL, card: ask(drawer(page), long), question: LONG_QUESTION };
+      return { card: ask(drawer(page), long), question: LONG_QUESTION };
     },
   },
   {
@@ -530,7 +532,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     async open(page, seed, long) {
       if (!isPhone(page)) await wide(page);
       await page.goto(conversation(seed));
-      return { asker: CAROL, card: turn(page, long), question: LONG_QUESTION };
+      return { card: turn(page, long), question: LONG_QUESTION };
     },
   },
   {
@@ -539,7 +541,6 @@ const LINE_SURFACES: readonly LineSurface[] = [
       if (!isPhone(page)) await wide(page);
       await page.goto(`/issues/${seed.key}/dashboard`);
       return {
-        asker: CAROL,
         card: page.getByTestId(`dashboard-item-ask-${long}`),
         question: LONG_QUESTION,
       };
@@ -573,7 +574,14 @@ test("the first line stands above the question on every surface @phone @pr", asy
       await expect(shown.card).toBeVisible();
       const body = shown.card.locator(BODY);
       await expect(body).toHaveCount(1);
-      await expectRow(body, shown.question, shown.asker);
+      if (shown.asker === undefined) {
+        // carol's ask names her, the person her session acted for, beside the time.
+        const asker = askerBesideTheTime(body);
+        await expect(asker).toContainText(/carol/i);
+        await expectRow(body, shown.question, asker);
+      } else {
+        await expectRow(body, shown.question, shown.asker);
+      }
       await expectWholeColumn(body, shown.question, true);
     });
   }
