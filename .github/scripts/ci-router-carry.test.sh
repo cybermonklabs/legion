@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# Tests that two pull requests that each add a job to the CI router edit no line in common, and
+# for .github/scripts/ci-router-carry, which carries a branch made before into that layout.
+#
+# Each case builds a git repository from this tree's tracked files (the whole tree, or .github
+# alone where the case reads nothing else) and commits it as main, then branches off it:
+#   - two branches each add a gated job as ci.md's "A new job joins the router" says - its block,
+#     its changes output and its line in ci-ok's needs:, each beside the job it belongs with, and a
+#     gate file of its own - and their merge is clean; ci-ok-classes.sh reads both jobs' classes
+#     off the merged ci.yaml, and check-ci-filters.sh passes on the merged tree;
+#   - the control: the same two additions over a base that still carries the old env lists, each
+#     appending its entry to CI_OK_SELECTED_BY as the old recipe did, conflict;
+#   - a branch made over the old layout, which adds a job to the env lists, a TAG_RUNS entry and a
+#     SHARED_FILE entry to ci_job_reads.py, merges main and stops in conflict in both files;
+#     ci-router-carry resolves both, writes the TAG_RUNS entry into its gate file, drops the rest,
+#     stages every file and leaves nothing unmerged.
+#
+# It needs git, yq, jq, a python3 with PyYAML, and go for the check's case.
+#
+# Run from anywhere: .github/scripts/ci-router-carry.test.sh
+# CI runs it in ci.yaml's test job.
+set -euo pipefail
+shopt -s inherit_errexit
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$script_dir/../.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# shellcheck source=.github/scripts/test-lib.sh
+source "$script_dir/test-lib.sh"
+
+# commit <root> <message> [<flag>...]: a commit under the harness's own name.
+commit() { git -C "$1" -c user.name=harness -c user.email=harness@example.invalid commit -q -m "$2" "${@:3}"; }
+
+# tree <name> [<pathspec>]: a repository holding this tree's tracked files under <pathspec> (all of
+# them when none is given), committed on main. Echoes its root.
+tree() {
+  local root="$work/$1"
+  mkdir -p "$root"
+  (cd "$repo" && git ls-files -z -- "${2:-.}" | tar --null -T - -cf -) | tar -xf - -C "$root"
+  git -C "$root" init -q -b main
+  git -C "$root" add -A
+  commit "$root" base
+  echo "$root"
+}
+
+# add_job <root> <job> <beside>: the job joins ci.yaml beside the job <beside> (its block after that
+# job's, its output after that job's output, its id after that job's in ci-ok's needs:), with a gate
+# file of its own. The job's steps are ci.yaml's own, and it ends with the ci-ok report step.
+add_job() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import re, sys
+from pathlib import Path
+root, job, beside = sys.argv[1:4]
+output, beside_output = job.replace("-", "_"), beside.replace("-", "_")
+ci = Path(root, ".github/workflows/ci.yaml")
+lines = ci.read_text().splitlines(keepends=True)
+def index(pattern, start=0):
+    for i in range(start, len(lines)):
+        if re.match(pattern, lines[i]):
+            return i
+    raise SystemExit(f"add_job: no line matches {pattern}")
+at = index(rf"^      {beside_output}: ")
+lines.insert(at + 1, f"      {output}: ${{{{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.{output} }}}}\n")
+at = index(rf"^      - {re.escape(beside)}$", index(r"^  ci-ok:$"))
+lines.insert(at + 1, f"      - {job}\n")
+at = index(rf"^  {re.escape(beside)}:$")
+end = next(i for i in range(at + 1, len(lines)) if not lines[i].strip())
+block = f"""
+  {job}:
+    needs: changes
+    if: needs.changes.outputs.{output} == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    steps:
+      - name: Say which job this is
+        run: echo {job}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: ${{{{ toJSON(needs.changes) }}}}
+          job-status: ${{{{ job.status }}}}
+"""
+lines.insert(end, block)
+ci.write_text("".join(lines))
+Path(root, f".github/ci-gates/{job}.py").write_text(
+    f'# A job the carry harness adds: its steps are ci.yaml\'s own.\n'
+    f'GATE = gate("{output}", "{job}", workflow=CI, reads=CI_SELF)\n')
+PY
+}
+
+# branch <root> <name> <job> <beside>: a branch off main that adds the job, committed.
+branch() {
+  git -C "$1" checkout -q -b "$2" main
+  add_job "$1" "$3" "$4"
+  git -C "$1" add -A
+  commit "$1" "$2"
+}
+
+# merged <root>: merges branch two into branch one, as the second pull request merges main after
+# the first landed; sets merge_status and conflicts (the unmerged paths).
+merged() {
+  git -C "$1" checkout -q one
+  set +e
+  git -C "$1" -c user.name=harness -c user.email=harness@example.invalid merge -q --no-edit two >/dev/null 2>&1
+  merge_status=$?
+  set -e
+  conflicts=$(git -C "$1" diff --name-only --diff-filter=U)
+}
+
+# old_env <root>: the three env lists the router carried before ci-ok read the classes off the
+# jobs, written as they were, from the classes of the tree's own ci.yaml.
+old_env() {
+  local root=$1 classes
+  classes=$("$root/.github/scripts/ci-ok-classes.sh" "$root/.github/workflows/ci.yaml")
+  python3 - "$root/.github/workflows/ci.yaml" "$classes" <<'PY'
+import json, sys
+from pathlib import Path
+path, classes = Path(sys.argv[1]), json.loads(sys.argv[2])
+def block(name, value):
+    body = json.dumps(value, indent=2).splitlines()
+    return f"  {name}: |\n" + "".join(f"    {line}\n" for line in body)
+text = path.read_text()
+old = (block("CI_OK_SELECTED_BY", classes["selected_by"])
+       + f"  CI_OK_PULL_REQUEST_ONLY: '{json.dumps(classes['pull_request_only'])}'\n"
+       + block("CI_OK_ALWAYS_RUN", classes["always_run"]))
+path.write_text(text.replace("\nenv:\n", "\nenv:\n" + old, 1))
+PY
+}
+
+# old_entry <root> <job> <output>: the old recipe's entry for a job: its line appended to
+# CI_OK_SELECTED_BY, after the entry that was last.
+old_entry() {
+  python3 - "$1/.github/workflows/ci.yaml" "$2" "$3" <<'PY'
+import re, sys
+from pathlib import Path
+path, job, output = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+lines = path.read_text().splitlines(keepends=True)
+start = next(i for i, line in enumerate(lines) if line.startswith("  CI_OK_SELECTED_BY:"))
+close = next(i for i in range(start, len(lines)) if lines[i] == "    }\n")
+lines[close - 1] = lines[close - 1].rstrip("\n") + ",\n"
+lines.insert(close, f'      "{job}": "{output}"\n')
+path.write_text("".join(lines))
+PY
+}
+
+echo "case: two jobs added beside two different jobs merge cleanly"
+root=$(tree additions .github)
+branch "$root" one carry-one conflicts-script
+branch "$root" two carry-two pi-shared
+merged "$root"
+check "the merge exits 0" "$(is "$merge_status" 0)"
+check "  and leaves no path unmerged" "$(is "$conflicts" "")"
+classes=$("$script_dir/ci-ok-classes.sh" "$root/.github/workflows/ci.yaml")
+check "  ci-ok reads each job as selected by its own output" \
+  "$(is "$(jq -c '[.selected_by["carry-one"], .selected_by["carry-two"]]' <<<"$classes")" '["carry_one","carry_two"]')"
+check "  and names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
+check "  and both jobs are in ci-ok's needs:" \
+  "$(is "$(yq -o=json '.jobs["ci-ok"].needs' "$root/.github/workflows/ci.yaml" | jq -c '[.[] | select(startswith("carry-"))]')" '["carry-one","carry-two"]')"
+
+echo "case: the same two jobs over the old env lists conflict"
+root=$(tree old-additions .github)
+old_env "$root"
+git -C "$root" add -A
+commit "$root" "the old env lists"
+branch "$root" one carry-one conflicts-script
+old_entry "$root" carry-one carry_one
+commit "$root" "the old recipe's entry" -a
+branch "$root" two carry-two pi-shared
+old_entry "$root" carry-two carry_two
+commit "$root" "the old recipe's entry" -a
+merged "$root"
+check "the merge fails (control)" "$(is "$merge_status" 1)"
+check "  in ci.yaml, where both appended to CI_OK_SELECTED_BY" "$(is "$conflicts" .github/workflows/ci.yaml)"
+
+echo "case: ci-router-carry carries a branch made over the old layout"
+root=$(tree carry .github)
+git -C "$root" checkout -q -b old main
+old_env "$root"
+python3 - "$root/.github/scripts/ci_job_reads.py" <<'PY'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text()
+old = ('# Each job whose steps are in another job\'s called file.\nSHARED_FILE = {\n    "tooling-checks": "test",\n}\n\n\n'
+       '# One entry per tag step that passes -run.\nTAG_RUNS = [\n'
+       '    TagRun("broker_multiprocess", "broker-multiprocess", BROKER_MP_STEP, "envoy_go", "envoy-go",\n'
+       '           f"envoy-go\'s \\"{UNIT_TEST_STEP}\\" runs ./cmd/cipherd\'s untagged tests",\n'
+       '           job_file("broker-multiprocess")),\n]\n\n\n')
+marker = "# ---------------------------------------------------------------- the gates and the rules\n"
+text = text.replace(marker, old + marker, 1)
+text = text.replace("GATES, EXCLUDED, TAG_RUNS = load_gate_files(globals())", "GATES, EXCLUDED = load_gate_files(globals())")
+path.write_text(text)
+PY
+git -C "$root" add -A
+commit "$root" "the old layout"
+# main, after the change: the old layout's two files as this tree has them now.
+git -C "$root" checkout -q -b landed old
+git -C "$root" checkout -q main -- .github/workflows/ci.yaml .github/scripts/ci_job_reads.py
+commit "$root" "the change" -a
+git -C "$root" checkout -q -b mine old
+add_job "$root" carry-one conflicts-script
+old_entry "$root" carry-one carry_one
+python3 - "$root/.github/scripts/ci_job_reads.py" <<'PY'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text()
+text = text.replace('    "tooling-checks": "test",\n', '    "tooling-checks": "test",\n    "carry-one": "conflicts-script",\n', 1)
+added = ('    # The branch\'s own pairing, which the carry moves into the gate file of its job.\n'
+         '    TagRun("dispatch_multiprocess", "dispatch-multiprocess", DISPATCH_MP_STEP, "envoy_go", "envoy-go",\n'
+         '           "the branch\'s note: envoy-go runs ./cmd/dispatch untagged",\n'
+         '           job_file("dispatch-multiprocess")),\n')
+text = text.replace('           job_file("broker-multiprocess")),\n]\n', '           job_file("broker-multiprocess")),\n' + added + ']\n', 1)
+path.write_text(text)
+PY
+git -C "$root" add -A
+commit "$root" "a job by the old recipe"
+set +e
+git -C "$root" -c user.name=harness -c user.email=harness@example.invalid merge -q --no-edit landed >/dev/null 2>&1
+stopped=$?
+set -e
+check "the merge of main stops (control)" "$(is "$stopped" 1)"
+check "  in both files" "$(is "$(git -C "$root" diff --name-only --diff-filter=U | tr '\n' ' ')" \
+  '.github/scripts/ci_job_reads.py .github/workflows/ci.yaml ')"
+set +e
+carried=$(cd "$root" && "$script_dir/ci-router-carry" 2>&1)
+carry_status=$?
+set -e
+check "ci-router-carry exits 0" "$(is "$carry_status" 0)"
+check "  and leaves no path unmerged" "$(is "$(git -C "$root" diff --name-only --diff-filter=U)" "")"
+check "  and no conflict marker in either file" \
+  "$(is "$(grep -c '^<<<<<<<\|^>>>>>>>' "$root/.github/workflows/ci.yaml" "$root/.github/scripts/ci_job_reads.py" | awk -F: '{s += $2} END {print s}')" 0)"
+check "  ci.yaml's env binds none of the old lists" \
+  "$(is "$(yq -o=json '.env | keys' "$root/.github/workflows/ci.yaml" | jq -c 'map(select(startswith("CI_OK_") and . != "CI_OK_EXEMPT"))')" '[]')"
+check "  and keeps the branch's job" "$(is "$(yq -r '.jobs["carry-one"].needs' "$root/.github/workflows/ci.yaml")" changes)"
+check "  ci_job_reads.py binds neither table" \
+  "$(is "$(grep -c '^SHARED_FILE = \|^TAG_RUNS = ' "$root/.github/scripts/ci_job_reads.py" || true)" 0)"
+check "  the branch's TAG_RUNS entry is in its job's gate file" \
+  "$(is "$(grep -c "the branch's note" "$root/.github/ci-gates/dispatch-multiprocess.py")" 1)"
+check "  and staged" "$(is "$(git -C "$root" diff --name-only -- .github/ci-gates/dispatch-multiprocess.py)" "")"
+check "  it names the dropped SHARED_FILE entry" "$(contains "$carried" "dropped the branch's SHARED_FILE entry \"carry-one\"")"
+check "  ci-ok reads the branch's job off its if:" \
+  "$(is "$("$script_dir/ci-ok-classes.sh" "$root/.github/workflows/ci.yaml" | jq -r '.selected_by["carry-one"]')" carry_one)"
+check "a second run finds nothing to carry" \
+  "$(contains "$(cd "$root" && "$script_dir/ci-router-carry" 2>&1)" '^nothing to carry')"
+
+echo "case: check-ci-filters.sh passes on the tree two added jobs merged into"
+root=$(tree check)
+branch "$root" one carry-one conflicts-script
+branch "$root" two carry-two pi-shared
+merged "$root"
+check "the merge exits 0" "$(is "$merge_status" 0)"
+set +e
+out=$(cd "$root" && .github/scripts/check-ci-filters.sh 2>&1)
+status=$?
+set -e
+check "the check exits 0" "$(is "$status" 0)"
+check "  and says every filter is computed" "$(contains "$out" '^every ci.yaml filter is computed from what its job reads')"
+if [ "$status" != 0 ]; then tail -20 <<<"$out"; fi
+
+summary "two jobs added to the CI router merge cleanly, and ci-router-carry carries a branch made before"

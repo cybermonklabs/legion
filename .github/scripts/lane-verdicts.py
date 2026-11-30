@@ -37,7 +37,7 @@ wrote, and holds each line to the output it is about.
 Its inputs, from the step's env: GITHUB_EVENT_NAME, as Actions sets it; EVERY_JOB, the scope step's
 every_job; FILTERS_FILE, the filters file the paths-filter step read; LABELS,
 `toJSON(github.event.pull_request.labels.*.name)`; FILTER, `toJSON(steps.filter.outputs)`. The job
-each output selects is read from ci.yaml's own CI_OK_SELECTED_BY.
+each output selects is read off ci.yaml's own jobs (ci_ok_classes.py, the reading ci-ok makes).
 
 Run from anywhere: .github/scripts/lane-verdicts.py"""
 import json
@@ -52,6 +52,7 @@ import yaml
 # their .py, in engine_inputs (`.github/scripts/check-ci-filters.sh#PYTHONDONTWRITEBYTECODE`).
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ci_ok_classes import Unreadable, classes  # noqa: E402
 from ci_router_outputs import Evaluator, Refused, expression_of, held_back, text_of  # noqa: E402
 
 WORKFLOW = Path(__file__).resolve().parent.parent / "workflows" / "ci.yaml"
@@ -150,7 +151,14 @@ def main():
         print(f"::error::lane-verdicts.py: {unknown}")
     document = yaml.safe_load(WORKFLOW.read_text())
     jobs_of = {}
-    for job, output in json.loads(document["env"]["CI_OK_SELECTED_BY"]).items():
+    try:
+        selected_by = classes(document)["selected_by"]
+    except Unreadable as refusal:
+        print(f"::error::lane-verdicts.py cannot read which job each output selects off {WORKFLOW}, so each line "
+              f"names the output alone: {refusal}")
+        selected_by = {}
+        unknown = unknown or "the jobs of each output are unknown"
+    for job, output in selected_by.items():
         jobs_of.setdefault(output, []).append(job)
     outputs = document["jobs"]["changes"]["outputs"]
     context = {

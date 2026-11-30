@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Carry a branch made before ci-ok's classes and the per-job TAG_RUNS left their shared lists.
+
+Before the change that brought this script, three lists of ci.yaml's env (CI_OK_SELECTED_BY,
+CI_OK_PULL_REQUEST_ONLY and CI_OK_ALWAYS_RUN) named every job's ci-ok class, and
+.github/scripts/ci_job_reads.py held TAG_RUNS, every tag step's pairing, and SHARED_FILE, every job
+that calls another job's file. Every pull request that added a job edited those lists beside every
+other one. Now ci-ok reads each job's class off its own `if:` (.github/scripts/ci-ok-classes.jq),
+each TAG_RUNS entry is bound in the gate file of its tag step's job, and a job's `uses:` says which
+file holds its steps. A branch made before takes one forward merge of main, which leaves those two
+files in conflict where the branch added to a list. This script finishes that merge:
+
+  git merge origin/main          # stops on the conflicts
+  .github/scripts/ci-router-carry
+  # resolve what it reports, `git add` each file you resolved, then commit the merge
+
+For each of .github/workflows/ci.yaml and .github/scripts/ci_job_reads.py that the merge left
+unmerged, it takes the merge base's text and the branch's (index stages 1 and 2), takes the three
+env lists out of both, and SHARED_FILE and TAG_RUNS with the comments directly above each, merges
+them with main's (stage 3) through `git merge-file`, writes the result and stages it when it merged
+cleanly. A conflict that is left (an edit of a line main changed for another reason) stays marked
+and unmerged, for the branch's author. Each TAG_RUNS entry the branch added is written into the gate
+file of its filter, as `TAG_RUNS = [...]` at the end of that file (or into the list the file
+already binds), and staged; an entry whose gate file it cannot find is printed for a hand move. An
+entry the branch added to SHARED_FILE is dropped: the job's `.github/workflows/ci.yaml#uses:` already names the
+file, and the script prints it. A file the merge did not leave unmerged is carried the same way in
+place, when it still holds an old list (a branch rebased rather than merged).
+
+It prints what it did and exits 1 when it left anything for a hand: a conflict, or an entry it could
+not place. check-ci-filters.sh refuses a ci.yaml env or a ci_job_reads.py that still binds one of
+the old names, so nothing it leaves is lost in silence.
+
+Run from the repository's root, during the merge: .github/scripts/ci-router-carry
+Its tests are in ci-router-carry.test.sh, which ci.yaml's test job runs.
+"""
+
+import ast
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+CI = ".github/workflows/ci.yaml"
+READS = ".github/scripts/ci_job_reads.py"
+GATES_DIR = Path(".github/ci-gates")
+OLD_ENV = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_ALWAYS_RUN")
+OLD_TABLES = ("SHARED_FILE", "TAG_RUNS")
+
+
+def git(*args, check=True):
+    done = subprocess.run(["git", *args], capture_output=True, text=True)
+    if check and done.returncode:
+        raise SystemExit(f"ci-router-carry: git {' '.join(args)}: {done.stderr.strip()}")
+    return done
+
+
+def stage(path, n):
+    done = git("show", f":{n}:{path}", check=False)
+    return done.stdout if done.returncode == 0 else None
+
+
+def unmerged(path):
+    return bool(git("ls-files", "--unmerged", "--", path).stdout.strip())
+
+
+def strip_env(text):
+    """ci.yaml's text without the three env lists: each key's line, its continuation lines and the
+    comment lines directly above it at the key's own indentation."""
+    lines = text.splitlines(keepends=True)
+    out, i, top = [], 0, ""
+    while i < len(lines):
+        line = lines[i]
+        head = re.match(r"^([A-Za-z_][\w-]*):", line)
+        if head:
+            top = head.group(1)
+        key = re.match(r"^  ([A-Z_]+):", line)
+        if top == "env" and key and key.group(1) in OLD_ENV:
+            while out and re.match(r"^  #", out[-1]):
+                out.pop()
+            i += 1
+            while i < len(lines) and lines[i].strip() and lines[i].startswith("   "):
+                i += 1
+            continue
+        out.append(line)
+        i += 1
+    return "".join(out)
+
+
+def table_spans(text):
+    """{name: (first line, last line), 1-based} of each top-level assignment of OLD_TABLES, the
+    comment lines directly above it included, and {name: node}."""
+    tree = ast.parse(text)
+    lines = text.splitlines()
+    spans, nodes = {}, {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
+                and node.targets[0].id in OLD_TABLES:
+            first = node.lineno
+            while first > 1 and lines[first - 2].startswith("#"):
+                first -= 1
+            spans[node.targets[0].id] = (first, node.end_lineno)
+            nodes[node.targets[0].id] = node
+    return spans, nodes
+
+
+def strip_tables(text):
+    spans, _ = table_spans(text)
+    lines = text.splitlines(keepends=True)
+    drop = {n for first, last in spans.values() for n in range(first, last + 1)}
+    return "".join(line for n, line in enumerate(lines, 1) if n not in drop)
+
+
+def entries(text, name):
+    """The element texts of the list or dict OLD_TABLES' `name` binds, each with the comment lines
+    directly above it inside the list, as (normalized key, text)."""
+    if text is None:
+        return []
+    try:
+        _, nodes = table_spans(text)
+    except SyntaxError:
+        return []
+    node = nodes.get(name)
+    if node is None:
+        return []
+    lines = text.splitlines()
+    out = []
+    value = node.value
+    items = value.elts if isinstance(value, ast.List) else list(zip(value.keys, value.values)) \
+        if isinstance(value, ast.Dict) else []
+    previous_end = value.lineno
+    for item in items:
+        first_node, last_node = (item if isinstance(item, tuple) else (item, item))
+        start, end = first_node.lineno, last_node.end_lineno
+        first = start
+        while first - 1 > previous_end and lines[first - 2].strip().startswith("#"):
+            first -= 1
+        body = "\n".join(lines[first - 1:end]).rstrip().rstrip(",")
+        code = "\n".join(lines[start - 1:end])
+        out.append((re.sub(r"\s+", "", code.rstrip().rstrip(",")), body))
+        previous_end = end
+    return out
+
+
+def gate_file_of(filter_name):
+    pattern = re.compile(r"\b(?:gate|harness|excluded)\(\s*[\"']" + re.escape(filter_name) + r"[\"']")
+    for path in sorted(GATES_DIR.glob("*.py")):
+        if pattern.search(path.read_text()):
+            return path
+    return None
+
+
+def place_tag_runs(added, report):
+    """Write each added TagRun's text into the gate file of its filter; True when every one was
+    placed."""
+    placed_all = True
+    by_file = {}
+    for _, body in added:
+        call = re.search(r"TagRun\(\s*[\"']([\w-]+)[\"']", body)
+        path = gate_file_of(call.group(1)) if call else None
+        if path is None:
+            report.append(f"LEFT: a TAG_RUNS entry the branch added, whose gate file was not found; bind it in "
+                          f"the gate file of its tag step's job by hand:\n{body}")
+            placed_all = False
+            continue
+        by_file.setdefault(path, []).append(body)
+    for path, bodies in by_file.items():
+        text = path.read_text()
+        indented = "".join("    " + line.lstrip() + "\n" if line.strip() else "\n"
+                           for body in bodies for line in (body + ",").splitlines())
+        try:
+            tree = ast.parse(text)
+        except SyntaxError as error:
+            report.append(f"LEFT: {path} does not parse ({error}), so its TAG_RUNS entries were not written")
+            placed_all = False
+            continue
+        bound = [n for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+                 and n.targets[0].id == "TAG_RUNS"]
+        if bound:
+            lines = text.splitlines(keepends=True)
+            closing = bound[-1].end_lineno - 1
+            lines.insert(closing, indented)
+            text = "".join(lines)
+        else:
+            text = text.rstrip("\n") + "\n" + ("# The tag steps of this job that pass -run (ci_job_reads.py's docstring "
+                                                "says what TAG_RUNS holds), carried from the branch's\n"
+                                                "# ci_job_reads.py by ci-router-carry.\nTAG_RUNS = [\n") + indented + "]\n"
+        path.write_text(text)
+        git("add", "--", str(path))
+        report.append(f"wrote {len(bodies)} TAG_RUNS entr{'y' if len(bodies) == 1 else 'ies'} the branch added into {path}")
+    return placed_all
+
+
+def merge(path, base, ours, theirs):
+    with tempfile.TemporaryDirectory() as d:
+        names = []
+        for name, content in (("ours", ours), ("base", base), ("theirs", theirs)):
+            p = Path(d) / name
+            p.write_text(content)
+            names.append(str(p))
+        done = subprocess.run(["git", "merge-file", "-p", "-L", "the branch", "-L", "the merge base", "-L", "main",
+                               *names], capture_output=True, text=True)
+        if done.returncode < 0:
+            raise SystemExit(f"ci-router-carry: git merge-file on {path}: {done.stderr.strip()}")
+        return done.returncode, done.stdout
+
+
+def carry(path, strip, report):
+    """Carry one file; (clean, ours' text, base's text) - the last two before stripping, for the
+    TAG_RUNS entries the branch added."""
+    if unmerged(path):
+        base, ours, theirs = stage(path, 1) or "", stage(path, 2), stage(path, 3)
+        if ours is None or theirs is None:
+            report.append(f"LEFT: {path} was added or deleted on one side; resolve it by hand")
+            return False, ours, base
+        conflicts, text = merge(path, strip(base), strip(ours), theirs)
+        Path(path).write_text(text)
+        if conflicts:
+            report.append(f"LEFT: {path}: {conflicts} conflict(s) the old lists do not explain, marked in the file; "
+                          f"resolve them and `git add {path}`")
+            return False, ours, base
+        git("add", "--", path)
+        report.append(f"merged {path} with the old lists taken out of the base and the branch, and staged it")
+        return True, ours, base
+    current = Path(path).read_text()
+    stripped = strip(current)
+    if stripped != current:
+        Path(path).write_text(stripped)
+        report.append(f"took the old lists out of {path} in place")
+        return True, current, ""
+    return True, None, None
+
+
+def main():
+    if not Path(".git").exists() and git("rev-parse", "--is-inside-work-tree", check=False).returncode:
+        raise SystemExit("ci-router-carry: run it from the repository's root")
+    report, clean = [], True
+    ci_clean, _, _ = carry(CI, strip_env, report)
+    clean &= ci_clean
+    reads_clean, ours, base = carry(READS, strip_tables, report)
+    clean &= reads_clean
+    if ours is not None:
+        known = {key for key, _ in entries(base, "TAG_RUNS")}
+        added = [(key, body) for key, body in entries(ours, "TAG_RUNS") if key not in known]
+        in_gates = re.sub(r"\s+", "", "".join(p.read_text() for p in GATES_DIR.glob("*.py")))
+        added = [(key, body) for key, body in added if key not in in_gates]
+        if added:
+            clean &= place_tag_runs(added, report)
+        known_shared = {key for key, _ in entries(base, "SHARED_FILE")}
+        for key, body in entries(ours, "SHARED_FILE"):
+            if key not in known_shared:
+                report.append(f"dropped the branch's SHARED_FILE entry {body.strip()}: ci_job_reads.py's job_file reads "
+                              f"the file a job calls from the job's `uses:` in the workflow, so check that it names that file")
+    if not report:
+        report.append("nothing to carry: neither file holds an old list, and the merge left neither unmerged")
+    print("\n".join(report))
+    return 0 if clean else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

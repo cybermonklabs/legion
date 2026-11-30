@@ -318,6 +318,12 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_ok_report_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-report.test.sh .github/scripts/ci-ok-report.test.sh
 
+      # Two jobs added to a copy of the router beside two different jobs merge with no conflict,
+      # and ci-router-carry carries a branch made over the old layout (its header says how).
+      - name: Test that two jobs added to the router merge cleanly, and the carry
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_router_carry_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-carry.test.sh .github/scripts/ci-router-carry.test.sh
+
       - name: Test the reconciliation of this head's other ci-ok check runs (a stand-in gh)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_ok_reconcile_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-reconcile.test.sh .github/scripts/ci-ok-reconcile.test.sh
