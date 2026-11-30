@@ -1029,11 +1029,14 @@ export function createLegionTool(deps: {
         "that read fails, the issue's last_seq in dispatch api --path '/api/v1/issues?project=<PROJECT>'. The daemon writes the " +
         "status at that sequence, and refuses it, writing nothing, when the issue changed in Dispatch after that reading " +
         "(ISSUE_CHANGED): read the issue again, decide again, and call with the new last_seq. After three ISSUE_CHANGED answers " +
-        "for one issue in one turn, leave the issue to the next wake and say so in your reply. The daemon refuses an issue of " +
+        "for one issue in one turn, leave the issue to the next wake and say so in your reply, except during a root's restart as below. The daemon refuses an issue of " +
         "another Dispatch project before any write (ISSUE_OF_ANOTHER_PROJECT). " +
         "With set_status, the controller moves an issue to backlog or icebox only when a person asked for that move, or when the work is done, folded into another issue or no longer needed, and cites that reason in a comment on the issue. " +
-        "Two writes are not that move: a root's restart, which sets backlog and then todo in the same turn, reading the " +
-        "issue again between the two, and the controller's report issue's icebox, because that issue holds no work. " +
+        "Two writes are not that move: the controller's report issue's icebox, because that issue holds no work, and a root's restart. " +
+        "For a root's restart, set backlog first. Read the todo's sequence only once read_state shows the root's claims stopped " +
+        "(suspended, failed or retired), then set todo. If read_state shows them not stopped, or if Dispatch refuses todo with " +
+        "ISSUE_CHANGED three times, stop trying and post the own-hold mark on the root at once, within 10 minutes after the backlog write. " +
+        "Read skill://legion-controller/references/session.md#restarting-a-root for the mark's exact text. " +
         "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
         "own project. The daemon opens its update round over that pod, also where an earlier round kept the pod. It " +
         "asks each role in the pod to push its work and answer ready_for_update. The round ends once each role has " +

@@ -869,13 +869,29 @@ claims_on_handed_addresses() {
   note "all $(jq length <<<"$claims") claims that run a process are on the addresses the daemon hands now"
 }
 # operator_backlog ISSUE moves ISSUE to backlog from the operator shell, over the operator bearer:
-# `legion issue status ISSUE backlog` at the issue's last_seq, read from Dispatch right before the
-# call (--sequence, the reading the daemon fences the write on).
+# `legion issue status ISSUE backlog` at the issue's last_seq, read from Dispatch right before each
+# attempt (--sequence, the reading the daemon fences the write on). On a 409 ISSUE_CHANGED refusal
+# (an event moved last_seq between the read and the write), it reads last_seq again and writes
+# again, up to 5 attempts; any other failure or hitting the bound fails naming the last answer.
 operator_backlog() {
-  local sequence out
-  sequence=$(dispatch_get "issues/$1" | jq -er .last_seq) || fail "$1 could not be read from Dispatch for its last_seq"
-  out=$("$work/legion" issue status "$1" backlog --sequence "$sequence" --operator-token-file "$work/operator-token" --config "$work/legion.yaml" 2>&1) ||
-    fail "legion issue status $1 backlog --sequence $sequence from the operator shell: $out"
+  local sequence out attempt max_attempts=5
+  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+    sequence=$(dispatch_get "issues/$1" | jq -er .last_seq) || fail "$1 could not be read from Dispatch for its last_seq"
+    if out=$("$work/legion" issue status "$1" backlog --sequence "$sequence" --operator-token-file "$work/operator-token" --config "$work/legion.yaml" 2>&1); then
+      return 0
+    fi
+    case "$out" in
+      *ISSUE_CHANGED* | *"409 Conflict:"*"last_seq in Dispatch"*)
+        if [ "$attempt" -eq "$max_attempts" ]; then
+          fail "legion issue status $1 backlog --sequence $sequence from the operator shell failed after $max_attempts attempts: $out"
+        fi
+        note "legion issue status $1 backlog --sequence $sequence refused ISSUE_CHANGED (attempt $attempt/$max_attempts); rereading last_seq"
+        ;;
+      *)
+        fail "legion issue status $1 backlog --sequence $sequence from the operator shell: $out"
+        ;;
+    esac
+  done
 }
 # take_out ISSUE moves the tree ISSUE roots to backlog from the operator shell (operator_backlog),
 # and waits for Dispatch to show it and for the tree's pods to be gone.

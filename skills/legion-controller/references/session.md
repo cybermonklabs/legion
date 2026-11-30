@@ -1,6 +1,6 @@
 # How the controller session runs
 
-Read this when you need to know who launched you, what the `legion` tool does, where `set_status` takes its `sequence` from, how to read a pull request or Dispatch's API, why `set_status` answers 403 or 409, or how a person takes the controller over by hand. The `How this controller runs` part of your system prompt says who launched you.
+Read this when you need to know who launched you, what the `legion` tool does, where `set_status` takes its `sequence` from, how to restart a root, how to read a pull request or Dispatch's API, why `set_status` answers 403 or 409, or how a person takes the controller over by hand. The `How this controller runs` part of your system prompt says who launched you.
 
 ## Launched by the operator (`controller: operator`, the default)
 
@@ -32,7 +32,20 @@ The start procedure (`skill://legion-controller/SKILL.md`, *What happened before
 1. Read the issue right before each `set_status` call: `dispatch api --path /api/v1/issues/<KEY>`. Read it after your own last write on the issue: its `legion` label, a comment, a message or an earlier `set_status`.
 2. Give its `.last_seq` as `sequence`. When that read fails, give the issue's `last_seq` from the project's listing: `dispatch api --path '/api/v1/issues?project=<PROJECT>'`. When that read fails too, make no call, as [Reading Dispatch's API](#reading-dispatchs-api) says.
 3. A 409 `ISSUE_CHANGED` says that the issue changed after your reading, and the daemon wrote nothing. Read the issue again, decide again, and call with the new `last_seq`.
-4. After three `ISSUE_CHANGED` answers for one issue in one turn, leave the issue to its next wake, and say so in your summary. While a root's roles stop, the daemon's own role-holder events move the sequence, and this limit stops a loop.
+4. After three `ISSUE_CHANGED` answers for one issue in one turn, leave it to its next wake and note this in your summary. For a root's restart, follow [Restarting a root](#restarting-a-root). While a root's roles stop, role-holder events move `last_seq`, and this limit stops a loop.
+
+## Restarting a root
+
+1. Set the root to `backlog` at its `last_seq` ([`sequence`](#sequence)).
+2. Read `read_state`. The root's claims have stopped when `issues.<KEY>.architect.state` and each `workers.<role>.claim.state` read `suspended`, `failed` or `retired`. Read no `todo` sequence before they have stopped.
+3. When they have stopped, read `last_seq` again and set the root to `todo`.
+4. When they have not stopped, comment on the root at once, within 10 minutes after the `backlog` write, first line:
+   `Parked by Legion while it waits on: its restart's todo, which waits for the tree's roles to stop`
+   Then set nothing more on the root in this turn.
+5. When Dispatch refuses the `todo` with `ISSUE_CHANGED` three times, stop trying, and comment on the root at once, within 10 minutes after the `backlog` write, first line:
+   `Parked by Legion while it waits on: its restart's todo, which Dispatch refused ISSUE_CHANGED three times`
+
+Either mark within 10 minutes after the `backlog` write makes the park your own hold (`skill://legion-controller/references/parked-decisions.md`, step 2), so walk step 5 returns it to `todo`.
 
 ## `gh`
 

@@ -484,12 +484,29 @@ parked() {
 }
 active() { daemon_state | jq -e --arg k "$1" '.admission.active | index($k) != null' >/dev/null; }
 # park ISSUE parks the tree ISSUE roots from the operator shell: `legion issue status ISSUE backlog`
-# at the issue's last_seq, read from Dispatch right before the call (--sequence, the reading the
-# daemon fences the write on).
+# at the issue's last_seq, read from Dispatch right before each attempt (--sequence, the reading
+# the daemon fences the write on). On a 409 ISSUE_CHANGED refusal (an event moved last_seq between
+# the read and the write), it reads last_seq again and writes again, up to 5 attempts; any other
+# failure or hitting the bound fails naming the last answer.
 park() {
-  local sequence
-  sequence=$(dispatch_get "issues/$1" | jq -er .last_seq) || fail "$1 could not be read from Dispatch for its last_seq"
-  "$work/legion" issue status "$1" backlog --sequence "$sequence" --operator-token-file "$work/operator-token" --config "$work/legion.yaml" >/dev/null
+  local sequence out attempt max_attempts=5
+  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+    sequence=$(dispatch_get "issues/$1" | jq -er .last_seq) || fail "$1 could not be read from Dispatch for its last_seq"
+    if out=$("$work/legion" issue status "$1" backlog --sequence "$sequence" --operator-token-file "$work/operator-token" --config "$work/legion.yaml" 2>&1); then
+      return 0
+    fi
+    case "$out" in
+      *ISSUE_CHANGED* | *"409 Conflict:"*"last_seq in Dispatch"*)
+        if [ "$attempt" -eq "$max_attempts" ]; then
+          fail "legion issue status $1 backlog --sequence $sequence failed after $max_attempts attempts: $out"
+        fi
+        note "legion issue status $1 backlog --sequence $sequence refused ISSUE_CHANGED (attempt $attempt/$max_attempts); rereading last_seq"
+        ;;
+      *)
+        fail "legion issue status $1 backlog --sequence $sequence: $out"
+        ;;
+    esac
+  done
 }
 # parked_by ISSUE prints `<kind>:<id>` of the newest status write to backlog on ISSUE.
 parked_by() {
