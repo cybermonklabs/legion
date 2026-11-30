@@ -107,19 +107,22 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
 func (s *server) relatedOtherProjects(
 	ctx context.Context, vector []float32, project, identity string, reader *displayTreeReader,
 ) ([]model.SearchResult, error) {
-	// The test seam: a case holds this leg past its grace, or makes it fail, here (server
-	// beforeCrossProjectRead). Nothing but a test sets it.
+	// A slot of the leg's own, beside the one its stage holds. It waits for one within ctx, which
+	// the check ends at its grace, behind all the internal work that asked before it, the stages
+	// of the same edit's later questions among them: a leg ended before it has one answers
+	// errMeaningSlotWait.
+	slot := internalMeaningSlot{slots: s.meaningSearchSlots()}
+	defer slot.release()
+	if err := slot.take(ctx); err != nil {
+		return nil, err
+	}
+	// The test seam: a case holds this leg past its grace, in its slot as a read still running
+	// holds it, or makes it fail, here (server beforeCrossProjectRead). Nothing but a test sets it.
 	if s.beforeCrossProjectRead != nil {
 		if err := s.beforeCrossProjectRead(ctx); err != nil {
 			return nil, err
 		}
 	}
-	// A slot of the leg's own, beside the one the stage's own meaning statement holds while the
-	// two run at once; it waits within ctx, which the check ends at its grace.
-	if err := s.waitInternalMeaningSlot(ctx); err != nil {
-		return nil, err
-	}
-	defer s.releaseInternalMeaningSlot()
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return nil, err

@@ -167,10 +167,10 @@ const (
 // ranked, read and measured apart from the four arms beside it.
 //
 // Every arm narrows its rows to the one project $2 names, or keeps every project's where $2 is
-// empty, and by a date window of its start alone; the statements of a search naming several
-// projects, or an end to the window, use the same builder with different bounds.
+// empty, and by a date window of its start alone. buildSearchKeywordLegs also supports
+// multiple projects, an end to the date window, and an explicit kind set.
 func searchKeywordLegs(rank func(searchColumn string) string) string {
-	return searchKeywordLegsFor(rank, searchOneProject, searchSince, 0)
+	return buildSearchKeywordLegs(rank, searchOneProject, searchSince, 0)
 }
 
 // searchProjectScope is how a statement narrows its rows to the projects a search names: to the
@@ -204,7 +204,8 @@ const (
 	searchUntil
 )
 
-func searchKeywordLegsFor(rank func(string) string, projects searchProjectScope, window searchWindow, kinds searchKinds) string {
+// buildSearchKeywordLegs emits only the arms admitted by kinds for the given project and date scope.
+func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
@@ -349,9 +350,9 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
 // projects, and the Until forms each of them with the date window's end (searchWindow).
 var (
 	searchKeywordLegsSQL             = searchKeywordLegs(searchKeywordRank)
-	searchKeywordLegsSeveralSQL      = searchKeywordLegsFor(searchKeywordRank, searchSeveralProjects, searchSince, 0)
-	searchKeywordLegsUntilSQL        = searchKeywordLegsFor(searchKeywordRank, searchOneProject, searchUntil, 0)
-	searchKeywordLegsSeveralUntilSQL = searchKeywordLegsFor(searchKeywordRank, searchSeveralProjects, searchUntil, 0)
+	searchKeywordLegsSeveralSQL      = buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchSince, 0)
+	searchKeywordLegsUntilSQL        = buildSearchKeywordLegs(searchKeywordRank, searchOneProject, searchUntil, 0)
+	searchKeywordLegsSeveralUntilSQL = buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchUntil, 0)
 )
 
 // searchKeywordRank is search's rank of a keyword arm's row by its search vector, searchColumn.
@@ -666,11 +667,25 @@ func searchKindsCTE(arms, exclude string, seen int) string {
 `
 }
 
+const (
+	searchIssueKind = iota
+	searchDocumentKind
+	searchCommentKind
+	searchAskKind
+	searchMessageKind
+)
+
 // searchIndexedKinds are the five kinds the search index holds, spelled as every keyword arm and
 // every meaning_* CTE spells its own kind column: the whole vocabulary of the route's kind
 // parameter. A party, a component or any other node of the reference graph is read from its own
 // route and is in no index here, so naming one is a refusal and not an empty page.
-var searchIndexedKinds = [...]string{"issue", "document", "comment", "ask", "message"}
+var searchIndexedKinds = [...]string{
+	searchIssueKind:    "issue",
+	searchDocumentKind: "document",
+	searchCommentKind:  "comment",
+	searchAskKind:      "ask",
+	searchMessageKind:  "message",
+}
 
 // searchKinds is which kinds one search leaves out: a bit per kind of searchIndexedKinds, set
 // when that kind is not ranked, counted or paged. It names the kinds left out rather than the
@@ -716,6 +731,11 @@ func parseSearchKinds(values []string) (searchKinds, bool) {
 // Live statements omit unused candidate arms. This predicate also protects totals and ranking
 // when a caller supplies a shared SQL source.
 func (k searchKinds) exclusion() string {
+	return k.exclusionOn("kind")
+}
+
+// exclusionOn qualifies the predicate with a SQL column literal supplied by the caller.
+func (k searchKinds) exclusionOn(column string) string {
 	if k == 0 {
 		return ""
 	}
@@ -725,7 +745,15 @@ func (k searchKinds) exclusion() string {
 			left = append(left, "'"+kind+"'")
 		}
 	}
-	return "kind in (" + strings.Join(left, ", ") + ")"
+	return column + " in (" + strings.Join(left, ", ") + ")"
+}
+
+// candidateKinds keeps typed source arms when the predicate excludes every kind.
+func (k searchKinds) candidateKinds() searchKinds {
+	if k == searchNoKind {
+		return 0
+	}
+	return k
 }
 
 // searchStatements is one set's statements: searchQuery's text and each of the three
@@ -764,13 +792,11 @@ func (k searchKinds) statements() *searchStatements {
 	pair := &searchStatementsByKinds[k]
 	pair.once.Do(func() {
 		exclude := k.exclusion()
-		if k == searchNoKind {
-			k = 0 // No valid request asks for no kinds. Keep a typed empty result for internal callers.
-		}
-		one := searchKeywordLegsFor(searchKeywordRank, searchOneProject, searchSince, k)
-		several := searchKeywordLegsFor(searchKeywordRank, searchSeveralProjects, searchSince, k)
-		oneUntil := searchKeywordLegsFor(searchKeywordRank, searchOneProject, searchUntil, k)
-		severalUntil := searchKeywordLegsFor(searchKeywordRank, searchSeveralProjects, searchUntil, k)
+		k = k.candidateKinds()
+		one := buildSearchKeywordLegs(searchKeywordRank, searchOneProject, searchSince, k)
+		several := buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchSince, k)
+		oneUntil := buildSearchKeywordLegs(searchKeywordRank, searchOneProject, searchUntil, k)
+		severalUntil := buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchUntil, k)
 		pair.keyword = searchQOpener(9) + searchQueryBody(one, searchFusedSQL, exclude, searchSeenParam)
 		pair.keywordSeveral = searchQOpener(9) + searchQueryBody(several, searchFusedSQL, exclude, searchSeenParam)
 		pair.keywordUntil = searchQOpenerIn(9, searchUntil) +
@@ -779,11 +805,11 @@ func (k searchKinds) statements() *searchStatements {
 			searchQueryBody(severalUntil, searchFusedSQL, exclude, searchSeenParamUntil)
 		meaning := func(legs string, scope meaningProjectScope) string {
 			return searchQOpener(12) +
-				searchQueryMeaningBodyFor(legs, searchFusedSQL, exclude, searchMeaningSeenParam, scope, searchSince, k)
+				buildSearchMeaningBody(legs, searchFusedSQL, exclude, searchMeaningSeenParam, scope, searchSince, k)
 		}
 		meaningUntil := func(legs string, scope meaningProjectScope) string {
 			return searchQOpenerIn(12, searchUntil) +
-				searchQueryMeaningBodyFor(legs, searchFusedSQL, exclude, searchMeaningSeenParamUntil, scope, searchUntil, k)
+				buildSearchMeaningBody(legs, searchFusedSQL, exclude, searchMeaningSeenParamUntil, scope, searchUntil, k)
 		}
 		pair.meaningEvery = meaning(one, meaningEveryProject)
 		pair.meaningScoped = meaning(one, meaningOneProject)
@@ -1107,9 +1133,9 @@ var (
 	searchQueryMeaningSeveralJoined = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSeveralSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningSeveralProjectsJoined)
 
 	searchQueryMeaningJoinedUntil = searchQOpenerIn(12, searchUntil) +
-		searchQueryMeaningBodyFor(searchKeywordLegsUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningOneProjectJoined, searchUntil, 0)
+		buildSearchMeaningBody(searchKeywordLegsUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningOneProjectJoined, searchUntil, 0)
 	searchQueryMeaningSeveralJoinedUntil = searchQOpenerIn(12, searchUntil) +
-		searchQueryMeaningBodyFor(searchKeywordLegsSeveralUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningSeveralProjectsJoined, searchUntil, 0)
+		buildSearchMeaningBody(searchKeywordLegsSeveralUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningSeveralProjectsJoined, searchUntil, 0)
 )
 
 // meaningProjectScope is which of the three shapes of the meaning statement is being composed,
@@ -1198,10 +1224,12 @@ func (scope meaningProjectScope) joined() bool {
 // subquery up into that join, and it changes no answer, since artifact_id is document_search's
 // key.
 func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
-	return searchQueryMeaningBodyFor(keywordLegs, fused, exclude, seen, scope, searchSince, 0)
+	return buildSearchMeaningBody(keywordLegs, fused, exclude, seen, scope, searchSince, 0)
 }
 
-func searchQueryMeaningBodyFor(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
+// buildSearchMeaningBody emits the selected meaning arms. keywordLegs must use the same
+// project scope, date window and kinds so the fused result observes the same filters.
+func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := `meaning_issue_candidates as (
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
          1 - (e.embedding <=> $9::vector) as r
@@ -1262,7 +1290,7 @@ func searchQueryMeaningBodyFor(keywordLegs, fused, exclude string, seen int, sco
 ),
 ` + searchMeaningMessageProjection
 	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message}) +
-		searchMeaningRankedPageFor(keywordLegs, fused, exclude, searchPresentTexts, "", seen, kinds)
+		searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen, kinds)
 }
 
 func joinMeaningSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string) string {
@@ -1319,9 +1347,9 @@ var (
 `
 )
 
-// searchMeaningRankedPageFor joins the selected keyword and meaning arms, then ranks and pages
+// searchMeaningRankedPage joins the selected keyword and meaning arms, then ranks and pages
 // their results. seen is the parameter for the acting credential.
-func searchMeaningRankedPageFor(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds) string {
+func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds) string {
 	var arms strings.Builder
 	arms.WriteString(keywordLegs)
 	for index, kind := range searchIndexedKinds {
@@ -1546,6 +1574,7 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // runs in place of meaningStatementFor's three. A broadened second run names its shape followed
 // by searchShapeBroadened, which a search at a cut never runs, and a query of stop words alone,
 // which runs no statement, names searchShapeNone.
+// A request refused before taking a meaning slot names searchShapeBusy.
 const (
 	searchShapeKeyword         = "keyword"
 	searchShapeKeywordDegraded = "keyword-degraded"

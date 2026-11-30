@@ -10,23 +10,28 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// busyRefusalTarget is the time within which c-busy says a search refused for a full process
-// answers (dispatch://INFRA-6526/artifact/verification-md, c-busy).
+// busyRefusalTarget leaves room for request setup without waiting behind the searches in flight.
 const busyRefusalTarget = 50 * time.Millisecond
 
 // heldSearchEmbedder holds each query embedding until release is closed or receives a value,
 // which lets one held embedding answer. entered receives each query embedding's text as it
-// starts. A text equal to pass is reported on entered and answers at once.
+// starts. A text equal to pass is reported on entered and answers at once, and a text gates
+// names waits for its own gate instead of release.
 type heldSearchEmbedder struct {
 	fakeEmbedder
 	entered chan string
 	release chan struct{}
 	pass    string
+	gates   map[string]chan struct{}
 }
 
 func (e *heldSearchEmbedder) Embed(ctx context.Context, texts []string, kind embed.InputType) ([][]float32, error) {
@@ -37,8 +42,12 @@ func (e *heldSearchEmbedder) Embed(ctx context.Context, texts []string, kind emb
 			return nil, ctx.Err()
 		}
 		if texts[0] != e.pass {
+			release := e.release
+			if gate, ok := e.gates[texts[0]]; ok {
+				release = gate
+			}
 			select {
-			case <-e.release:
+			case <-release:
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
@@ -132,7 +141,7 @@ func requireBusy(t *testing.T, what string, response *httptest.ResponseRecorder)
 }
 
 // With four meaning searches held in the embedder, a fifth is refused without waiting: its
-// answer arrives while the four still hold their slots, and within c-busy's target. The
+// answer arrives while the four still hold their slots, and within the refusal target. The
 // related-item check's work waits for a slot instead, within its own deadline.
 func TestSearchBusyAnswersAtOnce(t *testing.T) {
 	// Not parallel: captureLog swaps the default logger.
@@ -159,9 +168,9 @@ func TestSearchBusyAnswersAtOnce(t *testing.T) {
 			t.Fatalf("a held search answered %d before the refusal was read, so the four slots were not all held", response.Code)
 		default:
 		}
-		t.Logf("the fifth search was refused in %s, c-busy's target being %s", answer.took, busyRefusalTarget)
+		t.Logf("the fifth search was refused in %s, target %s", answer.took, busyRefusalTarget)
 		if answer.took > busyRefusalTarget {
-			t.Errorf("the fifth search was refused in %s, past c-busy's %s", answer.took, busyRefusalTarget)
+			t.Errorf("the fifth search was refused in %s, past the %s target", answer.took, busyRefusalTarget)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("fifth search waited instead of returning SEARCH_BUSY")
@@ -178,6 +187,10 @@ func TestSearchBusyAnswersAtOnce(t *testing.T) {
 	local := hold.srv.relatedMeaningStage(stageDeadline, nil, "", "astrolabe", nil, nil, false)
 	if local.reason != relatedReasonMeaningTimeout {
 		t.Errorf("related stage returned %q with all four slots held until its deadline, want %q", local.reason, relatedReasonMeaningTimeout)
+	}
+	if warning := warningLine(logged.String(), `msg="dispatch: related-item check searches by keywords only"`); !strings.Contains(warning, "wait for a meaning-search slot") {
+		t.Errorf("the stage whose deadline ended while it waited for a slot warned %q, want its error to say it waited for a meaning-search slot, "+
+			"not only that its deadline ended, which a slow embedding or statement says too", warning)
 	}
 	select {
 	case text := <-hold.embedder.entered:
@@ -283,8 +296,8 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 		if len(answered) > 0 {
 			return true
 		}
-		if srv.internalMeaningSearches.TryAcquire(3) {
-			srv.internalMeaningSearches.Release(3)
+		if places := internalPlaces(srv); places.TryAcquire(3) {
+			places.Release(3)
 			return false
 		}
 		return true
@@ -313,14 +326,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 			t.Fatalf("a held search answered %d %s, want 200", response.Code, response.Body)
 		}
 	}
-	if !slots.TryAcquire(4) {
-		t.Fatal("a meaning slot was still held once every search and the stage had answered")
-	}
-	slots.Release(4)
-	if !srv.internalMeaningSearches.TryAcquire(3) {
-		t.Fatal("an internal place was still held once the stage had answered")
-	}
-	srv.internalMeaningSearches.Release(3)
+	requireMeaningSlotsFree(t, srv, "every search and the stage had answered")
 }
 
 // One document edit's five new questions share the internal places: three meaning stages run at
@@ -400,4 +406,165 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 		}
 	}
 	awaitTermStatsRefresh(t, srv, "FANO")
+}
+
+// relatedLegQuestion is the question whose cross-project leg the two cases below follow.
+const relatedLegQuestion = "astrolabe"
+
+// crossProjectDropped marks the warning a cross-project leg writes when it ends with an error and
+// so offers nothing (warningLine).
+const crossProjectDropped = `msg="dispatch: the related-item check offers no answered question of another project"`
+
+// pickedRelatedTerms is a stage 1 that has already picked its terms, so a meaning stage given it
+// keeps its slot from its embedding through its meaning statement.
+func pickedRelatedTerms() *relatedPick {
+	pick := &relatedPick{
+		ready: make(chan struct{}),
+		terms: relatedTerms{Terms: []relatedTerm{{Lexeme: relatedLegQuestion, IDF: 1}}, TSQuery: "'" + relatedLegQuestion + "'"},
+	}
+	close(pick.ready)
+	return pick
+}
+
+// concurrentReads is two reads of ctx on connection marks of their own (store.ForConcurrentRead),
+// as runRelatedCheck takes them for a question's meaning stage and its cross-project leg.
+func concurrentReads(t *testing.T, ctx context.Context) (stage, leg context.Context) {
+	t.Helper()
+	stage, err := store.ForConcurrentRead(ctx)
+	if err != nil {
+		t.Fatalf("mark the stage's read: %v", err)
+	}
+	leg, err = store.ForConcurrentRead(ctx)
+	if err != nil {
+		t.Fatalf("mark the leg's read: %v", err)
+	}
+	return stage, leg
+}
+
+// internalPlaces is the share of the meaning slots internal work may hold, meaningSearchLimit-1
+// places, which the server makes at first use.
+func internalPlaces(srv *server) *semaphore.Weighted {
+	return srv.meaningSearchSlots().internal
+}
+
+// requireMeaningSlotsFree fails the test unless every meaning slot and every internal place is
+// free; after says what has ended by then.
+func requireMeaningSlotsFree(t *testing.T, srv *server, after string) {
+	t.Helper()
+	slots, places := srv.meaningSearchSlots(), internalPlaces(srv)
+	if !slots.TryAcquire(meaningSearchLimit) {
+		t.Fatalf("a meaning slot was still held once %s", after)
+	}
+	slots.Release(meaningSearchLimit)
+	if !places.TryAcquire(meaningSearchLimit - 1) {
+		t.Fatalf("an internal place was still held once %s", after)
+	}
+	places.Release(meaningSearchLimit - 1)
+}
+
+// One edit's questions take the internal places in the order they ask for them, and a question's
+// cross-project leg asks only once its stage's embedding has answered, so it waits behind the
+// stages of the edit's later questions. Here two places the case holds stand for two earlier
+// questions' stages, the question's stage takes the third, and a later question asks for a place
+// before that stage's embedding answers. The stage answers by meaning and its place goes to the
+// later question, so its leg is still waiting for a slot when its grace ends: the check takes
+// nothing from it, and the leg's warning says it waited for a meaning-search slot, not that its
+// read failed or did not answer. Once the check ends the leg, every slot and place is free.
+func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) {
+	// Not parallel: captureLog swaps the default logger.
+	embedding := make(chan struct{})
+	e := newHeldSearchEmbedder()
+	e.gates = map[string]chan struct{}{relatedLegQuestion: embedding}
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
+	createSuggestionProject(t, handler, "QUEUE")
+	logged := captureLog(t)
+	places := internalPlaces(srv)
+	if err := places.Acquire(t.Context(), 2); err != nil {
+		t.Fatalf("hold two internal places for the earlier questions: %v", err)
+	}
+	meaning, endMeaning := context.WithCancel(t.Context())
+	defer endMeaning()
+	stageRead, legRead := concurrentReads(t, meaning)
+	var running sync.WaitGroup
+	// t.Context() ends before this runs, which ends whatever still waits.
+	t.Cleanup(running.Wait)
+	answered := make(chan relatedStage, 1)
+	running.Go(func() {
+		answered <- srv.relatedMeaningStage(stageRead, legRead, "QUEUE", relatedLegQuestion, pickedRelatedTerms(), nil, false)
+	})
+	requireEntered(t, e, "the question's embedding, in the last internal place", relatedLegQuestion)
+	later := make(chan error, 1)
+	running.Go(func() { later <- places.Acquire(t.Context(), 1) })
+	waitUntil(t, "the later question to wait for a place", func() bool { return !places.TryAcquire(0) })
+	close(embedding)
+
+	stage := testwait.Receive(t, "the question's meaning stage", answered)
+	if stage.reason != "" || stage.cross == nil {
+		t.Fatalf("the stage answered reason %q, leg started %t, want its meaning statement's answer and its leg started",
+			stage.reason, stage.cross != nil)
+	}
+	if err := testwait.Receive(t, "the later question's place", later); err != nil {
+		t.Fatalf("the later question took no place once the stage gave its own back: %v", err)
+	}
+	// Every place is held now, by the case's three, so only the leg can be waiting.
+	waitUntil(t, "the leg to wait for a place", func() bool { return !places.TryAcquire(0) })
+	if results := srv.awaitCrossProject(meaning, stage.cross); results != nil {
+		t.Fatalf("the check took %d results from a leg that never had a slot", len(results))
+	}
+	endMeaning()
+	if results := testwait.Receive(t, "the leg to end once the check ended it", stage.cross); len(results) != 0 {
+		t.Fatalf("the leg that never had a slot answered %d results", len(results))
+	}
+	if warning := warningLine(logged.String(), crossProjectDropped); !strings.Contains(warning, `reason="waited for a meaning-search slot"`) {
+		t.Errorf("the leg that never had a slot warned %q, want it to say it waited for a meaning-search slot", warning)
+	}
+	places.Release(3)
+	requireMeaningSlotsFree(t, srv, "the check had ended the leg and the other questions gave their places back")
+}
+
+// A leg that has its slot and is still reading when its grace ends is told apart from one that
+// waited for a slot. Its read here is held (server.beforeCrossProjectRead) until the check ends
+// the leg's context, as a statement still running is: while it reads it holds a place of its
+// own, the check takes nothing from it, its warning says the check stopped waiting before the
+// read answered and not that it waited for a slot, and its place comes back.
+func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
+	// Not parallel: captureLog swaps the default logger.
+	e := newHeldSearchEmbedder()
+	e.pass = relatedLegQuestion
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
+	createSuggestionProject(t, handler, "READ")
+	reading := make(chan struct{}, 1)
+	srv.beforeCrossProjectRead = func(ctx context.Context) error {
+		reading <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	logged := captureLog(t)
+	meaning, endMeaning := context.WithCancel(t.Context())
+	defer endMeaning()
+	stageRead, legRead := concurrentReads(t, meaning)
+
+	stage := srv.relatedMeaningStage(stageRead, legRead, "READ", relatedLegQuestion, pickedRelatedTerms(), nil, false)
+	if stage.reason != "" || stage.cross == nil {
+		t.Fatalf("the stage answered reason %q, leg started %t, want its meaning statement's answer and its leg started",
+			stage.reason, stage.cross != nil)
+	}
+	testwait.Receive(t, "the leg to come to its read", reading)
+	// The stage has given its place back, so a free place for each of the three is a leg that
+	// reads without one.
+	if places := internalPlaces(srv); places.TryAcquire(meaningSearchLimit - 1) {
+		places.Release(meaningSearchLimit - 1)
+		t.Errorf("the leg held no internal place while it read, as a statement it stands for does")
+	}
+	if results := srv.awaitCrossProject(meaning, stage.cross); results != nil {
+		t.Fatalf("the check took %d results from a leg whose read never answered", len(results))
+	}
+	endMeaning()
+	testwait.Receive(t, "the leg to end once the check ended it", stage.cross)
+	warning := warningLine(logged.String(), crossProjectDropped)
+	if !strings.Contains(warning, `reason="the check stopped waiting before the read answered"`) ||
+		strings.Contains(warning, "waited for a meaning-search slot") {
+		t.Errorf("the leg cut in its read warned %q, want it to say the check stopped waiting before the read answered", warning)
+	}
+	requireMeaningSlotsFree(t, srv, "the check had ended the leg")
 }

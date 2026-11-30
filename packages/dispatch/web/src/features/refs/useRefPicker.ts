@@ -40,6 +40,7 @@ import {
 import { agentArtifactsQuery, architectureQuery } from "./reference-target";
 import {
   buildDispatchReference,
+  type DispatchReferenceRoute,
   documentRoute,
   nodeRouteFromHref,
   parseNodeReference,
@@ -195,7 +196,7 @@ function searchRows(hits: readonly SearchResult[]): RefPickerRow[] {
     return [
       node,
       {
-        detail: `${node.label} · ${shortForm(block)}`,
+        detail: blockDetail(node, block),
         id: `ref-picker-${blockKind}-${blockReference}`,
         kind: blockKind,
         ...matchedWords(hit),
@@ -276,6 +277,17 @@ function blockKindOf(kind: RefPickerKind): RefPickerKind {
   return "document-block";
 }
 
+/** A block row's detail: where the block is, after the name of the node that holds it where that
+ *  node has one. A document is named by its file name. An ask, a comment or a message has no
+ *  name: its row is worded by the words a search matched, which change with the query and which
+ *  a matched block's own row draws as well, so the block's address names its holder alone. */
+function blockDetail(
+  holder: Pick<RefPickerRow, "kind" | "label">,
+  block: DispatchReferenceRoute
+): string {
+  return holder.kind === "document" ? `${holder.label} · ${shortForm(block)}` : shortForm(block);
+}
+
 /** The blocks of one node, from its `part_of` backlinks: an edge of that kind runs from the
  *  block to the node that holds it, so a node's parts are its backlinks of that kind, and each
  *  edge's excerpt carries the block's own first words, with the tree the server read them into
@@ -283,12 +295,11 @@ function blockKindOf(kind: RefPickerKind): RefPickerKind {
  *  document, or the ask, comment or message it is a part of - whose document names a `#id` in
  *  it. */
 function blockRows(
-  holder: string,
-  kind: RefPickerKind,
-  holderLabel: string,
+  holder: Pick<RefPickerRow, "kind" | "label">,
+  address: string,
   references: GraphReferences
 ): RefPickerRow[] {
-  const route = parseNodeReference(holder);
+  const route = parseNodeReference(address);
   if (route === undefined) return [];
   // A node nothing points at is answered with `edges` null, which is the empty list: no blocks.
   return (references.edges ?? []).flatMap((edge) => {
@@ -306,9 +317,9 @@ function blockRows(
     );
     return [
       {
-        detail: `${holderLabel} · ${shortForm(blockRoute)}`,
+        detail: blockDetail(holder, blockRoute),
         id: `ref-picker-block-${blockId}`,
-        kind: blockKindOf(kind),
+        kind: blockKindOf(holder.kind),
         label: oneLine(markdown),
         reference: buildDispatchReference(blockRoute),
         ...(tree === undefined ? {} : { prose: { markdown, source, tree } }),
@@ -318,9 +329,9 @@ function blockRows(
 }
 
 /** What the agent and role rows' own source is, which no other read can speak for: a list the
- *  picker is still waiting on, refilling, or unreachable leaves no Agents group, and a missing
- *  group with nothing said about it reads as "no agent". A list that answered is `listed`, and
- *  so is one that neither answered nor is on its way, which no read of it reports. */
+ *  picker is still waiting on, refilling, or unreachable leaves no agent or role row, and rows
+ *  missing with nothing said about them read as "no agent". A list that answered is `listed`,
+ *  and so is one that neither answered nor is on its way, which no read of it reports. */
 function partiesState(live: {
   /** Whether the read answered: the rows are the list it answered with. */
   readonly current: boolean;
@@ -338,11 +349,12 @@ function partiesState(live: {
 /**
  * The reference picker's rows and its keyboard, over every kind Dispatch holds. Each source is
  * read only while a door is open, and only the search is read per keystroke - debounced, with
- * the door's kinds and a small limit, and never below two characters, which the route refuses.
+ * the door's kinds and a small limit, and never below two characters but for a single digit
+ * after `#`, which names an issue by its number: the route refuses any other shorter query.
  * The parties come from the registry the shell already polls, and the people from the issue's
- * collaborators; a project's components are read once and filtered here; a node's blocks are
- * read only when the reader opens that node's row, and an agent's documents only when the reader
- * opens its row.
+ * collaborators and everyone who has signed in; a project's components are read once and
+ * filtered here; a node's blocks are read only when the reader opens that node's row, and an
+ * agent's documents only when the reader opens its row.
  */
 export function useRefPicker({
   caret,
@@ -576,7 +588,7 @@ export function useRefPicker({
           : documentRows(documents.data)
         : parts.data === undefined
           ? undefined
-          : blockRows(openedParts.address, opened.kind, opened.label, parts.data);
+          : blockRows(opened, openedParts.address, parts.data);
     return {
       partsNote: held?.length === 0 ? words.parts[openedParts.kind].none : undefined,
       rows: held === undefined ? drawn : [...drawn, ...held],

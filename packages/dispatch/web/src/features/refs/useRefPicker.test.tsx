@@ -282,6 +282,20 @@ function drawnRows(): string[] {
     });
 }
 
+/** The one drawn row of `kind`. */
+function drawnRow(kind: RefPickerKind): HTMLElement {
+  const list = screen.getByRole("listbox", { name: "References" });
+  const option = list.querySelector<HTMLElement>(`[data-ref-kind="${kind}"]`);
+  if (option === null) throw new Error(`no ${kind} row`);
+  return option;
+}
+
+/** The line a drawn row draws under its words (`RefRowDetail`): the element after the row's
+ *  words, which `drawnRows` reads as the first `span` inside its text column. */
+function drawnDetail(kind: RefPickerKind): string {
+  return drawnRow(kind).querySelector("span span")?.nextElementSibling?.textContent ?? "";
+}
+
 async function field(): Promise<HTMLTextAreaElement> {
   return (await screen.findByLabelText("Comment")) as HTMLTextAreaElement;
 }
@@ -465,9 +479,8 @@ test("a whole answer naming a document's block keeps the document's row and high
       "Document blocks: The notes say warm the cache",
     ])
   );
-  expect(screen.getByRole("option", { name: /The notes say warm the cache/ })).toHaveTextContent(
-    "notes.md"
-  );
+  // The block's line names the document that holds it, then where the block is.
+  expect(drawnDetail("document-block")).toBe("notes.md · CORE-2 notes-md block");
   expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md");
   await user.keyboard("{Enter}");
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/artifact/notes-md"));
@@ -499,6 +512,9 @@ test("the matched part of a document-backed ask links to the part, not the docum
   await user.click(comment);
   await user.keyboard(`${BRACKETS}retry`);
   await waitFor(() => expect(drawnRows()).toContain("Ask parts: Retry after the relay returns"));
+  // An ask is worded by the words that matched, which the part's own row already draws: the
+  // part's line names the ask by its address alone, and never draws those words twice.
+  expect(drawnDetail("ask-part")).toBe("CORE-2 ask block");
   await user.keyboard("{ArrowDown}{Enter}");
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/ask/ask-1#b-answer"));
 });
@@ -589,12 +605,12 @@ const BLOCK_HOLDERS = [
  *  (`kind-icons.tsx`): a block is a part of the node above it. */
 const BLOCK_KINDS: readonly RefPickerKind[] = BLOCK_HOLDERS.map(([, block]) => block);
 
-/** One drawn row: the heading of the group it sits in, and the icon it wears - the label the
- *  icon carries for a reader who cannot see it (its `<title>`), and its glyph, written as the
- *  tag and the attributes of each shape it draws. */
+/** One drawn row: its kind (`data-ref-kind`), and the icon it wears - the label the icon carries
+ *  for a reader who cannot see it (its `<title>`), and its glyph, written as the tag and the
+ *  attributes of each shape it draws. */
 interface DrawnIcon {
   readonly glyph: string;
-  readonly heading: string;
+  readonly kind: RefPickerKind;
   readonly label: string;
 }
 
@@ -606,7 +622,6 @@ function drawnIcons(): DrawnIcon[] {
     .getAllByRole("option")
     .map((option) => {
       const kind = option.getAttribute("data-ref-kind") as RefPickerKind;
-      const heading = pickerTestKind(kind);
       const icon = Array.from(option.children).find(
         (child) => child.tagName.toLowerCase() === "svg"
       );
@@ -622,15 +637,13 @@ function drawnIcons(): DrawnIcon[] {
           return `${shape.tagName.toLowerCase()}(${attributes.join(" ")})`;
         })
         .join(" ");
-      return { glyph, heading, label };
+      return { glyph, kind, label };
     });
 }
 
 /** Clicks the control that lists the blocks of a holder. */
 async function openBlocks(user: UserEvent, kind: RefPickerKind) {
-  const list = screen.getByRole("listbox", { name: "References" });
-  const option = list.querySelector<HTMLElement>(`[data-ref-kind="${kind}"]`);
-  if (option === null) throw new Error(`no ${kind} row`);
+  const option = drawnRow(kind);
   await user.click(
     within(option).getByRole("button", { name: REF_PICKER_PARTS_WORDS.blocks.control })
   );
@@ -668,14 +681,11 @@ test("each row has its own kind's icon in the flat list", async () => {
     seen.push(...drawnIcons());
   }
 
-  const kindOf = new Map(REF_PICKER_KINDS.map((kind) => [pickerTestKind(kind), kind]));
   const worn = new Map<RefPickerKind, { glyphs: Set<string>; labels: Set<string> }>();
-  for (const row of seen) {
-    const kind = kindOf.get(row.heading);
-    if (kind === undefined) throw new Error(`no kind's rows are headed "${row.heading}"`);
+  for (const { glyph, kind, label } of seen) {
     const icons = worn.get(kind) ?? { glyphs: new Set<string>(), labels: new Set<string>() };
-    icons.glyphs.add(row.glyph);
-    icons.labels.add(row.label);
+    icons.glyphs.add(glyph);
+    icons.labels.add(label);
     worn.set(kind, icons);
   }
   // Every kind the picker reaches was drawn.
@@ -949,6 +959,9 @@ test("a node's row lists its blocks from its part_of backlinks, and a block pick
   await waitFor(() =>
     expect(drawnRows()).toContain("Comment blocks: The first words of the block")
   );
+  // The comment is worded by the words its search matched, which change with the query: the
+  // block's line names the comment by its address alone.
+  expect(drawnDetail("comment-block")).toBe("CORE-2 comment block");
 
   await user.click(screen.getByRole("option", { name: /The first words/ }));
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/comment/comment-1#b-block-1"));

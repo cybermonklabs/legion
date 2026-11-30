@@ -22,7 +22,13 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { expectPickerArrowWalk, openRefPicker, pickerRows, refPicker } from "./ref-picker";
+import {
+  expectPickerArrowWalk,
+  highlightedRow,
+  openRefPicker,
+  pickerRows,
+  refPicker,
+} from "./ref-picker";
 import { sessionIds } from "./session-ids";
 
 /**
@@ -41,10 +47,9 @@ import { sessionIds } from "./session-ids";
  * is pressed (`expectDeliveryClaim`). The driver of each box hands that control in.
  *
  * The rows the picker finds are the world's own, and the query that finds them (`QUERY`) is a
- * word no party, person or component holds: so every box lists the same three rows whatever it
- * knows about an issue, a project or the kinds it offers, and the one thing a box's own
- * knowledge decides - whether the people it lists are the issue's - is read on its own query
- * (`expectIssueRows`).
+ * word no party, person or component holds: so every box lists the same rows behind each door
+ * whatever it knows about an issue, a project or the kinds it offers. A person on no issue is
+ * found in every box as well, on a query of their own (`expectOffIssuePerson`).
  */
 
 /** The word the world's three findable nodes hold, and nothing else does. */
@@ -56,8 +61,8 @@ export const NO_MATCH = "zzqqxx";
 export const SCROLL_QUERY = "@release coordinator";
 export const SCROLL_ROWS = 30;
 
-/** The person who has signed in and is on no issue: the picker lists them in a box that writes
- *  on no issue, and nowhere else. `bob` is one of the two logins the database reset re-creates. */
+/** The person who has signed in and is on no issue, whom the picker lists in every box. `bob` is
+ *  one of the two logins the database reset re-creates. */
 export const OFF_ISSUE_PERSON = "bob";
 
 /** The paragraph the margin's boxes are anchored to, and the line a document pick is typed on. */
@@ -293,8 +298,9 @@ async function expectDoors(field: Locator): Promise<void> {
   await field.fill("");
 }
 
-/** Both issue and project boxes can find a person outside the issue. */
-export async function expectIssueRows(field: Locator): Promise<void> {
+/** Every box finds a person who has signed in and is on no issue (`OFF_ISSUE_PERSON`), whether
+ *  it writes on an issue, on a project or on neither. */
+export async function expectOffIssuePerson(field: Locator): Promise<void> {
   const list = await openRefPicker(field, `@${OFF_ISSUE_PERSON}`);
   await expect(
     list.locator('[data-ref-kind="person"]').filter({ hasText: OFF_ISSUE_PERSON })
@@ -319,7 +325,7 @@ async function expectCaretPick(field: Locator, world: BoxWorld): Promise<void> {
   await field.pressSequentially(`Ship after #${QUERY}`);
   const list = refPicker(field.page());
   await expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["#"]);
-  await expect(list.getByRole("option", { selected: true })).toBeEnabled();
+  await expect(highlightedRow(list)).toContainText(world.target);
   await field.press("Enter");
   await expect(field).toHaveValue(`Ship after dispatch://${world.target} then deploy`);
   await field.fill("");

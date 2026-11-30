@@ -6,7 +6,7 @@ import { p95, readSearchQueries, searchQueryClasses } from "../scripts/search-sp
 import type { SearchResponse } from "../web/src/api/types";
 import { withBlock } from "../web/src/features/refs/block-reference";
 import { buildDispatchReference, nodeRouteFromHref } from "../web/src/features/refs/routes";
-import { commentField, refPicker } from "./ref-picker";
+import { commentField, isKeywords, refPicker } from "./ref-picker";
 
 // A Playwright trace records typed queries and server responses, which can contain private data.
 test.use({ trace: "off", screenshot: "off", video: "off" });
@@ -48,14 +48,7 @@ test("a selectable keyword result appears within 400 ms of typing", async ({ bro
       const samples: number[] = [];
       for (const q of queries[queryClass]) {
         await field.fill("");
-        const response = page.waitForResponse((answer) => {
-          const url = new URL(answer.url());
-          return (
-            (url.pathname === "/api/v1/search" || url.pathname === "/api/v1/search/results") &&
-            url.searchParams.get("q") === q &&
-            url.searchParams.get("keywords_only") === "true"
-          );
-        });
+        const response = page.waitForResponse((answer) => isKeywords(answer.url(), q));
         await field.pressSequentially(`[[${q}`);
         const answer = await response;
         expect(answer.ok()).toBe(true);

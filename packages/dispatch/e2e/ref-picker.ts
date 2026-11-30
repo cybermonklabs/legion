@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { Artifact, SearchResult } from "../web/src/api/types";
 import type { RefPickerKind } from "../web/src/features/refs/ref-picker";
+import { searchPath } from "./keyboard-palette";
 
 /**
  * The reference picker, in every box that hosts it.
@@ -102,20 +103,26 @@ export async function openFresh(field: Locator, text: string): Promise<Locator> 
   return openRefPicker(field, text);
 }
 
-/** Both paths a search reaches: the picker's request names its kinds, so it goes to the results
- *  route today, and a stub that held only one path would hold nothing on the other. */
-export const SEARCH_ROUTE = /\/api\/v1\/search(?:\/results)?\?/;
-
-/** Whether `url` searches `words` with the whole search, meaning as well as words. */
+/** Whether `url` searches `words` with the whole search, meaning as well as words, on either
+ *  search path (`searchPath`). */
 export function isMeaning(url: string, words: string): boolean {
-  const query = new URL(url).searchParams;
-  return query.get("q") === words && !query.has("keywords_only");
+  const asked = new URL(url);
+  return (
+    searchPath(asked) &&
+    asked.searchParams.get("q") === words &&
+    !asked.searchParams.has("keywords_only")
+  );
 }
 
-/** Whether `url` searches `words` with the keyword half alone (`keywords_only`). */
+/** Whether `url` searches `words` with the keyword half alone (`keywords_only`), on either
+ *  search path (`searchPath`). */
 export function isKeywords(url: string, words: string): boolean {
-  const query = new URL(url).searchParams;
-  return query.get("q") === words && query.get("keywords_only") === "true";
+  const asked = new URL(url);
+  return (
+    searchPath(asked) &&
+    asked.searchParams.get("q") === words &&
+    asked.searchParams.get("keywords_only") === "true"
+  );
 }
 
 /** What the search answers for a document of CORE, as the document's own row. */

@@ -18,6 +18,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { editTitleButton, issueHeader } from "./issue-page-p";
+import { searchPath } from "./keyboard-palette";
 import {
   commentField,
   documentHit,
@@ -29,7 +30,6 @@ import {
   openRefPicker,
   pickerRows,
   refPicker,
-  SEARCH_ROUTE,
 } from "./ref-picker";
 import {
   ANCHOR,
@@ -94,7 +94,7 @@ test("the three triggers select their own kinds and keyword search answers first
     const searched: string[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
-      if (url.pathname === "/api/v1/search" || url.pathname === "/api/v1/search/results") {
+      if (searchPath(url)) {
         searched.push(url.searchParams.get("q") ?? "");
       }
     });
@@ -182,7 +182,7 @@ test("the picker shows keyword hits before meaning and ignores an abandoned answ
 
   try {
     const page = await context.newPage();
-    await page.route(SEARCH_ROUTE, async (route) => {
+    await page.route(searchPath, async (route) => {
       const url = route.request().url();
       if (isMeaning(url, "navigation")) {
         await earlier.promise;
@@ -362,7 +362,7 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
   // it leaves, and the key it hands on to the page.
   try {
     const page = await alice.newPage();
-    await page.route(SEARCH_ROUTE, async (route) => {
+    await page.route(searchPath, async (route) => {
       const url = route.request().url();
       const words = new URL(url).searchParams.get("q") ?? "";
       asked.push(words);
@@ -598,7 +598,7 @@ test("the rows are one list: equal names first, a search hit before a local row,
 
   try {
     const page = await alice.newPage();
-    await page.route(SEARCH_ROUTE, async (route) => {
+    await page.route(searchPath, async (route) => {
       const url = route.request().url();
       if (isKeywords(url, "relay_switch")) {
         await route.fulfill({ json: keywordHits });
@@ -700,7 +700,7 @@ test("in the live view, a held row cannot be taken: the list says it is loading 
   try {
     const page = await alice.newPage();
     // Both halves of the search for `cache more` are held; every other search is the server's.
-    await page.route(SEARCH_ROUTE, async (route) => {
+    await page.route(searchPath, async (route) => {
       if (new URL(route.request().url()).searchParams.get("q") !== "cache more") {
         await route.continue().catch(() => undefined);
         return;

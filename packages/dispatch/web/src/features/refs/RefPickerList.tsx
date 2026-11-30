@@ -260,7 +260,7 @@ export function RefPickerList({
    *  the host's picker was given them (`RefPickerOptions.words`). */
   words?: RefPickerWords;
 }): ReactNode {
-  const headingPrefix = useId();
+  const rowIdPrefix = useId();
   // A row's detail is cut to one line, and its `title` gives the whole detail back. A surface
   // with no tooltips (the issue page) carries no `title` for it (`useTooltips`), so there the
   // detail is drawn whole (`WRAPPED_LINE`).
@@ -278,7 +278,7 @@ export function RefPickerList({
   // of the row's name. The row names it in `aria-describedby`, which reads a line it names even
   // when that line is hidden, so the id is still the row's description.
   const sessionLineId = (one: RefPickerRow) =>
-    !tooltips && sessionOf(one) !== undefined ? `${headingPrefix}-${one.id}` : undefined;
+    !tooltips && sessionOf(one) !== undefined ? `${rowIdPrefix}-${one.id}` : undefined;
   const sessionLine = (one: RefPickerRow) => {
     const id = sessionLineId(one);
     return id === undefined ? null : (

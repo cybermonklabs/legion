@@ -28,6 +28,7 @@ import { openedRecord, recordBox, recordEntry, threadsPath } from "./issue-page-
 import {
   commentField,
   expectPickerArrowWalk,
+  highlightedRow,
   pickerRows,
   pickReference,
   refPicker,
@@ -41,7 +42,7 @@ import {
   DOOR_ROWS,
   expectDeliveryClaim,
   expectDescription,
-  expectIssueRows,
+  expectOffIssuePerson,
   expectSend,
   heldRow,
   heldRows,
@@ -91,10 +92,10 @@ import {
 
 test.setTimeout(120_000);
 
-/** The people the box lists and what it does with a picked party, which are what its own row of
- *  the list decides, and its description where its page holds it to words of its own. A row whose
- *  write delivers takes `send`, the box's own send control, and is sent through it
- *  (`expectDeliveryClaim`). */
+/** What the box's own row of the list decides - what it does with a picked party, and its
+ *  description where its page holds it to words of its own - and that it finds a person on no
+ *  issue, as every box does. A row whose write delivers takes `send`, the box's own send control,
+ *  and is sent through it (`expectDeliveryClaim`). */
 async function expectRow(
   page: Page,
   field: Locator,
@@ -103,7 +104,7 @@ async function expectRow(
   send?: SendBox
 ): Promise<void> {
   await expectDescription(page, field, box, write);
-  await expectIssueRows(field);
+  await expectOffIssuePerson(field);
   await expectDeliveryClaim(field, box, write, send);
 }
 
@@ -198,8 +199,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = row.getByRole("textbox", { name: "Comment" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      // With no issue picked the write is a message to the session, which names no issue and so
-      // lists everyone who has signed in.
+      // With no issue picked the write is a message to the session, which names no issue.
       await expectRow(page, field, "agents-row-composer", "agent-message");
       await row.getByRole("button", { name: "Choose issue" }).click();
       // The issue pick is the shared list (`components/MultiSelect.tsx`): its options read as the
@@ -264,7 +264,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       // itself is handed the `ask-answer` row (`AskCard.tsx`, `writing={dispatchWritingBox(
       // "ask-answer", "ask-answer")}`), so that row's claim is the one its party list draws.
       await expectRow(page, field, "ask-answer", "ask-answer");
-      await expectIssueRows(field);
       // And that row's `delivers`, which no state of the field draws, is driven instead: a
       // question back with a party picked in it is a comment on the ask, so the party is told,
       // and the fake listener takes one frame for it carrying the body the reader wrote.
@@ -451,7 +450,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await page.keyboard.press("Home");
       await page.keyboard.type(`Ship after #${QUERY}`);
       await expect.poll(async () => (await pickerRows(list))[0]).toBe(DOOR_ROWS["#"][0]);
-      await expect(list.getByRole("option", { selected: true })).toBeEnabled();
+      await expect(highlightedRow(list)).toContainText(world.target);
       await page.keyboard.press("Enter");
       const written = `Ship after dispatch://${world.target} then deploy`;
       await expect
@@ -615,10 +614,10 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
     },
   },
   // A priority belongs to no issue, so its box is on the priority's own page rather than the
-  // world's host, and lists everyone who has signed in. The description is drawn in the documents'
-  // editor (`PriorityDescription`), which hosts the picker as a document's body does, so the box
-  // is driven by the keyboard as that body is, and its pick is read in the priority's stored
-  // description. An unwritten description reads as the prompt above the empty editor.
+  // world's host. The description is drawn in the documents' editor (`PriorityDescription`),
+  // which hosts the picker as a document's body does, so the box is driven by the keyboard as
+  // that body is, and its pick is read in the priority's stored description. An unwritten
+  // description reads as the prompt above the empty editor.
   "priority-description": {
     drive: async (page, world) => {
       const priority = await createPriority({ owner: "alice", title: "Keep one build" });
@@ -650,11 +649,11 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await page.keyboard.type(`[[${NO_MATCH}`);
       await expect(list.getByTestId("ref-picker-empty")).toHaveText(REF_PICKER_WORDS.empty);
       await clearLine();
-      // The box writes on no issue, so the picker lists everyone who has signed in.
+      // A person on no issue is found here, as in every box.
       await page.keyboard.type(`@${OFF_ISSUE_PERSON}`);
       await expect(
         list.locator('[data-ref-kind="person"]').filter({ hasText: OFF_ISSUE_PERSON }),
-        "a box that writes on no issue lists everyone signed in"
+        "the box finds a person on no issue"
       ).toBeVisible();
       await clearLine();
 
@@ -664,7 +663,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await page.keyboard.press("Home");
       await page.keyboard.type(`Ship after #${QUERY}`);
       await expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["#"]);
-      await expect(list.getByRole("option", { selected: true })).toBeEnabled();
+      await expect(highlightedRow(list)).toContainText(world.target);
       await page.keyboard.press("Enter");
       const written = `Ship after dispatch://${world.target} then deploy`;
       await expect

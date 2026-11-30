@@ -172,12 +172,26 @@ func withSuggestions(payload any, advice *writeAdvice, suggestions *model.Sugges
 
 // decisionBlockChecks runs the related-item check for each decision block a document edit added,
 // once the edit has committed, so a block whose question restates a decision already made or work
-// already filed is answered with it while the writer is still at the document. The first
-// decisionBlockCheckLimit blocks are checked at once, all under one allowance (relatedBounds), so
-// an edit waits on its checks no longer than an issue create waits on its one; each block past
+// already filed is answered with it while the writer is still at the document. The checks of the
+// first decisionBlockCheckLimit blocks start at once, all under one allowance (relatedBounds), so
+// the edit waits on them no longer than an issue create can wait on its one; each block past
 // them answers as not made, and all of those are recorded in one round trip. A block's source is
 // the document's issue, or the project document itself when it has no issue, left out of its
 // results as an ask's owner is. Nil when the edit added no block.
+//
+// Starting at once is not searching at once. Each check's meaning stage, and each question's
+// cross-project leg, holds one of the process's meaningSearchLimit-1 internal places while it
+// embeds or runs its statement (meaningSlots), and they get those places in the order they ask,
+// after any other check of the process that asked first. So an edit of five questions asks for up
+// to ten places and has three. The fourth and fifth stages start only as earlier ones end, and a
+// stage whose embedding and statement have not both answered when its meaning allowance ends
+// (relatedMeaningAllowance from its check's start, the edit's) searches by keywords alone
+// (meaning_timeout), whether it waited for a place or its search ran long. A leg asks for its
+// place only once its stage's embedding has answered, behind the stages of the edit's later
+// questions, and the check takes nothing from a leg that has not answered within its grace of
+// the stage's answer (crossProjectGrace): that question offers no answered question of another
+// project, and the leg's warning says whether it waited for a slot or its read did not answer
+// (relatedMeaningStage).
 //
 // Each check reads and records under a connection mark of its own (store.ForConcurrentRead): on
 // the request's one mark, one check's open cursor would have the pool refuse the others' reads
@@ -634,9 +648,10 @@ func (s *server) runRelatedCheck(
 //
 // The one-project response is the stage's answer whenever it has one, and the stage answers as
 // soon as it has it: it hands the leg's answer over unread (relatedStage.cross), and the check
-// waits for it (awaitCrossProject). A cross-project leg that failed, that overran its grace or
-// that found nothing leaves that response whole, with no reason recorded and no cross-project
-// item.
+// waits for it (awaitCrossProject). A cross-project leg that failed, that was still waiting for
+// a slot or reading when its grace ended, or that found nothing leaves that response whole, with
+// no reason recorded and no cross-project item; the leg's warning tells the first two apart, and
+// a leg that found nothing writes none.
 //
 // A meaning search this stage's own context ended, and one the server ended itself at the bound
 // beginSearchScan sets on each search statement (searchStatementBound), are the same thing to
@@ -648,7 +663,7 @@ func (s *server) runRelatedCheck(
 // would reach the writer as "meaning search failed", which is what the check says when something
 // broke.
 //
-// The stage holds a meaning slot (waitInternalMeaningSlot) for its embedding and for its meaning
+// The stage holds a meaning slot (internalMeaningSlot) for its embedding and for its meaning
 // statement, the two calls the limit exists for, and none while it only waits: where stage 1 has
 // not picked the terms by the time the embedding answers, the stage gives its slot back for that
 // wait, which is keyword work, and takes one again only once there are terms to search. So a
@@ -656,8 +671,13 @@ func (s *server) runRelatedCheck(
 // a stage whose meaning allowance ends first answers meaning_timeout, so the check searches by
 // keywords alone; no embedding call and no meaning statement runs without a slot. The internal
 // work of every check shares one slot less than there are, which keeps the last one for an
-// interactive search, so the five checks of one edit cannot take it. The cross-project leg waits
-// for a slot of its own (relatedOtherProjects), since its statement runs while this one does.
+// interactive search, so the five checks of one edit cannot take it; that work also waits its
+// turn for those places, and decisionBlockChecks says what that costs an edit. The cross-project
+// leg takes a slot of its own (relatedOtherProjects) once the embedding is in hand. It runs beside
+// this stage's statement only when a place is free, and otherwise waits behind whatever asked
+// before it, the stages of later checks among them. When the check stops waiting for it before
+// it answers, its warning says whether it was still waiting for a slot or its read had not
+// answered (crossProjectDropReason).
 //
 // trees says the check's caller asked for the display trees (relatedInput.trees). The leg makes
 // a reader of its own from it rather than registering with the caller's: it runs on a goroutine
@@ -677,12 +697,13 @@ func (s *server) relatedMeaningStage(
 		}
 		return relatedStage{reason: reason}
 	}
-	if err := s.waitInternalMeaningSlot(ctx); err != nil {
+	slot := internalMeaningSlot{slots: s.meaningSearchSlots()}
+	defer slot.release()
+	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
 	}
 	vector, err := s.embedQuery(ctx, text)
 	if err != nil {
-		s.releaseInternalMeaningSlot()
 		return failed(relatedReasonEmbedFailed, err)
 	}
 	var cross chan []model.SearchResult
@@ -695,7 +716,8 @@ func (s *server) relatedMeaningStage(
 			reader := s.readDisplayTrees(crossRead, trees)
 			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), reader)
 			if err != nil {
-				slog.Warn("dispatch: the related-item check offers no answered question of another project", "error", err)
+				slog.Warn("dispatch: the related-item check offers no answered question of another project",
+					"reason", crossProjectDropReason(crossRead, err), "error", err)
 			}
 			// Before the send, which is the only hand-over of these results: the trees stand in
 			// the answers by the time any other goroutine can read one.
@@ -703,12 +725,10 @@ func (s *server) relatedMeaningStage(
 			cross <- results
 		})
 	}
-	held := true
 	select {
 	case <-pick.ready:
 	default:
-		s.releaseInternalMeaningSlot()
-		held = false
+		slot.release()
 		select {
 		case <-pick.ready:
 		case <-ctx.Done():
@@ -716,23 +736,31 @@ func (s *server) relatedMeaningStage(
 		}
 	}
 	if pick.err != nil || pick.terms.NoLexemes {
-		if held {
-			s.releaseInternalMeaningSlot()
-		}
 		// The check answers not made without reading this.
 		return failed(relatedReasonMeaningFailed, nil)
 	}
-	if !held {
-		if err := s.waitInternalMeaningSlot(ctx); err != nil {
-			return failed(relatedReasonMeaningTimeout, err)
-		}
+	if err := slot.take(ctx); err != nil {
+		return failed(relatedReasonMeaningTimeout, err)
 	}
-	defer s.releaseInternalMeaningSlot()
 	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
 	return relatedStage{response: response, cross: cross}
+}
+
+// crossProjectDropReason says why a cross-project leg that ended with err offers nothing: it never
+// had a slot (errMeaningSlotWait), the check stopped waiting for it while it read (ctx, the leg's,
+// ended at its grace, the meaning deadline or the request's end), or its read failed on its own.
+func crossProjectDropReason(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(err, errMeaningSlotWait):
+		return "waited for a meaning-search slot"
+	case ctx.Err() != nil:
+		return "the check stopped waiting before the read answered"
+	default:
+		return "the read failed"
+	}
 }
 
 // awaitCrossProject is the check's wait for its cross-project leg once the meaning stage has

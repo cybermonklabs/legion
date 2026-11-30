@@ -5,9 +5,8 @@
  * that are editors of their own - a document's body and an agent's live conversation - host the
  * same picker in their own way, so the picker is in every box rather than in the composer
  * alone. This table is what the readers of that fact share: each box reads its own row here at
- * the mount, for whether its write tells a picked party and whose rows its picker lists; a
- * browser row drives each covered box by the name under `reach`; and a box with no picker says
- * here why it has none.
+ * the mount, for whether its write tells a picked party; a browser row drives each covered box
+ * by the name under `reach`; and a box with no picker says here why it has none.
  *
  * A row is one write of one box. A box that makes two - a reply box that answers a comment
  * thread or a message thread, an ask card that answers or asks back - has a row for each,

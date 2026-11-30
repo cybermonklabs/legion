@@ -539,13 +539,10 @@ type server struct {
 	// cannot rebuild the hash of a guessed query. A server register did not build has none and
 	// hashes under the empty key, which only a test's server does.
 	searchLogKey []byte
-	// meaningSearches bounds the meaning searches this process runs at once, interactive and
-	// internal alike, at meaningSearchLimit; internalMeaningSearches holds the internal work's
-	// share of it one below that (waitInternalMeaningSlot). Both are made at first use
-	// (meaningSearchSlots).
-	meaningSearches         *semaphore.Weighted
-	internalMeaningSearches *semaphore.Weighted
-	meaningSearchesOnce     sync.Once
+	// meaningSlots bounds the meaning work this process runs at once; the first call of
+	// meaningSearchSlots makes it.
+	meaningSlots     meaningSlots
+	meaningSlotsOnce sync.Once
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
 	// results route reads of GitHub for the life of the process (spec_results.go).
 	specReads specResultReads
@@ -568,10 +565,10 @@ type server struct {
 	// (newFailingAdviceHandler, and the check's bound tests), so a case's outcome is its own choice
 	// rather than its machine's speed.
 	suggestionTimeout time.Duration
-	// beforeCrossProjectRead runs at the head of relatedOtherProjects, before it reads, and its
-	// error stands in for the read failing. Only a test sets it: it is how a case holds that one
-	// leg of the related-item check past its grace, or makes it fail, while every other leg runs
-	// as it runs in production.
+	// beforeCrossProjectRead runs in relatedOtherProjects once the leg holds its slot, before it
+	// reads, and its error stands in for the read failing. Only a test sets it: it is how a case
+	// holds that one leg of the related-item check past its grace, holding its slot as a read
+	// still running does, or makes it fail, while every other leg runs as it runs in production.
 	beforeCrossProjectRead func(ctx context.Context) error
 	// beforeCommentCommit runs on a comment write's own request, once the comment, its node and
 	// every event it appended are written and before its transaction commits, with those events;
@@ -994,39 +991,72 @@ func (b *backgroundWork) wait() {
 	}
 }
 
-// meaningSearchSlots shares one limit with routes and direct server callers.
-func (s *server) meaningSearchSlots() *semaphore.Weighted {
-	s.meaningSearchesOnce.Do(func() {
-		s.meaningSearches = semaphore.NewWeighted(meaningSearchLimit)
-		s.internalMeaningSearches = semaphore.NewWeighted(meaningSearchLimit - 1)
-	})
-	return s.meaningSearches
+// meaningSlots bounds the meaning work this process runs at once: each query embedding and each
+// meaning statement holds one of its slots while it runs. Its semaphore is every slot,
+// meaningSearchLimit of them, which interactive and internal work share. internal is the share
+// internal work may hold, one place fewer: a related-item check's meaning stage and a question's
+// cross-project leg each take a place and then a slot (internalMeaningSlot), so that work never
+// holds the last slot, and an interactive search, which takes a slot alone and is refused rather
+// than kept waiting (admitMeaningSearch), is refused only while other searches hold it. Each
+// semaphore hands out what comes free in the order it was asked for.
+type meaningSlots struct {
+	*semaphore.Weighted
+	internal *semaphore.Weighted
 }
 
-// waitInternalMeaningSlot takes a meaning slot for work no person waits on at the keyboard: a
-// related-item check's meaning stage, and its cross-project leg, each a slot of its own. It
-// takes one of the meaningSearchLimit-1 internal places first and then a slot, waiting for each
-// within ctx, since that work has a deadline of its own to wait within. So internal work never
-// holds the last slot: an interactive search, which is refused rather than kept waiting
-// (admitMeaningSearch), is refused only while other searches hold it. It answers ctx's error
-// when ctx ends first, holding nothing; otherwise the caller gives the slot back with
-// releaseInternalMeaningSlot.
-func (s *server) waitInternalMeaningSlot(ctx context.Context) error {
-	slots := s.meaningSearchSlots()
-	if err := s.internalMeaningSearches.Acquire(ctx, 1); err != nil {
-		return err
+// meaningSearchSlots is the process's one meaningSlots, which every route and direct server
+// caller shares; the first call makes it.
+func (s *server) meaningSearchSlots() meaningSlots {
+	s.meaningSlotsOnce.Do(func() {
+		s.meaningSlots = meaningSlots{
+			Weighted: semaphore.NewWeighted(meaningSearchLimit),
+			internal: semaphore.NewWeighted(meaningSearchLimit - 1),
+		}
+	})
+	return s.meaningSlots
+}
+
+// errMeaningSlotWait wraps the end of the context internalMeaningSlot.take waited within, so a
+// caller, and the warning it writes, tells work that never had a slot from work whose embedding
+// or statement did not answer.
+var errMeaningSlotWait = errors.New("wait for a meaning-search slot")
+
+// internalMeaningSlot is one goroutine's hold on a slot for internal meaning work (meaningSlots),
+// made of the process's slots and holding nothing. take does nothing when the hold has its slot,
+// and release does nothing when it has none, so a caller defers release once, may give the slot
+// back and take it again in between, and no exit gives back what it does not hold. A hold
+// belongs to the goroutine that made it and is never shared.
+type internalMeaningSlot struct {
+	slots meaningSlots
+	held  bool
+}
+
+// take waits within ctx for an internal place and then a slot, since internal work has a
+// deadline of its own to wait within, and answers nil once it holds both. When ctx ends first it
+// holds neither, and answers ctx's error wrapped in errMeaningSlotWait.
+func (h *internalMeaningSlot) take(ctx context.Context) error {
+	if h.held {
+		return nil
 	}
-	if err := slots.Acquire(ctx, 1); err != nil {
-		s.internalMeaningSearches.Release(1)
-		return err
+	if err := h.slots.internal.Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("%w: %w", errMeaningSlotWait, err)
 	}
+	if err := h.slots.Acquire(ctx, 1); err != nil {
+		h.slots.internal.Release(1)
+		return fmt.Errorf("%w: %w", errMeaningSlotWait, err)
+	}
+	h.held = true
 	return nil
 }
 
-// releaseInternalMeaningSlot gives back what waitInternalMeaningSlot took.
-func (s *server) releaseInternalMeaningSlot() {
-	s.meaningSearches.Release(1)
-	s.internalMeaningSearches.Release(1)
+// release gives back the place and the slot the hold has, if it has them.
+func (h *internalMeaningSlot) release() {
+	if !h.held {
+		return
+	}
+	h.held = false
+	h.slots.Release(1)
+	h.slots.internal.Release(1)
 }
 
 // register is Register, answering the server it mounted, whose delivery hub and event stream

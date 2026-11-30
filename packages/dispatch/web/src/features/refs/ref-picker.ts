@@ -9,15 +9,15 @@ import type { TextSource } from "./text-references";
  * The reference picker's rows, their order and the text a pick inserts: one module, so the three
  * hosts that draw it - the shared text field, the document body and the agent live conversation -
  * cannot drift into three pickers. It owns no textarea and no ProseMirror: a host reads the text
- * before its caret, draws the rows this module groups, passes each key to it, and applies the
- * insertion it hands back.
+ * before its caret, draws the rows in the order this module ranks them, passes each key to it,
+ * and applies the insertion it hands back.
  *
  * `useRefPicker.ts` reads the server for the rows; `RefPickerList.tsx` draws them.
  */
 
 /** Every kind the picker reaches, which is every kind a reference can name, in every box. A block
  *  is its holder's kind in its own right: its rows come from another read (the holder's `part_of`
- *  backlinks) and sit under a heading of their own. A document of an agent's conversation is a
+ *  backlinks) and are rows of their own kind. A document of an agent's conversation is a
  *  `document` like an issue's or a project's, reached by opening the agent's row
  *  (`GET /api/v1/agents/{session_id}/artifacts`) as a block is reached by opening its holder's:
  *  the search index holds no such file. */
@@ -49,7 +49,8 @@ function isPartyKind(kind: RefPickerKind): kind is RefPickerPartyKind {
   return REF_PICKER_PARTY_KINDS.some((party) => party === kind);
 }
 
-/** The kinds that the search route ranks. They can appear in the picker before typing if recent. */
+/** The kinds the search route ranks. The picker searches them once the reader has typed a query;
+ *  before that it lists only the issues and documents the reader opened lately (`readRecents`). */
 export const REF_PICKER_SEARCHED_KINDS: readonly SearchResultKind[] = [
   "issue",
   "document",
@@ -58,7 +59,8 @@ export const REF_PICKER_SEARCHED_KINDS: readonly SearchResultKind[] = [
   "message",
 ];
 
-/** The default minimum query length. An issue number can be a single digit. */
+/** The shortest query the picker searches, which is the shortest the search route takes but for
+ *  one digit: the `#` door searches a single digit as an issue's number (`useRefPicker`). */
 export const REF_PICKER_QUERY_MIN = 2;
 
 /** How many hits one keystroke's search asks for. The picker is a list to pick from, not a
@@ -341,9 +343,9 @@ export function readTrigger(
   return found;
 }
 
-/** What a pick writes into the draft, and the stretch of it the write replaces: the trigger
- *  character the reader typed through the caret. The text after the caret is untouched, which is
- *  what keeps a pick in the middle of a sentence from eating the rest of it. */
+/** What a pick writes into the draft, and the stretch of it the write replaces: the trigger the
+ *  reader typed and the query after it, through the caret. The text after the caret is untouched,
+ *  which is what keeps a pick in the middle of a sentence from eating the rest of it. */
 export interface RefPickerInsertion {
   readonly text: string;
   readonly start: number;

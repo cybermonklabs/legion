@@ -44,10 +44,11 @@ import { type RefPicker, useRefPicker } from "../refs/useRefPicker";
  * beside the `/` that lists the session's own commands. The four are triggers of one input:
  * assistant-ui detects the trigger and navigates its rows. Enter picks a current row.
  * While a new search is pending with no selectable row, Enter sends the draft and Tab
- * keeps focus in the input. A pick replaces the query with the row's text. Rows that hold
- * blocks or agent documents use the same parts control as other boxes (`RefPartsControl`).
- * ArrowRight opens the highlighted row's and ArrowLeft closes them again, two keys assistant-ui
- * leaves to the input: the composer hands them here first (`ReferenceKeys`).
+ * keeps focus in the input. A pick replaces the trigger and the query typed after it with the
+ * row's text. Rows that hold blocks or agent documents use the same parts control as other boxes
+ * (`RefPartsControl`). ArrowRight opens the highlighted row's parts and ArrowLeft closes them
+ * again, two keys assistant-ui leaves to the input: the composer hands them here first
+ * (`ReferenceKeys`).
  *
  * The `/` list stays its own (`AgentThread.tsx`'s `SlashCommands`): a slash command is the
  * characters a terminal reads, not a reference, and it is serialized as the person would type
@@ -84,7 +85,10 @@ interface Doors {
   /** The trigger each door last opened on. */
   readonly standing: Partial<Record<RefPickerDoor, StandingTrigger>>;
   /** The trigger the reader shut, by Escape or by an empty answer, which opens no door again
-   *  until the caret leaves it or another trigger is typed. */
+   *  until the caret leaves it or another trigger is typed. It is read in the whole message's
+   *  offsets, as the matchers read it. The picker's own dismissal (`useRefPicker`) reads only the
+   *  door's characters and the query after them, where every trigger starts at 0, and decides the
+   *  picker's rows, never whether assistant-ui's matcher opens the list again. */
   dismissed: StandingTrigger | undefined;
 }
 
@@ -286,8 +290,8 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
   }, []);
   // What the picker reads its own trigger from: the door's characters and the query typed after
   // them, which is the draft as far as a reference is concerned. The composer holds the rest of
-  // the message, and a pick replaces the trigger alone, which assistant-ui does by the offsets
-  // the matcher gave it.
+  // the message, and a pick replaces the trigger and its query alone, which assistant-ui does by
+  // the offsets the matcher gave it.
   const text = opened === undefined ? "" : `${doorChars(opened.door)}${opened.query}`;
   const picker = useRefPicker({
     caret: text.length,

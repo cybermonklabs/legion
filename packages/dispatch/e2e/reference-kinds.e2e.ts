@@ -11,6 +11,7 @@ import {
 import { recordClipboard } from "./clipboard";
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { searchPath } from "./keyboard-palette";
 import {
   commentField,
   documentHit,
@@ -20,7 +21,6 @@ import {
   pickerRows,
   refPicker,
   rowKinds,
-  SEARCH_ROUTE,
 } from "./ref-picker";
 import {
   COMPONENT_ID,
@@ -559,7 +559,7 @@ test("`[[` lists a block from its holder's ArrowRight and from a whole search th
     const page = await alice.newPage();
     // The keyword half is the server's. The whole search of `failover` is held, then answers the
     // document with the paragraph its meaning matched, as production's whole search names one.
-    await page.route(SEARCH_ROUTE, async (route) => {
+    await page.route(searchPath, async (route) => {
       if (!isMeaning(route.request().url(), "failover")) {
         await route.continue().catch(() => undefined);
         return;

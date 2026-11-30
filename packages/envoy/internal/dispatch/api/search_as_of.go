@@ -65,14 +65,14 @@ import (
 //     whose text_bounds binds the acting credential at seen), or text_posts when not
 //     (searchAsOfPosts).
 //   - text_issues, the issues of text_posts at the cut (searchAsOfIssues).
-func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, exclude string) string {
+func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, kinds searchKinds) string {
 	columns, posts := "v.kind, v.id, ", searchAsOfPosts
 	if ranksFirst {
 		columns, posts = "v.kind, v.id, v.project_key, ", searchAsOfBoundedPosts(seen)
 	}
 	onlyKinds := ""
-	if exclude != "" {
-		onlyKinds = " and not (v." + exclude + ")"
+	if exclude := kinds.exclusionOn("v.kind"); exclude != "" {
+		onlyKinds = " and not (" + exclude + ")"
 	}
 	return "text_versions as not materialized " + versions.SQL() + ",\n" +
 		"text_matched as materialized (select " + columns + searchKeywordRank("v.search") +
@@ -132,7 +132,7 @@ var searchAsOfPosts = `text_posts as materialized (
 // query has a word to rank by. It reads a post's present row and its issue at the cut only for the
 // posts that can take one of their kind's places. ranked orders each kind's rows by own, r,
 // updated_at and id, and only its first $7 (contracts.SearchKindDepth) reach legs
-// (searchQueryBodyReading, searchMeaningRankedPageFor, where the keyword rows of a kind are a list of
+// (searchQueryBodyReading, searchMeaningRankedPage, where the keyword rows of a kind are a list of
 // their own). Every comment, ask and message row has own false, and updated_at, which the issue at
 // the cut gives, orders only rows of equal r. So a row whose r is below the r of its kind's $7-th
 // row by r takes no place, whatever its updated_at, and each kind's rows are ranked by r first,
@@ -329,7 +329,7 @@ var searchAsOfBoundedPostArms = [...]string{
 }
 
 // The tail keeps the rank and identity of posts below the boundary so total remains exact.
-const asOfPostKinds searchKinds = (1 << 2) | (1 << 3) | (1 << 4) // comment, ask, message
+const asOfPostKinds searchKinds = (1 << searchCommentKind) | (1 << searchAskKind) | (1 << searchMessageKind)
 const searchAsOfBoundedTail = `  select w.kind, 'keyword', null::text, null::uuid, null::uuid, w.id, null::text,
          null::text, null::text[],
          null::text, null::text, null::text, null::text, null::text, null::timestamptz,
@@ -472,12 +472,8 @@ page as (
 // posts (searchAsOfVersions): a statement built with ranksFirst true applies none of the three
 // filters to its posts, so it serves only a search that narrows by none of them.
 func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	exclude := kinds.exclusion()
-	if kinds == searchNoKind {
-		kinds = 0 // The internal empty set still needs a typed query.
-	}
-	return searchQOpener(9) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, exclude) +
-		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, searchSeenParam)
+	return searchQOpener(9) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
+		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
 // searchAsOfMeaningQuery is searchQueryMeaning at the cut of versions: the same seventeen
@@ -487,12 +483,8 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
 // embeddings.project_key labelled it. ranksFirst chooses its keyword legs' reading of the posts, as
 // it does searchAsOfQuery's.
 func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	exclude := kinds.exclusion()
-	if kinds == searchNoKind {
-		kinds = 0
-	}
-	return searchQOpener(12) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, exclude) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, exclude, searchMeaningSeenParam, kinds)
+	return searchQOpener(12) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
+		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
 // searchAsOfMeaningBody is searchQueryMeaningBody at the cut, a timestamptz literal: each meaning
@@ -614,7 +606,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
 ),
 ` + searchMeaningMessageProjection
 	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message}) +
-		searchMeaningRankedPageFor(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds)
+		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds)
 }
 
 // searchAsOfWindows is one meaning arm's walk at the cut, under the alias w: the windows of
