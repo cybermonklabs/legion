@@ -16,4 +16,4 @@ body: |-
   refuses the key, so take it out of `legion.yaml` before you roll back.
 time: 2026-11-21T21:01:42Z
 custom:
-    Issue: pr4902
+    Issue: pr5996
