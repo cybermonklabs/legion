@@ -425,6 +425,13 @@ function rowIds(view: RenderResult): string[] {
   );
 }
 
+/** The node id of the row the outline draws as its one tab stop - the row it holds the focus on
+ *  (`IssueTree.tsx`'s `tabStop`) - or undefined where it draws none. */
+function tabStopRow(view: RenderResult): string | undefined {
+  const stop = view.container.querySelector<HTMLElement>('[data-node-row][tabindex="0"]');
+  return stop?.dataset.nodeId;
+}
+
 // R12: no request to the node routes is made by the first load of Graph, whatever rows it draws,
 // and none by a row's taking the focus.
 test("Graph's first load sends no node request", async () => {
@@ -1485,6 +1492,58 @@ test("the confirm's press draws the delete in one commit, after its DELETE has g
     expect(focusedRow(), "the focus is not on the nearest row").toBe(
       left[Math.min(at, left.length - 1)]
     )
+  );
+  await act(async () => out.resolve());
+});
+
+// R1 and the Design's "Delete": the confirm's press draws the rows out of the drawing and the
+// outline's focus on the nearest row in one commit - the outline holds that row from the render
+// that cuts the rows, so the focus moving onto it after that commit draws no row again - and the
+// focus lands there. The answer is held until the press's own commits are over, and the reads of
+// the tree are held out, as every tree read here is.
+test("Delete from the confirm draws the rows out and the focus on the nearest row in one commit", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  const out = Promise.withResolvers<void>();
+  answerNodeRoutes({ deletes: [deleted.dry_run, { ...deleted.taken, gate: out.promise }] });
+  const heard = { current: undefined as (() => void) | undefined };
+  const commits: string[] = [];
+  const live = drawLive(undefined, undefined, converted, () => heard.current?.());
+  const dialog = await confirmDialog(live.view, user);
+  const at = rowIds(live.view).indexOf(rowId(STATEMENT_3));
+  expect(at, "the third statement's row is not drawn").toBeGreaterThanOrEqual(0);
+  // At each commit from the press on: whether the rows are out of the drawing, and whether the
+  // outline draws the nearest row as the row it holds the focus on. The record is marked by a
+  // listener of the button's own, which hears the press before React does.
+  const press = confirmButton(dialog);
+  press.addEventListener(
+    "click",
+    () => {
+      heard.current = () => {
+        const left = rowIds(live.view);
+        commits.push(
+          [
+            rowOf(live.view, STATEMENT_3) === null ? "rows out" : "rows drawn",
+            tabStopRow(live.view) === left[Math.min(at, left.length - 1)]
+              ? "the nearest row held"
+              : "another row held",
+          ].join(", ")
+        );
+      };
+    },
+    { capture: true, once: true }
+  );
+  await user.click(press);
+  await waitFor(() => expect(rowOf(live.view, STATEMENT_3)).toBeNull());
+  await waitInAct(50);
+  const left = rowIds(live.view);
+  // The press's one commit draws the rows out and the outline holding the nearest row: the move
+  // that puts the focus there after it finds the row held already, so it draws no row again.
+  expect(commits, "the press drew the delete in more than one commit").toEqual([
+    "rows out, the nearest row held",
+  ]);
+  expect(focusedRow(), "the focus is not on the nearest row").toBe(
+    left[Math.min(at, left.length - 1)]
   );
   await act(async () => out.resolve());
 });
@@ -2975,11 +3034,9 @@ test("Enter at the end of a row's text draws the new row with the caret in it in
   const made = await caretInNewRow(live);
   expect(before, "Enter drew no new row").not.toContain(made.row.dataset.nodeId);
   await waitInAct(50);
-  // The press's commit draws the row and the editing in it whole; the one after it is the second
-  // commit this page draws after a reader's act, with nothing of its own, which draws no row
-  // again (as a move's press leaves one, above).
+  // The press's one commit draws the row and the editing in it whole: the focus moving into the
+  // row after it finds the outline holding that row already, so it draws no row again.
   expect(commits, "the press drew the new row in more than one commit").toEqual([
-    "new row drawn, the editing in it",
     "new row drawn, the editing in it",
   ]);
 });
@@ -4047,6 +4104,58 @@ test("a new row picked from the menu before the room opens is drawn with the car
   expect(tree?.editor, "the room's editor was made").toBeUndefined();
   expect(fragmentOf(tree), "the field's words were written in the room").toEqual(fragment);
   expect(sent.patches, "the pick sent a request").toEqual([]);
+});
+
+// R3 and this issue's R1: New row below picked from the node menu draws the new row, the field it
+// takes the reader's typing in and the focus on that row in one commit of the outline - the focus
+// goes into the field in one move, and the outline holds that row from the render that drew it -
+// and the outline draws nothing else for the pick.
+test("New row below from the menu draws the new row with the focus in its field in one commit", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  answerNodeRoutes({ deletes: [deleted.dry_run] });
+  const opening = Promise.withResolvers<void>();
+  const heard = { current: undefined as (() => void) | undefined };
+  const commits: string[] = [];
+  const live = drawLive(undefined, undefined, converted, () => heard.current?.(), {
+    opens: opening.promise,
+  });
+  await openMenu(live.view, user, HEADING);
+  const before = rowIds(live.view);
+  // At each commit from the press on: whether the new row is drawn, and whether it draws the
+  // field the reader types in. The record is marked by a listener of the entry's own, which hears
+  // the press before React does.
+  const picked = entry(live.view, CONTROL_LABELS.edit_new_below);
+  picked.addEventListener(
+    "click",
+    () => {
+      heard.current = () => {
+        const made = [...live.view.container.querySelectorAll<HTMLElement>("[data-node-row]")].find(
+          (row) => !before.includes(row.dataset.nodeId ?? "")
+        );
+        commits.push(
+          made === undefined
+            ? "no new row"
+            : made.querySelector("[data-new-row-field]") === null
+              ? "new row drawn, no field"
+              : "new row drawn with its field"
+        );
+      };
+    },
+    { capture: true, once: true }
+  );
+  await user.click(picked);
+  const { field, row } = fieldInNewRow(live);
+  await waitInAct(50);
+  // The pick's commit draws the row and its field whole; the one after it is the second commit
+  // this page draws after a reader's act, with nothing of its own, which draws no row again (as a
+  // move's press leaves one, above).
+  expect(commits, "the pick drew the new row in more than one commit").toEqual([
+    "new row drawn with its field",
+    "new row drawn with its field",
+  ]);
+  expect(document.activeElement, "the field does not hold the caret").toBe(field);
+  expect(tabStopRow(live.view), "the outline holds another row").toBe(row.dataset.nodeId);
 });
 
 // R3: the editor made of the room takes the field's words and the caret's offset in them: its

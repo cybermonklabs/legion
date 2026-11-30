@@ -494,11 +494,26 @@ export function IssueTree({
   const openingRow = useRef<string | undefined>(undefined);
   const zoomLanding = useRef(false);
 
+  // The row the outline holds the focus on, as the hold was last made, which `holdFocus` reads
+  // rather than `focused`: a render may make the hold for a row the focus is about to be moved to
+  // - the new row a key just drew (`graph-edit/new-row-editing.ts`), the row a confirmed delete
+  // hands the focus to (`graph-edit/row-reveal.ts`) - and the hold stands from that render, so the
+  // move itself finds the row held and draws no row again (this issue's R1). `leave` lets go of
+  // it, as it lets go of everything else the focus on a row draws, so a row the focus comes back
+  // to from outside the tree is held anew.
+  const holdsRow = useRef<string | undefined>(undefined);
+  // The facts the panel draws of the node the focus is on, made once for each node handed over:
+  // the same facts handed over again are the ones the page holds already, which draws nothing
+  // (`focused-node.tsx` holds them in state, and state set to the value it holds renders nothing).
+  const handedOver = useRef<{ readonly facts: FocusedNode; readonly node: TreeNode } | undefined>(
+    undefined
+  );
+
   // What a row takes as the focus comes to it, but for the facts the panel draws (`takeFocus`):
-  // the outline's own state alone, which a render may set for a row the focus is about to be
-  // moved to - the new row a key just drew (`graph-edit/new-row-editing.ts`) - so the move itself
-  // draws no row again (this issue's R1).
+  // the outline's own state alone, held once for a row (`holdsRow`).
   const holdFocus = useCallback((row: string) => {
+    if (holdsRow.current === row) return;
+    holdsRow.current = row;
     setFocused(row);
     setStop(row);
     setUnplaced(row === openingRow.current || zoomLanding.current ? row : undefined);
@@ -508,7 +523,10 @@ export function IssueTree({
   const takeFocus = useCallback(
     (row: string, node: TreeNode) => {
       holdFocus(row);
-      setFocusedNode(focusedNodeOf(node));
+      const held = handedOver.current;
+      const facts = held?.node === node ? held.facts : focusedNodeOf(node);
+      handedOver.current = { facts, node };
+      setFocusedNode(facts);
       if (holdOnFocus.current === node.id) {
         holdOnFocus.current = undefined;
         const element = body.current?.querySelector<HTMLElement>(rowSelectorOf(row));
@@ -531,6 +549,7 @@ export function IssueTree({
   // ends with the focus out of the tree, and through a press outside the tree, so nothing moves
   // under it).
   const leave = useCallback(() => {
+    holdsRow.current = undefined;
     setFocused(undefined);
     setUnplaced(undefined);
     setReport(undefined);
@@ -632,7 +651,15 @@ export function IssueTree({
   );
   // Graph's node menu takes the reader to a row through these: the row a taken move put under a
   // new parent, and the row a refusal's line names (`graph-edit/row-reveal.ts`).
-  const rowReveal = useRowReveal({ body, drawTo: setDrawnTo, reach, root, unfoldPath });
+  const rowReveal = useRowReveal({
+    body,
+    drawTo: setDrawnTo,
+    holdFocus,
+    reach,
+    root,
+    rows,
+    unfoldPath,
+  });
   // In Graph, the room editor the node menu and the editor's keys are given, which makes a new
   // row and starts its editing in the render that draws it, and retypes a prose block in the
   // editing it opens on the block's row (`graph-edit/new-row-editing.ts`).

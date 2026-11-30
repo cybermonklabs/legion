@@ -2,7 +2,7 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 
 import type { TreeNode } from "../issue-tree";
 import { focusIsLoose, rowSelectorOf } from "../tree-focus";
-import { placeOf } from "../tree-fold";
+import { type DrawnRow, placeOf } from "../tree-fold";
 import { rowKeyOf } from "../tree-keys";
 import { abortOnReaderAct } from "../useNodeEditing";
 import { moveToRow, takeToRow } from "../useTreeKeymap";
@@ -28,6 +28,10 @@ type Pending =
     };
 
 interface DeleteWatch extends RowDelete {
+  /** Holds the outline's focus on the row the cut hands the focus to, read in the render that
+   *  draws the rows `drawn`: the row now at the place the delete's row stood at, once that row is
+   *  out of the drawing. Nothing until the confirm's press (`cutting`), and once per press. */
+  readonly holding: (drawn: readonly DrawnRow[]) => void;
   readonly update: (root: TreeNode) => void;
 }
 
@@ -66,11 +70,14 @@ function nodeOfRead(node: TreeNode, readId: string): TreeNode | undefined {
  * drops the focus meanwhile, which the drop rule gives the nearest row; the node's row takes it
  * back. The reader's first act since lets it go, so a reader who moved on stays where they went.
  *
- * A delete confirm remembers where its row was drawn before it took focus. At the confirm's press,
- * which takes the row out of the drawing (this issue's R1), it checks again after the dialog
- * restores focus, and where the row is still drawn the same check runs when the outline next
- * changes, which hands the focus to the nearest row once the row is gone. Neither path depends on
- * the outline's `heldRow`.
+ * A delete confirm remembers where its row was drawn before it took focus. The confirm's press
+ * takes the row out of the drawing (this issue's R1), and the render that draws the rows out holds
+ * the outline's focus on the row that stands where the deleted one stood (`holding`, told of the
+ * press by `row-edits.tsx`' `cutting`), so the cut and that focus are drawn in one commit. The
+ * move itself is made once the dialog has given the focus back, after that commit, and finds the
+ * outline holding the row already; where the row is still drawn then, the same check runs when the
+ * outline next changes, which hands the focus to the nearest row once the row is gone. Neither
+ * path depends on the outline's `heldRow`.
  *
  * `toRow` takes the reader to the row of a node by its read id, as the outline's keys do
  * (`reach`: the row where it is drawn, else the path to it unfolded and drawn).
@@ -78,14 +85,23 @@ function nodeOfRead(node: TreeNode, readId: string): TreeNode | undefined {
 export function useRowReveal({
   body,
   drawTo,
+  holdFocus,
   reach,
   root,
+  rows,
   unfoldPath,
 }: {
   readonly body: RefObject<HTMLElement | null>;
   readonly drawTo: (place: string) => void;
+  /** Holds the outline's focus on the row of this key, as the focus coming to it does
+   *  (`IssueTree.tsx`'s `holdFocus`): the row a confirmed delete hands the focus to is held from
+   *  the render that draws its rows out (this issue's R1). */
+  readonly holdFocus: (row: string) => void;
   readonly reach: (id: string) => void;
   readonly root: TreeNode;
+  /** The rows this render draws, which the delete's hold reads to name the row the cut hands the
+   *  focus to. */
+  readonly rows: readonly DrawnRow[];
   readonly unfoldPath: (above: readonly string[]) => void;
 }): RowReveal {
   // What the hook waits for, in a ref: the landing itself - the focus on the row, the wait ended
@@ -173,8 +189,11 @@ export function useRowReveal({
     pending.current = { at, key, kind: "focus", ...(kept === undefined ? {} : { kept }) };
     setAsked((held) => held + 1);
   }, [asked, body, drawTo, root, unfoldPath]);
-  const latest = useRef({ body, reach, root });
-  latest.current = { body, reach, root };
+  const latest = useRef({ body, holdFocus, reach, root });
+  latest.current = { body, holdFocus, reach, root };
+  // The render that draws a confirmed delete's rows out holds the outline's focus on the row the
+  // cut hands it to, so the rows going and that focus are drawn in one commit (this issue's R1).
+  deleting.current?.holding(rows);
   return useMemo((): RowReveal => {
     const wait = (next: Pending) => {
       acts.current?.abort();
@@ -193,15 +212,35 @@ export function useRowReveal({
         const key = row.dataset.rowKey;
         let index = [...tree.querySelectorAll<HTMLElement>(NODE_ROW)].indexOf(row);
         let reader: AbortController | undefined;
+        // The confirm's Delete was pressed and the rows it cuts are not drawn out yet: the next
+        // render that draws them out hands the outline's focus on (`holding`).
+        let cutting = false;
         const watch: DeleteWatch = {
           cancel: () => {
             reader?.abort();
             if (deleting.current === watch) deleting.current = undefined;
           },
+          cutting: () => {
+            if (deleting.current === watch) cutting = true;
+          },
           gone: () => {
             if (deleting.current !== watch) return;
             reader = abortOnReaderAct(watch.cancel);
             watch.update(latest.current.root);
+          },
+          holding: (drawn) => {
+            if (!cutting || key === undefined) return;
+            const order = drawn.flatMap((each) => (each.kind === "node" ? [rowKeyOf(each)] : []));
+            const at = order.indexOf(key);
+            if (at >= 0) {
+              index = at;
+              return;
+            }
+            cutting = false;
+            // As `update` and IssueTree have it: the row now at that place, or the last row where
+            // the row stood at the end.
+            const nearest = order[Math.min(index, order.length - 1)];
+            if (nearest !== undefined) latest.current.holdFocus(nearest);
           },
           update: (drawnRoot) => {
             const rows = [...tree.querySelectorAll<HTMLElement>(NODE_ROW)];

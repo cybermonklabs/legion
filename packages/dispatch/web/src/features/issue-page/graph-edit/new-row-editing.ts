@@ -658,16 +658,19 @@ export function useNewRowEditing({
         // goes into it now, where the outline holds it already, and the caret with it.
         const element = rowOf(mine.key);
         mine.phase = "edited";
-        if (element !== null && !element.contains(document.activeElement)) moveToRow(element);
-        // A row drawn with a field of its own takes the caret there - at the start of the words
-        // Enter left after its own caret, else at their end - so the reader types at once; the
-        // pick opens the room all the same, and the editor made of it takes those words and that
-        // caret (R3, `bridge.handOver`).
+        // A row drawn with a field of its own takes the focus in the field itself, in one move -
+        // never the row and then the field, which would reach the row's `onFocus` twice - and the
+        // caret there: at the start of the words Enter left after its own caret, else at their
+        // end, so the reader types at once. The pick opens the room all the same, and the editor
+        // made of it takes those words and that caret (R3, `bridge.handOver`). The row places
+        // itself on screen as the outline's hold draws it focused (`useRowOnScreen`).
         const field = element?.querySelector<HTMLTextAreaElement>(`[${NEW_ROW_FIELD_ATTRIBUTE}]`);
         if (field !== null && field !== undefined) {
           const at = mine.caret ?? field.value.length;
-          field.focus({ preventScroll: true });
+          if (document.activeElement !== field) field.focus({ preventScroll: true });
           field.setSelectionRange(at, at);
+        } else if (element !== null && !element.contains(document.activeElement)) {
+          moveToRow(element);
         }
         continue;
       }

@@ -44,6 +44,10 @@ import {
 export interface RowDelete {
   /** The confirm closed on a cancel: drop the hold and move no focus. */
   readonly cancel: () => void;
+  /** The confirm's Delete was pressed, in the press's own task, before the render that cuts its
+   *  rows: from that render on, the outline holds the focus on the row the cut hands it to, so the
+   *  rows going and that focus are drawn in one commit (this issue's R1). */
+  readonly cutting: () => void;
   /** The confirm's Delete was pressed, and the render that closed the confirm has committed, its
    *  dialog's focus given back: move the focus to the nearest surviving row now where the row is
    *  out of the drawing already, or as soon as it leaves. */
@@ -429,12 +433,17 @@ export function useRowEdits({
   if (moved !== undefined && before.issue === key && before.seq !== moved.seq) {
     confirmDelete(moved.node, moved.count);
   }
-  // The hold of the confirm whose Delete was pressed (`RowDelete.gone`), told in the effect of the
-  // commit that closes the confirm: the dialog gives the focus back as that commit unmounts it, so
-  // the hold reads the focus and the rows as that commit left them.
+  // The hold of the confirm whose Delete was pressed: told of the press at once (`cutting`), so
+  // the outline holds the focus on the row the cut hands it to from the render that cuts its rows,
+  // and told again in the effect of the commit that closes the confirm (`gone`), which moves the
+  // focus there - the dialog gives the focus back as that commit unmounts it, so the hold reads
+  // the focus and the rows as that commit left them.
   const going = useRef<RowDelete | undefined>(undefined);
   const done = useCallback((ask: DeleteAsk, confirmed: boolean) => {
-    if (confirmed) going.current = ask.hold;
+    if (confirmed) {
+      going.current = ask.hold;
+      ask.hold?.cutting();
+    }
     setAsked((held) => (held === ask ? undefined : held));
   }, []);
   useEffect(() => {
@@ -482,12 +491,14 @@ export function useRowEdits({
 
 /**
  * A counted delete's confirm, which closes at its Delete's press (this issue's R1): the press is
- * one render, which draws the confirm closed and the row out of the drawing together. The press's
+ * one render, which draws the confirm closed, the row out of the drawing and the outline's focus
+ * on the row the cut hands it to together (`RowDelete.cutting`, told at the press). The press's
  * own handler sends the `DELETE` and draws the cut (`node-writes.ts`' `remove`) before it closes
  * the confirm, in the same batch of the page's state, so the request leaves before any render;
  * once that render has committed, its dialog having given the focus back, the outline's hold on
- * where the row stood (`RowDelete.gone`, told by `useRowEdits`) hands the focus to the nearest
- * row. The outcome comes once the confirm is gone, so the confirm reads none of it: a `409
+ * where the row stood (`RowDelete.gone`, told by `useRowEdits`) moves the focus to that row, and
+ * draws no row again for it. The outcome comes once the confirm is gone, so the confirm reads
+ * none of it: a `409
  * DELETE_COUNT_MOVED` draws the rows again and opens a confirm again with the server's count,
  * which the outline hears of in that same change (`node-writes.ts`' `tellCountMoved`) and the
  * reader confirms or cancels. A refusal draws the rows again with their line, and leaves the
