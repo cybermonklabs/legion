@@ -7,7 +7,8 @@
 // updates or deletes a fact, so a node's history is its tuples in the order they were appended,
 // read from the one graph store. Approved builds specgraph.Approved from them, printing each
 // version's YAML document with specgraph's Print at the read, so a change of the file form
-// reprints every version, and it is the one reader of the approved spec.
+// reprints every version, and it is the one reader of the approved spec. Apply writes a person's
+// approval of a change request.
 package specstore
 
 import (
