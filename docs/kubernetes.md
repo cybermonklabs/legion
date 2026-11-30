@@ -13,6 +13,7 @@ a section that says how to roll a release back is a file of [`docs/kubernetes/ro
 Neither is listed anywhere: a link to the file is where a reader follows it.
 A heading of this file over the one line that names a file of `docs/kubernetes/rollback/` is a section that moved there, kept so that every link to it still reaches it.
 `bun scripts/kubernetes-guide-entries.ts` moves such a section, written into this file, into its file.
+A branch whose merge of `main` stops on this file runs `bun scripts/kubernetes-guide-entries.ts --carry` while the merge is open, which puts the branch's edits of this file's old sections into their files (the script's header says how).
 
 The Go coordinator (`packages/daemon`, LEGION-208) runs each process as an Agent Sandbox;
 its live proof is `scripts/e2e/stage4b-sandbox-tree.sh` on the production cluster.

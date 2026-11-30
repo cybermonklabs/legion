@@ -22,15 +22,20 @@
 // writes the guide and each file under <dir>, the repository's root by default, naming each file it
 // writes.
 //
-// `--carry <commit>` carries a branch that wrote into the old guide over the split. On the branch,
-// merge <commit>, the commit of main before the split, then merge the split; git merges a branch
-// that changed only text the split leaves with no conflict, and needs nothing more. Where the merge
-// stops on the guide, run this with that commit while the merge is open: it splits the guide at
-// <commit> and at the branch's head (HEAD), and merges each file three ways, the first as the base,
-// the second as the branch's side and the split's file (MERGE_HEAD) as the other, so the branch's
-// edits land in the files the split moved them to beside every later edit of the split's. It writes
-// each file, names each one a conflict is left in and then exits 1, and otherwise exits 0; then
-// `git add docs/kubernetes.md docs/kubernetes` and commit the merge.
+// `--carry` carries a branch that wrote into the old guide over the split. Merge main into the
+// branch; git merges a branch that changed only text the split leaves with no conflict, and needs
+// nothing more. Where the merge stops on the guide, run this while the merge is open: it takes the
+// layout at the merge base of HEAD and MERGE_HEAD, at HEAD and at MERGE_HEAD, each the files of
+// docs/kubernetes/ with that commit's guide split over them, and merges each file three ways, the
+// merge base as the base, so the branch's edits land in the files the split moved them to beside
+// every edit of main's, before the split or after it. It writes each file, names each one a conflict
+// is left in and then exits 1, and otherwise exits 0; then `git add docs/kubernetes.md
+// docs/kubernetes` and commit the merge. It refuses a merge with more than one merge base.
+//
+// Neither mode writes over a file that holds other text than the split gives it: the plain mode
+// refuses, naming each such file, before it writes anything, and so does --carry where one side's
+// guide and files disagree. Two rollback sections of one anchor are refused too, since both would
+// be one file.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -218,6 +223,8 @@ export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED
   const sections: Section[] = [];
   // The anchor of each section the guide holds in a file: moved now, or before.
   const moved = new Set<string>();
+  // The heading of each rollback section met so far, by its anchor.
+  const headingOf = new Map<string, string>();
   const kept: string[] = [];
   const keptFence: boolean[] = [];
   // Pass 1: lift each rollback section with a body out of the guide.
@@ -245,6 +252,16 @@ export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED
     const body = lines.slice(i + 1, last);
     const text = body.filter((line) => line.trim() !== "");
     const anchor = anchorOf(heading);
+    // Two sections of one anchor would be one file, the second written over the first, and a link
+    // to the anchor reaches the first alone: refused, naming both.
+    const first = headingOf.get(anchor);
+    if (first !== undefined) {
+      throw new Error(
+        `${GUIDE} has two sections headed "${first}" and "${heading}", whose anchor #${anchor} names ` +
+          `one file, ${ROLLBACK_DIR}/${anchor}.md: give one of them another heading`
+      );
+    }
+    headingOf.set(anchor, heading);
     moved.add(anchor);
     if (text.length === 1 && text[0] === stubOf(anchor)) {
       for (let k = i; k < end; k++) {
@@ -366,17 +383,7 @@ function merged(
     for (const [i, text] of [ours, base, theirs].entries()) writeFileSync(files[i], text ?? "");
     const result = spawnSync(
       "git",
-      [
-        "merge-file",
-        "-p",
-        "-L",
-        "this branch",
-        "-L",
-        "before the split",
-        "-L",
-        "the split",
-        ...files,
-      ],
+      ["merge-file", "-p", "-L", "HEAD", "-L", "the merge base", "-L", "MERGE_HEAD", ...files],
       { encoding: "utf8", maxBuffer: 1 << 28 }
     );
     if (result.status === null || result.status < 0)
@@ -387,32 +394,66 @@ function merged(
   }
 }
 
-/** The carry over the split (see the header of this file), in the repository at `root`. */
-async function carry(root: string, before: string): Promise<boolean> {
-  if (shown(root, "MERGE_HEAD", GUIDE) === undefined) {
-    throw new Error("--carry runs while a merge of the split is open: git merge <the split>");
-  }
-  const read = (rev: string) => {
-    const guide = shown(root, rev, GUIDE);
-    if (guide === undefined) throw new Error(`${rev} holds no ${GUIDE}`);
-    return splitGuide(guide);
-  };
-  const [base, ours] = [read(before), read("HEAD")];
+/**
+ * The layout at `rev` in the repository at `root`: the files of docs/kubernetes/ that `rev` holds,
+ * with the guide at `rev` split over them, so a commit before the split and one after it read
+ * alike. A file the split gives that `rev` already holds with other text is refused, naming it,
+ * since either text would be lost.
+ */
+function layoutAt(root: string, rev: string): Layout {
+  const guide = shown(root, rev, GUIDE);
+  if (guide === undefined) throw new Error(`${rev} holds no ${GUIDE}`);
+  const layout = splitGuide(guide);
   const listed = spawnSync(
     "git",
-    ["-C", root, "ls-tree", "-r", "--name-only", "MERGE_HEAD", "--", "docs/kubernetes"],
+    ["-C", root, "ls-tree", "-r", "--name-only", rev, "--", "docs/kubernetes/"],
     { encoding: "utf8" }
   );
+  if (listed.status !== 0) throw new Error(`git ls-tree ${rev}: ${listed.stderr}`);
+  const files = new Map<string, string>();
+  for (const path of listed.stdout.split("\n").filter(Boolean)) {
+    const text = shown(root, rev, path);
+    if (text !== undefined) files.set(path, text);
+  }
+  const clashes = [...layout.files]
+    .filter(([path, text]) => files.has(path) && files.get(path) !== text)
+    .map(([path]) => path);
+  if (clashes.length > 0) {
+    throw new Error(
+      `${rev}'s ${GUIDE} holds the text of ${clashes.join(", ")}, which ${rev} also holds with other ` +
+        "text: move the guide's text into each file by hand on that side, then run --carry again"
+    );
+  }
+  for (const [path, text] of layout.files) files.set(path, text);
+  return { guide: layout.guide, files };
+}
+
+/** The carry over the split (see the header of this file), in the repository at `root`. */
+async function carry(root: string): Promise<boolean> {
+  if (shown(root, "MERGE_HEAD", GUIDE) === undefined) {
+    throw new Error("--carry runs while a merge is open: git merge <main> first");
+  }
+  const found = spawnSync("git", ["-C", root, "merge-base", "--all", "HEAD", "MERGE_HEAD"], {
+    encoding: "utf8",
+  });
+  const bases = found.stdout.split("\n").filter(Boolean);
+  if (found.status !== 0 || bases.length !== 1) {
+    throw new Error(
+      `HEAD and MERGE_HEAD have ${bases.length} merge bases (${bases.join(", ") || found.stderr.trim()}), ` +
+        "and the carry merges over one: carry the guide by hand"
+    );
+  }
+  const [base, ours, theirs] = [bases[0], "HEAD", "MERGE_HEAD"].map((rev) => layoutAt(root, rev));
   const paths = new Set([
     GUIDE,
     ...base.files.keys(),
     ...ours.files.keys(),
-    ...listed.stdout.split("\n").filter(Boolean),
+    ...theirs.files.keys(),
   ]);
   let clean = true;
   for (const path of paths) {
     const of = (layout: Layout) => (path === GUIDE ? layout.guide : layout.files.get(path));
-    const { text, conflict } = merged(of(base), of(ours), shown(root, "MERGE_HEAD", path));
+    const { text, conflict } = merged(of(base), of(ours), of(theirs));
     if (text === undefined) {
       await rm(join(root, path), { force: true });
       continue;
@@ -427,18 +468,42 @@ async function carry(root: string, before: string): Promise<boolean> {
   return clean;
 }
 
+/** The text of the file at `path`, or undefined where there is none. */
+async function held(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 async function main() {
   const { values } = parseArgs({
-    options: { root: { type: "string" }, carry: { type: "string" } },
+    options: { root: { type: "string" }, carry: { type: "boolean", default: false } },
     strict: true,
     allowPositionals: false,
   });
   const root = resolve(values.root ?? join(import.meta.dir, ".."));
-  if (values.carry !== undefined) {
-    if (!(await carry(root, values.carry))) process.exit(1);
+  if (values.carry) {
+    if (!(await carry(root))) process.exit(1);
     return;
   }
   const layout = splitGuide(await readFile(join(root, GUIDE), "utf8"));
+  // Every file is checked before any is written, so a refusal leaves the tree as it was.
+  const clashes: string[] = [];
+  for (const [path, text] of layout.files) {
+    const before = await held(join(root, path));
+    if (before !== undefined && before !== text) clashes.push(path);
+  }
+  if (clashes.length > 0) {
+    throw new Error(
+      `${GUIDE} holds the text of ${clashes.join(", ")}, and each of those files already holds other ` +
+        "text, so nothing was written. Where a merge of main kept this file's old sections, redo the " +
+        "merge (git merge --abort, then git merge again) and run --carry while it is open; else move " +
+        "the text into each file by hand"
+    );
+  }
   for (const [path, text] of [[GUIDE, layout.guide] as const, ...layout.files]) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), text);

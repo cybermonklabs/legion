@@ -131,6 +131,26 @@ test("splitting a split guide changes nothing", () => {
   expect([...twice.files.keys()]).toEqual([]);
 });
 
+test("two rollback sections of one heading are refused, since both would be one file", () => {
+  const twice = OLD.replace(
+    "### Pinning a release",
+    "#### Rolling back idle release\n\nA second section of that heading.\n\n### Pinning a release"
+  );
+  expect(() => splitGuide(twice, STUBS)).toThrow('two sections headed "Rolling back idle release"');
+});
+
+test("a rollback section of a moved section's heading is refused, since its file holds that section", () => {
+  const again = splitGuide(OLD, STUBS).guide.replace(
+    "### Pinning a release",
+    "#### Rolling back idle release\n\nOne line.\n\n### Pinning a release"
+  );
+  expect(() => splitGuide(again, STUBS)).toThrow('two sections headed "Rolling back idle release"');
+});
+
+/** The deadline of a test that runs git and the command several times: one that hangs, not a
+ * measure of their speed, which on a loaded runner passed bun's default 5 s. */
+const GIT_DEADLINE = 60_000;
+
 /** git, in `cwd`, failing loudly. */
 function git(cwd: string, ...args: string[]) {
   const result = Bun.spawnSync(
@@ -180,35 +200,69 @@ function withRelease(name: string, heading: string) {
   );
 }
 
-test("two releases that each add a rollback section and a migration conflict in the old guide and merge clean split", async () => {
-  const a = withRelease("20990101000003_third", "Rolling back the release that rates each plan");
-  const b = withRelease("20990101000004_fourth", "Rolling back the release that pauses a project");
-  const asWritten = (guide: string): Layout => ({ guide, files: new Map() });
-  const old = await mergeOf(asWritten(OLD), asWritten(a), asWritten(b));
-  expect(old.exitCode).toBe(1);
-  expect(old.stdout).toContain(GUIDE);
-  // Each side as the split gives it: the base's sections keep their headings, and a section a side
-  // adds keeps none, as a section added after the split has none.
-  const split = (guide: string) => splitGuide(guide, STUBS);
-  const merged = await mergeOf(split(OLD), split(a), split(b));
-  expect(merged.stderr).toBe("");
-  expect(merged.exitCode).toBe(0);
-});
+test(
+  "two releases that each add a rollback section and a migration conflict in the old guide and merge clean split",
+  async () => {
+    const a = withRelease("20990101000003_third", "Rolling back the release that rates each plan");
+    const b = withRelease(
+      "20990101000004_fourth",
+      "Rolling back the release that pauses a project"
+    );
+    const asWritten = (guide: string): Layout => ({ guide, files: new Map() });
+    const old = await mergeOf(asWritten(OLD), asWritten(a), asWritten(b));
+    expect(old.exitCode).toBe(1);
+    expect(old.stdout).toContain(GUIDE);
+    // Each side as the split gives it: the base's sections keep their headings, and a section a side
+    // adds keeps none, as a section added after the split has none.
+    const split = (guide: string) => splitGuide(guide, STUBS);
+    const merged = await mergeOf(split(OLD), split(a), split(b));
+    expect(merged.stderr).toBe("");
+    expect(merged.exitCode).toBe(0);
+  },
+  GIT_DEADLINE
+);
 
-test("the command writes the split into the tree it is run in and names each file", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-run-"));
-  scratchDirectories.push(directory);
-  await Bun.write(join(directory, GUIDE), OLD);
-  const run = Bun.spawnSync(["bun", SCRIPT, "--root", directory]);
-  expect(run.stderr.toString()).toBe("");
-  expect(run.exitCode).toBe(0);
-  const layout = splitGuide(OLD, STUBBED);
-  expect(await readFile(join(directory, GUIDE), "utf8")).toBe(layout.guide);
-  for (const [path, text] of layout.files) {
-    expect(await readFile(join(directory, path), "utf8")).toBe(text);
-    expect(run.stdout.toString()).toContain(`${path}\n`);
-  }
-});
+test(
+  "the command writes the split into the tree it is run in and names each file",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-run-"));
+    scratchDirectories.push(directory);
+    await Bun.write(join(directory, GUIDE), OLD);
+    const run = Bun.spawnSync(["bun", SCRIPT, "--root", directory]);
+    expect(run.stderr.toString()).toBe("");
+    expect(run.exitCode).toBe(0);
+    const layout = splitGuide(OLD, STUBBED);
+    expect(await readFile(join(directory, GUIDE), "utf8")).toBe(layout.guide);
+    for (const [path, text] of layout.files) {
+      expect(await readFile(join(directory, path), "utf8")).toBe(text);
+      expect(run.stdout.toString()).toContain(`${path}\n`);
+    }
+  },
+  GIT_DEADLINE
+);
+
+test(
+  "the command refuses to overwrite a page that holds other text, and writes nothing",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-refuse-"));
+    scratchDirectories.push(directory);
+    await Bun.write(join(directory, GUIDE), OLD);
+    Bun.spawnSync(["bun", SCRIPT, "--root", directory]);
+    // A page edited after the split, and a guide that holds the old sections again, as one does where
+    // a merge of main kept this branch's old guide.
+    const page = "docs/kubernetes/rollback/rolling-back-idle-release.md";
+    const edited = `${await readFile(join(directory, page), "utf8")}An edit made after the split.\n`;
+    await Bun.write(join(directory, page), edited);
+    await Bun.write(join(directory, GUIDE), OLD);
+    const run = Bun.spawnSync(["bun", SCRIPT, "--root", directory]);
+    expect(run.exitCode).toBe(1);
+    expect(run.stderr.toString()).toContain(page);
+    expect(run.stderr.toString()).toContain("--carry");
+    expect(await readFile(join(directory, page), "utf8")).toBe(edited);
+    expect(await readFile(join(directory, GUIDE), "utf8")).toBe(OLD);
+  },
+  GIT_DEADLINE
+);
 
 /** A scratch repository at `before`, holding the old guide, with the branch `split`, where the
  * command split it and a later edit changed one moved file, and the branch `pr`, where `edit`
@@ -232,48 +286,110 @@ async function branches(edit: (guide: string) => string) {
   return directory;
 }
 
-test("a branch that edited a moved section and the list carries both over the split, with the split's own edits", async () => {
-  const directory = await branches((guide) =>
-    guide
-      .replace("Re-pin the earlier image, then", "Re-pin the earlier image first, then")
-      .replace(
-        "The `20261111225552` is",
-        "20990101000005_fifth adds an index and touches none of the six.\nThe `20261111225552` is"
-      )
-      .replace(
+test(
+  "a branch that edited a moved section and the list carries both over the split, with the split's own edits",
+  async () => {
+    const directory = await branches((guide) =>
+      guide
+        .replace("Re-pin the earlier image, then", "Re-pin the earlier image first, then")
+        .replace(
+          "The `20261111225552` is",
+          "20990101000005_fifth adds an index and touches none of the six.\nThe `20261111225552` is"
+        )
+        .replace(
+          "An issue pod that no role is using is released.",
+          "An issue pod that no role is using is released, by rule."
+        )
+    );
+    // The control: git's own merge cannot carry the branch's edits of the moved parts.
+    expect(git(directory, "merge", "-q", "split").exitCode).toBe(1);
+    const carry = Bun.spawnSync(["bun", SCRIPT, "--root", directory, "--carry"]);
+    expect(carry.stderr.toString()).toBe("");
+    expect(carry.exitCode).toBe(0);
+    const read = (path: string) => readFile(join(directory, path), "utf8");
+    expect(await read("docs/kubernetes/rollback/rolling-back-idle-release.md")).toContain(
+      "Re-pin the earlier image first, then"
+    );
+    expect(await read("docs/kubernetes/migrations/20990101000001_first.md")).toContain(
+      "An edit of the split's own."
+    );
+    expect(await read("docs/kubernetes/migrations/20990101000005_fifth.md")).toBe(
+      "20990101000005_fifth adds an index and touches none of the six.\n"
+    );
+    const guide = await read(GUIDE);
+    expect(guide).toContain("An issue pod that no role is using is released, by rule.");
+    expect(guide).not.toContain("<<<<<<<");
+    expect(guide).not.toContain("20990101000005_fifth");
+  },
+  GIT_DEADLINE
+);
+
+test(
+  "a branch that changed only text the split leaves merges the split with no carry",
+  async () => {
+    const directory = await branches((guide) =>
+      guide.replace(
         "An issue pod that no role is using is released.",
         "An issue pod that no role is using is released, by rule."
       )
-  );
-  // The control: git's own merge cannot carry the branch's edits of the moved parts.
-  expect(git(directory, "merge", "-q", "split").exitCode).toBe(1);
-  const carry = Bun.spawnSync(["bun", SCRIPT, "--root", directory, "--carry", "before"]);
-  expect(carry.stderr.toString()).toBe("");
-  expect(carry.exitCode).toBe(0);
-  const read = (path: string) => readFile(join(directory, path), "utf8");
-  expect(await read("docs/kubernetes/rollback/rolling-back-idle-release.md")).toContain(
-    "Re-pin the earlier image first, then"
-  );
-  expect(await read("docs/kubernetes/migrations/20990101000001_first.md")).toContain(
-    "An edit of the split's own."
-  );
-  expect(await read("docs/kubernetes/migrations/20990101000005_fifth.md")).toBe(
-    "20990101000005_fifth adds an index and touches none of the six.\n"
-  );
-  const guide = await read(GUIDE);
-  expect(guide).toContain("An issue pod that no role is using is released, by rule.");
-  expect(guide).not.toContain("<<<<<<<");
-  expect(guide).not.toContain("20990101000005_fifth");
-});
+    );
+    expect(git(directory, "merge", "-q", "split").exitCode).toBe(0);
+    expect(git(directory, "diff", "--stat", "split", "--", "docs/kubernetes").stdout).toBe("");
+    expect(await readFile(join(directory, GUIDE), "utf8")).toContain("released, by rule.");
+  },
+  GIT_DEADLINE
+);
 
-test("a branch that changed only text the split leaves merges the split with no carry", async () => {
-  const directory = await branches((guide) =>
-    guide.replace(
+// A branch that merges main in one step, past main's own edits made before the split: the carry
+// takes the base of its three-way merges from the commit git merges over, so main's edits are no
+// edits the branch undid.
+test(
+  "a branch that merges main in one step keeps main's edits made before the split",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-one-step-"));
+    scratchDirectories.push(directory);
+    const commit = async (guide: string, message: string) => {
+      await Bun.write(join(directory, GUIDE), guide);
+      git(directory, "add", "-A");
+      git(directory, "commit", "-q", "-m", message);
+    };
+    git(directory, "init", "-q", "-b", "before");
+    await commit(OLD, "before");
+    git(directory, "checkout", "-q", "-b", "main");
+    const onMain = OLD.replace(
       "An issue pod that no role is using is released.",
-      "An issue pod that no role is using is released, by rule."
-    )
-  );
-  expect(git(directory, "merge", "-q", "split").exitCode).toBe(0);
-  expect(git(directory, "diff", "--stat", "split", "--", "docs/kubernetes").stdout).toBe("");
-  expect(await readFile(join(directory, GUIDE), "utf8")).toContain("released, by rule.");
-});
+      "An issue pod that no role is using is released once its idle period ends."
+    ).replace("Re-pin the earlier image, then", "Re-pin the earlier release's image, then");
+    await commit(onMain, "main");
+    git(directory, "checkout", "-q", "-b", "split");
+    Bun.spawnSync(["bun", SCRIPT, "--root", directory]);
+    git(directory, "add", "-A");
+    git(directory, "commit", "-q", "-m", "split");
+    git(directory, "checkout", "-q", "-b", "pr", "before");
+    await commit(
+      OLD.replace("Run this, as [the e2e README]", "Run this first, as [the e2e README]").replace(
+        "The `20261111225552` is",
+        "20990101000005_fifth adds an index and touches none of the six.\nThe `20261111225552` is"
+      ),
+      "pr"
+    );
+    expect(git(directory, "merge", "-q", "split").exitCode).toBe(1);
+    const carry = Bun.spawnSync(["bun", SCRIPT, "--root", directory, "--carry"]);
+    expect(carry.stderr.toString()).toBe("");
+    expect(carry.exitCode).toBe(0);
+    const read = (path: string) => readFile(join(directory, path), "utf8");
+    const guide = await read(GUIDE);
+    expect(guide).toContain("released once its idle period ends.");
+    expect(guide).not.toContain("<<<<<<<");
+    expect(await read("docs/kubernetes/rollback/rolling-back-idle-release.md")).toContain(
+      "Re-pin the earlier release's image, then"
+    );
+    expect(
+      await read("docs/kubernetes/rollback/rolling-back-the-release-that-records-each-step.md")
+    ).toContain("Run this first, as");
+    expect(await read("docs/kubernetes/migrations/20990101000005_fifth.md")).toBe(
+      "20990101000005_fifth adds an index and touches none of the six.\n"
+    );
+  },
+  GIT_DEADLINE
+);

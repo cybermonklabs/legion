@@ -49,13 +49,16 @@ test("the root guide, the contributing guide, the e2e README and the Kubernetes 
 
 // What each release adds for a rollback is a file of its own (scripts/kubernetes-guide-entries.ts),
 // so a rollback section written into the Kubernetes doc, which two pull requests would add at the
-// same place, fails here, naming the command that moves it.
+// same place, fails here, naming the command that moves it, and the mode that carries a merge of
+// main that kept the doc's old sections.
 test("the Kubernetes doc holds no rollback section's text: the split moves nothing", () => {
   const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
   const layout = splitGuide(guide, STUBBED);
   expect(
     [...layout.files.keys()],
-    "run `bun scripts/kubernetes-guide-entries.ts`, which moves each"
+    "run `bun scripts/kubernetes-guide-entries.ts`, which moves each; where a merge of main kept the " +
+      "doc's old sections and the command refuses a file it would write over, redo the merge and run " +
+      "`bun scripts/kubernetes-guide-entries.ts --carry` while it is open"
   ).toEqual([]);
   expect(layout.guide).toBe(guide);
 });
@@ -103,7 +106,7 @@ test("the root guide, the contributing guide, the e2e README and the Kubernetes 
   // and grows with them; the deadline is for a parse that hangs, not a measure of its speed.
 }, 60_000);
 
-test("--write changes none of the six guides, which the checker accepts", () => {
+test("--write changes none of the guides, the Kubernetes doc's files among them, which the checker accepts", () => {
   // A guide the checker accepts is one `--write` leaves as it is. Each runs on a copy, so a failure
   // leaves the repository as it was.
   const files = ["packages/envoy/AGENTS.md", "packages/envoy/cmd/dispatch/README.md", ...GUIDES];
