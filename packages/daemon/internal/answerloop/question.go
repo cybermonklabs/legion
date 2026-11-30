@@ -25,7 +25,7 @@ import (
 )
 
 // process takes q one step on from where it stands: a question whose reply is not recorded is
-// answered (one an earlier pass recorded the reply of is posted rather than answered again), an
+// answered (one whose reply an earlier pass recorded is settled, not answered again: settle), an
 // appended one posted, a held forward offered to its agent again.
 func (l *Loop) process(ctx context.Context, q store.AnswerQuestion) error {
 	h, err := intake.DecodeHandoff(q.Handoff)
@@ -96,7 +96,7 @@ func (l *Loop) process(ctx context.Context, q store.AnswerQuestion) error {
 // nothing is recorded, posted or passed on: the next pass takes q again.
 func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
 	if decided(q) {
-		l.cfg.Log.Info("answers: the question's reply is recorded already; it is posted, not answered again",
+		l.cfg.Log.Info("answers: the question's reply is recorded already; it is settled, not answered again",
 			"question", q.ID, "session", q.Session, "state", q.State)
 		return l.settle(ctx, q, origin)
 	}

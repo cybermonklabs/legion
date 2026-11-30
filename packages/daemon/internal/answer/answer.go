@@ -72,9 +72,7 @@ const (
 )
 
 // Fault is why a question got no answer from the model: a bound it passed, or what was wrong. A
-// reply with a Fault posts nothing of the model's; the daemon's own reply names the fault and the
-// question goes to the controller, but for Lease and Ended, which post nothing at all: the
-// question is still the agent's to answer.
+// reply with a Fault has Kind NotAnswered and carries no text of the model's.
 type Fault string
 
 const (
@@ -368,7 +366,7 @@ func New(cfg Config) (*Engine, error) {
 func (e *Engine) agentDir() string { return filepath.Join(e.home, ".omp", "agent") }
 
 // Answer answers req's question. Every outcome the question has is a Reply: an answer, the agent's
-// reply that it cannot answer, or no answer with its Fault, which posts nothing of the model's;
+// reply that it cannot answer, or no answer with its Fault, which carries no text of the model's;
 // one the daemon ended, by End, by Close or by ending ctx, is Ended. The error is for a request
 // the engine cannot run at all: no question, no gh tool, no session, a store it cannot name, a
 // session another answer is running on, or an engine that is closed.
