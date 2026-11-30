@@ -100,8 +100,13 @@ func (p *Pacer) draws(tokens int) int {
 	return min(tokens, p.limiter.Burst())
 }
 
-// perMinute is the pacer's share of tokens a minute, the limiter's burst (NewPacer).
-func (p *Pacer) perMinute() int {
+// PerMinute is the pacer's share of tokens a minute, the limiter's burst (NewPacer), which the
+// agent's start line and each short answer's steps line name; 0 for a nil Pacer, whose quota of
+// none (the endpoint form) paces nothing.
+func (p *Pacer) PerMinute() int {
+	if p == nil {
+		return 0
+	}
 	return p.limiter.Burst()
 }
 

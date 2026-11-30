@@ -963,7 +963,7 @@ func (r *answerRun) logSteps(ended, code string) {
 	attrs := []any{"steps", string(line), "total_ms", total, "calls", calls, "reads", r.reads,
 		"drew", drawn, "spent", spent}
 	if r.pacer != nil {
-		attrs = append(attrs, "pacer_tokens_a_minute", r.pacer.perMinute())
+		attrs = append(attrs, "pacer_tokens_a_minute", r.pacer.PerMinute())
 	}
 	attrs = append(attrs, "asked_again", r.askedAgain, "ended", ended, "code", code)
 	slog.Info("going: the short answer's steps", attrs...)

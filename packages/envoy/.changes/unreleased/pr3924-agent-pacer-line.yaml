@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Dispatch server's agent process logs once at start its share of the chat model's tokens a
+  minute, `agent: paces its runs' model calls to its share of the chat quota` with
+  `pacer_tokens_a_minute`, 75% of `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, beside the 25% each
+  short answer's steps line names (`going: the short answer's steps`). An agent whose chat model
+  names no quota, the endpoint form, logs no such line.

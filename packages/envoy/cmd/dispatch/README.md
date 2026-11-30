@@ -5426,6 +5426,7 @@ Every other `reply` frame carries none of them.
 A model call's response is read up to 8 MiB and its reply up to 512 KiB, past which the run fails `MODEL_REPLY_TOO_LARGE`;
 a 429 is tried again after the time it names, and each 429 is logged at WARN, `agentloop: the model service answered 429, its rate limit`, with the deployment, the attempt, the wait before the retry and whether the call is made again, by the agent and by the server's short answers alike;
 the agent paces its calls to 75% of `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, and charges that share the tokens a call spent past its estimate as the call ends, which the next calls wait out.
+The agent logs that share once at start, `agent: paces its runs' model calls to its share of the chat quota` with `pacer_tokens_a_minute`, as each short answer's `going: the short answer's steps` line names the answerer's 25%; an agent whose chat model names no quota, the endpoint form, logs no such line.
 A grant that ended stops the run with its reason; a membership the sign-in issuer could not confirm is waited on and the call made again.
 A Stop answers the agent's waiting renew at once, and the agent cancels the run's context, a model stream in flight included.
 A watchdog gives up a step that runs past its model call's time and 10 s:

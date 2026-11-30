@@ -94,6 +94,9 @@ func Run(ctx context.Context, client agentwire.Client, config Config) error {
 	if a.config.Slots <= 0 {
 		a.config.Slots = 1
 	}
+	if a.pacer != nil {
+		slog.Info("agent: paces its runs' model calls to its share of the chat quota", "pacer_tokens_a_minute", a.pacer.PerMinute())
+	}
 	if _, err := client.Hello(ctx, agentwire.HelloRequest{Instance: a.instance}); err != nil {
 		if ctx.Err() != nil {
 			return nil
