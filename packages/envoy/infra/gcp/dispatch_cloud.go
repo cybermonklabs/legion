@@ -215,12 +215,14 @@ func newDispatchNetwork(ctx *pulumi.Context, comp *Dispatch, s dispatchSettings,
 // Autopilot cluster, Cluster <hostname> in region, on the network half's network and subnetwork,
 // and computes what the rest of the component reads off it: the service-account token issuer, the
 // kubeconfig and the Workload Identity pool. With the network half it is all clusterOnly builds.
+// With rbacSecurityGroup set the cluster names it as its authenticatorGroupsConfig.securityGroup;
+// unset, the cluster carries no authenticatorGroupsConfig at all, and registers as it did before.
 func newDispatchCluster(ctx *pulumi.Context, comp *Dispatch, name string, s dispatchSettings, vpc *dispatchNetwork) (*dispatchCluster, error) {
 	dispatch := dispatchType + " " + name
 	child := pulumi.Parent(comp)
 	// The cluster's Workload Identity pool; GKE accepts only the project's own, <project id>.svc.id.goog.
 	workloadPool := vpc.project.ProjectId().Elem().ApplyT(func(id string) string { return id + ".svc.id.goog" }).(pulumi.StringOutput)
-	cluster, err := container.NewCluster(ctx, s.hostname, &container.ClusterArgs{
+	clusterArgs := &container.ClusterArgs{
 		Name: pulumi.String(s.hostname), Location: pulumi.String(s.region), EnableAutopilot: pulumi.Bool(true), Network: vpc.network.ID(), Subnetwork: vpc.subnetwork.ID(),
 		IpAllocationPolicy:   &container.ClusterIpAllocationPolicyArgs{},
 		PrivateClusterConfig: &container.ClusterPrivateClusterConfigArgs{EnablePrivateNodes: pulumi.Bool(true), EnablePrivateEndpoint: pulumi.Bool(false)},
@@ -232,7 +234,11 @@ func newDispatchCluster(ctx *pulumi.Context, comp *Dispatch, name string, s disp
 		},
 		WorkloadIdentityConfig: &container.ClusterWorkloadIdentityConfigArgs{WorkloadPool: workloadPool},
 		DeletionProtection:     pulumi.Bool(s.deletionProtection),
-	}, child)
+	}
+	if s.rbacSecurityGroup != "" {
+		clusterArgs.AuthenticatorGroupsConfig = &container.ClusterAuthenticatorGroupsConfigArgs{SecurityGroup: pulumi.String(s.rbacSecurityGroup)}
+	}
+	cluster, err := container.NewCluster(ctx, s.hostname, clusterArgs, child)
 	if err != nil {
 		return nil, err
 	}
