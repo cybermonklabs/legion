@@ -45,6 +45,10 @@ GATEWAY_FILE = Path("/run/copy-run-gateway/token")
 SET_PART = "DISPATCH_EVAL_SET_PART_"
 PLACEHOLDER = re.compile(
     r"\{(url|database_url|token_file|binary|tree|main_tree|out|gateway_token_file|cache_endpoint|azure_token_file)\}")
+# Every submitter in builds can read these frames. Only frame the runner's query ID and failure label.
+RUN_REFUSAL = re.compile(
+    rb"query [A-Za-z0-9._-]{1,64}: last try "
+    rb"(?:[A-Za-z_][A-Za-z0-9_]*(?: [0-9]{3})?|HTTP status [0-9]{3})")
 TABLES = tuple((TOOL_TREE / "packages/envoy/scripts/corpus-copy-tables.txt").read_text(encoding="ascii").split())
 REWRITE_SQL = r"""
 BEGIN;
@@ -701,10 +705,20 @@ class CopyJob:
 
     def run_mode(self, build, url, directory, set_path, mode):
         path = directory / f"{mode}.jsonl.gz"
-        self.command([sys.executable, self.tool_tree / "scripts/search-measure/score_set.py", "run",
-                      "--set", set_path, "--url", url, "--bearer-file", self.token_file,
-                      "--mode", mode, "--pace", "1", "--label", build["name"], "--out", path,
-                      "--commit", build["commit"], "--settings", json.dumps(build["rows"])])
+        error_log = directory / f"{mode}.stderr.log"
+        status, _ = self.command([sys.executable, self.tool_tree / "scripts/search-measure/score_set.py", "run",
+                                  "--set", set_path, "--url", url, "--bearer-file", self.token_file,
+                                  "--mode", mode, "--pace", "1", "--label", build["name"], "--out", path,
+                                  "--commit", build["commit"], "--settings", json.dumps(build["rows"])],
+                                 capture=True, check=False, error_log=error_log)
+        if status:
+            with error_log.open("rb") as stream:
+                tail = deque(stream, maxlen=1)
+            last_line = tail[0].removesuffix(b"\r\n").removesuffix(b"\n") if tail else b""
+            name = build["name"]
+            if RUN_REFUSAL.fullmatch(last_line):
+                raise JobError(f"{name} {mode}: {last_line.decode('ascii')}")
+            raise JobError(f"score_set.py run failed for {name} {mode} (status {status})")
         saved = quality_run.read_saved_run(path)
         self.emit("saved_run", build=build["name"], mode=mode, lines=[{"saved_run": saved.header}, *saved.lines])
         return saved

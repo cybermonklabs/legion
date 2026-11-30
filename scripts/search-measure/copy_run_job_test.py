@@ -360,6 +360,62 @@ class ScoringJoinTest(JobFixture):
         self.assertEqual(self.records(), [])
 
 
+class RunRefusalTest(JobFixture):
+    def run_with_stderr(self, mode, stderr, status):
+        build = self.build("main")
+        plan = self.plan | {"run_id": "example-run"}
+        set_path = self.scratch / "set.jsonl.gz"
+        output = io.StringIO()
+
+        def run_set(run):
+            directory = run.work / "build-1"
+            directory.mkdir()
+
+            def command(_args, *, check, error_log, **_):
+                self.assertFalse(check)
+                self.assertEqual(error_log.parent, directory)
+                error_log.write_bytes(stderr)
+                return status, ""
+
+            with patch.object(run, "command", side_effect=command), run.stage("search"):
+                run.run_mode(build, "http://127.0.0.1:12345", directory, set_path, mode)
+
+        with (patch.object(job.CopyJob, "run", run_set),
+              patch("copy_run.decode_run_plan", return_value=plan),
+              patch.object(job, "installed_versions", return_value={"kind": "versions"}),
+              patch.object(job, "resources", return_value={"kind": "resources"})):
+            self.assertEqual(job.main(["plan"], out=output, scratch=self.scratch), 1)
+        records = read_frames(output.getvalue().splitlines())
+        self.assertNotIn("saved_run", [row["kind"] for row in records])
+        return records
+
+    def test_frames_only_the_last_line_of_a_run_refusal(self):
+        progress = b"main: 25 of 50 queries, 0 with no 200 answer\n"
+        for mode, line in (("full", b"query q1: last try HTTPError 401\n"),
+                           ("keywords_only", b"query q2: last try HTTP status 404\r\n"),
+                           ("full", b"query q._-3: last try ConnectionError")):
+            with self.subTest(mode=mode, line=line):
+                records = self.run_with_stderr(mode, progress + line, 1)
+                self.assertEqual(records[-1], {"kind": "error", "step": "search",
+                                               "message": f"main {mode}: {line.decode().rstrip()}"})
+                self.assertNotIn(progress.decode().strip(), json.dumps(records))
+
+    def test_frames_generic_failure_without_unrecognized_stderr(self):
+        refusal = b"query q1: last try HTTPError 401"
+        for stderr in (refusal + b" for https://example.invalid/?q=secret words\n",
+                       refusal + b"\nTraceback\n", refusal + b"\n\n",
+                       b"query " + b"q" * 65 + b": last try ConnectionError\n", b""):
+            with self.subTest(stderr=stderr):
+                records = self.run_with_stderr("full", stderr, 17)
+                self.assertEqual(records[-1], {
+                    "kind": "error", "step": "search",
+                    "message": "score_set.py run failed for main full (status 17)",
+                })
+                for line in stderr.decode().splitlines():
+                    if line:
+                        self.assertNotIn(line, json.dumps(records))
+
+
 class OrderTest(JobFixture):
     def test_a_marked_build_gets_a_sentinel_identity(self):
         self.plan["source"]["kind"] = "export"

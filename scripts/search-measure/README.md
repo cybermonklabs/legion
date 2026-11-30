@@ -169,6 +169,7 @@ It prints the Job name and the path of the raw log under `TMPDIR`.
 It deletes the Job after following the log, including on failure or interrupt.
 `check-log` checks frame checksums, sequence numbers, and the final frame count without contacting Kubernetes.
 It prints the count of each record kind, then the step and message of each error record.
+For a refused set run, the Job logs the build, mode, and refusal (query ID and failure class or status), with no other runner output.
 
 ### Profile
 
