@@ -119,7 +119,7 @@ func TestPostSelectorControlsFailTheComparison(t *testing.T) {
 	compare := func(mutate func(*run.CIPlan) error) []string {
 		t.Helper()
 		opts := runOptions(t, co, "")
-		opts.SelectOnly, opts.mutate = true, mutate
+		opts.selectOnly, opts.mutate = true, mutate
 		var stdout, stderr bytes.Buffer
 		res, err := Run(context.Background(), opts, &stdout, &stderr)
 		if err != nil {

@@ -90,37 +90,9 @@ func Load(ctx context.Context, root string) (run.CIPlan, error) {
 	return load(ctx, root, nil)
 }
 
-// LoadWithOverlay reads the CI definitions under root, a tree whose definitions carry no
-// markers (a CI run's recorded tree, from before them), taking each step's class from overlay's
-// same step: the same file, job and name, else the same action, else the same script. A step
-// overlay holds no match for is out of scope, and plan.Unclassified names it. A step that does
-// carry a marker keeps its own.
-func LoadWithOverlay(ctx context.Context, root string, overlay run.CIPlan) (run.CIPlan, error) {
-	classes := map[string]run.Marker{}
-	for _, s := range overlay.Steps {
-		if _, ok := classes[overlayKey(s)]; !ok {
-			classes[overlayKey(s)] = s.Marker
-		}
-	}
-	return load(ctx, root, classes)
-}
-
-// overlayKey is what matches one step to the same step of another tree.
-func overlayKey(s *run.Step) string {
-	what := "name:" + s.Name
-	switch {
-	case s.Name != "":
-	case s.Uses != "":
-		name, _, _ := strings.Cut(s.Uses, "@")
-		what = "uses:" + name
-	default:
-		sum := sha256.Sum256([]byte(s.Run))
-		what = "run:" + hex.EncodeToString(sum[:])
-	}
-	return s.File + "|" + s.Job + "|" + what
-}
-
-func load(ctx context.Context, root string, overlay map[string]run.Marker) (run.CIPlan, error) {
+// load is Load, with unmarked, when set, classifying each step that carries no marker (a tree
+// recorded before the markers, for the parity driver's tests) instead of refusing it.
+func load(ctx context.Context, root string, unmarked func(*run.Step) run.Marker) (run.CIPlan, error) {
 	l := &loader{
 		root: root,
 		plan: run.CIPlan{
@@ -130,7 +102,7 @@ func load(ctx context.Context, root string, overlay map[string]run.Marker) (run.
 			Actions:   map[string]*run.Action{},
 		},
 		identities: map[string]bool{},
-		overlay:    overlay,
+		unmarked:   unmarked,
 	}
 	files, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*"))
 	if err != nil {
@@ -179,8 +151,8 @@ type loader struct {
 	lines      map[string][]string
 	problems   []string
 	identities map[string]bool
-	// overlay classifies the unmarked steps of LoadWithOverlay's tree.
-	overlay map[string]run.Marker
+	// unmarked, when set, classifies a step that carries no marker.
+	unmarked func(*run.Step) run.Marker
 }
 
 func (l *loader) refuse(format string, args ...any) {
@@ -362,13 +334,8 @@ func (l *loader) mark(s *run.Step, n *yaml.Node) {
 	last := strings.TrimSpace(comment[len(comment)-1])
 	at := s.Line - 1
 	switch {
-	case len(markers) == 0 && l.overlay != nil:
-		m, ok := l.overlay[overlayKey(s)]
-		if !ok {
-			m = run.Marker{Class: run.ClassOutOfScope, Reason: "no step of the marked definitions matches it"}
-			l.plan.Unclassified = append(l.plan.Unclassified, s.Identity)
-		}
-		s.Marker = m
+	case len(markers) == 0 && l.unmarked != nil:
+		s.Marker = l.unmarked(s)
 		return
 	case len(markers) == 0:
 		l.refuse("%s:%d: step %s has no `%s` marker on the line right above it: %s", s.File, s.Line, s.Display(), markerPrefix, markerForm)

@@ -26,7 +26,7 @@ func runCheckout(t *testing.T, lint string) checkout {
 func runOptions(t *testing.T, co checkout, out string) Options {
 	t.Helper()
 	return Options{
-		Repo: co.caller, Target: "main", Out: out, Jobs: 2, Repository: "acme/repo",
+		Repo: co.caller, Target: "main", Out: out, Jobs: 2, repository: "acme/repo",
 		GH: fakeGH(t, map[string]string{
 			"repos/acme/repo/pulls?head=acme%3Afeat%2Fx&state=open&per_page=100": `[]`,
 			"repos/acme/repo/actions/variables?per_page=100":                     `{"total_count":0,"variables":[]}`,

@@ -57,22 +57,6 @@ type CIPlan struct {
 	// Steps is the inventory: every step of every reachable workflow and local action, each once,
 	// in the order the files were read.
 	Steps []*Step
-	// Unclassified names each step LoadWithOverlay found no class for.
-	Unclassified []string
-}
-
-// Job is the job of file named id, or nil.
-func (p CIPlan) Job(file, id string) *Job {
-	w := p.Workflows[file]
-	if w == nil {
-		return nil
-	}
-	for _, j := range w.Jobs {
-		if j.ID == id {
-			return j
-		}
-	}
-	return nil
 }
 
 // Workflow is one workflow file.

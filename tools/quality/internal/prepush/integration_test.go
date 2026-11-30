@@ -85,10 +85,15 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	}
 
 	// A run recorded before the markers tests definitions that carry none: QUALITY_PARITY_OVERLAY=1
-	// takes each step's class from this tree's definitions (LoadWithOverlay).
-	overlay := ""
+	// takes each step's class from this tree's definitions (overlayLoader).
+	var load func(context.Context, string) (run.CIPlan, error)
+	var unclassified []string
 	if os.Getenv("QUALITY_PARITY_OVERLAY") == "1" {
-		overlay = repoRoot(t)
+		marked, err := Load(ctx, repoRoot(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		load = overlayLoader(marked, &unclassified)
 	}
 	// A blobless clone at the run's head, on its branch.
 	dir := filepath.Join(t.TempDir(), "legion")
@@ -99,7 +104,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	runAt := func(selectOnly bool, mutate func(*run.CIPlan) error) run.CIResult {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		res, err := Run(ctx, Options{Repo: dir, Target: base, TargetCommit: target, GH: gh, SelectOnly: selectOnly, mutate: mutate, overlay: overlay}, &stdout, &stderr)
+		res, err := Run(ctx, Options{Repo: dir, Target: base, targetCommit: target, GH: gh, selectOnly: selectOnly, mutate: mutate, load: load}, &stdout, &stderr)
 		if err != nil {
 			t.Fatalf("prepush: %v\n%s", err, stderr.String())
 		}
@@ -109,7 +114,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		return res
 	}
 	res := runAt(false, nil)
-	findings := CompareParity(res, jobs, full)
+	findings := append(CompareParity(res, jobs, full), unclassifiedFindings(unclassified)...)
 	if out := os.Getenv("QUALITY_PARITY_OUT"); out != "" {
 		if err := os.MkdirAll(out, 0o755); err != nil {
 			t.Fatal(err)

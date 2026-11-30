@@ -33,22 +33,21 @@ type Options struct {
 	// GH is the gh program that reads the pull request and the repository's variables; "" reads
 	// nothing from GitHub.
 	GH string
-	// Repository is the GitHub repository, owner/name; "" is read from the caller's origin URL.
-	Repository string
 
-	// overrides replace local actions, and runnerBin the runner image's tool directories (the
-	// pinned Node), for the package's tests.
-	overrides map[string]run.LocalAction
-	runnerBin []string
-	// TargetCommit holds the target to one commit of Target's history (a CI run's merge base,
-	// for the parity driver); SelectOnly decides every step outside the router without running
-	// it; mutate changes the loaded definitions, for the parity driver's post-selector controls.
-	TargetCommit string
-	SelectOnly   bool
+	// For the package's tests: repository is the GitHub repository, owner/name ("" is read from
+	// the caller's origin URL); overrides replace local actions, and runnerBin the runner image's
+	// tool directories (the pinned Node); targetCommit holds the target to one commit of Target's
+	// history (a CI run's merge base, for the parity driver); selectOnly decides every step
+	// outside the router without running it; mutate changes the loaded definitions, for the
+	// parity driver's post-selector controls; load, when set, reads the definitions in Load's
+	// place (the parity driver's overlay for a tree recorded before the markers).
+	repository   string
+	overrides    map[string]run.LocalAction
+	runnerBin    []string
+	targetCommit string
+	selectOnly   bool
 	mutate       func(*run.CIPlan) error
-	// overlay, for the parity driver, is a tree whose definitions carry the markers the checked
-	// tree's predate (LoadWithOverlay).
-	overlay string
+	load         func(context.Context, string) (run.CIPlan, error)
 }
 
 // runnerPath is the PATH of a GitHub-hosted Ubuntu runner before any step adds to it: no tool of
@@ -106,7 +105,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	}
 	defer tree.Close()
 	var notes, unknown []string
-	repository := o.Repository
+	repository := o.repository
 	if repository == "" {
 		origin, err := gitx.Run(ctx, repo, nil, "config", "--get", "remote.origin.url")
 		if err != nil {
@@ -136,8 +135,8 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		}
 	}
 	var checked gitx.Checked
-	if o.TargetCommit != "" {
-		checked, err = tree.CheckCommit(ctx, target, o.TargetCommit)
+	if o.targetCommit != "" {
+		checked, err = tree.CheckCommit(ctx, target, o.targetCommit)
 	} else {
 		checked, err = tree.Check(ctx, target)
 	}
@@ -162,16 +161,11 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 			removeTree(inv, stderr)
 		}
 	}()
-	var plan run.CIPlan
-	if o.overlay != "" {
-		var marked run.CIPlan
-		if marked, err = Load(ctx, o.overlay); err != nil {
-			return run.CIResult{}, fmt.Errorf("the overlay's definitions: %w", err)
-		}
-		plan, err = LoadWithOverlay(ctx, tree.Dir, marked)
-	} else {
-		plan, err = Load(ctx, tree.Dir)
+	loadPlan := Load
+	if o.load != nil {
+		loadPlan = o.load
 	}
+	plan, err := loadPlan(ctx, tree.Dir)
 	if err != nil {
 		return run.CIResult{}, fmt.Errorf("the checked merge %s: %w", checked.Merge, err)
 	}
@@ -279,7 +273,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	res, err := run.ExecuteCI(ctx, plan, sel, run.ExecOptions{
 		Workspace: tree.Dir, Home: filepath.Join(filepath.Dir(tree.Dir), "home"), Out: inv, Jobs: jobs,
 		Path: []string{bin}, BasePath: basePath, BaseEnv: baseEnv,
-		Actions: actions, Secret: secret, Changed: changed, Log: stderr, RunIncomplete: runIncomplete, SelectOnly: o.SelectOnly,
+		Actions: actions, Secret: secret, Changed: changed, Log: stderr, RunIncomplete: runIncomplete, SelectOnly: o.selectOnly,
 		RecordGroup: tree.RecordGroup, RunToken: token,
 	})
 	if endErr := tree.EndRun(); endErr != nil {
@@ -290,9 +284,6 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		return run.CIResult{}, err
 	}
 	res.Notes, res.Logs, res.HostTools = notes, inv, hostVersion
-	if len(plan.Unclassified) > 0 {
-		res.Notes = append(res.Notes, fmt.Sprintf("%d steps of the checked definitions match no step of the overlay and were not run: %s", len(plan.Unclassified), strings.Join(plan.Unclassified, ", ")))
-	}
 	res.Steps = append(res.Steps, ciOnly(plan)...)
 	incomplete := func(reasons ...string) {
 		if res.Verdict != run.StepFailed {

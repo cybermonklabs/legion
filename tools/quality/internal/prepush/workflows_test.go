@@ -242,7 +242,7 @@ func TestCompositeInputsOutputsAndConditionsExpand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		job := plan.Job(".github/workflows/ci-job-envoy-go-build.yaml", "envoy-go-build")
+		job := planJob(plan, ".github/workflows/ci-job-envoy-go-build.yaml", "envoy-go-build")
 		if job == nil {
 			t.Fatal("the plan holds no envoy-go-build job")
 		}
@@ -382,7 +382,7 @@ func TestTriggersAreRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if j := fixture.Job(".github/workflows/ci.yaml", "called"); j == nil || !j.SecretsInherit {
+	if j := planJob(fixture, ".github/workflows/ci.yaml", "called"); j == nil || !j.SecretsInherit {
 		t.Fatalf("the call's secrets: inherit is not read: %+v", j)
 	}
 }
@@ -406,7 +406,8 @@ func TestOverlayClassifiesAnUnmarkedTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := LoadWithOverlay(context.Background(), bare, overlay)
+	var unclassified []string
+	plan, err := overlayLoader(overlay, &unclassified)(context.Background(), bare)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +424,11 @@ func TestOverlayClassifiesAnUnmarkedTree(t *testing.T) {
 	if unnamed.Run == "" || unnamed.Marker.Class != run.ClassCheck {
 		t.Errorf("the unnamed step is %+v, want check by its script", unnamed)
 	}
-	if !slices.Equal(plan.Unclassified, []string{".github/workflows/ci.yaml#lint/#3"}) {
-		t.Fatalf("unclassified %v, want the step added later", plan.Unclassified)
+	if !slices.Equal(unclassified, []string{".github/workflows/ci.yaml#lint/#3"}) {
+		t.Fatalf("unclassified %v, want the step added later", unclassified)
+	}
+	// The parity driver counts each as a failed comparison, never as agreement.
+	if got := unclassifiedFindings(unclassified); len(got) != 1 || !strings.HasPrefix(got[0], "UNKNOWN: .github/workflows/ci.yaml#lint/#3 matches no step of the marked definitions") {
+		t.Fatalf("the unclassified step's findings are %v", got)
 	}
 }

@@ -2,6 +2,8 @@ package prepush
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -258,7 +260,7 @@ func evidence(id int64, jobs []CIJob) []byte {
 // DropCallInput removes input from the `with:` of the job of file that calls a reusable
 // workflow: one of the parity driver's post-selector controls.
 func DropCallInput(plan *run.CIPlan, file, job, input string) error {
-	j := plan.Job(file, job)
+	j := planJob(*plan, file, job)
 	if j == nil || j.Called == nil {
 		return fmt.Errorf("%s holds no job %s that calls a reusable workflow", file, job)
 	}
@@ -286,4 +288,67 @@ func FlipCondition(plan *run.CIPlan, identity string) error {
 		return nil
 	}
 	return fmt.Errorf("the plan holds no step %s", identity)
+}
+
+// overlayLoader is a loader for Options.load that reads a tree whose definitions carry no
+// markers (a CI run's recorded tree, from before them), taking each step's class from marked's
+// same step: the same file, job and name, else the same action, else the same script. A step
+// marked holds no match for is out of scope, and unclassified names it, for the driver to count
+// as a failed comparison. A step that does carry a marker keeps its own.
+func overlayLoader(marked run.CIPlan, unclassified *[]string) func(context.Context, string) (run.CIPlan, error) {
+	classes := map[string]run.Marker{}
+	for _, s := range marked.Steps {
+		if _, ok := classes[overlayKey(s)]; !ok {
+			classes[overlayKey(s)] = s.Marker
+		}
+	}
+	return func(ctx context.Context, root string) (run.CIPlan, error) {
+		*unclassified = nil
+		return load(ctx, root, func(s *run.Step) run.Marker {
+			if m, ok := classes[overlayKey(s)]; ok {
+				return m
+			}
+			*unclassified = append(*unclassified, s.Identity)
+			return run.Marker{Class: run.ClassOutOfScope, Reason: "no step of the marked definitions matches it"}
+		})
+	}
+}
+
+// overlayKey is what matches one step to the same step of another tree.
+func overlayKey(s *run.Step) string {
+	what := "name:" + s.Name
+	switch {
+	case s.Name != "":
+	case s.Uses != "":
+		name, _, _ := strings.Cut(s.Uses, "@")
+		what = "uses:" + name
+	default:
+		sum := sha256.Sum256([]byte(s.Run))
+		what = "run:" + hex.EncodeToString(sum[:])
+	}
+	return s.File + "|" + s.Job + "|" + what
+}
+
+// unclassifiedFindings is a failed comparison for each recorded step no marked step matches: CI
+// ran it under definitions this tree's markers do not classify, so nothing held it to CI's record.
+func unclassifiedFindings(unclassified []string) []string {
+	var out []string
+	for _, id := range unclassified {
+		out = append(out, "UNKNOWN: "+id+" matches no step of the marked definitions, so it is not compared")
+	}
+	return out
+}
+
+// planJob is the job of file named id in p, or nil.
+func planJob(p run.CIPlan, file, id string) *run.Job {
+	w := p.Workflows[file]
+	if w == nil {
+		return nil
+	}
+	for _, j := range w.Jobs {
+		if j.ID == id {
+			return j
+		}
+	}
+	return nil
 }
