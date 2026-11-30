@@ -44,6 +44,8 @@ var (
 		run:       runDispatchClusterOnly,
 		providers: []string{gcpProviderType},
 	}
+	// dispatchRbacModes is both modes, for the tests that hold each to the same rule.
+	dispatchRbacModes = []dispatchRbacSecurityGroupMode{dispatchRbacDefaultMode, dispatchRbacClusterOnlyMode}
 )
 
 // rbacSecurityGroup reaches the cluster the component makes as its
@@ -51,7 +53,7 @@ var (
 // both make that cluster: it is what lets a RoleBinding's Group subject name a Google group nested
 // in gke-security-groups. The resolver takes the value, and m.One holds each run to one Cluster.
 func TestDispatchSetsTheRbacSecurityGroup(t *testing.T) {
-	for _, mode := range []dispatchRbacSecurityGroupMode{dispatchRbacDefaultMode, dispatchRbacClusterOnlyMode} {
+	for _, mode := range dispatchRbacModes {
 		t.Run(mode.name, func(t *testing.T) {
 			args := mode.args()
 			args.RbacSecurityGroup = pulumi.StringRef(exampleRbacSecurityGroup)
@@ -68,10 +70,10 @@ func TestDispatchSetsTheRbacSecurityGroup(t *testing.T) {
 // rbacSecurityGroup is refused, by the resolver and before anything registers, as a
 // core.InputError naming it: beside existingCluster, which replaces the cluster the input
 // configures with one the component neither makes nor changes; and for any value but
-// gke-security-groups@ followed by a domain name of two labels or more, since GKE takes no other
-// name: another group's address, the prefix with no domain, and a domain of one label. The last
-// row holds clusterOnly to the same rule. Each engine run declares the providers its mode's program
-// does, and those alone register.
+// gke-security-groups@ followed by a lowercase domain name of two labels or more, since GKE takes
+// no other name: another group's address, the prefix with no domain, and a domain of one label. The
+// last row holds clusterOnly to the same rule. Each engine run declares the providers its mode's
+// program does, and those alone register.
 func TestDispatchRefusesTheRbacSecurityGroup(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -83,13 +85,13 @@ func TestDispatchRefusesTheRbacSecurityGroup(t *testing.T) {
 		{"beside existingCluster", dispatchRbacDefaultMode, existingClusterArgs, exampleRbacSecurityGroup,
 			"rbacSecurityGroup configures the cluster the component makes, which existingCluster replaces with a cluster the component does not make"},
 		{"another group's address", dispatchRbacDefaultMode, dispatchArgs, "private-acme-members@example.com",
-			`rbacSecurityGroup "private-acme-members@example.com" must be gke-security-groups@ followed by a domain name`},
+			`rbacSecurityGroup "private-acme-members@example.com" must be gke-security-groups@ followed by a lowercase domain name`},
 		{"the prefix with no domain", dispatchRbacDefaultMode, dispatchArgs, "gke-security-groups@",
-			`rbacSecurityGroup "gke-security-groups@" must be gke-security-groups@ followed by a domain name`},
+			`rbacSecurityGroup "gke-security-groups@" must be gke-security-groups@ followed by a lowercase domain name`},
 		{"a domain of one label", dispatchRbacDefaultMode, dispatchArgs, "gke-security-groups@example",
-			`rbacSecurityGroup "gke-security-groups@example" must be gke-security-groups@ followed by a domain name`},
+			`rbacSecurityGroup "gke-security-groups@example" must be gke-security-groups@ followed by a lowercase domain name`},
 		{"another group's address under clusterOnly", dispatchRbacClusterOnlyMode, dispatchClusterOnlyArgs, "private-acme-members@example.com",
-			`rbacSecurityGroup "private-acme-members@example.com" must be gke-security-groups@ followed by a domain name`},
+			`rbacSecurityGroup "private-acme-members@example.com" must be gke-security-groups@ followed by a lowercase domain name`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := row.args()
@@ -107,7 +109,7 @@ func TestDispatchRefusesTheRbacSecurityGroup(t *testing.T) {
 // Unset, rbacSecurityGroup leaves the cluster with no authenticatorGroupsConfig at all, in either
 // mode, rather than an empty one, so the cluster registers as it did before the input existed.
 func TestDispatchRendersNoRbacSecurityGroupWhenUnset(t *testing.T) {
-	for _, mode := range []dispatchRbacSecurityGroupMode{dispatchRbacDefaultMode, dispatchRbacClusterOnlyMode} {
+	for _, mode := range dispatchRbacModes {
 		t.Run(mode.name, func(t *testing.T) {
 			m, err := mode.run(t, mode.args())
 			require.NoError(t, err)
@@ -128,7 +130,7 @@ func TestDispatchRendersNoRbacSecurityGroupWhenUnset(t *testing.T) {
 func TestDispatchRbacSecurityGroupChangesOnlyTheCluster(t *testing.T) {
 	cluster := dispatchPlanKey{clusterType, "example-dispatch", dispatchURN}
 	want := dispatchPlanStep{op: stepChanged, differ: []string{"inputs.authenticatorGroupsConfig", "propertyDependencies.authenticatorGroupsConfig"}}
-	for _, mode := range []dispatchRbacSecurityGroupMode{dispatchRbacDefaultMode, dispatchRbacClusterOnlyMode} {
+	for _, mode := range dispatchRbacModes {
 		t.Run(mode.name, func(t *testing.T) {
 			before, after := mode.args(), mode.args()
 			after.RbacSecurityGroup = pulumi.StringRef(exampleRbacSecurityGroup)

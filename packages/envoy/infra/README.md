@@ -1277,16 +1277,17 @@ that group's members ([Configure Google Groups for
 RBAC](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/google-groups-rbac)). Unset, the
 cluster names no security group and registers as it did before the input existed. The component
 refuses it beside `existingCluster` (above), since the program that makes that cluster sets its
-security group, and refuses a value that is not `gke-security-groups@` followed by a domain name of
-two labels or more, since GKE takes only the group named `gke-security-groups`: `rbacSecurityGroup
-"<value>" must be gke-security-groups@ followed by a domain name of two labels or more, such as
-gke-security-groups@example.com: GKE takes only the group named gke-security-groups`. A seed in it
-is refused, as in every plain string input. Set on a stack whose cluster exists, it updates that
-cluster in place: `pulumi-gcp` v10.1.0 bridges `terraform-provider-google-beta` v8.6.0, whose
-`authenticator_groups_config` is not `ForceNew` and is updated with one `UpdateCluster` call, the
-update that Google's page gives as `gcloud container clusters update --security-group`. Google's
-page also says that a change of group membership takes a few minutes to reach the cluster, and that
-the cluster caches a user's credentials for about one hour.
+security group, and refuses a value that is not `gke-security-groups@` followed by a lowercase
+domain name of two labels or more, since GKE takes only the group named `gke-security-groups`:
+`rbacSecurityGroup "<value>" must be gke-security-groups@ followed by a lowercase domain name of
+two labels or more, such as gke-security-groups@example.com: GKE takes only the group named
+gke-security-groups`. A seed in it is refused, as in every plain string input. Set on a stack whose
+cluster exists, it updates that cluster in place: `pulumi-gcp` v10.1.0 bridges
+`terraform-provider-google-beta` v8.6.0, whose `authenticator_groups_config` is not `ForceNew` and
+is updated with one `UpdateCluster` call, the update that Google's page gives as
+`gcloud container clusters update --security-group`. Google's page also says that a change of group
+membership takes a few minutes to reach the cluster, and that the cluster caches a user's
+credentials for about one hour.
 
 `clusterOnly`, `false` by default, builds the cluster alone: the VPC, its subnetwork, the router,
 Cloud NAT and the Autopilot cluster, and nothing else. It registers no private services access
@@ -2727,6 +2728,8 @@ says what each apply registers, and what Pulumi then does.
 - Make every federated credential that trusts `serviceAccountIssuer`, such as the Azure
   embedder's and the answerer's, trust the new cluster's issuer too. The new issuer is
   `https://container.googleapis.com/v1/projects/<project id>/locations/<location>/clusters/<name>`.
+- With `rbacSecurityGroup`, set the security group on the new cluster in the program that makes
+  it: the component's input reaches only the cluster the component makes.
 
 **What the switch stops registering.** Naming `existingCluster` stops the component registering
 its Cluster. Naming `existingDatabaseInstance` stops it registering its DatabaseInstance, Database
@@ -2757,10 +2760,13 @@ the instance.
 
 1. With retention only: the apply that sets `retainOnDelete` and lifts `protect`, as above. It
    changes nothing in Google Cloud.
-2. The switch: set `existingCluster`, `existingDatabaseInstance` or both. With
-   `existingDatabaseInstance`, unset `databaseVersion`, `databaseTier`, `databaseAvailabilityType`
-   and `databaseWaitsFor`, which the component refuses beside it. With adoption, add the root
-   declarations in this same change.
+2. The switch: set `existingCluster`, `existingDatabaseInstance` or both. With `existingCluster`,
+   unset `rbacSecurityGroup`, which the component refuses beside it; with adoption, the root
+   declaration of the old Cluster carries `authenticatorGroupsConfig.securityGroup` with the same
+   address, so the update keeps that cluster's security group. With `existingDatabaseInstance`,
+   unset `databaseVersion`, `databaseTier`, `databaseAvailabilityType` and `databaseWaitsFor`,
+   which the component refuses beside it. With adoption, add the root declarations in this same
+   change.
 3. Later, with `existingCluster` set and once nothing uses the subnetwork: set
    `regionalNetwork: false`. That apply deletes the Subnetwork, Router and RouterNat `<hostname>`.
    It keeps the Network, the GlobalAddress and the Connection.

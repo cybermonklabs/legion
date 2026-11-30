@@ -451,17 +451,6 @@ type DispatchArgs struct {
 	DatabaseVersion    *string `pulumi:"databaseVersion,optional"`
 	DatabaseTier       *string `pulumi:"databaseTier,optional"`
 	DeletionProtection *bool   `pulumi:"deletionProtection,optional"`
-	// RbacSecurityGroup is the security group of Google Groups for RBAC,
-	// gke-security-groups@<domain>, that the cluster the component makes names as its
-	// authenticatorGroupsConfig.securityGroup, so that a RoleBinding whose Group subject names a
-	// Google group nested in that security group resolves to the group's members. Unset, the
-	// cluster names no security group and registers as it does without the input. It is refused
-	// beside existingCluster, a cluster the component neither makes nor changes, and for any value
-	// other than gke-security-groups@ followed by a domain name, since GKE takes no other group
-	// name. Set on a stack whose cluster exists, it updates that cluster in place. It is plain
-	// because the consumer's configuration knows it before the program runs, and clusterOnly keeps
-	// it live: it configures the cluster, which both modes make.
-	RbacSecurityGroup *string `pulumi:"rbacSecurityGroup,optional"`
 	// DatabaseAvailabilityType is the availability type of the Cloud SQL instance the component
 	// makes: ZONAL, one zone and the default, or REGIONAL, a standby in a second zone that Cloud
 	// SQL fails over to. Switching changes the instance in place, restarting it once.
@@ -510,6 +499,17 @@ type DispatchArgs struct {
 	// so is allowed only beside existingCluster: the component's own cluster runs on that
 	// subnetwork, and false without existingCluster is refused rather than leaving it none.
 	RegionalNetwork *bool `pulumi:"regionalNetwork,optional"`
+	// RbacSecurityGroup is the security group of Google Groups for RBAC,
+	// gke-security-groups@<domain>, that the cluster the component makes names as its
+	// authenticatorGroupsConfig.securityGroup, so that a RoleBinding whose Group subject names a
+	// Google group nested in that security group resolves to the group's members. Unset, the
+	// cluster names no security group and registers as it does without the input. It is refused
+	// beside existingCluster, a cluster the component neither makes nor changes, and for any value
+	// other than gke-security-groups@ followed by a lowercase domain name, since GKE takes no other
+	// group name. Set on a stack whose cluster exists, it updates that cluster in place. It is
+	// plain because the consumer's configuration knows it before the program runs, and clusterOnly
+	// keeps it live: it configures the cluster, which both modes make.
+	RbacSecurityGroup *string `pulumi:"rbacSecurityGroup,optional"`
 	// CallerOwnsNetworkAdmissionAndSeedIam, false by default, leaves out what admits the
 	// component's network to the internet and to Google's services, and the NATS seed secret's IAM,
 	// for a deployment whose other program owns them: the Cloud Router and its Cloud NAT, Router and
@@ -1767,18 +1767,24 @@ func refuseDispatchSignInGroup(args *DispatchArgs, clause string) error {
 // Dispatch holds DISPATCH_SIGNIN_DOMAIN and each DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry's A-labels
 // to, with maxDispatchDomainLength, the longest DNS name in its dotted text form. The domains
 // Dispatch takes and refuses are packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json,
-// which this package's tests and Dispatch's read alike.
+// which this package's tests and Dispatch's read alike. resolveDispatchRbacSecurityGroup also
+// holds the domain of rbacSecurityGroup to it, untrimmed (dispatchDomainShaped).
 var dispatchDomainShape = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
 const maxDispatchDomainLength = 253
+
+// dispatchDomainShaped reports whether domain, as it is written and untrimmed, is of
+// dispatchDomainShape and at most maxDispatchDomainLength characters.
+func dispatchDomainShaped(domain string) bool {
+	return len(domain) <= maxDispatchDomainLength && dispatchDomainShape.MatchString(domain)
+}
 
 // dispatchDomainName reports whether domain is one Dispatch takes as DISPATCH_SIGNIN_DOMAIN, under
 // Google sign-in and under IAP alike: once trimmed of surrounding whitespace (strings.TrimSpace),
 // as Dispatch's boot trims the setting before it checks it, in ASCII, of dispatchDomainShape and
 // at most maxDispatchDomainLength characters. The component renders the trimmed value.
 func dispatchDomainName(domain string) bool {
-	domain = strings.TrimSpace(domain)
-	return len(domain) <= maxDispatchDomainLength && dispatchDomainShape.MatchString(domain)
+	return dispatchDomainShaped(strings.TrimSpace(domain))
 }
 
 // workspaceDomainRule reports whether entry is one Dispatch takes in DISPATCH_SIGNIN_WORKSPACE_DOMAINS:
@@ -2004,12 +2010,12 @@ const rbacSecurityGroupPrefix = "gke-security-groups@"
 
 // resolveDispatchRbacSecurityGroup resolves rbacSecurityGroup: "" when it is unset, where the
 // component's own cluster names no security group, and otherwise the input itself, once it is
-// rbacSecurityGroupPrefix followed by a domain of dispatchDomainShape and at most
-// maxDispatchDomainLength characters. The value is judged as it is written, untrimmed, since it
-// reaches the cluster as written. The input configures the cluster the component makes, so it is
-// refused beside existingCluster, which replaces that cluster with one the component neither makes
-// nor changes, rather than dropped. Each refusal is a core.InputError naming rbacSecurityGroup;
-// dispatchSeededInput has refused a seed in it already, so the refusal may quote its value.
+// rbacSecurityGroupPrefix followed by a domain that dispatchDomainShaped takes. The value is
+// judged as it is written, untrimmed, since it reaches the cluster as written. The input
+// configures the cluster the component makes, so it is refused beside existingCluster, which
+// replaces that cluster with one the component neither makes nor changes, rather than dropped.
+// Each refusal is a core.InputError naming rbacSecurityGroup; dispatchSeededInput has refused a
+// seed in it already, so the refusal may quote its value.
 func resolveDispatchRbacSecurityGroup(args *DispatchArgs) (string, error) {
 	if args.RbacSecurityGroup == nil {
 		return "", nil
@@ -2020,9 +2026,9 @@ func resolveDispatchRbacSecurityGroup(args *DispatchArgs) (string, error) {
 	}
 	group := *args.RbacSecurityGroup
 	domain, ok := strings.CutPrefix(group, rbacSecurityGroupPrefix)
-	if !ok || len(domain) > maxDispatchDomainLength || !dispatchDomainShape.MatchString(domain) {
+	if !ok || !dispatchDomainShaped(domain) {
 		return "", core.InputErrorf("rbacSecurityGroup",
-			"rbacSecurityGroup %q must be gke-security-groups@ followed by a domain name of two labels or more, such as gke-security-groups@example.com: GKE takes only the group named gke-security-groups", group)
+			"rbacSecurityGroup %q must be gke-security-groups@ followed by a lowercase domain name of two labels or more, such as gke-security-groups@example.com: GKE takes only the group named gke-security-groups", group)
 	}
 	return group, nil
 }
