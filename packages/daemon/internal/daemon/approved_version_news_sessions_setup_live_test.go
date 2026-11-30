@@ -238,9 +238,13 @@ func (r *sessionsRun) seed() {
 			}
 			r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+member.key, nil, http.StatusOK, &listed)
 			status := sessionsStatus(member.phase)
+			title := member.title
+			if title == "" {
+				title = r.s.project
+			}
 			issue := record.Issue{
 				Key: member.key, Repo: r.repo, DefaultBranch: "main", GitHubRepo: r.repo, Tree: member.tree, Project: r.cfg.Project,
-				Title: "Approved version news sessions", Phase: member.phase, Generation: 1, Status: status,
+				Title: title, Phase: member.phase, Generation: 1, Status: status,
 				DispatchStatus: status, Rank: listed.Rank, LastDispatchSeq: listed.LastSeq,
 			}
 			if member.parent != "" {
@@ -253,10 +257,17 @@ func (r *sessionsRun) seed() {
 			}
 			if member.phase != phase.Admitted {
 				number++
-				if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
+				pr := record.PullRequest{
 					State: record.PullRequestOpen, Issue: member.key, Repo: r.repo, Number: int(number), Branch: "legion/" + member.key,
 					HeadSHA: versionNewsHead(member.key), Base: "main", Failing: []string{},
-				}); err != nil {
+				}
+				if member.number != 0 {
+					pr.Number = member.number
+				}
+				if member.head != "" {
+					pr.HeadSHA = member.head
+				}
+				if err := r.records.PutPullRequest(ctx, tx, pr); err != nil {
 					return err
 				}
 			}
@@ -590,8 +601,9 @@ func plainStartRefusal(name string, entry, given int64) string {
 }
 
 // boot boots the whole daemon over the local runtime, in the base arm after writing the base
-// commit's prompt files over the snapshot the boot wrote, and waits for every seeded claim's pane
-// to report ready. The seed is checked before the daemon starts (standAtTheirEntries).
+// commit's prompt files over the snapshot the boot wrote, then runs the run's beforePanes where it
+// has one, and waits for every seeded claim's pane to report ready. The seed is checked before the
+// daemon starts (standAtTheirEntries). The run's bound (sessionsLive.bound) starts at the boot.
 func (r *sessionsRun) boot() {
 	t := r.t
 	t.Helper()
@@ -602,10 +614,16 @@ func (r *sessionsRun) boot() {
 	wired := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		// The boot snapshotted the prompts before it builds the runtime (prompts.New, in the
-		// plan), and no pane starts before the runtime exists.
+		// The boot snapshotted the prompts and wrote the panes' launcher directory before it
+		// builds the runtime (prompts.New and workerbin.Install, in the plan), and no pane starts
+		// before the runtime exists.
 		if r.arm == sessionsBase {
 			if err := r.s.writeBasePrompts(r.cfg.StateDir); err != nil {
+				return nil, err
+			}
+		}
+		if r.beforePanes != nil {
+			if err := r.beforePanes(r.cfg.StateDir); err != nil {
 				return nil, err
 			}
 		}
@@ -613,7 +631,7 @@ func (r *sessionsRun) boot() {
 	}
 	o.workflowTokens = &workflowTokenRecorder{}
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemon))
-	r.deadline = time.Now().Add(sessionsRunBound)
+	r.deadline = time.Now().Add(r.s.bound)
 	for _, member := range r.members {
 		for _, role := range member.roles {
 			r.awaitReady(r.token(member, role))

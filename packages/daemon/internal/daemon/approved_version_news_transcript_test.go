@@ -391,13 +391,14 @@ func sessionsApprovedReview(child, parent string, comments []string) string {
 }
 
 // sessionsTranscript is what one session's own transcript holds, as this proof reads it: the text
-// of each Envoy message card, of each prompt it was given, each tool call its model made, and the
-// text of each tool result it was answered.
+// of each Envoy message card, of each prompt it was given, each tool call its model made, the
+// text of each tool result it was answered, and the text of each reply its model wrote.
 type sessionsTranscript struct {
 	envoy   []string
 	user    []string
 	calls   []sessionsCall
 	results []string
+	replies []string
 }
 
 // sessionsCall is one tool call: the tool, its arguments, and the call as its transcript writes it.
@@ -436,12 +437,20 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 				Type      string          `json:"type"`
 				Name      string          `json:"name"`
 				Arguments json.RawMessage `json:"arguments"`
+				Text      string          `json:"text"`
 			}
 			_ = json.Unmarshal(entry.Message.Content, &parts)
+			var said []string
 			for _, part := range parts {
-				if part.Type == "toolCall" {
+				switch {
+				case part.Type == "toolCall":
 					read.calls = append(read.calls, sessionsToolCall(part.Name, part.Arguments))
+				case part.Type == "text" && strings.TrimSpace(part.Text) != "":
+					said = append(said, part.Text)
 				}
+			}
+			if len(said) > 0 {
+				read.replies = append(read.replies, strings.Join(said, "\n"))
 			}
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "toolResult":
 			read.results = append(read.results, sessionsText(entry.Message.Content))
@@ -481,6 +490,15 @@ func sessionsToolCall(name string, raw json.RawMessage) sessionsCall {
 		return sessionsCall{name: name, args: args, text: code}
 	}
 	return sessionsCall{name: name, args: args, text: string(raw)}
+}
+
+// lastReply is the text of the last reply the session's model wrote, "" for none: an assistant
+// message that holds tool calls alone writes no reply.
+func (read sessionsTranscript) lastReply() string {
+	if len(read.replies) == 0 {
+		return ""
+	}
+	return read.replies[len(read.replies)-1]
 }
 
 // calling is every call of tool, by itself, its device, or eval code that names it.
@@ -633,6 +651,35 @@ func TestApprovedVersionNewsCountsOnlyTheArchitectsPublishToTheHoldersRoleTopic(
 				t.Fatalf("publishedTo(%s) = %+v, %t over the architect's transcript of %s; want %t", topic, call, got, tc.name, tc.want)
 			}
 		})
+	}
+}
+
+// A session's last reply is the text of the last assistant message that wrote any, its text parts
+// joined: an assistant message of tool calls alone, a thinking part, a prompt and a tool result
+// are no reply, and a session whose model wrote none has none. The merger-queued-conflict proof
+// reads it (merger_queued_conflict_live_test.go).
+func TestQueuedTranscriptReadsTheLastReplyOfTheSessionsModel(t *testing.T) {
+	t.Parallel()
+	reply := func(parts ...map[string]any) map[string]any {
+		content := make([]any, len(parts))
+		for i, part := range parts {
+			content[i] = part
+		}
+		return map[string]any{"type": "message", "message": map[string]any{"role": "assistant", "content": content}}
+	}
+	text := func(said string) map[string]any { return map[string]any{"type": "text", "text": said} }
+	read := sessionsReadTranscript(sessionsFixture(t,
+		map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "Merge the pull request."}},
+		reply(text("I read the pull request first."), map[string]any{"type": "toolCall", "id": "toolu_1", "name": "bash", "arguments": map[string]any{"command": "gh pr view 7"}}),
+		sessionsFixtureResult("bash", "a result", false),
+		reply(map[string]any{"type": "thinking", "thinking": "The entry is stuck."}, text("WAITING main-gate"), text("fails on the merge group.")),
+		sessionsFixtureCall("bash", map[string]any{"command": "gh api graphql"}),
+	))
+	if got, want := read.lastReply(), "WAITING main-gate\nfails on the merge group."; got != want {
+		t.Errorf("lastReply() = %q, want %q", got, want)
+	}
+	if got := sessionsReadTranscript(sessionsFixture(t, sessionsFixtureCall("bash", map[string]any{"command": "true"}))).lastReply(); got != "" {
+		t.Errorf("lastReply() of a transcript of tool calls alone = %q, want none", got)
 	}
 }
 

@@ -236,6 +236,8 @@ const (
 
 // sessionsLive is what every run of part two shares: the broker, the listener and Dispatch, the
 // `legion` and the Oh My Pi profile every pane runs, the model's way in, and the base prompts.
+// Another proof of real sessions shares it too (merger_queued_conflict_live_test.go): what names
+// one proof's runs is given to newSessionsLive, and the rest it fills in.
 type sessionsLive struct {
 	t        *testing.T
 	natsURL  string
@@ -245,7 +247,6 @@ type sessionsLive struct {
 	omp      string
 	legion   string
 	home     string
-	profile  string
 	overlays []string
 	// keyFile is the file of the model key, which each run reads at its start (modelKey) and gives
 	// to its panes' environment and to nothing else: no line this driver prints holds the key.
@@ -257,6 +258,20 @@ type sessionsLive struct {
 	base, baseCommit string
 	// evidence is the directory each run's transcripts are copied into.
 	evidence string
+
+	// What names one proof's runs, which its test gives newSessionsLive. keyFileEnv, modelEnv,
+	// basePromptsEnv and baseCommitEnv are the variables its script sets: the model key file, the
+	// model, the base commit's prompt files and that commit. script is that script, which the
+	// test's skip and refusals name. profile is the Oh My Pi profile every pane runs.
+	keyFileEnv, modelEnv, basePromptsEnv, baseCommitEnv string
+	script                                              string
+	profile                                             string
+	// database is the name testdb gives each run's daemon database, prefix the start of each
+	// run's Dispatch project key, and project that project's name, which is also the title of an
+	// issue a run makes (sessionsMember.title names another).
+	database, prefix, project string
+	// bound is how long a run may take from its daemon's boot to its verdict (boot).
+	bound time.Duration
 }
 
 // TestRealSessionsTellAndAnswerANewVersionLive prints the plan of the steps, arms and count of runs
@@ -282,12 +297,16 @@ func TestRealSessionsTellAndAnswerANewVersionLive(t *testing.T) {
 	if *sessionsPlanOnly {
 		return
 	}
-	s := newSessionsLive(t)
+	s := newSessionsLive(t, sessionsLive{
+		keyFileEnv: sessionsKeyFileEnv, modelEnv: sessionsModelEnv, basePromptsEnv: sessionsBasePromptsEnv, baseCommitEnv: sessionsBaseCommitEnv,
+		script: "scripts/e2e/approved-version-news.sh", profile: "legion-approved-version-news",
+		database: "legion_version_sessions", prefix: "AS", project: "Approved version news sessions", bound: sessionsRunBound,
+	})
 	runs := 0
 	for _, step := range pick.steps {
 		for _, arm := range pick.arms(step) {
 			for n := 1; n <= pick.runs; n++ {
-				ran, outcome := s.run(step, arm, n)
+				ran, outcome := s.run(step.name, step.gates, arm, n, sessionsBodies[step.name])
 				if !ran {
 					continue
 				}
@@ -305,20 +324,22 @@ func TestRealSessionsTellAndAnswerANewVersionLive(t *testing.T) {
 
 // newSessionsLive starts what every run shares: natsd and the listener on it, Dispatch on that
 // broker, the `legion` and the two plugins built from this checkout in a profile of the run's
-// own, routed to the real model through the counting proxy. Unset, the key file skips the test:
-// only the script names one.
-func newSessionsLive(t *testing.T) *sessionsLive {
+// own, routed to the real model through the counting proxy. named is what names the proof's runs
+// (sessionsLive's last fields), and the variables it names are read here. Unset, the key file
+// skips the test: only the script names one.
+func newSessionsLive(t *testing.T, named sessionsLive) *sessionsLive {
 	t.Helper()
-	keyFile := os.Getenv(sessionsKeyFileEnv)
+	keyFile := os.Getenv(named.keyFileEnv)
 	if keyFile == "" {
-		t.Skipf("%s is unset, so there is no model key for a session; scripts/e2e/approved-version-news.sh names it", sessionsKeyFileEnv)
+		t.Skipf("%s is unset, so there is no model key for a session; %s names it", named.keyFileEnv, named.script)
 	}
-	s := &sessionsLive{t: t, client: &http.Client{Timeout: 30 * time.Second}}
+	s := &named
+	s.t, s.client = t, &http.Client{Timeout: 30 * time.Second}
 	for name, into := range map[string]*string{
-		liveOmpPathEnv: &s.omp, sessionsBasePromptsEnv: &s.base, sessionsBaseCommitEnv: &s.baseCommit,
+		liveOmpPathEnv: &s.omp, s.basePromptsEnv: &s.base, s.baseCommitEnv: &s.baseCommit,
 	} {
 		if *into = os.Getenv(name); *into == "" {
-			t.Fatalf("%s is unset; scripts/e2e/approved-version-news.sh sets it beside %s", name, sessionsKeyFileEnv)
+			t.Fatalf("%s is unset; %s sets it beside %s", name, s.script, s.keyFileEnv)
 		}
 	}
 	gateway := os.Getenv("ANTHROPIC_BASE_URL")
@@ -329,7 +350,7 @@ func newSessionsLive(t *testing.T) *sessionsLive {
 	// A file that holds no key fails the test here, before anything starts; each run reads the
 	// file again at its start.
 	s.modelKey(t)
-	if s.model = os.Getenv(sessionsModelEnv); s.model == "" {
+	if s.model = os.Getenv(s.modelEnv); s.model == "" {
 		s.model = sessionsDefaultModel
 	}
 	s.calls = newSessionsModelProxy(t, gateway)
@@ -357,7 +378,6 @@ func newSessionsLive(t *testing.T) *sessionsLive {
 	work := t.TempDir()
 	s.legion = buildProofLegion(t, root, work)
 	s.home = filepath.Join(work, "omp-home")
-	s.profile = "legion-approved-version-news"
 	installProofPlugins(t, root, work, s.home, s.profile, s.omp)
 	// The checkout's own `dispatch`, from the pi-envoy package just packed, ahead of the pod's: a
 	// pane's PATH is this process's behind the daemon's launcher directory (workerbin.Path).
@@ -435,6 +455,10 @@ type sessionsRun struct {
 	members    []*sessionsMember
 	// deadline is the run's bound.
 	deadline time.Time
+	// beforePanes, where a run sets it, runs in boot once the daemon's boot has written the
+	// panes' launcher directory and its prompt snapshot, and the base arm's prompts over it, and
+	// before any pane starts: a stand-in a pane must find first on its PATH goes in there.
+	beforePanes func(stateDir string) error
 }
 
 // sessionsMember is one issue of a run's trees: its key, its tree's root, its parent ("" for a
@@ -444,7 +468,8 @@ type sessionsRun struct {
 // start's task (tasks), or the start's own stored task with a note of the step's before the
 // review round's two sentences it ends with (notes, a reviewer's alone), or nothing, for a role
 // that took its start's task before the boot and for a child's own architect, whose start carries
-// none (sessionsRun.seedClaim).
+// none (sessionsRun.seedClaim). title, head and number, where set, are the issue's title on
+// Dispatch and in its record, and its pull request's head and number, in place of the run's own.
 type sessionsMember struct {
 	key, tree, parent string
 	phase             phase.Phase
@@ -454,6 +479,8 @@ type sessionsMember struct {
 	check             string
 	tasks             map[claim.Role]string
 	notes             map[claim.Role]string
+	title, head       string
+	number            int
 }
 
 // ownArchitect says whether the run seeds the member's own architect on a child: the claim #4203
@@ -462,11 +489,12 @@ func (m *sessionsMember) ownArchitect() bool {
 	return m.parent != "" && slices.Contains(m.roles, claim.RoleArchitect)
 }
 
-// run makes one run in a subtest of its own, whose cleanup stops its daemon, and answers whether
-// it ran, which a -test.run pattern can leave out, and how it ended. Its sessions end with its
-// outcome, before anything else of the run is read, so none spends a model call past it. A fault
-// of the harness fails the subtest, prints the run's line as HARNESS and ends the proof, since no
-// count of runs means anything past it. These are such faults:
+// run makes one run, called name in the run's line, of body on the gates gates, in a subtest of
+// its own, whose cleanup stops its daemon, and answers whether it ran, which a -test.run pattern
+// can leave out, and how it ended. Its sessions end with its outcome, before anything else of the
+// run is read, so none spends a model call past it. A fault of the harness fails the subtest,
+// prints the run's line as HARNESS and ends the proof, since no count of runs means anything past
+// it. These are such faults:
 //   - a fault before the step's own outcome;
 //   - a fault in ending the sessions (localRuntime.killEverything) or in keeping their transcripts
 //     after it;
@@ -474,15 +502,15 @@ func (m *sessionsMember) ownArchitect() bool {
 //     the line prints after them (sessionsRunLine.printAtEnd);
 //   - a session whose transcript holds the plugin's refusal of a daemon answer (sessionsEnding).
 //
-// Otherwise the step's own outcome is the answer.
-func (s *sessionsLive) run(step sessionsStep, arm string, n int) (ran bool, outcome sessionsOutcome) {
-	name := fmt.Sprintf("%s %s %d", step.name, arm, n)
+// Otherwise the body's own outcome is the answer.
+func (s *sessionsLive) run(name string, gates config.DesignGate, arm string, n int, body func(*sessionsRun) (sessionsOutcome, string)) (ran bool, outcome sessionsOutcome) {
+	label := fmt.Sprintf("%s %s %d", name, arm, n)
 	line := newSessionsRunLine()
-	succeeded := s.t.Run(fmt.Sprintf("%s-%s-%d", step.name, arm, n), func(t *testing.T) {
+	succeeded := s.t.Run(fmt.Sprintf("%s-%s-%d", name, arm, n), func(t *testing.T) {
 		ran = true
 		// The run's line is the subtest's first cleanup, so it prints last.
-		line.printAtEnd(t, name, s.calls.count)
-		fmt.Printf("== %s\n", name)
+		line.printAtEnd(t, label, s.calls.count)
+		fmt.Printf("== %s\n", label)
 		var r *sessionsRun
 		defer func() {
 			if r == nil {
@@ -497,11 +525,11 @@ func (s *sessionsLive) run(step sessionsStep, arm string, n int) (ran bool, outc
 				t.Errorf("the legion plugin refused a daemon answer as a body the daemon API contract does not describe, in the transcript of %s", session)
 			}
 		}()
-		r = s.newRun(t, name, arm, step.gates)
-		line.outcome, line.why = sessionsBodies[step.name](r)
+		r = s.newRun(t, label, arm, gates)
+		line.outcome, line.why = body(r)
 	})
 	if !succeeded {
-		s.t.Fatalf("the harness failed in run %s; its log is above", name)
+		s.t.Fatalf("the harness failed in run %s; its log is above", label)
 	}
 	return ran, line.outcome
 }
@@ -513,12 +541,12 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 	cfg := workflowConfig(t, s.natsURL)
 	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
 	// daemon's project is its Dispatch project.
-	cfg.Project = "AS" + randomSuffix(t)[:6]
+	cfg.Project = s.prefix + randomSuffix(t)[:6]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	cfg.AdmissionCap = 8
 	cfg.Gates.Design = gates.Steps()
 	cfg.DispatchURL = s.dispatch.base
-	cfg.PostgresDSN = testdb.Database(t, "legion_version_sessions")
+	cfg.PostgresDSN = testdb.Database(t, s.database)
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(s.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -545,7 +573,7 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 		},
 		s: s, name: name, arm: arm, repo: "acme/" + strings.ToLower(cfg.Project), launchable: map[claim.Token]bool{},
 	}
-	r.dispatchAs(http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Approved version news sessions"}, nil)
+	r.dispatchAs(http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": s.project}, nil)
 	r.dispatchAs(http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]any{"repo": r.repo}, nil)
 	r.rt = newLocalRuntime(t, cfg.StateDir, s.legion, s.omp, s.home, s.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = cfg.DaemonURL, s.listener, []string{s.natsURL}
@@ -557,11 +585,16 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 
 // tree makes one tree on Dispatch: its root, carrying spec, and each child under it, each with the
 // legion label and the status of the phase it stands in (sessionsStatus), as a running daemon
-// leaves them; a member with a check carries a Verification document of that one check.
+// leaves them; a member with a check carries a Verification document of that one check. A member
+// is titled its own title, or else the run's project and its place in the tree.
 func (r *sessionsRun) tree(spec string, members ...*sessionsMember) {
 	r.t.Helper()
 	for i, member := range members {
-		body := map[string]any{"project": r.cfg.Project, "title": fmt.Sprintf("Approved version news sessions, member %d", i), "force": true}
+		title := member.title
+		if title == "" {
+			title = fmt.Sprintf("%s, member %d", r.s.project, i)
+		}
+		body := map[string]any{"project": r.cfg.Project, "title": title, "force": true}
 		if i == 0 {
 			body["spec"] = spec
 		} else {
