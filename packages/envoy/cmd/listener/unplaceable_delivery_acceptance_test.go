@@ -147,7 +147,7 @@ func TestAgentDeliveryReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 		t.Fatalf("warm the delivering listener's session cache: %v", err)
 	}
 	harness.sessions.StopWatch()
-	registrar, err := session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1))
+	registrar, err := session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registering listener's session registry: %v", err)
 	}
@@ -291,7 +291,7 @@ type unplaceableDeliveryRun struct {
 // publish of a row here is acknowledged, or refused before anything is sent.
 func unplaceableHarness(t *testing.T) listenerDeliveryHarness {
 	t.Helper()
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(unmovedClock())))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(unmovedClock())), session.WithSessionRequestWait(untilGiveUp(t)))
 	harness.config.clock = unmovedClock()
 	harness.config = wireTestRoleForwarder(t, harness.config)
 	harness.handler = durableTestHandler(t, harness.config)

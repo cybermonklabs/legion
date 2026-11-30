@@ -903,7 +903,7 @@ func lateAcknowledgementRig(t *testing.T) (listenerDeliveryHarness, *bus.Client,
 		t.Fatalf("connect the listener's publishing client through the proxy: %v", err)
 	}
 	t.Cleanup(publisher.Close)
-	harness := newListenerDeliveryHarnessOn(t, client)
+	harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionRequestWait(untilGiveUp(t)))
 	harness.config.client = publisher
 	return harness, client, proxy, watchAcks(t, uri)
 }
@@ -1211,7 +1211,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			t.Fatalf("connect the listener's user: %v", err)
 		}
 		t.Cleanup(client.Close)
-		harness := newListenerDeliveryHarnessOn(t, client)
+		harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionRequestWait(untilGiveUp(t)))
 		acks := watchAcks(t, uri)
 		sessionID := "ses_l1_g_" + id.New()
 		refused, granted := make(chan struct{}), make(chan struct{})
@@ -1270,7 +1270,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			t.Fatalf("connect the listener's user: %v", err)
 		}
 		t.Cleanup(client.Close)
-		harness := newListenerDeliveryHarnessOn(t, client)
+		harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionRequestWait(untilGiveUp(t)))
 		acks := watchAcks(t, uri)
 		sessionID := "ses_l1_h_" + id.New()
 		// Every delivery before the last is sent back at once, so the handler's one sight of the
@@ -1350,10 +1350,10 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 				t.Fatalf("connect the listener's user: %v", err)
 			}
 			t.Cleanup(client.Close)
-			harness := newListenerDeliveryHarnessOn(t, client)
+			harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionRequestWait(untilGiveUp(t)))
 			harness.sessions.StopWatch()
 			harness.config.clock = fake
-			registrar, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+			registrar, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 			if err != nil {
 				t.Fatalf("open the registering listener's session registry: %v", err)
 			}

@@ -57,7 +57,7 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
-	options := []session.SessionRegistryOption{session.WithSessionReplicas(1)}
+	options := []session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t))}
 	if liveWindow > 0 {
 		options = append(options, session.WithSessionLiveWindow(liveWindow), session.WithSessionGoneHorizon(time.Hour))
 	}

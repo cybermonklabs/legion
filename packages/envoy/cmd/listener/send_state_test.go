@@ -60,11 +60,13 @@ func newKnownSessionRig(t *testing.T) *knownSessionRig {
 }
 
 // newKnownSessionRigOn is newKnownSessionRig over a listener connected to a server the test chose,
-// one whose grant it set among them.
+// one whose grant it set among them. Its session registry and known-session store take the time
+// left to the shared give-up (session.WithSessionRequestWait, session.WithKnownSessionServeWait)
+// so no call its rows need answered ends at 10 s.
 func newKnownSessionRigOn(t *testing.T, client *bus.Client, url string) *knownSessionRig {
 	t.Helper()
-	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigOn(t, client, url), url: url, clock: &listenerClock{now: time.Now()}}
-	rig.known = openKnownSessionsOn(t, client.Conn, rig.clock.Now)
+	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigOn(t, client, url, session.WithSessionRequestWait(untilGiveUp(t))), url: url, clock: &listenerClock{now: time.Now()}}
+	rig.known = openKnownSessionsOn(t, client.Conn, rig.clock.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
 	// The routes read the deps they were built over at each request, so the store set here is the
 	// one every route below answers from. The confirmation record is the publish route's own, as
 	// main wires it, for a role send.
