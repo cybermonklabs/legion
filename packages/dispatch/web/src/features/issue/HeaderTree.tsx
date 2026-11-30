@@ -23,7 +23,7 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
   return (
     <nav
       aria-label="Tree"
-      className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-4 ${textMutedOnSurface}`}
+      className={`flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-4 ${textMutedOnSurface}`}
       data-header-tree=""
     >
       <Link

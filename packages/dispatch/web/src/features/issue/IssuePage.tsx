@@ -459,7 +459,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
 
   return (
-    <section>
+    // A container, so the sidebar stands beside the body only where the page's own column has
+    // room for both (60rem): today's page keeps its comments margin beside it from 1280 px.
+    <section className="@container">
       <IssueHeader
         documentArtifact={spec}
         isClosed={isClosed}
@@ -468,12 +470,18 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         state={issueState}
         sidebar={sidebar}
       />
-      <div className={desktopLayout ? "flex items-start gap-8" : "flex flex-col gap-4"}>
+      <div
+        className={
+          desktopLayout
+            ? "flex flex-col gap-4 @min-[60rem]:flex-row @min-[60rem]:items-start @min-[60rem]:gap-8"
+            : "flex flex-col gap-4"
+        }
+      >
         <aside
           aria-label="Issue properties"
           className={
             desktopLayout
-              ? `order-last w-[22rem] shrink-0 border-l pl-6 ${borderDefault}`
+              ? `border-b pb-4 @min-[60rem]:order-last @min-[60rem]:w-[22rem] @min-[60rem]:shrink-0 @min-[60rem]:border-b-0 @min-[60rem]:border-l @min-[60rem]:pb-0 @min-[60rem]:pl-6 ${borderDefault}`
               : phoneLayout
                 ? `order-last border-t pt-4 ${borderDefault}`
                 : `border-b pb-4 ${borderDefault}`

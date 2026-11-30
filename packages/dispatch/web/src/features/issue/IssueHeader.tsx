@@ -474,7 +474,12 @@ export function IssueHeader({
   // header from 761 to 1279 px, after the body on a phone. It is drawn from here because its
   // editors - the route, the parent - share this header's one write of the issue.
   const sidebarContent = (
-    <div className="flex min-w-0 flex-col gap-4" data-issue-sidebar="">
+    // As many columns of groups as the sidebar's place holds: one beside the body, two or more
+    // where it stands under the header, so it costs the body little height there.
+    <div
+      className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-x-8 gap-y-4"
+      data-issue-sidebar=""
+    >
       <SidebarGroup title="People">
         <SidebarRow label="Assignee">
           <AssigneeControl
@@ -654,14 +659,18 @@ export function IssueHeader({
         </SidebarRow>
       </SidebarGroup>
       {subscribersOpen ? (
-        <SubscribedAgents
-          onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
-          ownerLabel={issue.key}
-          subscribers={subscriberList}
-        />
+        <div className="col-span-full">
+          <SubscribedAgents
+            onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
+            ownerLabel={issue.key}
+            subscribers={subscriberList}
+          />
+        </div>
       ) : null}
       {referencesOpen ? (
-        <ReferencedBy reference={issueReference} toggle={{ id: referencesPanelId }} />
+        <div className="col-span-full">
+          <ReferencedBy reference={issueReference} toggle={{ id: referencesPanelId }} />
+        </div>
       ) : null}
     </div>
   );
