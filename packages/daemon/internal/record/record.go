@@ -3567,9 +3567,9 @@ type Store interface {
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
 	// StartsWaitingForPod is, for each issue of project, the roles whose start row waits because
 	// the issue's pod was built before the deployment defined them (its last error begins with
-	// pods.StartWaitsForPodPrefix), distinct and in the order of their rows, each with the moment
-	// its oldest such row was queued.
-	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
+	// pods.StartWaitsForPodPrefix), distinct and in the order of their rows. When each wait began
+	// is the daemon's to date, by its own clock (internal/daemon's dateStartWaits), not a row's.
+	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).

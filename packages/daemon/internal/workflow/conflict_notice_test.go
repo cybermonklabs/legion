@@ -254,3 +254,62 @@ func TestAConflictNoticeAtStepFollowsTheRunningStepsRole(t *testing.T) {
 		t.Fatalf("the executor delivers the rows %v, want %v: the checker's step has ended, and the linter's runs", delivers, want)
 	}
 }
+
+// A notice the checker received stays the checker's when the task moves on: a delivered notice
+// does not move (tellConfirmedConflict), so the record's notice still names the checker's claim at
+// step after the checker's pass moves the task to the linter's step. The checker's claim then
+// launches again, and its launch queues the notice to it again (conflictNoticesAtLaunch,
+// tellConflictAgain), since the record names it the notice's owner still. That row delivers
+// nothing: the checker's step has ended. Nothing moved the row's addressee, so the record's own
+// match passes it (matchesConflictNotice), and only the fence's read of the running step's role
+// holds it back (ConflictNoticeAt, by conflictStepLeft). The control is the fence without that
+// read, which delivers the row to the checker, whose step has ended.
+func TestAConflictNoticeAtStepWhoseAddresseeStaysDeliversNothingOnceItsStepEnds(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	const checker, linter claim.Role = "checker", "linter"
+	pool := seedConflictIssue(t, phase.Step, "in_progress", settledGreen("ci"))
+	seedStepsPlan(t, pool, key, 1, "implementer", string(checker), string(linter))
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MoveTask(t.Context(), tx, key, 1, "a", stepPlace(2), record.TaskRunning)
+	})
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: checker, Claim: "checker-claim", Entry: 1})
+
+	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	pr := recordedPR(t, pool, key)
+	toChecker := record.RoleMessage{Role: treeRoleToken(t, key, checker), Body: record.ConflictNotice(&pr)}
+	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
+	conflictNoticeRowDelivered(t, pool, readsAfter(conflictConfirmWait+time.Minute))
+
+	engine := readsAfter(conflictConfirmWait + 2*time.Minute)
+	result := applyFacts(t, pool, engine)("the checker's pass", intake.HandoffComplete{Generation: 1, Issue: key, Role: checker,
+		Claim: "checker-claim", Summary: "checked", Verdict: "pass", Commit: conflictHead})
+	if result.Refusal != nil {
+		t.Fatalf("the checker's pass was refused: %+v", result.Refusal)
+	}
+	assertWalksAt(t, pool, engine, key, phase.Step, stepPlace(3))
+	if state := recordedPR(t, pool, key).ConflictNotice; state == nil || string(state.Owner) != toChecker.Role || !state.Delivered {
+		t.Fatalf("after the move to the linter's step the record's notice is %+v, want it the checker's, delivered", state)
+	}
+
+	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait+3*time.Minute), intake.ClaimReady{Issue: key, Role: checker, Launch: 2})
+	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
+	var payload []byte
+	if err := pool.QueryRow(t.Context(), `select payload from outbox where kind = $1 and issue = $2 and payload->'conflict' is not null`,
+		string(record.OutboxKindRoleMessage), key).Scan(&payload); err != nil {
+		t.Fatalf("read the conflict notice row the checker's launch queued: %v", err)
+	}
+	var row record.RoleMessage
+	if err := json.Unmarshal(payload, &row); err != nil {
+		t.Fatalf("decode the conflict notice row: %v", err)
+	}
+	var delivers bool
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, _, err := ConflictNoticeAt(ctx, engine.store, tx, key, *row.Conflict, claim.Token(row.Role))
+		delivers = issue != nil
+		return err
+	})
+	if delivers {
+		t.Fatalf("the executor delivers the checker's row queued at its launch 2, want nothing: the checker's step has ended, and the linter's runs")
+	}
+}

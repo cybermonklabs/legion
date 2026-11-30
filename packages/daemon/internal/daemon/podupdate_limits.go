@@ -38,6 +38,27 @@ const (
 	limitPodUpdateRoundsPerMinute podUpdateLimit = "pod_update_rounds_per_minute"
 )
 
+// limitSetting is the number legion.yaml sets limit to, the one statement of which setting each
+// limit reads: the controller's notice of a wait the limit holds back (tellLimitHeldWait) and the
+// refusal of a request it holds back (podUpdateLimitHolds) name it beside the limit. Only a limit
+// the project sets holds an opening back (podUpdateAllowance), so a limit this daemon does not
+// know, or one the project does not set, is an error and never a number.
+func (s *supervision) limitSetting(limit podUpdateLimit) (int, error) {
+	var set *int
+	switch limit {
+	case limitPodUpdateOpenRounds:
+		set = s.cfg.PodUpdateMaxOpenRounds
+	case limitPodUpdateRoundsPerMinute:
+		set = s.cfg.PodUpdateRoundsPerMinute
+	default:
+		return 0, fmt.Errorf("%q is no limit of the project's update rounds", limit)
+	}
+	if set == nil {
+		return 0, fmt.Errorf("the project does not set %s", limit)
+	}
+	return *set, nil
+}
+
 // podUpdateHeld is one issue whose update round a limit of the project held back at this sweep.
 type podUpdateHeld struct {
 	issue string

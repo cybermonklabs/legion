@@ -4408,7 +4408,7 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 // says nothing of when a wait began: a row's created_at is Postgres's clock, and a row EnqueueStart
 // writes keeps the created_at of the row it replaced, so the daemon dates each wait by its own
 // clock as it first reads it (internal/daemon's dateStartWaits).
-func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
+func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error) {
 	rows, err := tx.Query(ctx, `select issue, payload->>'role' from outbox
 		where split_part(issue, '-', 1) = $1 and kind = 'supervise' and payload->>'op' = 'start'
 		and starts_with(coalesce(last_error, ''), $2) order by id`, project, pods.StartWaitsForPodPrefix)
@@ -4416,14 +4416,15 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project s
 		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
 	}
 	defer rows.Close()
-	waiting := map[string][]WaitingStart{}
+	waiting := map[string][]claim.Role{}
 	for rows.Next() {
-		var issue, role string
+		var issue string
+		var role claim.Role
 		if err := rows.Scan(&issue, &role); err != nil {
 			return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
 		}
-		if !slices.ContainsFunc(waiting[issue], func(w WaitingStart) bool { return w.Role == claim.Role(role) }) {
-			waiting[issue] = append(waiting[issue], WaitingStart{Role: claim.Role(role)})
+		if !slices.Contains(waiting[issue], role) {
+			waiting[issue] = append(waiting[issue], role)
 		}
 	}
 	if err := rows.Err(); err != nil {

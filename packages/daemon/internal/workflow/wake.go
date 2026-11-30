@@ -1043,13 +1043,13 @@ func OpenRoleAt(p phase.Phase, stepRole claim.Role) claim.Role {
 // statement of "the worker of the open phase" each path that brings a worker back to its work
 // reads: which ready claim is sent its phase's task (readyWorkerTask), which suspended claim the
 // boot resumes (suspendedPhaseOwners), which claim the silence repair prompts
-// (phaseWorkerRecord), which worker a CI settlement wakes (settlementWaker, which wakes the
-// architect that owns an acceptance in accepting beside it), which role a release and a pause's
-// stop may arm a backstop for, which they then ask getsBackstop about (internal/daemon's
-// armBackstops and projectPause.stopTx), and which start the pod start gate puts first
-// (internal/daemon's workflowRuntime.phaseRole). A held issue stands in held, which no role works,
-// so none of those paths gives its worker anything until a release of the hold gives the phase
-// back.
+// (phaseWorkerRecord), which worker a CI settlement wakes (settlementWakeRole, which wakes the
+// issue's own architect where the issue stands in accepting, and never an ancestor's), which
+// role a release and a pause's stop may arm a backstop for, which they then ask getsBackstop about
+// (internal/daemon's armBackstops and projectPause.stopTx), and which start the pod start gate
+// puts first (internal/daemon's workflowRuntime.phaseRole). A held issue stands in held, which no
+// role works, so none of those paths gives its worker anything until a release of the hold gives
+// the phase back.
 func OpenRoleOf(issue record.Issue) claim.Role {
 	if role := issue.RoleAt(issue.Phase); role != claim.RoleArchitect {
 		return role

@@ -210,9 +210,9 @@ func TestEnqueueStartWritesNoWaitOfAnotherRoleOverItsRow(t *testing.T) {
 		name    string
 		next    claim.Role
 		kept    string
-		waiting []WaitingStart
+		waiting []claim.Role
 	}{
-		{name: "a start of the same role", next: checker, kept: told, waiting: []WaitingStart{{Role: checker}}},
+		{name: "a start of the same role", next: checker, kept: told, waiting: []claim.Role{checker}},
 		{name: "a start of another role", next: claim.RoleImplementer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

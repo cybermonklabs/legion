@@ -333,15 +333,17 @@ func (s *supervision) podRoundRecorded(ctx context.Context, issue, round string)
 }
 
 // podUpdateLimitHolds is the sentence of a refusal a limit of the project made (requestPodUpdate),
-// naming the limit as legion.yaml names it and the number it is set to.
+// naming the limit as legion.yaml names it and the number it is set to (limitSetting). A setting
+// that cannot be read leaves the number out.
 func (s *supervision) podUpdateLimitHolds(issue string, limit podUpdateLimit) string {
-	switch limit {
-	case limitPodUpdateOpenRounds:
+	number, err := s.limitSetting(limit)
+	switch {
+	case err == nil && limit == limitPodUpdateOpenRounds:
 		return fmt.Sprintf("the project's %s (%d) holds back the update round of %s: that many issues hold an open update round now. Nothing was opened; ask again once one of those rounds ends",
-			limit, *s.cfg.PodUpdateMaxOpenRounds, issue)
-	case limitPodUpdateRoundsPerMinute:
+			limit, number, issue)
+	case err == nil && limit == limitPodUpdateRoundsPerMinute:
 		return fmt.Sprintf("the project's %s (%d) holds back the update round of %s: this daemon opened an update round less than a minute ago. Nothing was opened; ask again in a minute",
-			limit, *s.cfg.PodUpdateRoundsPerMinute, issue)
+			limit, number, issue)
 	default:
 		return fmt.Sprintf("the project's %s holds back the update round of %s. Nothing was opened; ask again later", limit, issue)
 	}

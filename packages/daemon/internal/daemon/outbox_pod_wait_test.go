@@ -123,13 +123,13 @@ func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
 	return reasons
 }
 
-// Under a deployment with no idle release (idle_minutes: 0), main's rule never ends a wait for a
-// pod built before a role, and where no claim records a process in that pod no update round opens
-// over it either: nothing ends the wait until an operator acts, so the controller is told, once
-// for each wait that finds no process in the pod.
+// Under a deployment with no idle release (idle_minutes: 0), the idle release of a pod no claim
+// holds (releaseUnownedPod) never ends a wait for a pod built before a role, and where no claim
+// records a process in that pod no update round opens over it either: nothing ends the wait until
+// an operator acts, so the controller is told, once for each wait that finds no process in the pod.
 // Where a claim records a process there, the round the wait opens asks each role to push and
 // replaces the pod once its read of the workspace is clean (TestARoundForAWaitingStartKeepsAPodThatHoldsWorkUntilAClaimTurns),
-// and the controller is told nothing; where the idle release is on, main's rule ends the wait.
+// and the controller is told nothing; where the idle release is on, it ends the wait.
 func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -225,7 +225,7 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 		_ = try()
 		_ = try()
 		if notices := outboxPodWaitHeld(t, runner, "LEGION-208"); len(notices) != 0 {
-			t.Errorf("the tries queued %d pod-wait-held notices, want none: main's rule ends that wait", len(notices))
+			t.Errorf("the tries queued %d pod-wait-held notices, want none: the idle release of a pod no claim holds ends that wait", len(notices))
 		}
 	})
 }
@@ -236,11 +236,11 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 // decline. The notice names the checker, the pod, what the read found, what ends the wait and how
 // to start a role in the pod, and offers no update round on request, which the request refuses
 // where no claim records the pod (requestPodUpdate); the row's next try tells nobody. Where a
-// claim records a process in the pod, the walk decides the round and alone tells what holds it
-// back (TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead), so the fence tells
-// nobody, whenever the decline was read. The controls are the fence as it stood, which told only
-// a wait under no idle release with no process in the pod, and the notice as it stood, which
-// offered the refused request.
+// claim records a process in the pod, the walk owns the pod (walkOwnsPod), decides the round and
+// tells what holds it back (TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead), so
+// the fence tells nobody, whenever the decline was read. The controls are the fence as it stood,
+// which told only a wait under no idle release with no process in the pod, and the notice as it
+// stood, which offered the refused request.
 func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

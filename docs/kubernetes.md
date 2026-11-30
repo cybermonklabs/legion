@@ -3474,7 +3474,7 @@ The controller's claim and the release of an unowned pod, which names no role, p
 
 **A queued outbox row that names a role of the deployment, and a queued hook prompt of a move that leaves or reaches `step`, must be cleared before the earlier image is pinned.**
 Finishing or stopping an issue does not take back a row queued for it before the finish.
-An earlier release decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`), refuses a controller notice of a kind it does not know, holds the role a row names to Legion's six (its `claim.IsRole`), holds the move a hook prompt names to two different phases of its own line, which has no `step` (its `phase.IsMovePair` over `phase.Order`), and runs a `supervise` row by deriving the claim of the row's role (its `claim.NewToken`, which holds the six alone), so each row below fails its decode or its run at every attempt, logs the failure each time and never finishes: its `permanentRefusal` ends none of them.
+An earlier release decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`), refuses a controller notice of a kind it does not know, holds the role a row names to Legion's six (its `claim.IsRole`), refuses a conflict notice addressed to a claim whose token ends in no role of the six (its `claim.Token.Role`), holds the move a hook prompt names to two different phases of its own line, which has no `step` (its `phase.IsMovePair` over `phase.Order`), and runs a `supervise` row by deriving the claim of the row's role (its `claim.NewToken`, which holds the six alone), so each row below fails its decode or its run at every attempt, logs the failure each time and never finishes: its `permanentRefusal` ends none of them.
 The block below clears those rows of one project, a statement for each kind of row.
 
 Its first statement deletes each `pod-wait-held` notice to the controller, a kind the earlier release does not know, which tells of a start that waits for its pod: the start of a role that release does not have.
@@ -3497,6 +3497,11 @@ The first message after a deleted row starts past the sequence Dispatch expects,
 A message that carried rows on both sides of a deleted row skips a sequence inside it: Dispatch refuses that message, logging `legion intake: decode a state message; acknowledging it` at ERROR, and the next message is then the gap that makes the whole read.
 The earlier release queues a boot event when it starts, after every row still queued, so that whole read comes at the latest with that event.
 What the deleted rows cost is the moment of each move they named, since a whole read stamps what it finds with Dispatch's clock at the read.
+
+Its sixth deletes each queued conflict notice, a `role_message` whose payload has `conflict`, addressed to the claim of a role outside the six: the role the claim's token names after the issue's number, as `legion-<project>-<issue project>-<number>-<role>` spells it.
+At `step` this release tells a confirmed conflict to the role of the running step (`conflictNoticeRole` in `internal/workflow/conflict_notice.go`), and the earlier release's decode refuses such a notice at every attempt; a conflict notice to one of the six it decodes, and that notice stays.
+The issue the notice is of is finished or stopped before the rollback, so deleting the notice loses nothing the earlier release could deliver.
+A rollback to a release before conflict notices runs the way back in the header of `20261129140936_pull_request_conflict_notice.up.sql` as well, which deletes every queued conflict notice, whatever role it goes to.
 
 Run this after the project's issues are finished or stopped and its daemon has stopped for the last time on this release, before its earlier image is pinned, with `<PROJECT>` replaced by the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
 A state row carries that key alone in place of an issue key, which the same predicate reads.
@@ -3532,6 +3537,12 @@ where kind = 'state_change' and exists (
     where moved.change->>'field' = 'stepRole'
       or (moved.change->>'field' = 'claim'
         and moved.change->>'role' not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger')))
+  and split_part(issue, '-', 1) = '<PROJECT>';
+-- The conflict notices one project still has queued to the claim of a role of the deployment.
+delete from outbox
+where kind = 'role_message' and payload ? 'conflict'
+  and substring(payload->>'role' from '^legion-[a-z0-9]+-[a-z0-9]+-[0-9]+-(.+)$')
+    not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger')
   and split_part(issue, '-', 1) = '<PROJECT>';
 ```
 

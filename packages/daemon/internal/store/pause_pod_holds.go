@@ -103,14 +103,36 @@ type PausePodHold struct {
 
 const pausePodHoldColumns = `id, pause_id, project, issue, held_at, ended_at, coalesce(ended_why, '')`
 
-func scanPausePodHold(row pgx.Row) (PausePodHold, error) {
+// scanPausePodHold reads a row that selects pausePodHoldColumns, and then each column of extra
+// into its destination: the reads of the roles a hold's pause still owes a launch select those
+// after them (scanOwedPausePodHold).
+func scanPausePodHold(row pgx.Row, extra ...any) (PausePodHold, error) {
 	var h PausePodHold
 	var end string
 	var ended *time.Time
-	if err := row.Scan(&h.ID, &h.Pause, &h.Project, &h.Issue, &h.HeldAt, &ended, &end); err != nil {
+	if err := row.Scan(append([]any{&h.ID, &h.Pause, &h.Project, &h.Issue, &h.HeldAt, &ended, &end}, extra...)...); err != nil {
 		return PausePodHold{}, err
 	}
 	h.End, h.EndedAt = PausePodHoldEnd(end), orZero(ended)
+	return h, nil
+}
+
+// scanOwedPausePodHold reads a row that selects pausePodHoldColumns, then the roles the hold's
+// pause still owes a launch (owedRolesOfHold), then each column of extra, into a hold whose Owed
+// is those roles, nil for none: the one reading of the owed roles, which OpenPausePodHolds and
+// PausePodHoldsSince share.
+func scanOwedPausePodHold(row pgx.Row, extra ...any) (PausePodHold, error) {
+	var owed []string
+	h, err := scanPausePodHold(row, append([]any{&owed}, extra...)...)
+	if err != nil {
+		return PausePodHold{}, err
+	}
+	if len(owed) > 0 {
+		h.Owed = make([]claim.Role, len(owed))
+		for i, role := range owed {
+			h.Owed[i] = claim.Role(role)
+		}
+	}
 	return h, nil
 }
 
@@ -202,22 +224,8 @@ func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PauseP
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var h PausePodHold
-			var end string
-			var ended *time.Time
-			var owed []string
-			if err := rows.Scan(&h.ID, &h.Pause, &h.Project, &h.Issue, &h.HeldAt, &ended, &end, &owed); err != nil {
-				return err
-			}
-			h.End, h.EndedAt = PausePodHoldEnd(end), orZero(ended)
-			for _, role := range owed {
-				h.Owed = append(h.Owed, claim.Role(role))
-			}
-			holds = append(holds, h)
-		}
-		return rows.Err()
+		holds, err = pgx.AppendRows(holds, rows, func(row pgx.CollectableRow) (PausePodHold, error) { return scanOwedPausePodHold(row) })
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the pod holds of %s: %w", project, err)
@@ -235,11 +243,11 @@ const owedRolesOfHold = `coalesce((select array_agg(r.role order by r.role) from
 // PausePodHoldsSince is every hold of project's pods that stands, that ended after since, whose
 // pause let out a launch of the pod after since, or whose pause still owes a role of the pod a
 // launch, by issue and then by when it began, each with its latest let-out (PausePodHold.LetOut)
-// and each role its pause still owes a launch (PausePodHold.Owed), read in the one statement:
-// what one sweep of the update rounds reads (decision 12 of dispatch://INFRA-3759). A round waits
-// over a pod a hold stands on, and its bound moves by the time a hold kept its pod after the round
-// opened, which runs on to the let-out of the last launch its pause held for a role of the pod,
-// so since is the opening of the oldest round the sweep reads.
+// and each role its pause still owes a launch (PausePodHold.Owed, owedRolesOfHold), read in the
+// one statement: what one sweep of the update rounds reads (decision 12 of dispatch://INFRA-3759).
+// A round waits over a pod a hold stands on, and its bound moves by the time a hold kept its pod
+// after the round opened, which runs on to the let-out of the last launch its pause held for a
+// role of the pod, so since is the opening of the oldest round the sweep reads.
 //
 // now is the sweep's own reading of the clock, and it is the let-out of a launch that still waits
 // in the wake pacing's queue: a place in the queue has no moment until the pacer lets it out, so
@@ -256,38 +264,25 @@ const owedRolesOfHold = `coalesce((select array_agg(r.role order by r.role) from
 func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time) ([]PausePodHold, error) {
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select h.id, h.pause_id, h.project, h.issue, h.held_at, h.ended_at, coalesce(h.ended_why, ''),
-				l.let_out, l.owed_roles
+		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+`, o.owed_roles, l.let_out
 			from project_pause_pod_holds h
+			cross join lateral (select `+owedRolesOfHold+` as owed_roles) o
 			left join lateral (select max(case when r.queued and r.first_turn_at is null and r.closed_at is null
-						then $3::timestamptz else r.clock_at end) as let_out,
-					coalesce(array_agg(r.role order by r.role) filter (where r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null), '{}') as owed_roles
+						then $3::timestamptz else r.clock_at end) as let_out
 				from pod_resumes r
 				where r.project = lower(h.project) and r.issue = h.issue and r.pause_id = h.pause_id) l on true
-			where h.project = $1 and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(l.owed_roles) > 0)
+			where h.project = $1 and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(o.owed_roles) > 0)
 			order by h.issue, h.held_at`, project, since, now)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var h PausePodHold
-			var end string
-			var ended, letOut *time.Time
-			var owedRoles []string
-			if err := rows.Scan(&h.ID, &h.Pause, &h.Project, &h.Issue, &h.HeldAt, &ended, &end, &letOut, &owedRoles); err != nil {
-				return err
-			}
-			h.End, h.EndedAt, h.LetOut = PausePodHoldEnd(end), orZero(ended), orZero(letOut)
-			if len(owedRoles) > 0 {
-				h.Owed = make([]claim.Role, len(owedRoles))
-				for i, role := range owedRoles {
-					h.Owed[i] = claim.Role(role)
-				}
-			}
-			holds = append(holds, h)
-		}
-		return rows.Err()
+		holds, err = pgx.AppendRows(holds, rows, func(row pgx.CollectableRow) (PausePodHold, error) {
+			var letOut *time.Time
+			h, err := scanOwedPausePodHold(row, &letOut)
+			h.LetOut = orZero(letOut)
+			return h, err
+		})
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the pod holds of %s since %s: %w", project, since.Format(time.RFC3339), err)
