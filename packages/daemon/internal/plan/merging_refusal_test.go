@@ -5,8 +5,13 @@ import (
 	"testing"
 )
 
-// Several tasks can merge either because two tasks have no needer, or because a needed
-// task says it merges. The refusal names all merging tasks, not just the needed task.
+// Supported refuses a plan with more than one merging task and lists those tasks. This applies
+// when a needed task says it merges and when two top-level tasks have no needer. A plan with one
+// merging task gets no such refusal.
+//
+// The fault it catches is a refusal that lists no merging tasks when several would merge.
+// The control is Supported without the manyMerges check, under which the rows
+// "a needed task merges explicitly" and "two tasks that no task needs" fail.
 func TestAPlanWithSeveralMergesIsRefusedUntilTheLift(t *testing.T) {
 	t.Parallel()
 	a, b, bNeedsA := taskNeeding("a"), taskNeeding("b"), taskNeeding("b", "a")
