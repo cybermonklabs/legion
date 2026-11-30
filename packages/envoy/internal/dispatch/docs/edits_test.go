@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -2241,6 +2244,269 @@ func TestApplyOperationReplaceWritesBlocksInsideTheBlockThatHoldsThem(t *testing
 			}
 		})
 	}
+}
+
+// A `replace` whose `find` and `with` both open, or both end, with the same white space leaves the
+// white space beside its match as it was. A find read with its white space normalized or as
+// markdown is matched without its edge white space, so the match stopped short of the space the
+// find named, and the `with` wrote its own beside the one the text kept: over `build. Today`, a
+// find and a with that each opened with one space stored `build.  Today`. Each such shape is a row
+// twice, once with a find the text holds as written and once with a find that matches only through
+// its markup, which is where the space was doubled. Only what is written changes, never what the
+// find matches: a short find that the text holds once with its space, and without it in more
+// places, still matches once. Edge white space that differs between the two names no rule, and
+// replaces as it did before (the last two rows).
+func TestAReplaceWhoseFindAndWithShareEdgeWhitespaceChangesNothingBesideIt(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, markdown, find, with, want string }{
+		{
+			name:     "a find and a with that each open with one space, as reported",
+			markdown: "its value at this build. Today it holds no entry: at the head 3f456dd237 now.\n",
+			find:     " Today it holds no entry: at the head 3f456dd237",
+			with:     " Today it holds no entry: at the final head f315e542b9",
+			want:     "its value at this build. Today it holds no entry: at the final head f315e542b9 now.\n",
+		},
+		{
+			name:     "a find and a with that each open with one space, the find matching through its code span",
+			markdown: "its value at this build. Today it holds no entry: at the head `3f456dd237` now.\n",
+			find:     " Today it holds no entry: at the head `3f456dd237`",
+			with:     " Today it holds no entry: at the final head `f315e542b9`",
+			want:     "its value at this build. Today it holds no entry: at the final head `f315e542b9` now.\n",
+		},
+		{
+			name:     "a find and a with that each end in one space, before the next sentence",
+			markdown: "The first step is done. The second waits.\n",
+			find:     "The first step is done. ",
+			with:     "The first step is half done. ",
+			want:     "The first step is half done. The second waits.\n",
+		},
+		{
+			name:     "a find and a with that each end in one space, the find matching through its bold run",
+			markdown: "The **first** step is done. The second waits.\n",
+			find:     "The **first** step is done. ",
+			with:     "The **first** step is half done. ",
+			want:     "The **first** step is half done. The second waits.\n",
+		},
+		{
+			name:     "a short find with one space that the text holds once with it and twice without it",
+			markdown: "ba x a.\n",
+			find:     " a",
+			with:     " b",
+			want:     "ba x b.\n",
+		},
+		{
+			name:     "a find and a with with no white space at their edges",
+			markdown: "Alpha beta gamma.\n",
+			find:     "beta",
+			with:     "delta",
+			want:     "Alpha delta gamma.\n",
+		},
+		{
+			name:     "a find that opens with a space and a with that does not",
+			markdown: "Alpha beta gamma.\n",
+			find:     " beta",
+			with:     "delta",
+			want:     "Alphadelta gamma.\n",
+		},
+		{
+			name:     "a with that opens with a space and a find that does not",
+			markdown: "Alpha beta gamma.\n",
+			find:     "beta",
+			with:     " delta",
+			want:     "Alpha  delta gamma.\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: test.find, With: test.with})
+			if err != nil {
+				t.Fatalf("replace of %q with %q: %v", test.find, test.with, err)
+			}
+			markdown, err := renderTree(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if markdown != test.want {
+				t.Fatalf("replace of %q with %q = %q, want %q", test.find, test.with, markdown, test.want)
+			}
+		})
+	}
+}
+
+// A `find` reaches a space at a block's end that `doc-read` prints as `&#32;`. Written as
+// `doc-read` prints the block, `&#32;` included, or ending in a plain space, and with the block's
+// inline marks or as its stored text, it matches the block's whole text with that space, so a
+// replace of it leaves no space at the block's end, and a delete by it removes the block. A find
+// that stops before the space does not name it, and leaves it. The rows are the report's, in its
+// order, each replacing with `REPLACED.`: a find that named the space had been refused, or had
+// stopped before it, wherever it spelled the block otherwise than as its stored text.
+//
+// The fixtures are blocks of two project documents of the deployment, at versions 103 and 372,
+// read with `dispatch doc-read --project <KEY> --artifact <document> --version <n>`: from the
+// first, block 173627b0-bf5c-4395-86fa-deb65d469199 (the item with no inline mark that ends in a
+// space) and the controls ee1c5f6c-5571-4830-9163-d80159bdab46 and
+// 321e74d2-74d9-44ed-b074-c7edf87e181c, with the other items of their list; from the second, block
+// d39409d3-7b86-4290-99fc-e485b3d447fd (the item opening with bold that ends in a space) and the
+// control b3ce5578-b3cf-46b9-899d-d214168bb431, with the `-` list and the `*` list before them,
+// since the renderer writes adjacent lists with alternating markers and so reads those markers off
+// the lists that come first. The markup is as captured: the list markers, the blank lines between
+// lists, the opening bold runs, the code spans, each bare dispatch:// address (under the key ACME),
+// the quotation marks, the brackets and the space at each block's end. The words are replaced:
+// names of people, products, teams, keys and repositories, paths, dates, the ids of messages, and
+// every other word of prose.
+func TestAFindReachesASpaceAtABlocksEndThatDocReadPrintsAsAnEntity(t *testing.T) {
+	t.Parallel()
+	const replaced = "REPLACED."
+	fixtures := map[string]string{}
+	for _, name := range []string{"version-103.md", "version-372.md"} {
+		raw, err := os.ReadFile(filepath.Join("testdata", "trailing-space", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixture := string(raw)
+		// Each target block must read back ending in `&#32;`, exactly as `doc-read` printed it,
+		// or the rows below would not quote what an agent copies.
+		tree, err := parseInput(fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if markdown, err := renderTree(tree); err != nil || markdown != fixture {
+			t.Fatalf("%s reads back as %q (%v), want it as captured, %q", name, markdown, err, fixture)
+		}
+		fixtures[name] = fixture
+	}
+	noMark := quotedListItem(t, fixtures["version-103.md"], "- The north tap is closed, not removed.")
+	bold := quotedListItem(t, fixtures["version-372.md"], "- **2026-02-03, 03:38Z, 04:40Z and 06:41Z:")
+	for _, item := range []listItemQuote{noMark, bold} {
+		if !strings.HasSuffix(item.line, "&#32;") {
+			t.Fatalf("the fixture prints %q, want it ending in &#32;", item.line)
+		}
+	}
+	stored := strings.TrimSuffix(bold.stored, " ")
+	plain := quotedListItem(t, fixtures["version-103.md"], "- Mend a broken fence")
+	boldPlain := quotedListItem(t, fixtures["version-103.md"], "- **No shortage of tap water")
+	boldStarred := quotedListItem(t, fixtures["version-372.md"], "* **2026-02-03, 03:15Z:")
+	for _, test := range []struct {
+		name string
+		item listItemQuote
+		find string
+		// want is the line the replace writes in place of the block's.
+		want string
+		// reaches says the find names the block's end space, so a delete by it removes the block.
+		reaches bool
+	}{
+		{"block A, with no inline mark, as doc-read prints it, ending &#32;", noMark, noMark.printed, "- REPLACED.", true},
+		{"block A, ending in a plain space", noMark, noMark.bare + " ", "- REPLACED.", true},
+		{"block A, with no trailing part", noMark, noMark.bare, "- REPLACED.&#32;", false},
+		{"block B, opening with bold, as doc-read prints it, ending &#32;", bold, bold.printed, "- REPLACED.", true},
+		{"block B, ending in a plain space", bold, bold.bare + " ", "- REPLACED.", true},
+		{"block B, with no trailing part", bold, bold.bare, "- REPLACED.&#32;", false},
+		{"block B's stored text, ending in a plain space", bold, stored + " ", "- REPLACED.", true},
+		{"block B's stored text, ending &#32;", bold, stored + "&#32;", "- REPLACED.", true},
+		{"control: no inline mark and no end space", plain, plain.printed, "- REPLACED.", false},
+		{"control: opening with bold, no end space", boldPlain, boldPlain.printed, "- REPLACED.", false},
+		{"control: opening with bold in a * list, no end space", boldStarred, boldStarred.printed, "* REPLACED.", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(test.item.fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The finds are whole blocks, so each message names the row's find by its last words.
+			ending := test.find[len(test.find)-24:]
+			next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: test.find, With: replaced})
+			if err != nil {
+				t.Errorf("replace of the find ending %q: %v", ending, err)
+			} else if markdown, err := renderTree(next); err != nil {
+				t.Fatal(err)
+			} else {
+				t.Logf("replace of the find ending %q wrote %q", ending, lineHolding(markdown, replaced))
+				if want := strings.Replace(test.item.fixture, test.item.line, test.want, 1); markdown != want {
+					t.Errorf("replace of the find ending %q wrote %q, want %q, the rest as it was:\n%s", ending, lineHolding(markdown, replaced), test.want, markdown)
+				}
+			}
+			if !test.reaches {
+				return
+			}
+			next, err = applyAlone(tree, model.EditOp{Op: "delete", Find: test.find})
+			if err != nil {
+				t.Fatalf("delete of the find ending %q: %v", ending, err)
+			}
+			markdown, err := renderTree(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := slices.DeleteFunc(paragraphContents(tree), func(text string) bool { return text == test.item.stored }); !slices.Equal(paragraphContents(next), want) || strings.Contains(markdown, "&#32;") {
+				t.Errorf("delete of the find ending %q left %q, want every block but this one, with no space left of it", ending, markdown)
+			} else {
+				t.Logf("delete of the find ending %q removed the block", ending)
+			}
+		})
+	}
+}
+
+// listItemQuote is a list item of a fixture as doc-read prints it and as the document stores it.
+type listItemQuote struct {
+	// fixture is the markdown holding the item, and line the item's line in it.
+	fixture, line string
+	// printed is the line without its list marker, the item's text as doc-read prints it, and bare
+	// is printed without the `&#32;` it ends with, if any.
+	printed, bare string
+	// stored is the item's text as its paragraph holds it (pmdoc.TextContent).
+	stored string
+}
+
+// quotedListItem is the item of fixture whose line opens with opening, its list marker included.
+func quotedListItem(t *testing.T, fixture, opening string) listItemQuote {
+	t.Helper()
+	for _, line := range strings.Split(fixture, "\n") {
+		if !strings.HasPrefix(line, opening) {
+			continue
+		}
+		printed := line[len("- "):]
+		item := listItemQuote{fixture: fixture, line: line, printed: printed, bare: strings.TrimSuffix(printed, "&#32;")}
+		tree, err := parseInput(fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		words := strings.ReplaceAll(item.bare, "**", "")
+		for _, text := range paragraphContents(tree) {
+			if strings.HasPrefix(text, words[:20]) {
+				item.stored = text
+			}
+		}
+		if item.stored == "" {
+			t.Fatalf("no paragraph of the fixture holds %q", words)
+		}
+		return item
+	}
+	t.Fatalf("no line of the fixture opens with %q", opening)
+	return listItemQuote{}
+}
+
+// paragraphContents is the text of each paragraph of tree, in document order.
+func paragraphContents(tree *pmdoc.Node) []string {
+	var texts []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "paragraph" {
+			texts = append(texts, pmdoc.TextContent(node))
+		}
+		return true
+	})
+	return texts
+}
+
+// lineHolding is the first line of markdown holding text, or "" where none does.
+func lineHolding(markdown, text string) string {
+	for _, line := range strings.Split(markdown, "\n") {
+		if strings.Contains(line, text) {
+			return line
+		}
+	}
+	return ""
 }
 
 // A `replace` that writes blocks settles what it wrote before anything stores it (INFRA-1520):

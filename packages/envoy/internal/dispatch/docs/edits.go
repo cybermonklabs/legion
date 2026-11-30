@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -2510,6 +2512,77 @@ func blockID(block *pmdoc.Node) string {
 	return id
 }
 
+// withoutDroppedEdgeSpace is the text a replace writes over r, its match in the textblock at: with,
+// but without the white space it opens with where find opens with that same white space and the
+// matched text does not, and likewise at its end. The normalized and markdown steps of the find
+// cascade compare a find without its edge white space (pmdoc's normalizedRanges), so their match
+// leaves out the white space the find named, which stays in the text beside the match, and the
+// with, which keeps its own beside the text it continues (continueText), was written next to it: a
+// find and a with that each opened with one space stored `build.  Today` over `build. Today`. Only
+// what is written changes, so a find matches what it matched before. A match that holds the edge
+// white space, as the exact step's does, takes the with whole; so does an edge whose white space
+// differs between find and with, which names no rule, and a with of white space alone, which would
+// leave nothing to write.
+func withoutDroppedEdgeSpace(find, with string, at pmdoc.TextblockAt, r pmdoc.Range) string {
+	if strings.TrimSpace(with) == "" {
+		return with
+	}
+	opening := func(value string) string {
+		return value[:len(value)-len(strings.TrimLeftFunc(value, unicode.IsSpace))]
+	}
+	ending := func(value string) string {
+		return value[len(strings.TrimRightFunc(value, unicode.IsSpace)):]
+	}
+	open, end := opening(find), ending(find)
+	if open != opening(with) {
+		open = ""
+	}
+	if end != ending(with) {
+		end = ""
+	}
+	if open == "" && end == "" {
+		return with
+	}
+	matched := matchedText(at, r)
+	if open != "" && !strings.HasPrefix(matched, open) {
+		with = with[len(open):]
+	}
+	if end != "" && !strings.HasSuffix(matched, end) {
+		with = with[:len(with)-len(end)]
+	}
+	return with
+}
+
+// matchedText is the text r covers in the textblock at, which holds all of r, as it holds a find's
+// match (findEditQuote). An inline node that is no text, a hard break or an image, is written as
+// U+FFFC, so one at an edge of the match is no white space there.
+func matchedText(at pmdoc.TextblockAt, r pmdoc.Range) string {
+	var text strings.Builder
+	pos := at.Content.From
+	for _, child := range at.Node.Children {
+		if pos >= r.To {
+			break
+		}
+		if child.Type != "text" {
+			if pos >= r.From {
+				text.WriteRune('\uFFFC')
+			}
+			pos++
+			continue
+		}
+		for _, char := range child.Text {
+			if pos >= r.To {
+				break
+			}
+			if pos >= r.From {
+				text.WriteRune(char)
+			}
+			pos += utf16.RuneLen(char)
+		}
+	}
+	return text.String()
+}
+
 // applyReplace writes a replace's `with` over the text its `find` matched, on budget, the batch's.
 // The `with` goes one of two ways, and the arm stands apart from the operation switch because the
 // two ways meet again in the steps that follow the splice: a `with` naming blocks of its own is
@@ -2528,6 +2601,9 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	}
 	at, _ := pmdoc.ContainingTextblock(tree.node, r.From)
 	code := at.Node.Type == "code_block"
+	// written is what the replace writes over the match; op.With stays as the caller sent it,
+	// which the refusals below quote.
+	written := withoutDroppedEdgeSpace(op.Find, op.With, at, r)
 	var with *pmdoc.Node
 	// blocks says `with` names blocks of its own, which are written over the match by the
 	// rules the fit applies (blockReplacement), where one paragraph of text continues the
@@ -2536,10 +2612,10 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	level := 0
 	var tick *bool
 	if code {
-		with = codeReplacement(op.With)
+		with = codeReplacement(written)
 	} else {
 		var replacement string
-		if replacement, level, err = replacementMarkdown(tree.node, r, op.Find, op.With, byMarker); err != nil {
+		if replacement, level, err = replacementMarkdown(tree.node, r, op.Find, written, byMarker); err != nil {
 			return nil, err
 		}
 		// A task item's text replaced from its start by one opening with a checkbox is the
