@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The launcher's workspace read (R6 of #5285): the daemon releases a pod no claim owns, or closes
+// The launcher's workspace read: the daemon releases a pod no claim owns, or closes
 // a left pod with no live claim, only after a read of the issue workspace found nothing that
 // origin does not hold, and it reads the issue workspace through the pod's launcher wherever no
 // role's shim reads it: where no role process runs, and through the reviewer, whose shim reads
@@ -59,12 +59,14 @@ import (
 // mount, PID and IPC namespaces (roleNamespaceAttr, as a role generation and the trimmer's deleter
 // are), which covers every path a role's namespace covers with an empty filesystem of its own
 // before it reads anything — the roles directory, where every role's launcher token is, among
-// them — mounts a procfs of its own PID namespace, and runs each jj in the role's own unprivileged
-// user namespace nested in it (enterRoleUserNamespace), where those covers are locked. A program a
-// configuration names that jj runs all the same sees none of what no role may read, and can neither
-// unmount nor remount a cover. /legion stays as the container mounted it, since the workspace is
-// there. A launcher in its single-role form runs its one role in its own namespace, where that role
-// already reaches all the launcher holds, so it reads in its own process (workspaceWork).
+// them — and the volume's reviews directory beside the workspace, which every role but the
+// reviewer covers apart, mounts a procfs of its own PID namespace, and runs each jj in the role's
+// own unprivileged user namespace nested in it (enterRoleUserNamespace), where those covers are
+// locked. A program a configuration names that jj runs all the same sees none of what no role may
+// read, writes no reviewer's clone, and can neither unmount nor remount a cover. The rest of
+// /legion stays as the container mounted it, since the workspace is there. A launcher in its
+// single-role form runs its one role in its own namespace, where that role already reaches all the
+// launcher holds, so it reads in its own process (workspaceWork).
 
 // WorkspaceReadSubcommand is `legion launcher`'s third hidden subcommand: the launcher's
 // workspace read in a namespace of its own (WorkspaceRead), which the launcher runs itself, as it
@@ -77,9 +79,10 @@ const WorkspaceReadSubcommand = "workspace-read"
 // out there is answered as a timeout rather than as a process the launcher killed.
 const workspaceReadSetup = 15 * time.Second
 
-// workspaceReadAnswerBytes is the most of its read's answer the launcher reads: a head, a flag and
-// the ids of the commits that count as work, which jj prints one per line, so a few kilobytes for
-// any workspace a role could fill. A longer answer is a read gone wrong, and refused.
+// workspaceReadAnswerBytes is the most of its read's answer the launcher reads, and of what the
+// read writes on its standard error (answerBuffer): a head, a flag and the ids of the commits that
+// count as work, which jj prints one per line, so a few kilobytes for any workspace a role could
+// fill. A longer answer is a read gone wrong, and refused.
 const workspaceReadAnswerBytes = 1 << 20
 
 // launcherReadEnv is the whole environment of the read's jj: the launcher's PATH, and a home of the
@@ -203,22 +206,22 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, cover RoleCo
 	cmd.Env = mergeEnv(os.Environ(), extra)
 	cmd.SysProcAttr = attr
 	cmd.WaitDelay = workspaceReadSetup
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	stdout, stderr := newAnswerBuffer(workspaceReadAnswerBytes), newAnswerBuffer(workspaceReadAnswerBytes)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if _, err := guard.start(cmd); err != nil {
 		return "", false, nil, fmt.Errorf("launcher: start the workspace read in a namespace of its own: %w", err)
 	}
 	waited := cmd.Wait()
 	guard.done(cmd.Process.Pid)
-	said := strings.TrimSpace(redact.Read(stderr.String(), true))
+	said := strings.TrimSpace(redact.Read(stderr.buf.String(), true))
 	if waited != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process ended: %w: %s", waited, said)
 	}
-	if stdout.Len() > workspaceReadAnswerBytes {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read answered %d bytes, more than the %d an answer holds", stdout.Len(), workspaceReadAnswerBytes)
+	if stdout.over() {
+		return "", false, nil, fmt.Errorf("launcher: the workspace read answered %d bytes, more than the %d an answer holds", stdout.written, workspaceReadAnswerBytes)
 	}
 	var answer workspaceReadAnswer
-	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil {
+	if err := json.Unmarshal(stdout.buf.Bytes(), &answer); err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's answer cannot be read: %w: %s", err, said)
 	}
 	if answer.Error != "" {
@@ -226,6 +229,29 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, cover RoleCo
 	}
 	return answer.Head, answer.Changed, answer.Work, nil
 }
+
+// answerBuffer keeps what the read's process writes on one of its streams up to limit bytes and
+// one byte more, and counts every byte it was given (written), so a process that writes more than
+// an answer holds costs the launcher, the pod's PID 1, no more than that and is refused by its
+// whole size (over). A write past the limit is taken whole and dropped, so the writer sees no error.
+type answerBuffer struct {
+	buf     bytes.Buffer
+	limit   int
+	written int
+}
+
+func newAnswerBuffer(limit int) *answerBuffer { return &answerBuffer{limit: limit} }
+
+func (b *answerBuffer) Write(p []byte) (int, error) {
+	b.written += len(p)
+	if room := b.limit + 1 - b.buf.Len(); room > 0 {
+		b.buf.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+// over is whether the process wrote more than limit bytes.
+func (b *answerBuffer) over() bool { return b.written > b.limit }
 
 // WorkspaceRead is `legion launcher workspace-read`'s body: the read's namespace, then the read of
 // dir within budget, whose answer it writes to out as one workspaceReadAnswer. It refuses to run
@@ -244,7 +270,7 @@ func WorkspaceRead(cover RoleCover, dir string, budget time.Duration, out io.Wri
 	case os.Getpid() != 1:
 		return errors.New("workspace-read: not the init of a PID namespace of its own")
 	}
-	home, err := containWorkspaceRead(cover)
+	home, err := containWorkspaceRead(cover, dir)
 	if err != nil {
 		return fmt.Errorf("workspace-read: %w", err)
 	}

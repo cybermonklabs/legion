@@ -122,7 +122,7 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 	return readFixture{root: root, clone: clone, ws: ws, run: run}
 }
 
-// R6 of #5285: where no role's shim reads it, an issue pod's launcher reads the issue workspace for
+// Where no role's shim reads it, an issue pod's launcher reads the issue workspace for
 // the daemon, with the count a role's shim makes (workspace.ReadWork). The launcher's hello says it
 // answers the read, and it answers on the connection the daemon asked through: a clean workspace
 // reads as no work, and a change in the working copy reads as work, the changed working-copy commit
@@ -301,12 +301,14 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 // configuration jj loads between them, so a program that configuration names runs wherever the
 // read's jj runs. Here that program is the jj itself, a stand-in first on PATH, which runs exactly
 // where the read's jj runs, with its environment: it tries to read a role's launcher token, which
-// the launcher holds and no role may read, to unmount the cover over the roles directory, and to
-// read the token again, and writes what it managed. The read in its own namespace reads none of it:
-// the roles directory is covered, and the stand-in, in the role's own user namespace nested in the
-// read's, can unmount no cover. The control is the in-launcher read (readWith through the pid
-// guard's start, which the roles-dir launcher made before this and the single-role launcher still
-// makes), with the same stand-in, in the launcher's own namespace: it reads the token.
+// the launcher holds and no role may read, to write under the volume's reviews directory, where
+// the reviewer's own clone is, to unmount the cover over the roles directory, and to read the token
+// again, and writes what it managed. The read in its own namespace reaches none of it: the roles
+// directory and the reviews directory are covered, so what it writes there never reaches the
+// volume, and the stand-in, in the role's own user namespace nested in the read's, can unmount no
+// cover. The control is the in-launcher read (readWith through the pid guard's start, which the
+// roles-dir launcher made before this and the single-role launcher still makes), with the same
+// stand-in, in the launcher's own namespace: it reads the token and writes the reviews directory.
 func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 	// Not parallel: it sets PATH for the whole process.
 	requireRoleNamespaces(t)
@@ -315,10 +317,19 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 	fixture := newReadFixture(t, root, filepath.Join(root, "home"))
 	fleet := newFleetOf(t, Config{Workspace: fixture.ws}, "tester")
 	token := filepath.Join(fleet.rolesDir, "tester", RoleLauncherDir, LauncherTokenFile)
+	reviews, err := workspace.ReviewRootOf(fixture.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(reviews, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(reviews, "planted")
 	bin, reach := filepath.Join(root, "bin"), filepath.Join(root, "reach")
 	standIn := filepath.Join(bin, "jj")
 	script := "#!/bin/sh\n{\n  echo \"uid $(id -u)\"\n" +
 		"  if cat '" + token + "' >/dev/null 2>&1; then echo 'read the token'; fi\n" +
+		"  if echo planted > '" + planted + "' 2>/dev/null; then echo 'wrote under the reviews directory'; fi\n" +
 		"  if umount '" + fleet.rolesDir + "' 2>/dev/null; then echo 'unmounted the cover'; fi\n" +
 		"  if cat '" + token + "' >/dev/null 2>&1; then echo 'read the token after'; fi\n" +
 		"} >> '" + reach + "'\nexit 1\n"
@@ -354,6 +365,9 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 			t.Errorf("in the contained read the stand-in jj %s:\n%s", never, contained)
 		}
 	}
+	if _, err := os.Stat(planted); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the contained read's stand-in wrote %s on the volume (%v), want its write left on the read's own cover", planted, err)
+	}
 
 	home := filepath.Join(root, "control-home")
 	if err := os.MkdirAll(home, 0o700); err != nil {
@@ -362,7 +376,11 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 	if _, _, _, err := readWith(context.Background(), procgroup.NoReaper, fixture.ws, home, time.Minute); err == nil {
 		t.Fatal("control: the in-launcher read whose jj is the stand-in answered, want it refused at jj's failure")
 	}
-	if control := reached("the in-launcher read"); !strings.Contains(control, "read the token") {
+	control := reached("the in-launcher read")
+	if !strings.Contains(control, "read the token") {
 		t.Fatalf("control: the stand-in run in the launcher's own namespace reached %q, want the token read, so this row could not see the reach", control)
+	}
+	if _, err := os.Stat(planted); err != nil {
+		t.Fatalf("control: the in-launcher read's stand-in left no %s (%v), so this row could not see a write to the reviews directory", planted, err)
 	}
 }

@@ -162,30 +162,92 @@ func TestAReviewCloneSharesNoObjectFileWithTheSharedClone(t *testing.T) {
 // A refresh runs no command the review clone's own configuration names. The reviewer writes that
 // configuration, and on a pod it holds an [include] above [remote "origin"] as well as git lets
 // it: git reads the included remote.origin.uploadpack first ("more than one uploadpack given,
-// using the first"), so a refresh that fetched from origin by its configuration would run the
-// planted command, which restoreSharedOrigin's rewrite of the file's own line does not remove.
-// Every fetch of a refresh names its upload-pack on the command line (reviewUploadPack). The
-// planted command leaves a marker; the refresh must leave none, and still bring the clone to the
-// new head.
+// using the first"), and the included remote.origin.url first too, so a refresh that fetched from
+// origin by its configuration would run the planted command, which restoreSharedOrigin's rewrite
+// of the file's own lines does not remove. Every fetch of a refresh names its upload-pack on the
+// command line (reviewUploadPack). In the first row the include names the upload-pack alone, so
+// the branches' fetch brings the head; in the second it names an empty repository as the url too,
+// so that fetch brings nothing and the fetch by the head's id runs, and the clone is then made
+// again from the shared clone, with a configuration of its own. The planted command leaves a
+// marker; the refresh must leave none, and still bring the clone to the new head.
 func TestARefreshRunsNoUploadPackTheClonesConfigurationNames(t *testing.T) {
 	t.Parallel()
-	f := newReviewFixture(t)
-	f.provision(t, f.request)
-	marker := filepath.Join(t.TempDir(), "upload-pack-ran")
-	included := filepath.Join(t.TempDir(), "planted.gitconfig")
-	writeFiles(t, filepath.Dir(included), map[string]string{filepath.Base(included): "[remote \"origin\"]\n\tuploadpack = touch '" + marker + "' && " + reviewUploadPack + "\n"})
-	config := filepath.Join(f.request.Dir, ".git", "config")
-	body, err := os.ReadFile(config)
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name string
+		url  bool
+	}{
+		{name: "the upload-pack alone"},
+		{name: "the upload-pack and an empty repository as the url", url: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			f.request.Origin = OriginWithHelper(f.origin)
+			f.provision(t, f.request)
+			marker := filepath.Join(t.TempDir(), "upload-pack-ran")
+			included := filepath.Join(t.TempDir(), "planted.gitconfig")
+			plant := "[remote \"origin\"]\n\tuploadpack = touch '" + marker + "' && " + reviewUploadPack + "\n"
+			if tc.url {
+				empty := filepath.Join(t.TempDir(), "empty.git")
+				f.setup.Run(filepath.Dir(empty), f.git, "init", "--quiet", "--bare", empty)
+				plant += "\turl = file://" + empty + "\n"
+			}
+			writeFiles(t, filepath.Dir(included), map[string]string{filepath.Base(included): plant})
+			config := filepath.Join(f.request.Dir, ".git", "config")
+			body, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFiles(t, f.request.Dir, map[string]string{".git/config": "[include]\n\tpath = " + included + "\n" + string(body)})
+			f.setup.Run(f.origin, f.git, "checkout", "--quiet", Bookmark(f.request.Issue))
+			f.request.Head = f.commit(t, "base\nfirst\nsecond\n")
+			f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+			f.provision(t, f.request)
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("the refresh ran the upload-pack the clone's included configuration names (marker %s: %v)", marker, err)
+			}
+			if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != f.request.Head {
+				t.Fatalf("the refreshed clone stands on %s, want the new head %s", at, f.request.Head)
+			}
+		})
 	}
-	writeFiles(t, f.request.Dir, map[string]string{".git/config": "[include]\n\tpath = " + included + "\n" + string(body)})
-	f.setup.Run(f.origin, f.git, "checkout", "--quiet", Bookmark(f.request.Issue))
-	f.request.Head = f.commit(t, "base\nfirst\nsecond\n")
-	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
-	f.provision(t, f.request)
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("the refresh ran the upload-pack the clone's included configuration names (marker %s: %v)", marker, err)
+}
+
+// A refresh's jj loads no legacy configuration file the reviewer left in its clone: jj migrates a
+// repository's `config.toml` with no `config-id` beside it, and a workspace's
+// `workspace-config.toml` with no `workspace-config-id`, into the configuration it reads, under any
+// home and JJ_CONFIG (jj 0.46). So the refresh removes both before its `jj new`. Each row plants
+// one with a signing program that leaves a marker when `jj new` writes the working-copy commit; the
+// refresh must leave none, and still bring the clone to the new head.
+func TestARefreshsJJLoadsNoLegacyConfigurationOfTheClone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, dir, id, file string }{
+		{"the repository's", filepath.Join(".jj", "repo"), "config-id", "config.toml"},
+		{"the workspace's", ".jj", "workspace-config-id", "workspace-config.toml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			f.provision(t, f.request)
+			marker := filepath.Join(t.TempDir(), "signing-ran")
+			program := filepath.Join(t.TempDir(), "sign")
+			writeExecutable(t, program, "#!/bin/sh\ntouch '"+marker+"'\nexit 1\n")
+			dir := filepath.Join(f.request.Dir, tc.dir)
+			if err := os.Remove(filepath.Join(dir, tc.id)); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			writeFiles(t, dir, map[string]string{tc.file: "[signing]\nbehavior = \"force\"\nbackend = \"gpg\"\nbackends.gpg.program = \"" + program + "\"\n"})
+			f.setup.Run(f.origin, f.git, "checkout", "--quiet", Bookmark(f.request.Issue))
+			f.request.Head = f.commit(t, "base\nfirst\nsecond\n")
+			f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+			f.provision(t, f.request)
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("the refresh's jj ran the signing program %s %s names (marker %s: %v)", tc.name, tc.file, marker, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, tc.file)); !os.IsNotExist(err) {
+				t.Fatalf("the refresh left %s %s (%v), which jj would migrate", tc.name, tc.file, err)
+			}
+		})
 	}
 }
 

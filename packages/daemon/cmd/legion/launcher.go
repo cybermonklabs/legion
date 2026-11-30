@@ -204,9 +204,10 @@ const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <d
 // newWorkspaceReadCommand is `legion launcher workspace-read`, the launcher's third hidden
 // subcommand: the launcher's read of the issue's workspace, in a user, mount, PID and IPC
 // namespace of its own built over the cover a role's namespace is built over, where every path a
-// role's namespace covers — the roles directory with every role's launcher token among them — is an
-// empty filesystem of its own and each jj runs in the role's own user namespace nested in it, so
-// no program a configuration names that jj runs reads what no role may. It writes its answer, one
+// role's namespace covers — the roles directory with every role's launcher token among them — and
+// the volume's reviews directory beside the workspace are each an empty filesystem of its own and
+// each jj runs in the role's own user namespace nested in it, so no program a configuration names
+// that jj runs reads what no role may or writes the reviewer's clone. It writes its answer, one
 // JSON object, on its standard output (launcher.WorkspaceRead).
 //
 // Run by hand in the container it refuses before it reads anything: it is not the init of a PID

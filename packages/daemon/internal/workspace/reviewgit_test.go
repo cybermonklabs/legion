@@ -249,8 +249,8 @@ func TestTheImagesGitWrapperCarriesTheReviewersRule(t *testing.T) {
 	if !strings.Contains(shim, reviewGitGlobalOptions) || !strings.Contains(shim, reviewerGitRules("")) {
 		t.Fatal("the tmux shim is not written from reviewGitGlobalOptions and reviewerGitRules")
 	}
-	if err := wrapperCarriesReviewerRule(strings.Replace(script, " | reflog)", ")", 1)); err == nil {
-		t.Fatal("control: a wrapper whose list lacks reflog still reads as carrying the rule")
+	if err := wrapperCarriesReviewerRule(strings.Replace(script, " | annotate)", ")", 1)); err == nil {
+		t.Fatal("control: a wrapper whose list lacks annotate still reads as carrying the rule")
 	}
 }
 
@@ -438,15 +438,30 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 		}
 	}
 
-	// Three commands more run the planted text conversion under a git with none of the reviewer's
-	// settings: a reflog's patch, a range-diff, whose inner log takes no flag of its caller's, and
-	// a grep that asks for text conversion.
-	textconvCommands := [][]string{{"reflog", "-p", "-1"}, {"range-diff", base + ".." + head, base + ".." + head}, {"grep", "--textconv", "-e", "head", head}}
+	// More commands run the planted text conversion under a git with none of the reviewer's
+	// settings: a reflog's patch, a range-diff, whose inner log takes no flag of its caller's, the
+	// same inner log under format-patch's --range-diff, and a grep, a cat-file and a diff-tree that
+	// ask for text conversion themselves.
+	textconvCommands := [][]string{
+		{"reflog", "-p", "-1"},
+		{"range-diff", base + ".." + head, base + ".." + head},
+		{"grep", "--textconv", "-e", "head", head},
+		{"format-patch", "--stdout", "--range-diff=" + base + ".." + head, base + ".." + head},
+		{"cat-file", "--textconv", head + ":notes.txt"},
+		{"diff-tree", "-p", "--textconv", head},
+		{"reflog", "show", "-p", "-1"},
+	}
 	for _, command := range textconvCommands {
 		outputs := runReview(t, exposed, reviewDir, [][]string{command})
 		if ran := markersLeft(t, markers); !slices.Contains(ran, "textconv") {
 			t.Fatalf("a git with none of the reviewer's settings ran %v for %q, want the planted text conversion among them, so this row could not see it run: %v", ran, command, outputs)
 		}
+	}
+	// A reflog's other subcommands, which take no diff flag, as this git runs them: list is a
+	// subcommand of git 2.45 and later, and an earlier git reads it as a reference to show.
+	reflogWords := [][]string{{"reflog", "exists", "HEAD"}}
+	if _, err := (fixturegit.Runner{TB: t, Env: exposed}).Try(reviewDir, git, "reflog", "list"); err == nil {
+		reflogWords = append(reflogWords, []string{"reflog", "list"})
 	}
 
 	for _, runtime := range []struct {
@@ -505,11 +520,15 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 			if ran := markersLeft(t, markers); len(ran) > 0 {
 				t.Fatalf("a reviewer's git log that names --textconv or --ext-diff ran the planted %v", ran)
 			}
-			// A reflog runs with the reviewer's flags, and its patch runs no text conversion; a
-			// range-diff is refused, and so is a grep that names --textconv.
-			outputs = runReview(t, env, reviewDir, [][]string{textconvCommands[0]})
-			if patch := outputs["reflog -p -1"]; !strings.Contains(patch, "+head") {
-				t.Fatalf("the reviewer's git reflog -p -1 printed no +head line, so it read nothing:\n%s", patch)
+			// A reflog runs with the reviewer's flags, its own word show with them after that
+			// word, and neither patch runs a text conversion; its exists and list take no flag, and
+			// run; a range-diff is refused, and so are format-patch's --range-diff, and a grep, a
+			// cat-file and a diff-tree that name --textconv.
+			outputs = runReview(t, env, reviewDir, append([][]string{textconvCommands[0], textconvCommands[6]}, reflogWords...))
+			for _, patch := range []string{"reflog -p -1", "reflog show -p -1"} {
+				if !strings.Contains(outputs[patch], "+head") {
+					t.Fatalf("the reviewer's git %s printed no +head line, so it read nothing:\n%s", patch, outputs[patch])
+				}
 			}
 			for _, refused := range []struct {
 				command []string
@@ -517,6 +536,9 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 			}{
 				{textconvCommands[1], "runs no range-diff"},
 				{textconvCommands[2], "refusing grep --textconv"},
+				{textconvCommands[3], "runs no range-diff"},
+				{textconvCommands[4], "refusing cat-file --textconv"},
+				{textconvCommands[5], "refusing diff-tree --textconv"},
 			} {
 				output, err := (fixturegit.Runner{TB: t, Env: env}).Try(reviewDir, append([]string{envGit(t, env)}, refused.command...)...)
 				if err == nil || !strings.Contains(output, refused.says) {
@@ -524,7 +546,7 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 				}
 			}
 			if ran := markersLeft(t, markers); len(ran) > 0 {
-				t.Fatalf("the reviewer's git reflog, range-diff or grep --textconv ran the planted %v", ran)
+				t.Fatalf("the reviewer's git reflog, range-diff, format-patch --range-diff or a command naming --textconv ran the planted %v", ran)
 			}
 			// On a git that runs whatchanged only with --i-still-use-this, the reviewer's git
 			// leaves git's own refusal of the bare words as it is: it adds no option of its own,

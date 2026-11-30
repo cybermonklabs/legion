@@ -5,15 +5,17 @@
 #
 # A reviewer's command (LEGION_ROLE=reviewer) that is neither a commit nor a push runs with
 # `-c core.fsmonitor=false -c core.hooksPath=/dev/null` immediately before the subcommand, and a
-# diff, log, show, format-patch, whatchanged, blame, annotate or reflog also with
-# `--no-ext-diff --no-textconv` immediately after it, so no fsmonitor command, hook, diff driver
-# command or text conversion that a configuration names runs under the reviewer's claim: not one
-# its own clone's configuration names, nor one a repository the head commits carries, which every
-# git run below that directory reads as its own (packages/daemon/internal/workspace/
-# reviewgit.go says what each setting is for). One of those eight that names --ext-diff or
-# --textconv itself, before a `--`, is refused, since it would take the two flags back; so is a
-# range-diff, whose inner log runs a text conversion those flags do not reach, and a grep that
-# names --textconv. The reviewer's branch below is reviewerGitRules of that file, two spaces in,
+# diff, log, show, format-patch, whatchanged, blame, annotate or bare reflog also with
+# `--no-ext-diff --no-textconv` immediately after it, and a reflog show after its word show, so no
+# fsmonitor command, hook, diff driver command or text conversion that a configuration names runs
+# under the reviewer's claim: not one its own clone's configuration names, nor one a repository the
+# head commits carries, which every git run below that directory reads as its own
+# (packages/daemon/internal/workspace/reviewgit.go says what each setting is for). A reflog's
+# list, exists, expire and delete take neither flag. A command of any subcommand that names
+# --ext-diff or --textconv itself, before a `--`, is refused, since it would take the two flags back
+# or run the conversion itself; so is a range-diff, whose inner log runs a text conversion those
+# flags do not reach, and a format-patch that names --range-diff. The reviewer's branch below is
+# reviewerGitRules of that file, two spaces in,
 # and the global options its scan reads are reviewGitGlobalOptions there: the tmux runtime's shim
 # is written from the same text, and a test (TestTheImagesGitWrapperCarriesTheReviewersRule) holds
 # this file to it. The runtime sets the same two settings, and no global or system configuration,
@@ -144,36 +146,43 @@ if [ "$push" -eq 0 ]; then
   done
   shift
   flags=
+  verb=
   case $sub in
-    diff | log | show | format-patch | whatchanged | blame | annotate | reflog)
+    diff | log | show | format-patch | whatchanged | blame | annotate)
       flags='--no-ext-diff --no-textconv'
-      for arg; do
-        case $arg in
-          --) break ;;
-          --ext-diff | --textconv)
-            echo "legion: a reviewer's git runs no diff driver: refusing $sub $arg" >&2
-            exit 2
-            ;;
-        esac
-      done
+      ;;
+    reflog)
+      case ${1-} in
+        show)
+          verb=show
+          shift
+          flags='--no-ext-diff --no-textconv'
+          ;;
+        list | exists | expire | delete) ;;
+        *) flags='--no-ext-diff --no-textconv' ;;
+      esac
       ;;
     range-diff)
       echo "legion: a reviewer's git runs no range-diff: its inner log runs a text conversion no flag stops" >&2
       exit 2
       ;;
-    grep)
-      for arg; do
-        case $arg in
-          --) break ;;
-          --textconv)
-            echo "legion: a reviewer's git runs no text conversion: refusing grep --textconv" >&2
-            exit 2
-            ;;
-        esac
-      done
-      ;;
   esac
-  eval "set -- $front"' -c core.fsmonitor=false -c core.hooksPath=/dev/null "$sub" '"$flags"' "$@"'
+  for arg; do
+    case $arg in
+      --) break ;;
+      --ext-diff | --textconv)
+        echo "legion: a reviewer's git runs no diff driver or text conversion: refusing $sub $arg" >&2
+        exit 2
+        ;;
+      --range-diff | --range-diff=*)
+        if [ "$sub" = format-patch ]; then
+          echo "legion: a reviewer's git runs no range-diff: its inner log runs a text conversion no flag stops" >&2
+          exit 2
+        fi
+        ;;
+    esac
+  done
+  eval "set -- $front"' -c core.fsmonitor=false -c core.hooksPath=/dev/null "$sub" '"$verb $flags"' "$@"'
   exec "$real" "$@"
 fi
 

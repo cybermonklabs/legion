@@ -231,9 +231,12 @@ const reviewStagingSuffix = ".review-"
 // runs here; the reviewer's own git is held the same way (ReviewGitEnv, InstallReviewGit). The
 // clone's own configuration is the reviewer's to write, an [include] of any file among it, so no
 // command it names runs: every fetch from the shared clone names its upload-pack on the command
-// line (reviewUploadPack), which outranks every configured one, and every jj runs with a home and
-// a JJ_CONFIG of the provision's own (reviewJJEnv), so neither the reviewer's user configuration
-// nor the one jj keeps for the clone by its id reaches it. The shared clone's upload-pack reads the
+// line (reviewUploadPack), which outranks every configured one, and recurses into no submodule
+// (--recurse-submodules=no), whose own configuration would name another; and every jj runs with a
+// home and a JJ_CONFIG of the provision's own (reviewJJEnv), so neither the reviewer's user
+// configuration nor the one jj keeps for the clone by its id reaches it, after the runner has
+// removed each legacy configuration file of the clone's that jj would migrate (execRunner.Run).
+// The shared clone's upload-pack reads the
 // shared clone's configuration, and the one setting of it that would run a command there,
 // uploadpack.packObjectsHook, counts only from protected configuration (system, global and command
 // line), which no transfer here sets. It goes with the issue's workspace (RemoveReviewClone).
@@ -422,6 +425,9 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) 
 		if err := fetchHeadBlobs(ctx, run, request.Dir, head, bound); err != nil {
 			return err
 		}
+		// The runner guards this jj as every jj it starts with -R (execRunner.Run): the clone's
+		// .jj held to a real directory, and each legacy configuration file jj would migrate, the
+		// repository's and the workspace's, removed first.
 		argv := []string{"jj", "new", head, "--color=never", "-R", request.Dir}
 		result, err := runCommandTimeout(ctx, run, argv, request.jjEnv, request.Dir, bound)
 		_, err = checkedResult(argv, result, err)
@@ -600,7 +606,7 @@ func inCheckoutPlace(ctx context.Context, request ReviewRequest, checkout func(b
 // takes the clone's blob filter: commits and trees, and no blob.
 func fetchForReview(ctx context.Context, run Runner, dir string) error {
 	_, err := RunChecked(ctx, run, []string{"git", "--git-dir=" + filepath.Join(dir, ".git"), "fetch", "--quiet", "--no-tags",
-		"--prune", "--upload-pack=" + reviewUploadPack, "origin", "+refs/remotes/origin/*:refs/remotes/origin/*"}, reviewProvisionEnv, dir)
+		"--prune", "--recurse-submodules=no", "--upload-pack=" + reviewUploadPack, "origin", "+refs/remotes/origin/*:refs/remotes/origin/*"}, reviewProvisionEnv, dir)
 	return err
 }
 
@@ -643,7 +649,7 @@ func reviewHead(ctx context.Context, run Runner, request ReviewRequest, dir stri
 		return "", err
 	}
 	if !held {
-		argv := []string{"git", gitDir, "fetch", "--quiet", "--no-tags", "origin", request.Head}
+		argv := []string{"git", gitDir, "fetch", "--quiet", "--no-tags", "--recurse-submodules=no", "--upload-pack=" + reviewUploadPack, "origin", request.Head}
 		fetched, err := runCommand(ctx, run, argv, reviewProvisionEnv, dir)
 		if err := answered(argv, fetched, err); err != nil {
 			return "", err

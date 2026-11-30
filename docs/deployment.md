@@ -1282,8 +1282,10 @@ with the implement App's read token, and never through the shared clone's config
 daemon records no pull request, the head is the issue's branch as the shared clone last fetched it,
 or else the default branch. The launch is refused, naming both commits, where `git rev-parse HEAD`
 in the clone is not that head. Every git command the reviewer runs reads no global or system
-configuration, runs with `core.fsmonitor` off and `core.hooksPath=/dev/null`, and a diff, log or
-show runs with `--no-ext-diff --no-textconv` (`workspace/reviewgit.go`, the shim at
+configuration, runs with `core.fsmonitor` off and `core.hooksPath=/dev/null`, and a diff, log,
+show, format-patch, whatchanged, blame, annotate or `reflog show` runs with `--no-ext-diff
+--no-textconv`; a command that names `--ext-diff` or `--textconv`, a `range-diff` and a
+`format-patch --range-diff` are refused (`workspace/reviewgit.go`, the shim at
 `<state_dir>/review-git/bin/git`). The clone goes with the issue's workspace when that is removed.
 
 A reviewer's pane outlives its round, and nothing moves its clone while the pane runs. So before

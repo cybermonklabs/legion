@@ -1077,16 +1077,26 @@ func containDeletions(cover RoleCover) error {
 	return nil
 }
 
-// containWorkspaceRead is the launcher's workspace read put where it sees no more than a role
-// sees (WorkspaceRead): the deletions' own containment (containDeletions), which covers every path
-// a role's namespace covers, the roles directory and every launcher token in it among them, and
-// gives the process a procfs of its own PID namespace, and then a home of the read's own on an
-// empty filesystem of its own (workspaceReadHome), which it answers. /legion is left as the
-// container mounted it, since the workspace is there. Every jj of the read then starts in the
-// role's own unprivileged user namespace (nestedReadStarter), where these covers are locked.
-func containWorkspaceRead(cover RoleCover) (string, error) {
+// containWorkspaceRead is the launcher's workspace read of dir put where it sees no more than a
+// role sees (WorkspaceRead): the deletions' own containment (containDeletions), which covers every
+// path a role's namespace covers, the roles directory and every launcher token in it among them,
+// and gives the process a procfs of its own PID namespace; then the volume's reviews directory
+// beside dir, which every role's namespace but the reviewer's covers apart (coverReviews), since
+// the read needs the workspace alone and a program jj runs must not write the reviewer's clone;
+// and then a home of the read's own on an empty filesystem of its own (workspaceReadHome), which it
+// answers. /legion is otherwise left as the container mounted it, since the workspace is there.
+// Every jj of the read then starts in the role's own unprivileged user namespace
+// (nestedReadStarter), where these covers are locked.
+func containWorkspaceRead(cover RoleCover, dir string) (string, error) {
 	if err := containDeletions(cover); err != nil {
 		return "", err
+	}
+	// A workspace outside a state directory's layout has no reviews directory beside it, and the
+	// read's guards refuse it (workspace.GuardJJ).
+	if root, err := workspace.ReviewRootOf(dir); err == nil {
+		if err := coverReviews(root); err != nil {
+			return "", err
+		}
 	}
 	home, err := os.MkdirTemp("", "legion-workspace-read-")
 	if err != nil {

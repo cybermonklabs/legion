@@ -30,23 +30,26 @@ import (
 // (ReviewGitEnv) and, for the git the reviewer runs itself, as `-c` before the subcommand, after
 // the caller's own: git takes the last `-c` of a name. /dev/null is the hooks directory the rest of
 // the daemon pins (pinnedGitConfig): no hook is ever found under it, and no role can put one
-// there. A diff, a log, a show, a format-patch, a whatchanged, a blame, an annotate and a reflog
-// run with --no-ext-diff and --no-textconv, which no configuration can take back: every one but
-// format-patch runs a driver's command or its text conversion by default (measured with git 2.43:
-// diff runs the command, and log, show, whatchanged, blame and annotate the text conversion, and
-// with git 2.47.3 `reflog -p` the text conversion), and format-patch takes both flags too. A git
-// that deprecates whatchanged (git 2.56.1 does) runs it only with --i-still-use-this, which git
-// reads wherever it stands, so a reviewer that passes it keeps both flags in front of it; the
-// reviewer's git adds no such option itself, and a bare whatchanged gets git's own refusal. A
-// caller's own --ext-diff or --textconv after them would take them back, so the reviewer's git
-// refuses a command of those that names either. Two more run a text conversion that those flags
-// do not reach, and are refused: a range-diff, whose inner log lacks them (git 2.47.3 runs the
-// conversion with both flags given), and a grep that names --textconv. A reflog's expire and
-// delete read the flags as their own words and fail; a review has no use for either. On the tmux
-// runtime this is the shim InstallReviewGit writes, first on the reviewer's PATH; in a pod the
-// image's git wrapper (packages/daemon/docker/git), first on every role's PATH, for
-// LEGION_ROLE=reviewer. Both carry the one rule this file writes (reviewGitGlobalOptions,
-// reviewerGitRules), which a test holds the wrapper to.
+// there. A diff, a log, a show, a format-patch, a whatchanged, a blame, an annotate and a reflog's
+// show run with --no-ext-diff and --no-textconv, which no configuration can take back: every one
+// but format-patch runs a driver's command or its text conversion by default (measured with git
+// 2.43: diff runs the command, and log, show, whatchanged, blame and annotate the text conversion,
+// and with git 2.47.3 `reflog -p` the text conversion), and format-patch takes both flags too. A
+// reflog's show takes them after its own word show, where its options are, and a bare reflog,
+// which is a show, after reflog; its list, exists, expire and delete take none, which they would
+// read as their own words and fail on. A git that deprecates whatchanged (git 2.56.1 does) runs it
+// only with --i-still-use-this, which git reads wherever it stands, so a reviewer that passes it
+// keeps both flags in front of it; the reviewer's git adds no such option itself, and a bare
+// whatchanged gets git's own refusal. A command of any subcommand that names --ext-diff or
+// --textconv itself before a `--` is refused: after the reviewer's flags it would take them back,
+// and a grep, a cat-file or a diff-tree that names --textconv runs the conversion, which none of
+// them does by default (measured with git 2.47.3). A range-diff is refused too, and so is a
+// format-patch that names --range-diff: the inner log of each takes no flag of its caller's (git
+// 2.47.3 runs the conversion with both flags given). On the tmux runtime this is the shim
+// InstallReviewGit writes, first on the reviewer's PATH; in a pod the image's git wrapper
+// (packages/daemon/docker/git), first on every role's PATH, for LEGION_ROLE=reviewer. Both carry
+// the one rule this file writes (reviewGitGlobalOptions, reviewerGitRules), which a test holds the
+// wrapper to.
 //
 // What this leaves open: a git alias, which only a configuration defines and which neither the
 // shim nor the wrapper reads, and a program git runs for some other setting (a filter, a pager,
@@ -55,9 +58,10 @@ import (
 // defence, not a boundary (config.go).
 
 // reviewDiffCommands are the subcommands the reviewer's git runs with --no-ext-diff and
-// --no-textconv: every one that runs a diff driver's command or text conversion by default, and
-// format-patch.
-var reviewDiffCommands = []string{"diff", "log", "show", "format-patch", "whatchanged", "blame", "annotate", "reflog"}
+// --no-textconv right after the subcommand: every one that runs a diff driver's command or text
+// conversion by default, and format-patch. A reflog's show takes them too, after its own word
+// (reviewerGitRules).
+var reviewDiffCommands = []string{"diff", "log", "show", "format-patch", "whatchanged", "blame", "annotate"}
 
 // reviewGitGlobalOptions are the lines of the reviewer's git's scan for its subcommand that read
 // git's own global options: those whose value is the next word (value=1), and the words that end
@@ -72,11 +76,13 @@ const reviewGitGlobalOptions = `      -C | -c | --git-dir | --work-tree | --name
 // ahead words in front of it, with each line after indent: only those words are rebuilt, each
 // quoted for the eval at the end, which hands the rest of the list on as it came, so its cost does
 // not grow with the square of the argument count; a command of reviewDiffCommands runs with
-// --no-ext-diff and --no-textconv after its subcommand, and one that names --ext-diff or
-// --textconv itself before a `--` is refused; a range-diff is refused, and so is a grep that names
-// --textconv; and the command runs with `-c core.fsmonitor=false -c core.hooksPath=/dev/null`
-// before its subcommand. The tmux shim runs it at the top level (reviewGitScript), and the image's
-// git wrapper inside its reviewer's branch, two spaces in; a test holds the wrapper to it.
+// --no-ext-diff and --no-textconv after its subcommand, and a reflog's show after its word show, a
+// bare reflog after reflog and its list, exists, expire and delete with neither; a command of any
+// subcommand that names --ext-diff or --textconv before a `--` is refused, and so are a range-diff
+// and a format-patch that names --range-diff; and the command runs with `-c core.fsmonitor=false
+// -c core.hooksPath=/dev/null` before its subcommand. The tmux shim runs it at the top level
+// (reviewGitScript), and the image's git wrapper inside its reviewer's branch, two spaces in; a
+// test holds the wrapper to it.
 func reviewerGitRules(indent string) string {
 	rules := `front=
 while [ "$ahead" -gt 0 ]; do
@@ -97,36 +103,43 @@ while [ "$ahead" -gt 0 ]; do
 done
 shift
 flags=
+verb=
 case $sub in
   ` + strings.Join(reviewDiffCommands, " | ") + `)
     flags='--no-ext-diff --no-textconv'
-    for arg; do
-      case $arg in
-        --) break ;;
-        --ext-diff | --textconv)
-          echo "legion: a reviewer's git runs no diff driver: refusing $sub $arg" >&2
-          exit 2
-          ;;
-      esac
-    done
+    ;;
+  reflog)
+    case ${1-} in
+      show)
+        verb=show
+        shift
+        flags='--no-ext-diff --no-textconv'
+        ;;
+      list | exists | expire | delete) ;;
+      *) flags='--no-ext-diff --no-textconv' ;;
+    esac
     ;;
   range-diff)
     echo "legion: a reviewer's git runs no range-diff: its inner log runs a text conversion no flag stops" >&2
     exit 2
     ;;
-  grep)
-    for arg; do
-      case $arg in
-        --) break ;;
-        --textconv)
-          echo "legion: a reviewer's git runs no text conversion: refusing grep --textconv" >&2
-          exit 2
-          ;;
-      esac
-    done
-    ;;
 esac
-eval "set -- $front"' -c core.fsmonitor=false -c core.hooksPath=/dev/null "$sub" '"$flags"' "$@"'
+for arg; do
+  case $arg in
+    --) break ;;
+    --ext-diff | --textconv)
+      echo "legion: a reviewer's git runs no diff driver or text conversion: refusing $sub $arg" >&2
+      exit 2
+      ;;
+    --range-diff | --range-diff=*)
+      if [ "$sub" = format-patch ]; then
+        echo "legion: a reviewer's git runs no range-diff: its inner log runs a text conversion no flag stops" >&2
+        exit 2
+      fi
+      ;;
+  esac
+done
+eval "set -- $front"' -c core.fsmonitor=false -c core.hooksPath=/dev/null "$sub" '"$verb $flags"' "$@"'
 exec "$real" "$@"
 `
 	var indented strings.Builder

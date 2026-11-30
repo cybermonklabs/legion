@@ -24,6 +24,6 @@ func containDeletions(RoleCover) error { return errRoleNamespacesNeedLinux }
 
 // The launcher's workspace read runs only in a namespace of its own built the same way, so it
 // refuses the same way: a read that cannot be contained is not made (workspaceread.go).
-func containWorkspaceRead(RoleCover) (string, error) { return "", errRoleNamespacesNeedLinux }
+func containWorkspaceRead(RoleCover, string) (string, error) { return "", errRoleNamespacesNeedLinux }
 
 func nestedReadStarter(*exec.Cmd) (func(), error) { return nil, errRoleNamespacesNeedLinux }
