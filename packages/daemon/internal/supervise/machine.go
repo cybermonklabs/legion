@@ -598,6 +598,18 @@ type Claim struct {
 	// forgetSession clears it with the session. No other code writes it. The store keeps it in
 	// claims.agent_resume_generation.
 	AgentResumeGeneration uint64
+	// ReviewLaunchHead is the head a reviewer's launch gave it (runtime.SpawnSpec.ReviewHead, ""
+	// for a launch given none), and ReviewLaunchGeneration that launch's generation: where the
+	// clone the reviewer's process works in stands, since the launch makes or moves that clone and
+	// nothing moves it while the process runs. spawnSpec sets both for a reviewer, and they reach
+	// the store with the write that records the process the launch started (launchNow), so a
+	// daemon that restarts and re-adopts a live reviewer knows where its clone stands
+	// (reviewHeadHolds). A generation other than the claim's own — 0 on a row a release before this
+	// one wrote — says nothing of the process the claim records, whose next task waits for a launch
+	// at the record's head. Every other role leaves both empty. The store keeps them in
+	// claims.review_launch_head and claims.review_launch_generation.
+	ReviewLaunchHead       string
+	ReviewLaunchGeneration uint64
 	// UpdateRound is the update round this claim is in, and "" when none is open: the round's
 	// identity and its kind in one string. PodRoundPrefix and the pod's uid is the drift round of
 	// the pod the claim runs on, which every claim of that pod shares, and PluginRoundPrefix and
@@ -1239,6 +1251,15 @@ type Deps struct {
 	// and the next decision asks again (sendPending). A message the daemon holds for a reviewer
 	// waits on it too (internal/daemon's deliverHeld). nil holds no delivery back.
 	DeliveryWaits func(c Claim) error
+	// ReviewHead is the head of issue's pull request as the daemon's record holds it now, ""
+	// where it records none (internal/daemon's workflowRuntime.reviewHead): the head a reviewer's
+	// task is for. A reviewer works only in a clone of its own made at the head its launch's spec
+	// gave it (runtime.SpawnSpec.ReviewHead), which nothing moves while its process runs, so a
+	// reviewer's task, and a message the daemon holds for it (ReviewHeadHolds), goes only to a
+	// process launched at the head this answers, and a process launched at another is replaced
+	// first, on its session (reviewHeadHolds, ReviewHeadMoved). It is asked only of a reviewer.
+	// nil asks nothing and holds nothing back.
+	ReviewHead func(ctx context.Context, issue string) (string, error)
 	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
 	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
@@ -1854,6 +1875,17 @@ type Machine struct {
 	// it, and the reason the claim stores with the abandoned session (Claim.Abandoned) still tells
 	// the fresh agent at its first task.
 	lostCause SessionLoss
+	// reviewRaising is whether a relaunch this machine raised for a reviewer's head
+	// (raiseReviewRelaunch, ReviewHeadMoved) is still to be decided, so a send that finds the
+	// heads apart again meanwhile raises none of its own; the fence clears it. reviewRaisedFor is
+	// the record's head the last relaunch was raised for, at the generation it was raised over,
+	// so a launch since that still gave another head raises none again (reviewHeadHolds), and
+	// reviewRefused the head that refusal was last logged for. All three are memory only: a
+	// machine a restart rebuilt raises again at most once. Where the reviewer's clone stands is
+	// the claim's own record (Claim.ReviewLaunchHead), which a restart reads back.
+	reviewRaising   bool
+	reviewRaisedFor reviewAt
+	reviewRefused   string
 	// refusedEarlierRelease is the generation at which the fence refused the registration of a
 	// process an earlier release started, for a claim that records a session and no file
 	// (markRollEdge), and 0 where no such refusal is outstanding. Such a process is a fresh agent
@@ -3669,6 +3701,10 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 		delete(m.timers, ev.Kind)
+	case ReviewHeadMoved:
+		// The relaunch the machine raised is decided now, whatever the table makes of it, so the
+		// next send that finds the heads apart raises one again (raiseReviewRelaunch).
+		m.reviewRaising = false
 	case RequestRegister:
 		// A registration as another session than the claim records is refused (fenceRequest),
 		// and stays refused: its process is not the claim's agent. Where that process is one an
@@ -4704,6 +4740,13 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
+	// The head this launch's process will work at, which a build at a later generation replaces.
+	// It reaches the store with the write that records the process the launch started (launchNow);
+	// a try that never starts leaves the head of a generation no process runs at, which no send
+	// reads, since a send reads it only of the process the claim records (reviewHeadHolds).
+	if m.claim.Role == claim.RoleReviewer {
+		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
+	}
 	return spec, nil
 }
 
@@ -6321,6 +6364,8 @@ func claimOf(ev Event) claim.Token {
 	case RecordedDeath:
 		return ev.Claim
 	case StallBackstop:
+		return ev.Claim
+	case ReviewHeadMoved:
 		return ev.Claim
 	case TurnPastBound:
 		return ev.Claim

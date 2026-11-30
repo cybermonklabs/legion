@@ -132,9 +132,11 @@ type ReviewRequest struct {
 }
 
 // reviewProvisionEnv is what the git of ProvisionReviewClone's clone, fetch, head and checkout
-// reads besides the runner's pins: no global or system configuration, the fsmonitor off and no
+// reads besides the runner's pins: no global or system configuration, the four pack settings
+// (packWindowConfig), which that git reads from nowhere else, since it skips the image's
+// /etc/gitconfig and its runner removes the role environment's pairs, the fsmonitor off and no
 // hook, and the file transport alone, the shared clone being a local path.
-var reviewProvisionEnv = append(ReviewGitEnv(ReviewGitConfig()), "GIT_ALLOW_PROTOCOL=file")
+var reviewProvisionEnv = append(ReviewGitEnv(slices.Concat(packWindowConfig, ReviewGitConfig())), "GIT_ALLOW_PROTOCOL=file")
 
 // reviewInspectEnv is reviewProvisionEnv for a git that only reads what the review clone holds: it
 // fetches no object it lacks from the shared clone (GIT_NO_LAZY_FETCH), so a read of a commit the
@@ -659,7 +661,9 @@ func reviewHead(ctx context.Context, run Runner, request ReviewRequest, dir stri
 // configured before request.Origin's reset, and that URL's one transport alone: https for GitHub,
 // the file transport for a local repository, and nothing else, so a URL that names a command
 // (ext::) or any other transport is never fetched from. It writes no FETCH_HEAD and starts no gc.
-// origin is no promisor of the clone's, so it sends every object of the head the clone lacks.
+// The four pack settings are on its command line (isolatedGit), since its credential carries
+// GIT_CONFIG pairs of its own. origin is no promisor of the clone's, so it sends every object of
+// the head the clone lacks.
 func fetchFromOrigin(ctx context.Context, run Runner, request ReviewRequest, dir string) string {
 	url := request.Origin.URL
 	protocol := ""
@@ -676,8 +680,8 @@ func fetchFromOrigin(ctx context.Context, run Runner, request ReviewRequest, dir
 		return fmt.Sprintf("no credential to fetch it from origin %s: %v", url, err)
 	}
 	defer func() { _ = credential.remove() }()
-	argv := []string{"git", "-c", "core.fsmonitor=false", "--git-dir=" + filepath.Join(dir, ".git"), "fetch", "--quiet", "--no-tags",
-		"--no-write-fetch-head", "--no-auto-gc", url, request.Head}
+	argv := slices.Concat(isolatedGit, []string{"-c", "core.fsmonitor=false", "--git-dir=" + filepath.Join(dir, ".git"), "fetch", "--quiet", "--no-tags",
+		"--no-write-fetch-head", "--no-auto-gc", url, request.Head})
 	env := slices.Concat(isolatedGitConfig, []string{"GIT_ALLOW_PROTOCOL=" + protocol}, credential.env)
 	result, err := runCommandTimeout(ctx, run, argv, env, dir, CloneTimeout)
 	result.Stderr = credential.scrub(result.Stderr)

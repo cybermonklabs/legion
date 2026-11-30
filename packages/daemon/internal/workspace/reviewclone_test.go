@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -578,6 +579,89 @@ func TestAReviewCloneIsBroughtToTheCurrentHeadAtEachProvision(t *testing.T) {
 	request.DefaultBranch = "release/v7"
 	if err := ProvisionReviewClone(context.Background(), f.run, request); err == nil || !strings.Contains(err.Error(), Bookmark(request.Issue)) || !strings.Contains(err.Error(), "release/v7") {
 		t.Fatalf("a provision with neither branch at origin = %v, want a refusal naming both", err)
+	}
+}
+
+// gitCommandLog runs every command through Runner and keeps each git command it ran, its argv and
+// its environment.
+type gitCommandLog struct {
+	Runner
+	mu       sync.Mutex
+	commands []Command
+}
+
+func (l *gitCommandLog) Run(ctx context.Context, command Command) (Result, error) {
+	if command.Argv[0] == "git" {
+		l.mu.Lock()
+		l.commands = append(l.commands, Command{Argv: slices.Clone(command.Argv), Env: slices.Clone(command.Env)})
+		l.mu.Unlock()
+	}
+	return l.Runner.Run(ctx, command)
+}
+
+func (l *gitCommandLog) ran() []Command {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.commands)
+}
+
+// gitReads is the value git reads for key under command's environment and the `-c` pairs its argv
+// holds before the first other argument, run through run in dir, a directory that holds no
+// repository, so only what command itself carries and what run adds to every process can answer:
+// "" where git reads no value.
+func gitReads(t *testing.T, run Runner, command Command, dir, key string) string {
+	t.Helper()
+	argv := []string{"git"}
+	for i := 1; i+1 < len(command.Argv) && command.Argv[i] == "-c"; i += 2 {
+		argv = append(argv, "-c", command.Argv[i+1])
+	}
+	result, err := run.Run(context.Background(), Command{Argv: append(argv, "config", "--get", key), Env: command.Env, Dir: dir, Timeout: testTimeout})
+	if err != nil {
+		t.Fatalf("read %s as %q reads it: %v", key, strings.Join(command.Argv, " "), err)
+	}
+	if result.ExitCode != 0 {
+		return ""
+	}
+	return strings.TrimSpace(result.Stdout)
+}
+
+// Every git of a review clone's provision reads the four pack settings (packWindowConfig), which
+// bound the pack windows gVisor counts as the pod's memory: that git reads no system configuration,
+// so the image's /etc/gitconfig does not reach it, and its runner removes the role environment's
+// pairs, so it reads them from its own environment (reviewProvisionEnv, reviewInspectEnv) or, for
+// the fetch from origin, whose credential carries pairs of its own, from its command line
+// (fetchFromOrigin). The provisions are a new clone, a clone made again to fetch a head only
+// origin holds, and a clone already there brought to its head. The control is a git with no
+// configuration of its own under the same runner, which reads none of the four: what each command
+// reads is its own.
+func TestEveryGitOfAReviewClonesProvisionReadsThePackWindows(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	run := f.run
+	log := &gitCommandLog{Runner: run}
+	f.run = log
+	f.request.Origin = OriginWithHelper(f.origin)
+	f.provision(t, f.request)
+	f.request.Head = f.commit(t, "base\nfirst\nsecond\n")
+	f.provision(t, f.request)
+	f.provision(t, f.request)
+	commands := log.ran()
+	if !slices.ContainsFunc(commands, func(c Command) bool { return slices.Contains(c.Argv, "fetch") && slices.Contains(c.Argv, f.origin) }) {
+		t.Fatalf("no git of the provisions fetched from origin %s, so this test reads no fetch from origin: %d commands", f.origin, len(commands))
+	}
+	dir := t.TempDir()
+	bare := Command{Argv: []string{"git", "status"}, Env: slices.Clone(isolatedGitConfig)}
+	for _, pair := range packWindows {
+		if got := gitReads(t, run, bare, dir, pair[0]); got != "" {
+			t.Fatalf("control: a git with no configuration of its own reads %s=%q, want nothing", pair[0], got)
+		}
+	}
+	for _, command := range commands {
+		for _, pair := range packWindows {
+			if got := gitReads(t, run, command, dir, pair[0]); got != pair[1] {
+				t.Errorf("%q reads %s=%q, want %q", strings.Join(command.Argv, " "), pair[0], got, pair[1])
+			}
+		}
 	}
 }
 

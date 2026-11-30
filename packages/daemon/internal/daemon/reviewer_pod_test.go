@@ -11,10 +11,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -28,6 +31,12 @@ type scriptedPodContracts struct {
 func (s scriptedPodContracts) IssuePodContract(string) (sandbox.PodContract, bool) {
 	return s.pod, s.live
 }
+
+// podContractsFunc is the Sandbox runtime's reading of the contract an issue's live pod records
+// (sandbox.Runtime.IssuePodContract), answered by a func a test writes.
+type podContractsFunc func(issue string) (sandbox.PodContract, bool)
+
+func (f podContractsFunc) IssuePodContract(issue string) (sandbox.PodContract, bool) { return f(issue) }
 
 // beforeReviewerClone is the contract a pod a daemon just before the reviewer's own clone made
 // records: one below the number this build gives that entry (api.NumberedEntries, slug
@@ -185,5 +194,89 @@ func TestAReviewerInAPodBelowTheFloorIsHandedNothingThere(t *testing.T) {
 				t.Fatalf("the hold says %q, want it to begin %q", err, want)
 			}
 		})
+	}
+}
+
+// A ready reviewer whose process runs in an issue pod below the contract floor, with a task
+// pending on its claim and a merge forward's hold that the daemon holds for it, under limits of 0
+// that hold every other round back: the machine sends it no task there (supervise.Deps.DeliveryWaits),
+// the held message is not published there (deliverHeld), and the sweep opens the pod's round all
+// the same, outside the limits, since a reviewer waits on it (reviewerWaitsOnFloor's waitsFor).
+// The reviewer answers the round, the round replaces the pod, and the reviewer's process in the
+// pod that replaced it, which records this daemon's contract, gets the task and then the message.
+func TestAReviewerBelowTheFloorIsToldItsTaskAndItsHeldMessageOnlyInThePodThatReplacesIt(t *testing.T) {
+	t.Parallel()
+	contracts := sandboxContracts()
+	below := beforeReviewerClone(t)
+	reason, isBelow := contracts.Below(below)
+	if !isBelow {
+		t.Fatalf("a pod recorded at %s is not below the floor %d, so this test holds nothing", below.Recorded, contracts.Floor)
+	}
+	reviewer := claim.RoleReviewer
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{reviewerPods: func(rt *fake.Runtime) issuePodContracts {
+		return podContractsFunc(func(string) (sandbox.PodContract, bool) {
+			if len(rt.CallsOf("ReplacePod")) == 0 {
+				return below, true
+			}
+			return sandbox.PodContract{Pod: podUpdateReplacementPod, Recorded: strconv.Itoa(contracts.Daemon), Present: true}, true
+		})
+	}}, readyWorker(reviewer))
+	token := rig.tokens[reviewer]
+	rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(0), new(0)
+	rig.driftsBy(reason)
+	old := rig.workers[reviewer]
+	// The reviewer's process ends with its pod, as the Sandbox runtime's ReplacePod returns only
+	// once the pod is gone: its shim's connection goes with it.
+	rig.rt.HoldReplacePod(func() { rig.conns.Remove(token) })
+
+	const task = "Review the pull request at its head."
+	rig.handle(reviewer, supervise.RequestDeliver{Claim: token, Task: task})
+	rig.settle(reviewer)
+	hold := record.MergeForwardMessage{Role: reviewer, Step: record.MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing,
+		PullRequest: 42, Why: record.ConflictCheckNotGreen}
+	row := mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now())
+	held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
+		token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
+		message: hold.Message(podUpdateIssue, podUpdateRepo), attributes: []any{"row", row.ID},
+		claimEnded: "ended", delivered: "delivered"}
+	if err := rig.lane.deliverHeld(rig.ctx, row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
+		t.Fatalf("the held message's attempt in the pod below the floor = %v, want a routine wait", err)
+	}
+	if sent := old.Prompts(); len(sent) != 0 {
+		t.Fatalf("the reviewer in the pod below the floor was sent %+v, want nothing", sent)
+	}
+	if attempts, delivered := rig.listener.snapshot(); attempts != 0 || len(delivered) != 0 {
+		t.Fatalf("the held message was published %d times (%+v) to the reviewer in the pod below the floor, want none", attempts, delivered)
+	}
+
+	rig.tick()
+	rig.awaitPosted(reviewer)
+	if c := rig.claimOf(reviewer); c.UpdateRound != podUpdateRound {
+		t.Fatalf("under limits that hold every opening back, the reviewer's pod is in round %q, want %s opened outside them", c.UpdateRound, podUpdateRound)
+	}
+	rig.signal(reviewer, "a1b2c3d")
+	rig.awaitReplacement(1, "once the reviewer had answered")
+	rig.driftsBy()
+	rig.awaitSwept(reviewer, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	rig.reportsNothingRunning(reviewer)
+	rig.displacedInto(reviewer, podUpdateReplacementPod)
+	rig.settle(reviewer)
+
+	conn := rig.workers[reviewer]
+	testwait.Eventually(t, "the reviewer's task to reach its process in the pod that replaced the old one", func() bool { return len(conn.Prompts()) > 0 })
+	if sent := conn.Prompts(); len(sent) != 1 || !strings.Contains(sent[0].Message, task) {
+		t.Fatalf("the reviewer in the new pod was sent %+v, want its task once", sent)
+	}
+	if sent := old.Prompts(); len(sent) != 0 {
+		t.Fatalf("the reviewer's process in the old pod was sent %+v, want nothing", sent)
+	}
+	if err := rig.lane.deliverHeld(rig.ctx, row, held); err != nil {
+		t.Fatalf("the held message's attempt in the new pod = %v, want it published", err)
+	}
+	if _, delivered := rig.listener.snapshot(); len(delivered) != 1 || delivered[0].message != held.message || delivered[0].topic != rig.roleTopic(reviewer) {
+		t.Fatalf("delivered %+v, want the hold once to the reviewer's topic", delivered)
+	}
+	if c := rig.claimOf(reviewer); podOf(c.Locator) != podUpdateReplacementPod {
+		t.Fatalf("the reviewer was told in pod %s, want the pod that replaced the old one, %s", podOf(c.Locator), podUpdateReplacementPod)
 	}
 }

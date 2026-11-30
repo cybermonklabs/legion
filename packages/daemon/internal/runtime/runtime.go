@@ -554,9 +554,11 @@ type IssueVolumeReader interface {
 // the close of a left pod with a live claim make it before they take the pod, and take it only
 // when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The role
 // named must be one whose process runs in the issue's pod:
-// its shim reads the workspace with the jj it already works with. The read keeps nothing of the
-// work; the one thing it writes is jj's snapshot of the working copy (Conn.WorkspaceWork). A
-// runtime whose processes share no workspace implements nothing here.
+// its shim reads the workspace with the jj it already works with. The reviewer's shim works in a
+// clone of its own, which holds none of that workspace's work, so a read through the reviewer is
+// made by the launcher of the pod its process runs in (PodWorkspaceReader's read). The read keeps
+// nothing of the work; the one thing it writes is jj's snapshot of the working copy
+// (Conn.WorkspaceWork). A runtime whose processes share no workspace implements nothing here.
 type WorkspaceWorkReader interface {
 	WorkspaceWork(ctx context.Context, issue string, role claim.Role) (WorkspaceWork, error)
 }
@@ -804,7 +806,9 @@ func (k Known) Validate() error {
 // pod's reviewer is told it as workspace.ReviewHeadEnv, and its role-init refuses to start it
 // where its own clone cannot stand there (workspace.ProvisionReviewClone); "" for every other
 // role and for a reviewer whose issue the daemon records no head for. The tmux runtime ignores
-// it: the daemon makes a tmux reviewer's clone itself, at that head, before the launch.
+// it: the daemon makes a tmux reviewer's clone itself, at that head, before the launch. It is the
+// head of this launch alone: a reviewer whose record's head has moved since is started again, on
+// its session, by a launch that reads the head again (supervise's ReviewHeadMoved).
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string

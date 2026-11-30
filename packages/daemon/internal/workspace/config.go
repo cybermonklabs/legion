@@ -1073,13 +1073,15 @@ func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs 
 // bound the pack-objects a push runs, which is why the last two are here. A pack's .idx is mapped
 // whole whatever these say.
 //
-// Every git of an issue pod and of a repository cache gets them, the cache's repack apart, from four
+// Every git of an issue pod and of a repository cache gets them, the cache's repack apart, from five
 // places, each for gits the others miss: the role environment's GIT_CONFIG pairs (sandbox's
 // gitConfigPairs, through PackWindowConfig), for every role's git and the git jj runs for a push or
 // a fetch; the worker image's /etc/gitconfig (packages/daemon/docker/worker.Dockerfile), for
 // provisioning's git, whose runner removes the role's pairs (execRunner.Run); the shared clone's
-// own configuration (configurePackWindows), for the shared public leak check's git; and the
-// isolatedGit command prefix, which reads no system file (isolatedGitConfig).
+// own configuration (configurePackWindows), for the shared public leak check's git; the
+// isolatedGit command prefix, which reads no system file (isolatedGitConfig); and the GIT_CONFIG
+// pairs of the reviewer's own clone's provisioning (reviewProvisionEnv), whose git reads no system
+// file either, and whose fetch from origin takes isolatedGit (fetchFromOrigin).
 // The Dockerfile cannot read this list, so it writes the four values out twice: its `git config
 // --system` writes, and the smoke list its build holds /etc/gitconfig to. What holds both copies to
 // this list in CI is TestTheWorkerImageWritesPackWindowConfig (sharedclone_test.go), which reads
