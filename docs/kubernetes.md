@@ -6306,7 +6306,7 @@ Where its launch names no rule file, a role's guard runs the shared check alone,
 `legion leak-check pre-push`, `legion leak-check text` and `legion gh` print nothing of it, on any command, since a line on each would break a script that reads what they print.
 The boot's line above says it once, in the daemon's log.
 `legion gh` logs such a call with the visibility source `no-rules` (`packages/daemon/cmd/legion/gh_reads.go`).
-Where `LEGION_PRIVATE_NAME_RULES_FILE` names a file the guard cannot use (missing, unreadable, longer than 256 KiB, or refused above), the guard refuses every write but a push that can only write to a local path as a setup failure:
+Where `LEGION_PRIVATE_NAME_RULES_FILE` names a file the guard cannot use (missing, unreadable, longer than 256 KiB, or refused above), the guard refuses every write it runs over as a setup failure (in a pod, every write but a push that can only write to a local path, which the pre-push hook clears first):
 `LEAK CHECK SETUP ERROR: <the write>: the private-name rule file <path>, which LEGION_PRIVATE_NAME_RULES_FILE names, <why>`.
 `<path>` is shown as the report shows a label, and so is every path, repository and option a setup failure of the guard names.
 A deployment that named rules meant them to run, and a guard that ran none in their place would pass what they refuse.

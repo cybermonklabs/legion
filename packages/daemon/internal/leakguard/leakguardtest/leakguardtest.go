@@ -3,10 +3,11 @@
 // clone of this repository holds — the daemon reads it from a private repository and the pod's
 // launcher installs what the daemon served — and the guard refuses a write it can run no check
 // for under a deployment that names one, so every test whose write reaches the shared check
-// carries a stand-in of its own (a push that can only write to a local path reaches none: the
-// pre-push hook clears it first, Guard.StaysLocal): a shell script under the real check's name,
-// which reads its standard input as the real one does, so nothing is left in a pipe when it
-// exits, and whose exit status is the verdict.
+// carries a stand-in of its own (a push through the pre-push hook that can only write to a local
+// path reaches none: the hook clears it first, Guard.StaysLocal; an in-process Guard.Push still
+// runs the check): a shell script under the real check's name, which reads its standard input as
+// the real one does, so nothing is left in a pipe when it exits, and whose exit status is the
+// verdict.
 //
 // What a caller needs of that stand-in differs, so the shapes are offered rather than flattened
 // into one: Passes, Refuses and CannotFinish are the plain ones, Refusing is a refusal whose

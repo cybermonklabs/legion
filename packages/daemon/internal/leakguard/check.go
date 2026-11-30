@@ -164,7 +164,8 @@ func NoneNamed(err error) bool {
 // (found), a file of the check's name on PATH is no executable and nothing else names a check
 // (unusableOnPath), or the pointer file cannot be read or names nothing. path is that path, or the
 // pointer file's. Each refuses every write the guard runs over, whatever the deployment runs; a
-// push that can only write to a local path is cleared before Resolve is asked (Guard.StaysLocal).
+// push through the pre-push hook that can only write to a local path is cleared before Resolve is
+// asked (Guard.StaysLocal), and an in-process Guard.Push still asks it.
 type brokenCheck struct {
 	path string
 	error
@@ -226,8 +227,9 @@ func (r sharedRun) remove() {
 // a file replaced there between the read and the run would otherwise be the check that judges the
 // write. So a role runs every write the guard runs over under the one check its deployment named,
 // whatever PUBLIC_LEAK_CHECK, PATH or the pointer file found, and a launcher script edited beside
-// an unchanged program is another check. A push that can only write to a local path runs no check:
-// the pre-push hook clears it first (Guard.StaysLocal).
+// an unchanged program is another check. A push through the pre-push hook that can only write to a
+// local path runs no check: the hook clears it first (Guard.StaysLocal); an in-process Guard.Push
+// still runs the check.
 //
 // With no digest told there is nothing to hold the check to, and the write runs the check where
 // Resolve found it, as it did before the deployment's setting existed: a tmux pane's check in its
@@ -334,7 +336,8 @@ func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 // names a directory or a file with no execute bit, each reported as the broken setup it is rather
 // than as a child process that would not start; and every shape refuses it alike, a push the
 // guard checks included, which runs the check through bash and would otherwise run a file the
-// others cannot (a push that can only write to a local path is cleared before, Guard.StaysLocal).
+// others cannot (a push through the pre-push hook that can only write to a local path is cleared
+// before, Guard.StaysLocal; an in-process Guard.Push still gets here).
 // The report names the path as shownText shows it, and once: the error under it is what went wrong
 // alone (withoutPath).
 func found(path, source string) (string, error) {
