@@ -352,13 +352,14 @@ type replyBlockRead struct {
 }
 
 // newReplyBlockRead is the block a reply answers shaped for the dashboard, nil for a reply that
-// names none.
+// names none. The block is one of a comment, a message or an ask (replyBlockOwner), and its
+// excerpt is read in the mode of that item (texttrees.ModeOfKind).
 func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *replyBlockRead {
 	if block == nil {
 		return nil
 	}
 	read := &replyBlockRead{ReplyBlock: *block}
-	reader.text(&read.TextTree, block.Text)
+	reader.textIn(texttrees.ModeOfKind(string(replyBlockOwner(block.Node))), &read.TextTree, block.Text)
 	return read
 }
 
@@ -373,8 +374,8 @@ type shapedComment struct {
 
 // shape rebuilds the shadowing fields from the comment and registers its texts with the
 // request's reader: its body in the body mode (displayTreeReader.body), which draws an HTML
-// comment as nothing, and the excerpt of the block it answers in the reader's own mode, since
-// that excerpt is a cut of a document's text, which keeps one.
+// comment as nothing, and the excerpt of the block it answers in the mode of the item holding that
+// block (newReplyBlockRead).
 func (c *shapedComment) shape(reader *displayTreeReader) {
 	c.ReplyBlock = newReplyBlockRead(c.Comment.ReplyBlock, reader)
 	reader.body(&c.BodyTree, c.Comment.Body)
@@ -542,14 +543,28 @@ type graphNodeRead struct {
 // document's parse instead, where the request reads that document (readGraphFootnotes). The
 // footnotes are read from the texts as stored, which call the same labels. Every other node's
 // prefixes are empty (readGraphPrefixes), and withoutPrefix answers a text with no prefix as it
-// stands, so its texts are registered as they stand.
+// stands, so its texts are registered as they stand. Both texts are read in the node's mode
+// (graphTextMode).
 func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnotes, prefixes graphPrefixes) {
+	mode := graphTextMode(n.GraphNode)
 	n.Pin = nil
 	if pin := n.GraphNode.Pin; pin != nil {
 		n.Pin = &blockPinRead{BlockPin: *pin}
-		registerBlockTree(reader, &n.Pin.TextTree, withoutPrefix(pin.Text, prefixes.pin), footnotes.pin)
+		registerBlockTree(reader, mode, &n.Pin.TextTree, withoutPrefix(pin.Text, prefixes.pin), footnotes.pin)
 	}
-	registerBlockTree(reader, &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
+	registerBlockTree(reader, mode, &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
+}
+
+// graphTextMode is the display mode the texts of node that a read of the reference graph draws are
+// read in - its own text, its pin's, an edge's excerpt of it and the name an issue's references row
+// gives it: the mode of the node's kind, and for a block the mode of the node holding it, its
+// parent (texttrees.ModeOfKind).
+func graphTextMode(node model.GraphNode) pmdoc.DisplayMode {
+	kind := node.Kind
+	if kind == "block" && node.Parent != nil {
+		kind = node.Parent.Kind
+	}
+	return texttrees.ModeOfKind(kind)
 }
 
 // graphExcerptRead is the excerpt an edge shows, with the tree of its text. Every excerpt that
@@ -590,7 +605,8 @@ type graphEdgeRead struct {
 // (graphFootnotes, registerBlockTree). Being a cut, such an excerpt can stop inside a block whose
 // end the cut leaves out, a fenced code block among them, which then holds the stand-in
 // definitions read after it: that excerpt keeps the tree of its text alone (registerBlockTree),
-// so every excerpt with a text carries a tree (graphExcerptRead).
+// so every excerpt with a text carries a tree (graphExcerptRead). Each excerpt is read in the mode
+// of the node it was cut from, the edge's node (graphTextMode).
 func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockTreeSource) []graphEdgeRead {
 	if edges == nil {
 		return nil
@@ -605,7 +621,7 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockT
 			}
 			if edge.Excerpt != nil {
 				read.Excerpt = &graphExcerptRead{GraphExcerpt: *edge.Excerpt}
-				registerBlockTree(reader, &read.Excerpt.TextTree, edge.Excerpt.Text, excerpts[index])
+				registerBlockTree(reader, graphTextMode(edge.Node), &read.Excerpt.TextTree, edge.Excerpt.Text, excerpts[index])
 			}
 		}
 	})
@@ -650,7 +666,7 @@ type issueReferencesRead struct {
 // read into its tree where it stands for a caller that asked for the trees (shapeBuilt). A name
 // is the words the graph read shows for the far node (refs.Closure): a document's name, an
 // issue's title, or the head of an item's text, a cut no writer stores a tree of. So it is read
-// as graphEdgeReads reads an excerpt, and stored nowhere.
+// as graphEdgeReads reads an excerpt, in the mode of its node, and stored nowhere.
 func newIssueReferencesRead(references model.IssueReferences, trees bool) issueReferencesRead {
 	read := issueReferencesRead{Members: references.Members, Truncated: references.Truncated}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
@@ -670,7 +686,7 @@ func referenceLinkReads(rows []model.ReferenceLink, reader *displayTreeReader) [
 	reads := make([]referenceLinkRead, len(rows))
 	for index, row := range rows {
 		reads[index] = referenceLinkRead{Node: row.Node, Name: row.Name, Kinds: row.Kinds, Via: row.Via}
-		reader.text(&reads[index].NameTree, row.Name)
+		reader.textIn(graphTextMode(row.Node), &reads[index].NameTree, row.Name)
 	}
 	return reads
 }

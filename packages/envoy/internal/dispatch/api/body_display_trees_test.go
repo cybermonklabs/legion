@@ -5,10 +5,12 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // bodyTreeFooter is the footer an agent's session appends to what it writes: an HTML comment,
@@ -377,4 +379,158 @@ func TestBodyModeSearchHitSnippetsDrawTheFooterAsNothing(t *testing.T) {
 		}
 		requireTreeKeepsTheFooter(t, "document hit's snippet_tree", "latest mode", json.RawMessage(hit.SnippetTree))
 	})
+}
+
+// referenceEdgeExcerptTree is the excerpt tree, read with `Dispatch-Trees: 1`, of the edge the
+// references read at target lists from the node picked chooses.
+func referenceEdgeExcerptTree(t *testing.T, handler http.Handler, target string, picked func(model.GraphNode) bool) json.RawMessage {
+	t.Helper()
+	answer := treesRequest(t, handler, target, true)
+	var read struct {
+		Edges []struct {
+			Node    model.GraphNode `json:"node"`
+			Excerpt *struct {
+				TextTree json.RawMessage `json:"text_tree"`
+			} `json:"excerpt"`
+		} `json:"edges"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &read); err != nil {
+		t.Fatalf("decode GET %s: %v", target, err)
+	}
+	for _, edge := range read.Edges {
+		if picked(edge.Node) && edge.Excerpt != nil && edge.Excerpt.TextTree != nil {
+			return edge.Excerpt.TextTree
+		}
+	}
+	t.Fatalf("GET %s lists no edge with an excerpt tree from the node wanted: %s", target, answer.Body.String())
+	return nil
+}
+
+// referenceNameTree is the name_tree, read with `Dispatch-Trees: 1`, of the row an issue's
+// references read at target lists for the node of kind and id: a row of linked_from in GET
+// /api/v1/issues/{key}/references, a row of items in a page of GET /api/v2/issues/{key}/references.
+func referenceNameTree(t *testing.T, handler http.Handler, target, kind, id string) json.RawMessage {
+	t.Helper()
+	answer := treesRequest(t, handler, target, true)
+	type row struct {
+		Node     model.GraphNode `json:"node"`
+		NameTree json.RawMessage `json:"name_tree"`
+	}
+	var read struct {
+		LinkedFrom []row `json:"linked_from"`
+		Items      []row `json:"items"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &read); err != nil {
+		t.Fatalf("decode GET %s: %v", target, err)
+	}
+	for _, listed := range append(read.LinkedFrom, read.Items...) {
+		if listed.Node.Kind == kind && listed.Node.ID == id && listed.NameTree != nil {
+			return listed.NameTree
+		}
+	}
+	t.Fatalf("GET %s lists no %s %s with a name_tree: %s", target, kind, id, answer.Body.String())
+	return nil
+}
+
+// Every text of a comment that a reference read draws - an edge's excerpt of the comment's block,
+// the block's own text and the text a pin to it recorded, the name an issue's references give the
+// comment, the batched reference read's text of the block and the block a reply quotes - is read
+// in the body mode, so the Legion footer the comment ends in draws as nothing there. A document's
+// paragraph that ends in the same footer keeps it in every one of those reads that draws a
+// document's text, since a document is read in the latest mode. An issue's references name a
+// document by its name and a reply quotes a block of a comment, a message or an ask, so there an
+// ask's question that ends in the footer keeps it instead: an ask is read in the latest mode too.
+func TestBodyModeReachesEveryReferenceTextOfAComment(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "BODYREF")
+	cited := createReferenceAPIIssue(t, handler, "BODYREF")
+	footed := func(words string) string {
+		return unshownText(words+" cites dispatch://"+cited.Key+".") + " " + bodyTreeFooter
+	}
+	paragraph := footed("A **document** block")
+	citing := createSpecIssue(t, handler, "BODYREF", paragraph+"\n")
+	paragraphID := blockIDsByText(t, handler, citing.PrimaryArtifactID)[paragraph]
+	if paragraphID == "" {
+		t.Fatalf("the spec lists no block of %q", paragraph)
+	}
+	spec := "dispatch://" + citing.Key + "/spec"
+	documentBlock := refs.BlockRef(spec, paragraphID)
+	comment := createReferenceAPIComment(t, handler, citing.Key, footed("A **comment** block"))
+	commentBlock := "dispatch://" + citing.Key + "/comment/" + comment.ID + "#b-b1"
+	ask := createReferenceAPIAsk(t, handler, citing.Key, footed("An **ask**"))
+	reply := func(body map[string]any) string {
+		t.Helper()
+		replied := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+citing.Key+"/comments", body, "alice")
+		if replied.Code != http.StatusCreated {
+			t.Fatalf("reply %v: status=%d body=%s", body, replied.Code, replied.Body.String())
+		}
+		return "/api/v1/comments/" + decodeBody[model.Comment](t, replied).ID
+	}
+	commentReply := reply(map[string]any{"body": "A reply to the block.", "reply_to": comment.ID, "reply_to_block": "b1"})
+	askReply := reply(map[string]any{"body": "A reply to the question.", "ask_id": ask.ID, "reply_to_block": "b1"})
+
+	mentions := "/api/v1/references?" + url.Values{"to": {"dispatch://" + cited.Key}, "kind": {"mentions"}}.Encode()
+	graph := func(to string) string { return "/api/v1/references?" + url.Values{"to": {to}}.Encode() }
+	target := func(ref string) string { return "/api/v1/reference-targets?" + url.Values{"ref": {ref}}.Encode() }
+	linkedFrom := "/api/v1/issues/" + cited.Key + "/references"
+	linkedFromPage := "/api/v2/issues/" + cited.Key + "/references?relation=linked_from"
+	for _, row := range []struct {
+		name string
+		body bool
+		tree func(t *testing.T) json.RawMessage
+	}{
+		{"a Referenced-by excerpt of a comment's block draws no footer", true, func(t *testing.T) json.RawMessage {
+			return referenceEdgeExcerptTree(t, handler, mentions, func(node model.GraphNode) bool { return blockOf(node, "comment", comment.ID) })
+		}},
+		{"a Referenced-by excerpt of a document's block keeps the footer", false, func(t *testing.T) json.RawMessage {
+			return referenceEdgeExcerptTree(t, handler, mentions, func(node model.GraphNode) bool {
+				return node.Kind == "block" && node.Document == spec && node.BlockID == paragraphID
+			})
+		}},
+		{"the text of a comment's block draws no footer", true, func(t *testing.T) json.RawMessage {
+			return treeAt(t, handler, graph(commentBlock), "node.text_tree")
+		}},
+		{"the text of a document's block keeps the footer", false, func(t *testing.T) json.RawMessage {
+			return treeAt(t, handler, graph(documentBlock), "node.text_tree")
+		}},
+		{"the pinned text of a comment's block draws no footer", true, func(t *testing.T) json.RawMessage {
+			return treeAt(t, handler, graph(commentBlock+"@v1"), "node.pin.text_tree")
+		}},
+		{"the pinned text of a document's block keeps the footer", false, func(t *testing.T) json.RawMessage {
+			return treeAt(t, handler, graph(documentBlock+"@v1"), "node.pin.text_tree")
+		}},
+		{"an issue's references name a comment with no footer", true, func(t *testing.T) json.RawMessage {
+			return referenceNameTree(t, handler, linkedFrom, "comment", comment.ID)
+		}},
+		{"an issue's references name an ask with the footer", false, func(t *testing.T) json.RawMessage {
+			return referenceNameTree(t, handler, linkedFrom, "ask", ask.ID)
+		}},
+		{"a page of an issue's references names a comment with no footer", true, func(t *testing.T) json.RawMessage {
+			return referenceNameTree(t, handler, linkedFromPage, "comment", comment.ID)
+		}},
+		{"a page of an issue's references names an ask with the footer", false, func(t *testing.T) json.RawMessage {
+			return referenceNameTree(t, handler, linkedFromPage, "ask", ask.ID)
+		}},
+		{"a reference target of a comment's block draws no footer", true, func(t *testing.T) json.RawMessage {
+			return treeAt(t, handler, target(commentBlock), "targets.0.text_tree")
+		}},
+		{"a reference target of a document's block keeps the footer", false, func(t *testing.T) json.RawMessage {
+			return treeAt(t, handler, target(documentBlock), "targets.0.text_tree")
+		}},
+		{"a reply's quoted block of a comment draws no footer", true, func(t *testing.T) json.RawMessage {
+			return treeAt(t, handler, commentReply, "comment.reply_block.text_tree")
+		}},
+		{"a reply's quoted part of an ask keeps the footer", false, func(t *testing.T) json.RawMessage {
+			return treeAt(t, handler, askReply, "comment.reply_block.text_tree")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.body {
+				requireTreeWithoutTheFooter(t, row.name, row.tree(t), "comment")
+				return
+			}
+			requireTreeKeepsTheFooter(t, row.name, "the footer kept as the latest mode reads it", row.tree(t))
+		})
+	}
 }

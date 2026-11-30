@@ -86,9 +86,9 @@ func (s *server) storeDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode
 // ask the table for a text no writer stores and store a row no reader takes.
 //
 // Each text is registered in the mode its reader is shown it in, and one request can hold two: a
-// comment's body is read in the body mode (body) and the excerpt of the document block it replies
-// to in the latest one (text, newReplyBlockRead). A slot is a text in one mode, since one text's
-// two readings are two trees and two rows.
+// reply's body is read in the body mode (body) and the excerpt of the ask's part it replies to in
+// the latest one (textIn, newReplyBlockRead). A slot is a text in one mode, since one text's two
+// readings are two trees and two rows.
 type displayTreeReader struct {
 	// server is the server whose table the trees are read from and stored to, and nil for a
 	// reader that reads every text for display itself: a write's own response, which answers the
@@ -241,8 +241,8 @@ func (r *displayTreeReader) textInto(assign func(json.RawMessage), markdown stri
 }
 
 // into registers assign to be given the tree of markdown in mode, for a caller that has checked
-// the reader and the text already: textInto, and an event's texts (attachEventTrees), none of
-// them empty.
+// the reader and the text already: textInto, a block's text read with stand-in definitions
+// (registerBlockTree), and an event's texts (attachEventTrees), none of them empty.
 func (r *displayTreeReader) into(mode pmdoc.DisplayMode, assign func(json.RawMessage), markdown string) {
 	slot := r.slotOf(markdown, mode)
 	slot.into = append(slot.into, assign)

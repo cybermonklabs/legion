@@ -163,7 +163,7 @@ func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, tre
 		return nil, err
 	}
 	for index, tree := range typedTrees {
-		registerBlockTree(trees, &requirements[index].TextTree, tree.markdown, tree.source)
+		registerBlockTree(trees, pmdoc.DisplayLatest, &requirements[index].TextTree, tree.markdown, tree.source)
 	}
 	return requirements, nil
 }
