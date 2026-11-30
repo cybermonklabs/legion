@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The controller stores requests from people in a project document. It restores open requests
+  after a compaction or restart and preserves the outcome of each closed request. A stuck
+  controller tool call can reach its deadline without blocking the next model request.
+time: 2026-11-30T11:36:15Z
+custom:
+  Issue: controller-requests
