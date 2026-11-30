@@ -76,7 +76,7 @@ import { fileURLToPath } from "node:url";
 import { type Browser, expect, test } from "@playwright/test";
 
 import { setLiveSessions } from "./agents";
-import { nextFrames } from "./frames";
+import { nextFrames, settledScrollTop } from "./frames";
 import {
   listedRequests,
   phoneShotRoutes,
@@ -106,6 +106,10 @@ const SCHEMES = ["light", "dark"] as const;
 /** How many times a touch row grows its viewport to the page's height before it gives up: a
  *  page whose height follows its viewport's without end fails its row and names each height. */
 const TOUCH_HEIGHT_READS = 5;
+
+/** The most screens a touch row shoots one at a time, for a page whose height follows its
+ *  viewport's: a page taller than this many phone screens fails its row and names its height. */
+const TOUCH_SCREENS = 8;
 
 /** The stylesheet each shot is taken under, which paints every `<time>` over (the mask list
  *  below says why it is painted and not masked). */
@@ -368,14 +372,24 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       // Chromium's capture beyond the viewport lays the page out without touch emulation, so
       // the page drawn for it loses `(any-pointer: coarse)`: its 44 px floor, and each control
       // that `(hover: none)` shows, such as an Inbox thread row's Dismiss. Every phone row of CI
-      // run 46419021218 lost the floor in light and dark, while the live page kept it. A shot that
-      // fits the viewport keeps touch on, so the viewport takes the page's whole height, read again
-      // after each resize until it holds, at most `TOUCH_HEIGHT_READS` times. The cost: a layout
-      // that reads the viewport's height draws at the grown height, as no phone draws it - the
-      // issues table sizes its box from the window (`DataTable.tsx`, `layout.boxHeight`) and so
-      // draws every row, and the review sheet fixed to the viewport's bottom stands at the page's
-      // foot (CI run 46429971425's `priority` and `issue-spec` rows).
+      // run 46419021218 lost the floor in light and dark, while the live page kept it. So a touch
+      // row takes only shots that fit the viewport, which keep touch on, in one of two ways, and
+      // one measurement picks between them: the page's height, read after each resize.
+      //
+      // - The page's height holds once the viewport takes it (read again after each resize, at
+      //   most `TOUCH_HEIGHT_READS` times): one shot of the whole page at that height. Its cost is
+      //   that a layout that reads the viewport's height draws at the grown height, as no phone
+      //   draws it: the review sheet fixed to the viewport's bottom stands at the page's foot
+      //   (CI run 46453779805's `issue-spec` row).
+      // - The page's height follows its viewport's and never holds: the issues table takes all
+      //   the room the window leaves under its pager (`table-layout.ts`, `boxHeightNow`), so the
+      //   `priority` page stood 1,097 px taller than each viewport it was given (CI run
+      //   46453779805). Then the viewport stays the phone's, and the page is shot one screen at a
+      //   time down its height, the last screen aligned to its foot, each with a baseline of its
+      //   own, `<route>-<scheme>-<n>.png`. The page keeps the layout a phone gives it; a fixed or
+      //   sticky element draws again in each screen. At most `TOUCH_SCREENS` screens.
       const heights: number[] = [];
+      let held = false;
       try {
         // The route has settled, waited for above, so this height is the page's own.
         let height = await page.evaluate(() => document.documentElement.scrollHeight);
@@ -386,19 +400,50 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
           // Two frames after the resize, so the layout it caused is the one read here.
           const grown = await page.evaluate(() => document.documentElement.scrollHeight);
           heights.push(grown);
-          if (grown === height) break;
+          if (grown === height) {
+            held = true;
+            break;
+          }
           height = grown;
         }
-        const [last, before] = [heights.at(-1), heights.at(-2)];
-        if (last !== before) {
-          throw new Error(
-            `${name}: the page's height did not hold within ${TOUCH_HEIGHT_READS} resizes: ${heights.join(", ")} px`
-          );
-        }
-        await expect.soft(page).toHaveScreenshot(name, screenshotOptions);
+        if (held) await expect.soft(page).toHaveScreenshot(name, screenshotOptions);
       } finally {
         await page.setViewportSize(touchViewport);
       }
+      if (held) {
+        test.info().annotations.push({
+          description: `${name}: heights ${heights.join(", ")} px; one shot of the whole page`,
+          type: "touch shot",
+        });
+        continue;
+      }
+      await nextFrames(page);
+      // Two frames after the viewport is the phone's again, so this is the page's height there.
+      const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+      const screens = Math.ceil(pageHeight / touchViewport.height);
+      test.info().annotations.push({
+        description: `${name}: heights ${heights.join(", ")} px did not hold; ${screens} screens of a ${pageHeight} px page`,
+        type: "touch shot",
+      });
+      if (screens > TOUCH_SCREENS) {
+        throw new Error(
+          `${name}: a ${pageHeight} px page takes ${screens} screens, more than ${TOUCH_SCREENS}`
+        );
+      }
+      for (let screen = 1; screen <= screens; screen++) {
+        const top = Math.min(
+          (screen - 1) * touchViewport.height,
+          pageHeight - touchViewport.height
+        );
+        await page.evaluate((y) => window.scrollTo(0, y), top);
+        await settledScrollTop(page);
+        await nextFrames(page);
+        await expect
+          .soft(page)
+          .toHaveScreenshot(`${route.name}-${colorScheme}-${screen}.png`, screenshotOptions);
+      }
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await settledScrollTop(page);
     }
     // The server answers the page's reads and live views itself, so a write it made while
     // answering one is outside what the guard stops; the Go test that holds those writes sends
