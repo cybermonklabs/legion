@@ -170,3 +170,8 @@ Each other holder that it addresses is sent the opened role message.
 Where its told row shows it, that message adds that nothing its issue holds changed, or, for the root architect, that nothing the tree holds changed.
 A child's own architect is sent no role message of the root's gate: it gets the opening only through the news that it is owed for a member in accepting that it holds.
 The closed message goes, as before, to the root architect and to each member whose phase names a role other than the architect.
+
+Admission and the workflow make due at once the outbox rows that wait for an event of their own, so each such row runs at its event rather than on the outbox's capped backoff (`record.Store.ExpediteWaits`, dispatch://INFRA-4131).
+The opening of a root's design gate makes due every row that waits for that gate (`record.WaitForGate`), in `putGateTold` alone, whether the opening moved the told standing or only the standing that holds work (`classify.StandingGate`).
+A re-admission, the promotion that opens a tree and the pass that finds a tree running make due the first start of a child's architect that waited for its tree to run again (`record.WaitForTreeRuns`), and the promotion also makes due a start that waited for the tree's next epoch (`record.WaitForEpoch`), through admission's `treeRunsAgain`.
+A drop of an issue's catch-ups (`record.Store.DropCatchUps`) or of a clear's queued changes (`DropQueuedChanges`) takes the caller's clock, the moment at which the daemon logs the end of each dropped row's wait.
