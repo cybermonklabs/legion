@@ -2886,9 +2886,8 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 
 // takeBackConfirmation clears the pending delivery p's confirmation, and the claim's handshake's
 // with it where that confirmation was p's own (EntryHandshake.unconfirmed). It answers whether it
-// cleared a confirmation p held, which is what a failed write of the take-back hands carryTakeBack,
-// and whether the handshake changed, which is whether the write that records the take-back must
-// carry the claim.
+// cleared a confirmation p held, which each caller hands carryTakeBack, and whether the handshake
+// changed, which is whether the write that records the take-back must carry the claim.
 // A let-go's take-back of the task (interrupted) does not come here, since its task becomes the
 // claim's only once its write lands: it gives the handshake's confirmation back by the same
 // reading where the confirmation is in doubt (confirmationInDoubt), and keeps it where a turn of
@@ -2914,9 +2913,11 @@ func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved boo
 // carryTakeBack marks that memory took back a confirmation the store's row still holds: every
 // claim write carries the pending delivery until a write of both lands (carriesPending). A claim
 // write that landed alone could store the claim's turn over beside the delivery still confirmed,
-// which a restart retires as served (settle, retirePending). A task found unconfirmed has no
-// confirmation to retire, so the claim's writes stay free of the delivery's (putClaim). A refused
-// write's rebuild drops the obligation with the rest of memory (build).
+// which a restart retires as served (settle, retirePending). A take-back of a task found
+// unconfirmed adds no obligation, since its stored row holds no confirmation for a restart to
+// retire, so its claim's writes stay free of the delivery's (putClaim); an obligation an earlier
+// take-back set stands until a write of both lands (wroteCarried). A refused write's rebuild drops
+// the obligation with the rest of memory (build).
 func (m *Machine) carryTakeBack(cleared bool) {
 	if cleared {
 		m.carryPending = true
