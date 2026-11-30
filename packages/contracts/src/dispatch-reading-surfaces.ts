@@ -697,9 +697,9 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     cannotCarry: NO_QUESTION_ID,
     files: ["packages/dispatch/web/src/features/issue-page/HistoryHandoff.tsx"],
     reach:
-      "/issues/<ISSUE>/activity with the new issue page on, a handoff's opened fields in Details' History",
+      "/issues/<ISSUE>/activity with the new issue page on, a handoff's opened fields in Details' History, in its own entry or in the entry of the run that reports it",
     reason:
-      "A handoff is no record of the reference graph (`textSourceKind`): the renderer draws the words its session wrote - each string field, each proof entry, a body that is no JSON object - from the reading the server sends for each (`field_trees`), and is given no `source`, so a `#id` in them names nothing.",
+      "A handoff is no record of the reference graph (`textSourceKind`): the renderer draws the words its session wrote - each string field at the top of its body, each proof entry, a body that is no JSON object - from the reading the server sends for each (`field_trees`), and is given no `source`, so a `#id` in them names nothing.",
     record: false,
     rendered: true,
     surface: "issue-page-history-handoff-body",
@@ -707,9 +707,9 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   {
     files: ["packages/dispatch/web/src/features/issue-page/HistoryHandoff.tsx"],
     reach:
-      "/issues/<ISSUE>/activity with the new issue page on, a handoff's field of JSON in Details' History",
+      "/issues/<ISSUE>/activity with the new issue page on, a handoff's field of data in Details' History, in its own entry or in the entry of the run that reports it",
     reason:
-      "A handoff field that holds an array, an object, a number, a boolean or null is the data its session wrote, not words: it is shown as the JSON it is.",
+      "A handoff field that holds a list, an object, a number, a boolean or null is the data its session wrote, not words: a list is drawn as one numbered entry for each item and an object as each key with its value, each value inside them by the same rule, to 8 levels of lists and objects, past which the rest of the value is its JSON text in a box, and a string inside them, a number, a boolean or null as its plain text.",
     record: false,
     rendered: false,
     surface: "issue-page-history-handoff-data",
@@ -995,7 +995,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     files: ["packages/dispatch/web/src/features/issue/SpecRequirements.tsx"],
     reach: "/issues/<ISSUE>/spec, a requirement's line under Requirements",
     reason:
-      "A requirement's line is the server's flattened words of a block of the stored spec (`blockWords`, `api/results.go`): its links' addresses and its mentions are dropped and a bare key is left as the characters it is, so the line holds no markdown to render and no reference to read. The spec block itself is drawn by the document's editor (`document-body`).",
+      "A requirement's line is the server's flattened words of a block of the stored spec (`blockWords`, `api/results.go`): its links' addresses are dropped and their words kept, and a bare key or a bare `dispatch://` address is left as the characters it is, so the line holds no markdown to render, and a reference it names reads as its characters, unlinked. The spec block itself is drawn by the document's editor (`document-body`).",
     record: false,
     rendered: false,
     surface: "spec-requirement-words",
