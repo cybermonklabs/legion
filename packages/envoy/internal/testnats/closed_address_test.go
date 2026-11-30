@@ -90,9 +90,9 @@ func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.
 					address, reopen := closeOne()
 					// The dial waits for the kernel's answer, to the end of the test's waits
 					// (Context): a refusal, a connection or a reset. A loopback address answers
-					// at once, but a dial bounded by a second of its own ended on a loaded
-					// machine with "i/o timeout" before the process read that answer, in
-					// the control row as in the row with children.
+					// at once, but a dial bounded by a second of its own can end on a loaded
+					// machine with "i/o timeout" before the process reads that answer, in the
+					// control row as in the row with children.
 					conn, err := (&net.Dialer{}).DialContext(Context(t), "tcp", address)
 					switch {
 					case err == nil, errors.Is(err, syscall.ECONNRESET):

@@ -351,9 +351,9 @@ const slowLinkWait = 40 * time.Second
 // before its answer and gives up at slowLinkWait.
 //
 // The client connects before the link slows (SetLatency): the connect is the row's setup, and
-// through the slow link its CONNECT reached nats-server 1.2 s and the machine's delays after the
-// server sent its INFO, against the server's 2 s auth timeout, so on a loaded machine the server
-// ended the connect with "Authentication Timeout" before the row read anything.
+// through the slow link its CONNECT reaches nats-server 1.2 s and the machine's delays after the
+// server sends its INFO, against the server's 2 s auth timeout, so on a loaded machine the server
+// can end the connect with "Authentication Timeout" before the row reads anything.
 func TestAReadBackOverALinkSlowerThanTheFirstReadWaitFindsTheUpdate(t *testing.T) {
 	t.Parallel()
 	uri := URL(t)

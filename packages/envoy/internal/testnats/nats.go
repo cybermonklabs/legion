@@ -924,9 +924,7 @@ func (s *Server) launch(t testing.TB) {
 	// nats-server says "Server is ready" as its Start returns (server.go, Start: `defer
 	// s.Noticef("Server is ready")`, v2.15.1), after its client listener accepts connections, which
 	// is all awaitReady reads. So a start also waits for Start to return, and the log then holds all
-	// that Start said: a test that read it as soon as the listener accepted could miss that line,
-	// as TestTheLogHoldsWhatTheServerSaidAcrossARestart did, counting one ready across a stop and a
-	// start.
+	// that Start said: a test that read it as soon as the listener accepted could miss that line.
 	receive(t, boundOf(t), "nats-server's Start to return, saying \"Server is ready\"", returned)
 	// Before s.srv is set the relay refuses every connection, so no client request reaches the
 	// server before its system account's response timers are set past any test (responseThreshold).
