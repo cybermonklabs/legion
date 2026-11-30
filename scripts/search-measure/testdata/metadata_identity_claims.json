@@ -1,5 +1,5 @@
 {
-  "header": {"alg": "RS256", "kid": "x", "typ": "JWT"},
+  "header": { "alg": "RS256", "kid": "x", "typ": "JWT" },
   "claims": {
     "aud": "",
     "azp": "0",

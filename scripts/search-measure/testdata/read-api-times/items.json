@@ -10,8 +10,8 @@
     "issue_key": "ACME-1",
     "created_at": "2026-11-29T19:04:38.13702Z",
     "versions": [
-      {"number": 8, "created_at": "2026-11-30T09:17:31.535655Z"},
-      {"number": 9, "created_at": "2026-11-30T09:44:06.890163Z"}
+      { "number": 8, "created_at": "2026-11-30T09:17:31.535655Z" },
+      { "number": 9, "created_at": "2026-11-30T09:44:06.890163Z" }
     ]
   },
   "/api/v1/comments/00000000-0000-4000-8000-000000000002": {
@@ -29,7 +29,7 @@
       "issue_key": "ACME-2",
       "created_at": "2026-11-20T23:36:25.257998Z",
       "edited_at": null,
-      "answer": {"at": "2026-11-20T23:43:02.380688Z"},
+      "answer": { "at": "2026-11-20T23:43:02.380688Z" },
       "resolution": null
     }
   }
