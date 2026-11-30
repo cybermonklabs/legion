@@ -293,6 +293,11 @@ test("recommended baseline comparison includes the option text and skips absent 
   const runtime: Pick<OwnerRuntime, "ask"> = {
     ask: async (_arm, _id, _run, prompt) => {
       calls++;
+      expect(prompt).toContain(`Replay cutoff: ${row.answeredAt}`);
+      expect(prompt).toContain(`Reference answer date: ${row.answeredAt}`);
+      expect(prompt).toContain('Reference request: "I recommend A."');
+      expect(prompt).toContain("Reference request options:");
+      expect(prompt).toContain("Candidate full response:");
       const same =
         prompt.includes('Candidate words: "A: Reuse the existing cache."') &&
         prompt.includes('Reference words: "Reuse the existing cache."');

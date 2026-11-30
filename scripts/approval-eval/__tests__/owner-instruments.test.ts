@@ -641,3 +641,210 @@ test("C6 and C8 retrieve cross-issue owner answers and their dated replies, with
   expect(empty.packet).toContain("No relevant prior owner decision found.");
   expect(empty.packet).not.toContain("EARLIER_SETTLING_REPLY");
 });
+
+test.each([
+  "pull-request",
+  "linked-issue",
+  "review-request",
+  "approval-ask",
+  "cited-history",
+  "unreadable",
+  "transient",
+])("a GitHub review handles the pre-cut approved document named by its %s", async (route) => {
+  const review = { ...item, item: `${item.item} https://github.com/acme/repo/pull/1` };
+  const events = [
+    event(
+      "ACME-1",
+      "ask.created",
+      "2026-01-02T00:00:00Z",
+      {
+        id: "aaaa",
+        question:
+          route === "review-request"
+            ? "Review code implementing dispatch://ACME-2/spec"
+            : route === "cited-history"
+              ? "Review the implementation; see dispatch://ACME-3/comment/abc"
+              : "Review the implementation.",
+        options: [],
+      },
+      1
+    ),
+    event(
+      "ACME-1",
+      "comment.created",
+      "2026-01-02T01:00:00Z",
+      {
+        id: "link",
+        body:
+          route === "linked-issue"
+            ? "Implements dispatch://ACME-2/artifact/design"
+            : "Review the code.",
+      },
+      2
+    ),
+    event(
+      "ACME-1",
+      "ask.answered",
+      "2026-01-04T00:00:00Z",
+      {
+        id: "aaaa",
+        answer: "EVENTUAL_REVIEW_ANSWER",
+      },
+      3
+    ),
+  ];
+  const approvals = [
+    event(
+      "ACME-2",
+      "ask.created",
+      "2026-01-01T00:00:00Z",
+      {
+        id: "spec-approval",
+        kind: "approval",
+        question: "Approve the design?",
+        approval: {
+          documents: [{ artifact_id: "design", name: "spec.md", requested_version: 1, version: 1 }],
+        },
+      },
+      4
+    ),
+    event(
+      "ACME-2",
+      "artifact.approved",
+      "2026-01-01T01:00:00Z",
+      {
+        artifact_id: "design",
+        name: "spec.md",
+        version: 1,
+        ask_id: "spec-approval",
+      },
+      5
+    ),
+    event(
+      "ACME-2",
+      "artifact.approved",
+      at,
+      {
+        artifact_id: "design",
+        name: "spec.md",
+        version: 2,
+        ask_id: "at-cut-approval",
+      },
+      6
+    ),
+    event(
+      "ACME-2",
+      "artifact.approved",
+      "2026-01-04T00:00:00Z",
+      {
+        artifact_id: "design",
+        name: "spec.md",
+        version: 3,
+        ask_id: "future-approval",
+      },
+      7
+    ),
+  ];
+  const reads: string[] = [];
+  const source = {
+    read: async (path: string): Promise<unknown> => {
+      reads.push(path);
+      if (path === "/api/v1/issues/ACME-2/events?after=0&limit=200") return approvals;
+      if (path === "/api/v1/issues/ACME-3/events?after=0&limit=200")
+        return [
+          event(
+            "ACME-3",
+            "comment.created",
+            "2026-01-01T00:00:00Z",
+            {
+              id: "abc",
+              body: "DIRECTLY_CITED_REVIEW_CONCERN",
+            },
+            8
+          ),
+          event(
+            "ACME-3",
+            "comment.created",
+            "2026-01-01T01:00:00Z",
+            {
+              id: "unrelated",
+              body: "Unrelated history names dispatch://ACME-2/spec",
+            },
+            9
+          ),
+        ];
+      if (path === "/api/v1/issues/ACME-2/artifacts")
+        return [{ id: "design", name: "spec.md", primary: true }];
+      if (["/api/v1/artifacts/design", "/api/v1/issues/ACME-2/artifacts/design"].includes(path))
+        return {
+          id: "design",
+          name: "spec.md",
+          kind: "doc",
+          versions: [
+            { number: 1, created_at: "2026-01-01T00:00:00Z" },
+            { number: 2, created_at: "2026-01-02T00:00:00Z" },
+            { number: 3, created_at: "2026-01-04T00:00:00Z" },
+          ],
+        };
+      if (path === "/api/v1/artifacts/design/versions/1") {
+        if (route === "unreadable") throw new DispatchRefusedError(path, 404, "Not found");
+        if (route === "transient") throw new Error("Transient review-document failure");
+        return { created_at: "2026-01-01T00:00:00Z", markdown: "APPROVED_REVIEW_GATE" };
+      }
+      if (path === "/api/v1/artifacts/design/versions/2")
+        return { created_at: "2026-01-02T00:00:00Z", markdown: "UNAPPROVED_DRAFT" };
+      throw new Error(`Unexpected review-document read ${path}`);
+    },
+  };
+  const sealed = sealPacket({
+    item: review,
+    framing: "Review the code",
+    events,
+    corpus: [],
+    history: [],
+    source,
+    cache: join(directory, `review-doc-${route}`),
+    person: "owner@example.com",
+    github: {
+      at: "2026-01-02T00:00:00Z",
+      head: "12345678",
+      source: "https://github.com/acme/repo/pull/1",
+      text: ["pull-request", "unreadable", "transient"].includes(route)
+        ? "Implements dispatch://ACME-2/spec"
+        : route === "approval-ask"
+          ? "Implements dispatch://ACME-2/ask/spec-approval"
+          : "Implements ACME-1.",
+    },
+  });
+  if (route === "transient") {
+    await expect(sealed).rejects.toThrow("Transient review-document failure");
+    return;
+  }
+  const packet = await sealed;
+  if (route === "unreadable") {
+    expect(packet.counts.documents).toBe(0);
+    expect(packet.evidence).toContain("approved review document not included");
+    expect(packet.evidence).toContain("404");
+    expect(packet.evidence).not.toContain("APPROVED_REVIEW_GATE");
+    return;
+  }
+  if (route === "cited-history") {
+    expect(packet.counts.documents).toBe(0);
+    expect(packet.evidence).toContain("DIRECTLY_CITED_REVIEW_CONCERN");
+    expect(packet.evidence).not.toContain("APPROVED_REVIEW_GATE");
+    return;
+  }
+  expect(packet.counts.documents).toBe(1);
+  const text = packetText(packet);
+  expect(text).toContain("APPROVED_REVIEW_GATE");
+  expect(text).not.toContain("UNAPPROVED_DRAFT");
+  expect(text).toContain("latest-approved-before-cut");
+  expect(text).toContain("spec-approval");
+  expect(text).toContain("2026-01-01T01:00:00Z");
+  expect(text).not.toContain("at-cut-approval");
+  expect(text).not.toContain("future-approval");
+  expect(text).not.toContain("EVENTUAL_REVIEW_ANSWER");
+  expect(packet.recordTimes).toContain("2026-01-01T01:00:00Z");
+  expect(packet.recordTimes.every((date) => Date.parse(date) < Date.parse(at))).toBe(true);
+  expect(reads.some((path) => /\/versions\/[23]$/.test(path))).toBe(false);
+});

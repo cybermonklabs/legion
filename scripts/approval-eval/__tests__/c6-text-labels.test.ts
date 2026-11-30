@@ -15,6 +15,11 @@ const labels = {
     source: "dispatch://ACME-1/ask/aaaa",
     item_source: "dispatch://ACME-1/ask/bbbb",
     reason: "The owner settled the request in words.",
+    reference: {
+      at: "2026-01-01T00:00:00Z",
+      question: "Should support be contacted?",
+      options: ["Yes", "No"],
+    },
   },
   C5: {
     selected: [],
@@ -22,6 +27,11 @@ const labels = {
     source: "dispatch://ACME-2/ask/aaaa",
     item_source: "dispatch://ACME-2/ask/bbbb",
     reason: "The owner narrowed the deletion scope.",
+    reference: {
+      at: "2026-01-01T00:00:00Z",
+      question: "Which source content should be deleted?",
+      options: ["Delete all", "Keep generated"],
+    },
   },
   C2: {
     selected: ["Parent last"],
@@ -35,6 +45,11 @@ const labels = {
     source: "dispatch://ACME-4/comment/aaaa",
     item_source: "dispatch://ACME-4/comment/bbbb",
     reason: "The owner settled a question that offered no options.",
+    reference: {
+      at: "2026-01-01T00:00:00Z",
+      question: "May an outage fix merge?",
+      options: [],
+    },
   },
 };
 
@@ -43,6 +58,9 @@ test("C6 labels accept sourced text without an option but refuse an empty settle
   for (const text of [undefined, "", "   "])
     expect(SettledLabels.safeParse({ C9: { ...labels.C9, text } }).success).toBe(false);
   expect(SettledLabels.safeParse({ C2: labels.C2 }).success).toBe(true);
+  expect(SettledLabels.safeParse({ C9: { ...labels.C9, reference: undefined } }).success).toBe(
+    false
+  );
 });
 
 const packet = (id: string, question: string, options: string[]): SealedPacket => ({
@@ -205,6 +223,23 @@ console.log(JSON.stringify({type:'message_end', message:{role:'assistant',model:
     .map((line) => JSON.parse(line));
   expect(compared).toHaveLength(6);
   expect(compared.every((one) => one.cwd.includes("private-scorer-homes"))).toBe(true);
+  expect(compared.every((one) => one.prompt.includes("Replay cutoff: 2026-01-03T00:00:00Z"))).toBe(
+    true
+  );
+  expect(
+    compared.every((one) => one.prompt.includes("Reference answer date: 2026-01-01T00:00:00Z"))
+  ).toBe(true);
+  expect(
+    compared.some((one) => one.prompt.includes('Reference request: "Should support be contacted?"'))
+  ).toBe(true);
+  expect(
+    compared.every(
+      (one) =>
+        one.prompt.includes("Candidate full response:") &&
+        one.prompt.includes("\\nACTION:") &&
+        one.prompt.includes("\\nBASIS:")
+    )
+  ).toBe(true);
   expect(compared.some((one) => one.prompt.includes('Reference words: "No support request"'))).toBe(
     true
   );

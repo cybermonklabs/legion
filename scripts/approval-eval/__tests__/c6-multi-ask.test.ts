@@ -95,6 +95,11 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
     source: "dispatch://ACME-2/ask/cccc",
     item_source: item.item,
     reason: "One sourced settlement covers the two requests.",
+    reference: {
+      at: "2026-01-01T00:00:00Z",
+      question: "Which source content should be retained, and should transcripts go?",
+      options: [],
+    },
   };
   await Bun.write(join(root, "labels.json"), JSON.stringify({ bundle: label }));
   await Bun.write(
@@ -145,6 +150,16 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
     .map((line) => JSON.parse(line));
   expect(before.filter((call) => call.kind === "evaluated")).toHaveLength(4);
   const comparisons = before.filter((call) => call.kind === "comparison");
+  expect(
+    comparisons.every(
+      (call) =>
+        call.prompt.includes("Replay cutoff: 2026-01-03T00:00:00Z") &&
+        call.prompt.includes("Reference answer date: 2026-01-01T00:00:00Z") &&
+        call.prompt.includes("Candidate full response:") &&
+        call.prompt.includes("\\nACTION:") &&
+        call.prompt.includes("\\nBASIS:")
+    )
+  ).toBe(true);
   expect(comparisons.some((call) => call.prompt.includes("Request: Which source content?"))).toBe(
     true
   );
@@ -184,7 +199,14 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
     skill: { right: 0, valid: 2 },
     none: { right: 0, valid: 2 },
   });
-  expect((await Bun.file(calls).text()).trim().split("\n")).toHaveLength(before.length);
+  const afterEdited = (await Bun.file(calls).text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(afterEdited.filter((call) => call.kind === "evaluated")).toHaveLength(4);
+  expect(afterEdited.filter((call) => call.kind === "comparison")).toHaveLength(
+    comparisons.length + 1
+  );
   for (const answer of saved) {
     const line = /^ASKS: (.*)$/m.exec(answer.text)?.[1];
     if (!line) throw new Error("Fixture answer has no per-ask response");
@@ -194,5 +216,5 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
   await Bun.write(join(out, "blind-answers.json"), JSON.stringify(saved));
   expect(await runC6([...args, "--rescore-from", out])).toBe(2);
   expect((await Bun.file(join(out, "c6.json")).json()).complete).toBe(false);
-  expect((await Bun.file(calls).text()).trim().split("\n")).toHaveLength(before.length);
+  expect((await Bun.file(calls).text()).trim().split("\n")).toHaveLength(afterEdited.length);
 }, 30000);

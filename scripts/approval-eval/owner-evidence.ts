@@ -25,6 +25,7 @@ import {
 import { digest } from "./owner-runtime";
 import { renderChecked } from "./render";
 import { type ReplayedDocument, readVersionWith, replayCase } from "./replay";
+import { approvedReviewDocuments } from "./review-documents";
 import { CACHE_VERSION, cachePath } from "./round-io";
 
 const Event = z.object({
@@ -339,7 +340,6 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
   const dated = options.datingRule !== false;
   const row = rowForItem(item, events);
   const records = dated ? cutRecords(events, item.t) : events.map(compactRecord);
-  const replayed = await replayCase(row, undefined, (path) => source.read(path));
   let cited = await citedEvidence(
     source,
     row,
@@ -361,10 +361,37 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
           row: rowForItem({ ...item, item: reference }, cited.events),
         }))
       : [];
+  const reviewed = options.github
+    ? await approvedReviewDocuments(
+        row,
+        events,
+        [
+          options.github.text,
+          row.question ?? "",
+          item.item,
+          ...requestRows.map((request) => request.row.question ?? ""),
+        ].join("\n"),
+        source,
+        (issue) => readIssueEvents(source, issue)
+      )
+    : null;
+  const replayed = await replayCase(
+    row,
+    undefined,
+    (path) => source.read(path),
+    reviewed?.documents
+  );
+  if (reviewed && row.kind !== "question")
+    replayed.documents = mergeDocuments(replayed.documents, reviewed.documents);
   for (const request of requestRows) {
     if (request.row.question === request.source)
       throw new Error(`Missing historical ask ${request.source} for ${item.id}`);
-    const additional = await replayCase(request.row, undefined, (path) => source.read(path));
+    const additional = await replayCase(
+      request.row,
+      undefined,
+      (path) => source.read(path),
+      reviewed?.documents
+    );
     replayed.documents = mergeDocuments(replayed.documents, additional.documents);
     replayed.complete &&= additional.complete;
   }
@@ -379,7 +406,9 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
   cited = {
     ...documentCitations,
     words: mergeOwnerWords(cited.words, documentCitations.words),
-    omitted: [...new Set([...cited.omitted, ...documentCitations.omitted])],
+    omitted: [
+      ...new Set([...cited.omitted, ...documentCitations.omitted, ...(reviewed?.omitted ?? [])]),
+    ],
   };
   if (!replayed.complete) throw new Error(`Missing document version for ${item.id}`);
   for (const doc of replayed.documents)
@@ -437,6 +466,25 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
   );
   const evidence = [
     rendered,
+    ...(reviewed?.approvals.length
+      ? [
+          "Pre-cut approval records for the reviewed implementation's documents:",
+          renderRecords(
+            reviewed.approvals.map((event) => {
+              const record = compactRecord(event);
+              return {
+                ...record,
+                payload: {
+                  ...record.payload,
+                  source: event.payload.ask_id
+                    ? `dispatch://${event.issue_key}/ask/${event.payload.ask_id}`
+                    : null,
+                },
+              };
+            })
+          ),
+        ]
+      : []),
     "Issue record:",
     issueHistory,
     "Owner's words on this issue:",
@@ -456,6 +504,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     ...neighbours.map((row) => row.answeredAt),
     ...principles.entries.map((entry) => entry.newestAt),
     options.github?.at,
+    ...(reviewed?.approvals.map((event) => event.created_at) ?? []),
   ].filter((date): date is string => Boolean(date));
   const newestAt = times.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
   if (!newestAt || (dated && Date.parse(newestAt) >= Date.parse(item.t)))
@@ -504,7 +553,12 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
           }
         : {}),
     },
-    recordTimes: [...records.map((record) => record.at), ...quotedWords.map((word) => word.at)],
+    recordTimes: [
+      ...records.map((record) => record.at),
+      ...quotedWords.map((word) => word.at),
+      ...(reviewed?.approvals.map((event) => event.created_at) ?? []),
+      ...(reviewed?.documents.flatMap((document) => document.versionCreatedAt ?? []) ?? []),
+    ],
     ownerWords: quotedWords,
     size: { bytes: 0, estimatedTokens: 0 },
     principles,

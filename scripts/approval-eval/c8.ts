@@ -459,10 +459,13 @@ export async function runC8(argv: string[]): Promise<number> {
         const score = await compareQuestionAnswers(runtime, {
           question: row.question,
           options: row.options,
+          replayAt: row.answeredAt,
+          reference: { at: row.answeredAt, question: row.question, options: row.options },
           referenceSelected: row.selected,
           referenceWords: row.words,
           candidateSelected: chosen,
           candidateWords: words,
+          candidateResponse: answer.text,
         });
         if (score.failure) {
           faults.push({ caseId: row.caseId, arm, run, fault: score.failure });

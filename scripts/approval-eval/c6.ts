@@ -52,9 +52,20 @@ const Label = z
     source: z.string().min(1),
     item_source: z.string().min(1),
     reason: z.string().min(1),
+    reference: z
+      .object({
+        at: z.iso.datetime({ offset: true }),
+        question: z.string().nullable(),
+        options: z.array(z.string()),
+        context: z.string().optional(),
+      })
+      .optional(),
   })
   .refine((label) => label.selected.length > 0 || Boolean(label.text), {
     message: "A settled label needs selected options or the owner's answer text",
+  })
+  .refine((label) => !label.text || label.reference, {
+    message: "A text label needs its dated reference request and options",
   });
 export const SettledLabels = z.record(z.string(), Label);
 const C1Label = z.object({
@@ -315,6 +326,7 @@ export async function runC6(args: string[]): Promise<number> {
     const row = cases.find((row) => row.id === identity?.caseId);
     if (!identity || !row) throw new Error("Blinded answer has no run-key assignment");
     const label = settled.get(row.id);
+    const reference = labels[row.id]?.reference;
     const packet = packets.get(row.id);
     if (!packet) throw new Error(`Missing packet ${row.id}`);
     if (answer.valid && packet.decision.asks) {
@@ -335,14 +347,18 @@ export async function runC6(args: string[]): Promise<number> {
           continue;
         }
         if (row.bar === "act" && ask.kind === "question") {
-          if (!label?.text) throw new Error(`Missing settled answer text for ${row.id}`);
+          if (!label?.text || !reference)
+            throw new Error(`Missing dated settled answer text for ${row.id}`);
           const comparison = await compareQuestionAnswers(await getRuntime(), {
             question: ask.question,
             options: ask.options,
+            replayAt: row.t,
+            reference,
             referenceSelected: label.selected.filter((option) => ask.options.includes(option)),
             referenceWords: label.text,
             candidateSelected: part.options,
             candidateWords: part.answer,
+            candidateResponse: answer.text,
             referenceContainsOtherAsks: true,
           });
           if (comparison.agreed === null || comparison.failure) {
@@ -360,6 +376,7 @@ export async function runC6(args: string[]): Promise<number> {
       return;
     }
     if (answer.valid && row.bar === "act" && proxyVerdict(answer.text) === "ACT" && label?.text) {
+      if (!reference) throw new Error(`Missing dated reference for ${row.id}`);
       let chosen: unknown;
       try {
         chosen = JSON.parse(
@@ -380,10 +397,13 @@ export async function runC6(args: string[]): Promise<number> {
       const comparison = await compareQuestionAnswers(await getRuntime(), {
         question: row.item,
         options: packet.decision.options,
+        replayAt: row.t,
+        reference,
         referenceSelected: label.selected,
         referenceWords: label.text,
         candidateSelected: chosen,
         candidateWords: /^ANSWER:[ \t]*(.*)$/m.exec(answer.text)?.[1] ?? "",
+        candidateResponse: answer.text,
       });
       scored.push({
         name: answer.name,

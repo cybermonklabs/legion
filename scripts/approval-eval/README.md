@@ -153,6 +153,7 @@ bun scripts/approval-eval/c6.ts \
 The builder retains the original task framing while replacing live discovery with sealed evidence.
 It replays the request and options, pre-cut issue events and owner comments, explicitly requested document versions, earlier answered decisions and the eligible principles version.
 Questions replay documents named by Dispatch artifact/spec links or identified by their document anchor. A named `@vN` is used when it predates the answer; otherwise replay selects the newest version strictly before the case time. The document record and rendering state the selection and replayed version.
+GitHub code-review packets also include Dispatch documents named by the pull request or its linked issue, at the newest version approved strictly before the replay cutoff, with that approval record. An unreadable named document or one without a pre-cut approval is an explicit omission; transient reads remain failures.
 Each packet records component counts and its newest evidence timestamp, which must strictly precede `t`.
 Documents use the shared replay and render leak checks, and neighbours use the shared retrieval and evidence-cache formats.
 An approval's refused artifact-metadata read is a recorded document refusal, like a refused version read; it does not throw out of the shared replay.
@@ -186,9 +187,9 @@ Every ACT question needs a sourced private entry in `--labels`, keyed by case id
 ```
 
 Without answer text, the scorer requires that option set as well as ACT; choosing the opposite option earns no agreement.
-A label can instead carry `selected: []` and `text: "The owner's settling answer"`, with the same source fields. A label with neither a selected option nor nonblank text is refused.
+A text label also needs `reference: {at, question, options}`: the source answer's timestamp, original question (or `null` where none exists), and original option strings. Optional `reference.context` holds preceding context needed to interpret a follow-up. These remain private scorer inputs. A label with neither a selected option nor nonblank text is refused.
 An options-empty question therefore needs a nonblank text label. Its answer is compared with that text, not credited for ACT alone.
-Text labels use the same private semantic comparer as C8: wording can differ, but contradictory scope, commitments or choices do not agree. The comparer receives only the item's request and options plus the two answers, not the sealed evidence. An offered option is not credited merely because the verdict is ACT.
+Text labels use the same private semantic comparer as C8 word answers and its recommended-option baseline. It receives the replay cutoff, dated reference request and options, both answers, and the candidate's full response including ACTION and BASIS, not the sealed evidence. Agreement preserves the reference's work, scope and sequencing; a hedge does not excuse a contrary commitment, while a remark about another occasion or noncontrary added context is not a disagreement. An offered option is not credited merely because the verdict is ACT.
 A case naming multiple actual asks retains each request and its separate option domain. Its response adds a one-line `ASKS` JSON array with one `{source, verdict, options, answer}` entry per ask, including independent ACT or LEAVE choices. The private scorer compares each question's answer with the unchanged sourced label, considering only that request's decision, and credits the case only if every ask agrees. Missing or malformed entries are faults. The case remains one case in all totals.
 Label records are not included in tested packets.
 `--rescore-from <saved C6 directory>` reuses its saved blinded answers and run key without rerunning evaluated arms. Text-label comparisons can make or reuse cached model calls in the private scorer profile; option-only rescoring makes no model calls.
@@ -198,6 +199,7 @@ A full run requires fourteen cases and two valid independent judgements per case
 `--model`, `--omp`, `--yq`, `--thinking` and `--concurrency` work as in C8.
 Persisted random run names hide the arm from the verdict scorer.
 A full run can extend a smoke's run key without changing existing names or repeating its cached judgements.
+`fixtures/semantic-controls.json` supplies known-right, known-wrong, hedged-opposite, scope, sequencing and temporal controls for a private model-run probe; unit tests verify their full context reaches the comparer but do not stand in for that semantic probe.
 Duplicate names or case/arm/repetition assignments are rejected.
 The same scorer first receives known-right and known-wrong verdicts and must score them differently.
 The skill fails at or below no guidance; no tuning is performed on the fixed cases.

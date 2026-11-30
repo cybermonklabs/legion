@@ -87,7 +87,7 @@ export interface ReplayedDocument {
   refusal: string | null;
   /** An uploaded artifact is recorded but its bytes are not replayed as a document. */
   omittedKind?: "image" | "file";
-  selection?: "named" | "latest-before-answer";
+  selection?: "named" | "latest-before-answer" | "latest-approved-before-cut";
 }
 
 /** One case as the person saw it: the row the build wrote, and the documents it pointed at. */
@@ -105,7 +105,8 @@ export interface ReplayedCase {
 export async function replayCase(
   row: CaseRow,
   config?: DispatchConfig,
-  source?: (path: string) => Promise<unknown>
+  source?: (path: string) => Promise<unknown>,
+  resolvedQuestionDocuments?: ReplayedDocument[]
 ): Promise<ReplayedCase> {
   let read = source;
   if (!read) {
@@ -116,7 +117,8 @@ export async function replayCase(
   for (const document of row.approval?.documents ?? []) {
     documents.push(await replayDocument(document, read));
   }
-  if (row.kind === "question") documents.push(...(await questionDocuments(row, read)));
+  if (row.kind === "question")
+    documents.push(...(resolvedQuestionDocuments ?? (await questionDocuments(row, read))));
   return { row, documents, complete: documents.every((one) => one.refusal === null) };
 }
 
