@@ -1478,7 +1478,8 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 // kept apart by what an operator may do with a name, not by who writes the value the container
 // carries: a composed name reaches the container with the operator's own value inside it
 // (roleOperatorEnv), and every launch has a role, so the spend attributes are in every one of
-// these environments.
+// these environments. The settings overlays reach a role only where something names one, so the
+// operator here sets its own, as a deployment does, and every environment carries them too.
 func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	t.Parallel()
 	for name, agentSecrets := range map[string]*AgentSecrets{
@@ -1490,6 +1491,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 			opts.AgentSecrets = agentSecrets
 			opts.TestPostgres = true
+			opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 			r, err := configure(opts)
 			if err != nil {
 				t.Fatal(err)
@@ -2185,9 +2187,10 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 // Legion's own pods carry: every volume of every pod a launch or
 // the image probe runs, and every mount and variable of the containers the operator's pieces join
 // (the agent's and the probe's), with every optional piece the runtime adds configured and nothing
-// of a spec's or the operator's, under an enrollment that names an exchange audience and under one
-// that names none, whose pods carry none of the exchange identity, and under a session store that
-// names a writer audience and one that names none. Among the goldens' cases is a
+// of a spec's or the operator's but the operator's own settings overlays, a composed name a role
+// is told only where something names one, under an enrollment that names an exchange audience and
+// under one that names none, whose pods carry none of the exchange identity, and under a session
+// store that names a writer audience and one that names none. Among the goldens' cases is a
 // Claude Code worker, which alone is
 // told three of the variables; none of them works a repository the project names, so the worker
 // below, which does, is built here for the one variable such a pod alone carries. The image
@@ -2205,6 +2208,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	// a microVM project's metadata endpoint another (workloadIdentityTokenVolume, under RolesDir in
 	// an issue pod and at ControllerWorkloadIdentityDir in the controller's).
 	opts.TestPostgres = true
+	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
 	for name, agentSecrets := range map[string]*AgentSecrets{
 		"the exchange identity on":  exchangeEnrolled(),

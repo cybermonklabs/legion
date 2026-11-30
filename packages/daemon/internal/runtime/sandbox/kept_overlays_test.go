@@ -33,6 +33,22 @@ const (
 // names and the record does not.
 const notRecordedReason = "not in the pod's record"
 
+// leavesOutMessage is the line a launch that keeps a pod writes once it has sent its role's start,
+// where it leaves out an entry a launch building the pod now would tell that role (relaunch).
+const leavesOutMessage = "sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod's idle release"
+
+// leftOutLines are the lines of logs a launch that kept its pod wrote for the entries it left out
+// (leavesOutMessage).
+func leftOutLines(logs *lockedLog) []string {
+	var lines []string
+	for line := range strings.Lines(logs.String()) {
+		if strings.Contains(line, leavesOutMessage) {
+			lines = append(lines, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	return lines
+}
+
 // operatorTells sets the operator's own PI_CONFIG_FILES (runtime.kubernetes.pod env) to entries,
 // in order.
 func operatorTells(o *Options, entries ...string) {
@@ -172,8 +188,9 @@ func overlayRecordOf(t *testing.T, g *rig, name string) storedOverlayRecord {
 // Two subtests hold the same of an added entry the kept pod can be shown to hold, a second item
 // of a directory mount its template already lists, and of an added file of the image, which no
 // mount holds: a pod with a record keeps the settings it was made with, so neither is told, and
-// the launch names each as left out because the pod's record does not hold it. A third holds the
-// other way a pod lacks an entry: one its record holds and its own template shows is not there.
+// the launch names each as left out because the pod's record does not hold it, in its one log
+// line too. A third holds the other way a pod lacks an entry: one its record holds and its own
+// template shows is not there.
 func TestAKeptPodsRoleIsToldNoEntryThePodLacks(t *testing.T) {
 	t.Parallel()
 	built := func(o *Options) {
@@ -219,7 +236,11 @@ func TestAKeptPodsRoleIsToldNoEntryThePodLacks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t, nil, withOptions(directory(builtEntry)))
 			loc := g.spawn(workerSpec(t))
-			r2 := restartedOver(t, g, loc, directory(builtEntry, tc.added))
+			logs := &lockedLog{}
+			r2 := restartedOver(t, g, loc, func(o *Options) {
+				directory(builtEntry, tc.added)(o)
+				o.Log = slogTo(logs)
+			})
 			if got, want := toldKeptTester(t, g, r2, loc), builtEntry+":"+testerOverlay; got != want {
 				t.Errorf("the tester's generation 2 in the kept pod is told PI_CONFIG_FILES = %q, want exactly %q: %s is not in the pod's record", got, want, tc.added)
 			}
@@ -237,6 +258,9 @@ func TestAKeptPodsRoleIsToldNoEntryThePodLacks(t *testing.T) {
 			}
 			if string(kept.record) != "recorded" {
 				t.Errorf("the launch reads the pod's record as %q, want recorded", kept.record)
+			}
+			if lines := leftOutLines(logs); len(lines) != 1 || !strings.Contains(lines[0], tc.added+": "+notRecordedReason) {
+				t.Errorf("the launch logged %q, want one line naming %s as %s", lines, tc.added, notRecordedReason)
 			}
 		})
 	}
@@ -460,7 +484,9 @@ func TestAPodWithNoRecordIsKeptAndToldTheEntriesItHolds(t *testing.T) {
 // stored template what the pod's launches are told for each role of the pod: under each of the
 // six workflow roles the operator's entries and that role's own, a role with none recording an
 // empty list and never no list, and once for the pod the files of every arm the project declares,
-// which stand under no role. The controller's pod records the same under its one role.
+// which stand under no role. The controller's pod records the same under its one role. A launch
+// spec that names PI_CONFIG_FILES itself is refused before any Sandbox is touched: the value is
+// the runtime's to compose (composed), and a spec's own would be a second pair of that name.
 func TestABuiltPodsRoleIsToldEveryEntry(t *testing.T) {
 	t.Parallel()
 	configured := func(o *Options) {
@@ -533,4 +559,106 @@ func TestABuiltPodsRoleIsToldEveryEntry(t *testing.T) {
 			t.Errorf("the controller's pod's template records the controller's own entries %v, want %q", entries.Own, []string{controllerOverlay})
 		}
 	})
+
+	t.Run("spec-env", func(t *testing.T) {
+		g := newRig(t, nil, withOptions(configured))
+		spec := drawnIntoAlpha(t)
+		spec.Env["PI_CONFIG_FILES"] = imageOverlay
+		// The claim's launcher is wanted, as g.spawn has it, so a launch the runtime does not refuse
+		// starts its role rather than waiting out its launcher's bound.
+		g.launcher(spec.Claim)
+		const refusal = "Env sets PI_CONFIG_FILES"
+		if _, err := g.r.Spawn(g.ctx, spec); err == nil || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("Spawn of a spec whose Env sets PI_CONFIG_FILES = %v, want a refusal containing %q", err, refusal)
+		}
+		if s := g.sandbox(SandboxName(spec.Claim)); s != nil {
+			t.Errorf("the refused launch left the Sandbox %s in the API, want none: the spec is refused before any Sandbox is touched", s.Name)
+		}
+	})
+}
+
+// A launch that keeps a pod and leaves out an entry its role would be told in a pod built now
+// says so in one line once its start is sent: the issue, the role, the generation, the pod and
+// every entry it left out, whatever its source, with the arms it does not carry and how it read
+// the pod's record. The pod was built under the shared overlay, the tester's own and alpha's
+// files, alpha the one experiment the project declared then, each file mounted by subPath from a
+// volume whose items list it. The restarted daemon's configuration adds the project's overlay with
+// its volume and mount, moves the tester's own overlay to another file and mount, and declares beta
+// too, whose file it mounts and the pod does not; the tester's next generation is drawn into alpha
+// and beta. So that launch leaves out an operator's entry, a role's own and an arm's file, and its
+// one line names all three. A launch under the configuration the pod was built with leaves nothing
+// out and writes no such line.
+//
+// beta is declared after the build: the pod's record holds the files of every arm declared when
+// the pod was made, and an arm's file the record holds is told whether or not the pod mounts it.
+func TestALaunchLogsEachEntryItLeavesOutOnce(t *testing.T) {
+	t.Parallel()
+	const renamedTester = "/etc/legion-operator/role-tester-v2.yml"
+	declared := twoExperimentVariants()
+	for i := range declared {
+		declared[i].ConfigFilesField = "projects.LEGION.experiments." + declared[i].Experiment + ".variants." + declared[i].Name + ".config_files"
+	}
+	mountArms := func(o *Options, files []string) {
+		for _, file := range files {
+			mountOverlay(o, "arm-"+strings.TrimSuffix(path.Base(file), ".yml"), file, path.Base(file))
+		}
+	}
+	built := func(o *Options) {
+		operatorTells(o, sharedOverlay)
+		mountOverlay(o, "operator-overlay", sharedOverlay, "overlay.yml")
+		mountOverlay(o, "role-tester", testerOverlay, "role-tester.yml")
+		mountArms(o, alphaOverlays)
+		o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {testerOverlay}}
+		o.ExperimentVariants = declared[:2]
+	}
+	logs := &lockedLog{}
+	g := newRig(t, nil, withOptions(built))
+	spec := workerSpec(t)
+	spec.Variants = []runtime.Variant{declared[0]}
+	loc := g.spawn(spec)
+	restartedOver(t, g, loc, func(o *Options) {
+		operatorTells(o, sharedOverlay, projectOverlay)
+		mountOverlay(o, "operator-overlay", sharedOverlay, "overlay.yml")
+		mountOverlay(o, "operator-project", projectOverlay, "project.yml")
+		mountOverlay(o, "role-tester", renamedTester, "role-tester.yml")
+		mountArms(o, slices.Concat(alphaOverlays, betaOverlays))
+		o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {renamedTester}}
+		o.ExperimentVariants = declared
+		o.Log = slogTo(logs)
+	})
+	spec.Variants = []runtime.Variant{declared[0], declared[2]}
+	kept := g.resumeNext(loc, &spec)
+	if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("Resume replaced the pod %s with %s; this test is about the pod a launch keeps", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
+	}
+	startSent(t, g, 2)
+	lines := leftOutLines(logs)
+	if len(lines) != 1 {
+		t.Fatalf("the tester's generation 2 in the kept pod logged %d lines of the entries it left out, want one:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	for _, named := range []string{
+		"issue=" + spec.Issue, "role=tester", "generation=2", "pod=" + loc.Sandbox.PodUID,
+		projectOverlay + ": " + notRecordedReason,
+		renamedTester + ": " + notRecordedReason,
+		betaOverlays[0] + ": " + addedSinceReason,
+		"notCarried=[beta/on]", "record=recorded",
+	} {
+		if !strings.Contains(lines[0], named) {
+			t.Errorf("the tester's generation 2 in the kept pod logged\n%s\nwant the line to name %s", lines[0], named)
+		}
+	}
+
+	restartedOver(t, g, kept, func(o *Options) {
+		built(o)
+		o.Log = slogTo(logs)
+	})
+	spec.Variants = spec.Variants[:1]
+	if again := g.resumeNext(kept, &spec); again.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("Resume under the build's configuration replaced the pod %s with %s; this case is about the pod a launch keeps", loc.Sandbox.PodUID, again.Sandbox.PodUID)
+	}
+	startSent(t, g, 3)
+	if lines := leftOutLines(logs); len(lines) != 1 {
+		t.Errorf("after generation 3, started in the kept pod under the configuration it was built with, the log holds %d lines of entries a launch left out, want generation 2's alone:\n%s",
+			len(lines), strings.Join(lines, "\n"))
+	}
 }
