@@ -31,9 +31,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// settingsOverlaysRecord is the annotation of a pod template that records the settings overlays
-// the pod's launches are told (runtime/sandbox's settingsOverlaysAnnotation).
-const settingsOverlaysRecord = "legion.dev/settings-overlays"
+// settingsOverlaysAnnotation is the annotation of a pod template that records the settings
+// overlays the pod's launches are told (runtime/sandbox's settingsOverlaysAnnotation).
+const settingsOverlaysAnnotation = "legion.dev/settings-overlays"
 
 // The settings overlays of the test below, each a file under /etc/legion-operator: the operator's
 // shared one, the project's, which the deployment adds after the pod was made, and the
@@ -111,10 +111,10 @@ func TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays(t *testing.T) {
 	}
 	api.editTemplateMetadata(t, name, func(metadata map[string]any) {
 		annotations, _ := metadata["annotations"].(map[string]any)
-		if _, recorded := annotations[settingsOverlaysRecord]; !recorded {
-			t.Fatalf("the template the build wrote carries no %s annotation, so a template without it proves nothing; it carries %v", settingsOverlaysRecord, annotations)
+		if _, recorded := annotations[settingsOverlaysAnnotation]; !recorded {
+			t.Fatalf("the template the build wrote carries no %s annotation, so a template without it proves nothing; it carries %v", settingsOverlaysAnnotation, annotations)
 		}
-		delete(annotations, settingsOverlaysRecord)
+		delete(annotations, settingsOverlaysAnnotation)
 	})
 	podUID := api.runSandboxAgain(t, name, func(map[string]any) {})
 

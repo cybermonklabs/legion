@@ -680,7 +680,7 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 			}
 		})
 		spec := workerSpec(t)
-		spec.Variants = []runtime.Variant{{Experiment: "acme", Name: "on", ConfigFiles: []string{armFile}}}
+		spec.Variants = []runtime.Variant{{Experiment: "acme", Name: "on", ConfigFiles: []string{armFile}, ConfigFilesField: field}}
 		l := launchOf(t, declared, spec)
 		template := declared.podTemplate(l)
 		checkHeld(t, "arm-file-no-items", declared, template.Spec, unseenAt(armFile, "acme-config"))

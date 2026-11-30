@@ -473,14 +473,14 @@ type keptPod struct {
 	// building a pod now would tell this role and the pod's record does not hold. source is the
 	// key that names the entry (overlayEntry), and why the reason it is left out
 	// (overlayAnswer.told, overlayNotRecorded). A launch that leaves any out logs them in one line
-	// once its start is sent, with notCarried and record (relaunch).
+	// once its start is sent, with notCarried and overlaysRecord (relaunch).
 	leftOut []string
 	// notCarried is each arm of the launch's unit that carried lacks, as `<experiment>/<arm>`:
 	// the role runs outside such an arm, though it is still told the arm's files that the pod holds.
 	notCarried []string
-	// record is how the launch read the pod's settings overlays record for its role
+	// overlaysRecord is how the launch read the pod's settings overlays record for its role
 	// (recordedOverlays).
-	record overlayRecordState
+	overlaysRecord overlayRecordState
 	// store is the session store this pod was built under (heldSessionStore), the kind alone: it
 	// is all a start command names, since the URL itself is in the file the pod projects or its
 	// own launcher writes (sessionDSNFile). A pod created before the store was configured carries

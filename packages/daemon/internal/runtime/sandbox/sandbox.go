@@ -97,8 +97,8 @@ type Runtime struct {
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
 	// same order: the union every reader that holds a pod or the deployment and no tree takes,
 	// since any unit may be drawn into any arm — the pod's overlay drift (movedRoleOverlays), the
-	// arms' files a pod's settings overlays record holds (settingsOverlaysRecord), and the key a
-	// kept launch names an arm's file it leaves out by (armOverlaysField).
+	// arms' files a pod's settings overlays record holds (settingsOverlaysRecord), and the image
+	// probe, which reads one value per role per arm (probeManifest).
 	experimentVariants      []runtime.Variant
 	variantFiles            []string
 	providerKeys            map[string]string

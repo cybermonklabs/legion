@@ -610,7 +610,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if l.kept != nil && len(l.kept.leftOut) > 0 {
 		r.log.Warn("sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod's idle release",
 			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
-			"leftOut", l.kept.leftOut, "notCarried", l.kept.notCarried, "record", l.kept.record)
+			"leftOut", l.kept.leftOut, "notCarried", l.kept.notCarried, "record", l.kept.overlaysRecord)
 	}
 	r.nameSession(loc, l)
 	r.launchedDispatchToken(loc, carried)
@@ -722,7 +722,7 @@ func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
 	kept := keptPod{enrolled: r.enrollsIn(&spec, l.spec.Role), trades: r.tradesIn(&spec, l.spec.Role), store: kind,
 		checker: checker, recorded: recorded}
-	r.keptOverlays(&kept, s, podUID, seen, l.spec.Role, l.spec.Variants)
+	r.keptOverlays(&kept, s, podUID, seen, l)
 	return kept, true
 }
 
@@ -750,11 +750,10 @@ const (
 	overlayNotRecorded = "not in the pod's record"
 )
 
-// keptOverlays decides, once for a launch of role that keeps the pod podUID of the Sandbox read as
-// s, which settings overlays the role is told in that pod, and writes the answer on kept: told,
-// carried, leftOut, notCarried and record. seen are the mounts of the stored template's container
-// for the role, as the role sees them (roleMounts), and variants the arms the launch's unit was
-// drawn into (runtime.SpawnSpec.Variants).
+// keptOverlays decides, once for the launch l that keeps the pod podUID of the Sandbox read as s,
+// which settings overlays l's role is told in that pod, and writes the answer on kept: told,
+// carried, leftOut, notCarried and overlaysRecord. seen are the mounts of the stored template's
+// container for the role, as the role sees them (roleMounts).
 //
 // The candidates are the entries the pod was made for. A pod whose template carries a record
 // holding the role (recordedOverlays) offers the role's recorded entries, the operator's and then
@@ -763,8 +762,8 @@ const (
 // no record, made before the record existed, offers the configuration's entries as they read now,
 // the operator's (operatorOverlays) and then the role's own (role_config_files), in that order.
 // So does a pod whose record does not decode or holds no key for the role, which is logged once,
-// naming the Sandbox and the pod. Either list is followed by the files of variants, each arm's in
-// its own order.
+// naming the Sandbox and the pod. Either list is followed by the files of the arms l's unit was
+// drawn into (runtime.SpawnSpec.Variants), each arm's in its own order.
 //
 // Each candidate is told where the pod can be shown to hold it. The held test reads the stored
 // template (overlayHolding), and its answer decides together with whether the pod's record holds
@@ -774,12 +773,13 @@ const (
 //
 // leftOut is everything the launch does not tell out of two lists, each file once: the
 // candidates, each with the held test's reason, and the entries a launch building a pod now would
-// tell this role — the configuration's operator entries, the role's own and the files of variants
-// — of which one that is no candidate is left out as overlayNotRecorded. So an entry added since
-// a recorded pod was made, a renamed overlay's new path and an arm whose mount the pod lacks are
-// each named. A changed order names nothing, and neither does a recorded entry the configuration
-// dropped that the role is still told.
-func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []corev1.VolumeMount, role claim.Role, variants []runtime.Variant) {
+// tell this role — the configuration's operator entries, the role's own and the files of those
+// arms — of which one that is no candidate is left out as overlayNotRecorded. So an entry added
+// since a recorded pod was made, a renamed overlay's new path and an arm whose mount the pod lacks
+// are each named. A changed order names nothing, and neither does a recorded entry the
+// configuration dropped that the role is still told.
+func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []corev1.VolumeMount, l launch) {
+	role := l.spec.Role
 	operator, own := r.operatorOverlays(), r.roleConfigFiles[role]
 	configured := make([]overlayEntry, 0, len(operator)+len(own))
 	for _, file := range operator {
@@ -793,7 +793,7 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 		r.log.Warn("sandbox runtime: the settings overlays record of the pod this launch keeps cannot be read for its role; the role is told the configuration's entries that the pod can be shown to hold, as in a pod made before the record",
 			"sandbox", s.Name, "pod", podUID, "role", role, "error", err)
 	}
-	kept.record = state
+	kept.overlaysRecord = state
 	candidates := configured
 	if state == overlaysRecorded {
 		candidates = make([]overlayEntry, 0, len(recorded.Operator)+len(recorded.Own))
@@ -829,8 +829,8 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 	for _, entry := range candidates {
 		tell(entry)
 	}
-	for _, variant := range variants {
-		field, whole := r.armOverlaysField(variant), true
+	for _, variant := range l.spec.Variants {
+		field, whole := armOverlaysField(variant), true
 		for _, file := range variant.ConfigFiles {
 			whole = tell(overlayEntry{source: field, file: file, inRecord: state == overlaysRecorded && slices.Contains(arms, file)}) && whole
 		}
@@ -848,17 +848,11 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 }
 
 // armOverlaysField is the key the operator wrote variant's overlays under, as a drift of one of
-// them names it (movedRoleOverlays): the arm's own ConfigFilesField, or memoryOverlayField for the
-// `memory` block's own arm. An arm that carries neither is read off the declared arm of its
-// experiment and name (Options.ExperimentVariants), which carries the key.
-func (r *Runtime) armOverlaysField(variant runtime.Variant) string {
-	if variant.ConfigFilesField == "" && !variant.MemoryBlock {
-		if at := slices.IndexFunc(r.experimentVariants, func(declared runtime.Variant) bool {
-			return declared.Experiment == variant.Experiment && declared.Name == variant.Name
-		}); at >= 0 {
-			variant = r.experimentVariants[at]
-		}
-	}
+// them (movedRoleOverlays) and a kept launch that leaves one out (keptOverlays) name it:
+// memoryOverlayField for the `memory` block's own arm (runtime.Variant.MemoryBlock), else the
+// arm's own ConfigFilesField. Every arm a launch or the runtime is handed carries both, as
+// config.Project.ExperimentsDeclared sets them.
+func armOverlaysField(variant runtime.Variant) string {
 	if variant.MemoryBlock {
 		return memoryOverlayField
 	}

@@ -777,17 +777,12 @@ func (r *Runtime) movedRoleOverlays(pod corev1.PodSpec, role claim.Role) (movedA
 		for _, variant := range r.experimentVariants {
 			for _, file := range variant.ConfigFiles {
 				if held, want, moved := r.movedOverlay(seen, pod.Volumes, file); moved {
-					// The key the operator wrote these overlays under, carried on the arm
-					// (runtime.Variant.ConfigFilesField): the experiment's own
-					// `…experiments.<name>.variants.<arm>.config_files` for an arm of the
-					// `experiments` key, so a drift names a key an operator can find in the
-					// file. The `memory` block's own arm (runtime.Variant.MemoryBlock) is named
-					// as it was before any experiment was declared, memoryOverlayField.
-					field := variant.ConfigFilesField
-					if variant.MemoryBlock {
-						field = memoryOverlayField
-					}
-					return movedAddress{where: field + " " + file, held: held, handed: want}, true
+					// The key the operator wrote these overlays under (armOverlaysField): the
+					// experiment's own `…experiments.<name>.variants.<arm>.config_files` for an
+					// arm of the `experiments` key, so a drift names a key an operator can find in
+					// the file, and for the `memory` block's own arm the name it had before any
+					// experiment was declared, memoryOverlayField.
+					return movedAddress{where: armOverlaysField(variant) + " " + file, held: held, handed: want}, true
 				}
 			}
 		}

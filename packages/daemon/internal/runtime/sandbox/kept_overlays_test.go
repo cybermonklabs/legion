@@ -40,13 +40,7 @@ const leavesOutMessage = "sandbox runtime: the pod this launch keeps cannot be s
 // leftOutLines are the lines of logs a launch that kept its pod wrote for the entries it left out
 // (leavesOutMessage).
 func leftOutLines(logs *lockedLog) []string {
-	var lines []string
-	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, leavesOutMessage) {
-			lines = append(lines, strings.TrimSuffix(line, "\n"))
-		}
-	}
-	return lines
+	return linesHolding(logs.String(), leavesOutMessage)
 }
 
 // operatorTells sets the operator's own PI_CONFIG_FILES (runtime.kubernetes.pod env) to entries,
@@ -80,11 +74,11 @@ func alphaArms() []runtime.Variant {
 }
 
 // drawnIntoAlpha is the tester's launch for a tree drawn into alpha's `on` arm, as the draw hands
-// the arm to a launch: its names and its files.
+// the arm to a launch: the declared arm itself, its names, its files and the key they stand under.
 func drawnIntoAlpha(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := workerSpec(t)
-	spec.Variants = []runtime.Variant{{Experiment: "alpha", Name: "on", ConfigFiles: []string{armOverlay}}}
+	spec.Variants = alphaArms()[:1]
 	return spec
 }
 
@@ -256,8 +250,8 @@ func TestAKeptPodsRoleIsToldNoEntryThePodLacks(t *testing.T) {
 			if want := []string{"pod.env PI_CONFIG_FILES " + tc.added + ": " + notRecordedReason}; !slices.Equal(kept.leftOut, want) {
 				t.Errorf("the launch leaves out %q, want exactly %q", kept.leftOut, want)
 			}
-			if string(kept.record) != "recorded" {
-				t.Errorf("the launch reads the pod's record as %q, want recorded", kept.record)
+			if string(kept.overlaysRecord) != "recorded" {
+				t.Errorf("the launch reads the pod's record as %q, want recorded", kept.overlaysRecord)
 			}
 			if lines := leftOutLines(logs); len(lines) != 1 || !strings.Contains(lines[0], tc.added+": "+notRecordedReason) {
 				t.Errorf("the launch logged %q, want one line naming %s as %s", lines, tc.added, notRecordedReason)
@@ -434,8 +428,8 @@ func TestAPodWithNoRecordIsKeptAndToldTheEntriesItHolds(t *testing.T) {
 		t.Errorf("the tester's generation 2 in the kept pod with no record is told PI_CONFIG_FILES = %q, want exactly %q: the pod holds no %s", got, want, projectOverlay)
 	}
 	kept := keptOf(t, g, r2, loc, workerSpec(t))
-	if string(kept.record) != "none" {
-		t.Errorf("the launch reads the pod's record as %q, want none", kept.record)
+	if string(kept.overlaysRecord) != "none" {
+		t.Errorf("the launch reads the pod's record as %q, want none", kept.overlaysRecord)
 	}
 	if want := []string{"pod.env PI_CONFIG_FILES " + projectOverlay + ": " + addedSinceReason}; !slices.Equal(kept.leftOut, want) {
 		t.Errorf("the launch leaves out %q, want exactly %q", kept.leftOut, want)
@@ -460,8 +454,8 @@ func TestAPodWithNoRecordIsKeptAndToldTheEntriesItHolds(t *testing.T) {
 			if !readable {
 				t.Fatal("keptBy answers that the template cannot be read, which replaces the pod: a record is no reason to replace one")
 			}
-			if string(kept.record) != "unreadable" {
-				t.Errorf("the launch reads the pod's record as %q, want unreadable", kept.record)
+			if string(kept.overlaysRecord) != "unreadable" {
+				t.Errorf("the launch reads the pod's record as %q, want unreadable", kept.overlaysRecord)
 			}
 			if want := []string{sharedOverlay, imageOverlay, testerOverlay}; !slices.Equal(kept.told, want) {
 				t.Errorf("the launch tells %q, want exactly %q, as of a pod with no record", kept.told, want)

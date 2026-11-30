@@ -64,11 +64,12 @@ func memoryVariants(files []string) []runtime.Variant {
 	}
 }
 
-// memorySpec is a launch for an issue whose tree was drawn into the memory group.
+// memorySpec is a launch for an issue whose tree was drawn into the memory group: the block's own
+// memory arm, as the draw hands it to a launch.
 func memorySpec(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := workerSpec(t)
-	spec.Variants = []runtime.Variant{{Experiment: "memory", Name: "memory", ConfigFiles: memoryOverlays}}
+	spec.Variants = memoryVariants(memoryOverlays)[:1]
 	return spec
 }
 
@@ -173,8 +174,9 @@ func TestAKeptPodHoldingTheMemoryOverlaysTellsALaunchInNoMemoryGroupNone(t *test
 	t.Parallel()
 	r := memoryRuntime(t, memoryOverlays)
 	own := slices.Concat([]string{operatorPod().Env["PI_CONFIG_FILES"]}, roleFiles[claim.RoleTester])
-	s := &sandbox{Spec: sandboxSpec{PodTemplate: r.podTemplate(launchOf(t, r, memorySpec(t)))}}
-	inGroup, readable := r.keptBy(s, "", launchOf(t, r, memorySpec(t)))
+	inGroupLaunch := launchOf(t, r, memorySpec(t))
+	s := &sandbox{Spec: sandboxSpec{PodTemplate: r.podTemplate(inGroupLaunch)}}
+	inGroup, readable := r.keptBy(s, "", inGroupLaunch)
 	if !readable {
 		t.Fatal("keptBy could not read the pod's template")
 	}
