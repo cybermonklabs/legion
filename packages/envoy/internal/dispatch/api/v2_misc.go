@@ -310,6 +310,8 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parameters.who = who
+	// The line names the search's key beside its shape, as /api/v1's does (searchRequestKey).
+	parameters.logKey = s.searchRequestKey(parameters)
 	response, err := s.searchAnswer(r, parameters)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

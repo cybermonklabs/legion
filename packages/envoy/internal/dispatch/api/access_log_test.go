@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -283,14 +284,14 @@ func sendSearch(t *testing.T, handler http.Handler, logged *logBuffer, path stri
 	return lines[0], key
 }
 
-// unkeyedHashes are the hashes of the search query names that a reader of the log could make
-// without the server's key, each cut to the 16 hex characters the line keeps: SHA-256 of q,
-// SHA-256 of the normalized request searchRequestKey hashes, and HMAC-SHA256 of that request under
-// the empty key. The normalized request is written here from the parameters as D5 lists them,
-// not by the server's own code, for a search that names no updated_since, kind, limit or offset and
-// asks for no display trees; its as_of is the cut, in RFC 3339 UTC to the microsecond as a cut
-// holds it, or empty for a search of the present.
-func unkeyedHashes(t *testing.T, query url.Values) []string {
+// searchNormalizedRequest is the normalized request searchRequestKey hashes for query, written
+// here from the parameters as D5 and the README's search_key list them, not by the server's own
+// code, for a search that names no updated_since or from, kind, limit or offset and asks for no
+// display trees: twelve members, the last its as_of, the cut in RFC 3339 UTC to the microsecond
+// as a cut holds it, or empty for a search of the present. A /api/v2 search that names two or
+// more project values or a to carries two more: those projects in the order asked, each once,
+// its project member then empty, and to in RFC 3339 UTC with nanoseconds, or empty.
+func searchNormalizedRequest(t *testing.T, query url.Values) []byte {
 	t.Helper()
 	asOf := ""
 	if query.Has(asOfParameter) {
@@ -300,17 +301,54 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 		}
 		asOf = cut.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
 	}
-	q := strings.TrimSpace(query.Get("q"))
-	normalized, _ := json.Marshal([]any{q, query.Get("project"), query.Get("number_project"), query.Get("status"),
-		query.Get("author"), "", 0, searchDefaultLimit, 0, query.Get("keywords_only") == "true", false, asOf})
-	textSum := sha256.Sum256([]byte(q))
+	projects := []string{}
+	for _, project := range query["project"] {
+		if !slices.Contains(projects, project) {
+			projects = append(projects, project)
+		}
+	}
+	project := ""
+	if len(projects) == 1 {
+		project, projects = projects[0], []string{}
+	}
+	members := []any{strings.TrimSpace(query.Get("q")), project, query.Get("number_project"), query.Get("status"),
+		query.Get("author"), "", 0, searchDefaultLimit, 0, query.Get("keywords_only") == "true", false, asOf}
+	if len(projects) > 0 || query.Has("to") {
+		until := ""
+		if query.Has("to") {
+			to, err := time.Parse(time.RFC3339Nano, query.Get("to"))
+			if err != nil {
+				t.Fatalf("read the search's to %q: %v", query.Get("to"), err)
+			}
+			until = to.UTC().Format(time.RFC3339Nano)
+		}
+		members = append(members, projects, until)
+	}
+	normalized, _ := json.Marshal(members)
+	return normalized
+}
+
+// keyedSearchHash is the search_key of normalized under key: the first 16 hex characters of its
+// HMAC-SHA256.
+func keyedSearchHash(key, normalized []byte) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(normalized)
+	return hex.EncodeToString(mac.Sum(nil))[:16]
+}
+
+// unkeyedHashes are the hashes of the search query names that a reader of the log could make
+// without the server's key, each cut to the 16 hex characters the line keeps: SHA-256 of q,
+// SHA-256 of the normalized request searchRequestKey hashes (searchNormalizedRequest), and
+// HMAC-SHA256 of that request under the empty key.
+func unkeyedHashes(t *testing.T, query url.Values) []string {
+	t.Helper()
+	normalized := searchNormalizedRequest(t, query)
+	textSum := sha256.Sum256([]byte(strings.TrimSpace(query.Get("q"))))
 	requestSum := sha256.Sum256(normalized)
-	emptyKey := hmac.New(sha256.New, nil)
-	emptyKey.Write(normalized)
 	return []string{
 		hex.EncodeToString(textSum[:])[:16],
 		hex.EncodeToString(requestSum[:])[:16],
-		hex.EncodeToString(emptyKey.Sum(nil))[:16],
+		keyedSearchHash(nil, normalized),
 	}
 }
 
@@ -589,8 +627,10 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 }
 
 // The key is made when a server is registered and never written: two servers registered in one
-// test answer the same search under two keys, each server holds a key of 32 bytes, and no line
-// either server wrote, from its registration to its answer, holds either key in hex.
+// test answer the same search under two keys, each the HMAC-SHA256 under that server's key of
+// the twelve members of the normalized request (searchNormalizedRequest), each server holds a key
+// of 32 bytes, and no line either server wrote, from its registration to its answer, holds either
+// key in hex.
 func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	logged := captureLog(t)
@@ -601,6 +641,15 @@ func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
 	_, secondKey := sendSearch(t, second, logged, "/api/v1/search", query, false)
 	if firstKey == secondKey {
 		t.Fatalf("two servers named the same search %s, want a key of each server's own", firstKey)
+	}
+	normalized := searchNormalizedRequest(t, query)
+	for name, server := range map[string]struct {
+		key   []byte
+		named string
+	}{"the first server": {firstServer.searchLogKey, firstKey}, "the second server": {secondServer.searchLogKey, secondKey}} {
+		if want := keyedSearchHash(server.key, normalized); server.named != want {
+			t.Errorf("%s named the search %s, want %s, the HMAC under its key of the twelve members %s", name, server.named, want, normalized)
+		}
 	}
 
 	for name, key := range map[string][]byte{"the first server's": firstServer.searchLogKey, "the second server's": secondServer.searchLogKey} {
@@ -617,6 +666,276 @@ func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
 	if bytes.Equal(firstServer.searchLogKey, secondServer.searchLogKey) {
 		t.Fatalf("two servers hold one key %x", firstServer.searchLogKey)
 	}
+}
+
+// The two queries of newV2SearchShapeServer that reach a shape of their own: the one its embedder
+// refuses, whose search is answered by keywords alone, and one holding a word no item holds, which
+// matches nothing as typed and runs again over its rarest words.
+const v2DegradedQuery, v2BroadenedQuery = "lighthouse keeper", "lighthouse zzzabsent"
+
+// The two projects of newV2SearchShapeServer.
+const v2ShapeProjectA, v2ShapeProjectB = "SHAPEA", "SHAPEB"
+
+// newV2SearchShapeServer is TestASearchsRequestLineNamesItsKeyAndShape's fixture over two
+// projects: in each an issue and a comment the queries' words match, embedded, with the search
+// terms' statistics counted and the embeddings' project fill done, on a server whose every
+// statement the tracer it answers records, beside the server's database.
+func newV2SearchShapeServer(t *testing.T) (http.Handler, *store.Store, *backendStatements) {
+	t.Helper()
+	embedder := refusingQueryEmbedder{
+		fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{v2BroadenedQuery: queryVector()}},
+		refused:      v2DegradedQuery,
+	}
+	statements := &backendStatements{}
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, tracer: statements})
+	for _, project := range []string{v2ShapeProjectA, v2ShapeProjectB} {
+		issue := createInteractionIssue(t, handler, project, "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+		searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
+	}
+	processAllPending(t, database, embedder)
+	RefreshEverySearchTermStats(context.Background(), database.Pool)
+	recordEmbeddingProjectKeyFill(t, database, true)
+	return handler, database, statements
+}
+
+// A /api/v2 search's request line names the keyed hash of its request as search_key and the
+// statement it chose as search_shape, as a /api/v1 search's does
+// (TestASearchsRequestLineNamesItsKeyAndShape, R8), in each shape the two versions share:
+// keywords alone, keywords because no embedder answered, each of the three meaning statements, a
+// broadened run of a keyword and of a meaning search, and none for a query of stop words alone.
+// The line holds no query text and no hash of it a reader could make without the key
+// (unkeyedHashes).
+func TestAV2SearchsLineNamesItsKeyAndShape(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	handler, _, _ := newV2SearchShapeServer(t)
+	logged := captureLog(t)
+	for _, shape := range []struct {
+		name  string
+		query url.Values
+		want  string
+	}{
+		{"keywords only", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}, "keyword"},
+		{"keywords because no embedder answered", url.Values{"q": {v2DegradedQuery}}, "keyword-degraded"},
+		{"meaning over every project", url.Values{"q": {"lighthouse"}}, "meaning-every"},
+		{"meaning over one project once the fill is done",
+			url.Values{"q": {"lighthouse"}, "project": {v2ShapeProjectA}}, "meaning-scoped"},
+		{"meaning joined for a filtered search", url.Values{"q": {"lighthouse"}, "author": {"alice"}}, "meaning-joined"},
+		{"keywords only, broadened", url.Values{"q": {v2BroadenedQuery}, "keywords_only": {"true"}}, "keyword+broadened"},
+		{"meaning, broadened", url.Values{"q": {v2BroadenedQuery}}, "meaning-every+broadened"},
+		{"stop words alone", url.Values{"q": {"the of"}}, "none"},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			line, _ := sendSearch(t, handler, logged, "/api/v2/search-results", shape.query, false)
+			if got, _ := horizontest.Field(line, "search_shape"); got != shape.want {
+				t.Errorf("the request line names no search_shape=%s: %s", shape.want, line)
+			}
+			requireNoQueryOnTheLine(t, line, shape.query)
+		})
+	}
+}
+
+// Each member a /api/v2 search adds to the normalized request moves its key (R8). Two searches
+// that each name two project values and differ in one of them are named by two search_key values,
+// and so are a search of two projects and the same search of one, two that differ only in to,
+// over two projects or over every project, and a search with to and the same without it. The same
+// search sent again is named by one key, and so are two spellings the handler reads as one
+// request: a project named twice, and a to in another zone at the same instant. Each key is the
+// HMAC under the server's key of the normalized request searchNormalizedRequest writes, the
+// projects and to among its members, and the line holds no hash of that request a reader could
+// make without the key (unkeyedHashes).
+func TestEachV2SearchMemberMovesTheKey(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	logged := captureLog(t)
+	const route = "/api/v2/search-results"
+	const to, later, elsewhere = "2026-01-02T03:04:05Z", "2026-01-02T03:04:06Z", "2026-01-02T05:04:05+02:00"
+	search := func(t *testing.T, query url.Values) string {
+		t.Helper()
+		line, key := sendSearch(t, handler, logged, route, query, false)
+		if normalized := searchNormalizedRequest(t, query); key != keyedSearchHash(served.searchLogKey, normalized) {
+			t.Errorf("GET %s?%s was named %s, want the HMAC under the server's key of %s", route, query.Encode(), key, normalized)
+		}
+		requireNoQueryOnTheLine(t, line, query)
+		return key
+	}
+	// v2 is a search for lighthouse ending at to, none where to is empty, over projects.
+	v2 := func(to string, projects ...string) url.Values {
+		query := url.Values{"q": {"lighthouse"}}
+		if len(projects) > 0 {
+			query["project"] = projects
+		}
+		if to != "" {
+			query.Set("to", to)
+		}
+		return query
+	}
+	for _, pair := range []struct {
+		name          string
+		first, second url.Values
+		same          bool
+	}{
+		{"two projects each, one of them another", v2("", "MOVEA", "MOVEB"), v2("", "MOVEA", "MOVEC"), false},
+		{"two projects and one", v2("", "MOVEA", "MOVEB"), v2("", "MOVEA"), false},
+		{"only to, over two projects", v2(to, "MOVEA", "MOVEB"), v2(later, "MOVEA", "MOVEB"), false},
+		{"only to, over every project", v2(to), v2(later), false},
+		{"a to and none", v2("", "MOVEA", "MOVEB"), v2(to, "MOVEA", "MOVEB"), false},
+		{"the same search sent again", v2(to, "MOVEA", "MOVEB"), v2(to, "MOVEA", "MOVEB"), true},
+		{"a project named twice", v2(to, "MOVEA", "MOVEB", "MOVEB"), v2(to, "MOVEA", "MOVEB"), true},
+		{"to in another zone at the same instant", v2(to, "MOVEA", "MOVEB"), v2(elsewhere, "MOVEA", "MOVEB"), true},
+	} {
+		t.Run(pair.name, func(t *testing.T) {
+			first, second := search(t, pair.first), search(t, pair.second)
+			switch {
+			case pair.same && first != second:
+				t.Errorf("GET %s?%s and ?%s were named %s and %s, want one key", route, pair.first.Encode(), pair.second.Encode(), first, second)
+			case !pair.same && first == second:
+				t.Errorf("GET %s?%s and ?%s were both named %s, want two keys", route, pair.first.Encode(), pair.second.Encode(), first)
+			}
+		})
+	}
+}
+
+// Each statement only /api/v2's search runs, over several projects or with an end to its window,
+// names a search_shape of its own on the request line (R8). A search of two projects and the same
+// search of one name two shapes, and so do a search with to and the same without it. The shape is
+// the one the search would name without them followed by -several, -until or -several-until,
+// before +broadened, and each of the ten shapes that makes names one statement, which the tracer
+// reads as the one search statement the request ran, the embeddings' project fill done:
+// keyword-several, keyword-until and keyword-several-until for the keyword statements of keywords
+// alone, the same after keyword-degraded for those statements because no embedder answered,
+// meaning-scoped-several (meaningSeveral) and meaning-joined-several (meaningSeveralJoined,
+// narrowed by an author), and meaning-joined-until (meaningJoinedUntil) and
+// meaning-joined-several-until (meaningSeveralJoinedUntil), the meaning statements that bind to,
+// joined ones since to is a filter. A broadened run names its shape followed by +broadened and
+// runs its statement twice, and a query of stop words alone, which runs no statement, names none
+// whatever projects and to it names. The keyword read a meaning statement the server ended falls
+// back to is named on search_fallback as its shape would name it: keyword-several for a search of
+// two projects, whose search_shape keeps the meaning statement's meaning-scoped-several.
+func TestEachV2OnlyStatementLogsAShapeOfItsOwn(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	handler, database, statements := newV2SearchShapeServer(t)
+	logged := captureLog(t)
+	const route = "/api/v2/search-results"
+	// to ends the window after every item of the fixture was written, so a search with it matches
+	// what the same search without it matches, and is not broadened for matching nothing.
+	to := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	both := []string{v2ShapeProjectA, v2ShapeProjectB}
+
+	shapeOf := func(t *testing.T, query url.Values) string {
+		t.Helper()
+		line, _ := sendSearch(t, handler, logged, route, query, false)
+		shape, _ := horizontest.Field(line, "search_shape")
+		return shape
+	}
+	for _, pair := range []struct {
+		name          string
+		first, second url.Values
+	}{
+		{"two projects and one, keywords alone",
+			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "project": both},
+			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "project": {v2ShapeProjectA}}},
+		{"two projects and one, by meaning",
+			url.Values{"q": {"lighthouse"}, "project": both},
+			url.Values{"q": {"lighthouse"}, "project": {v2ShapeProjectA}}},
+		{"a to and none, keywords alone",
+			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "to": {to}},
+			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}},
+		{"a to and none, by meaning",
+			url.Values{"q": {"lighthouse"}, "to": {to}},
+			url.Values{"q": {"lighthouse"}}},
+	} {
+		t.Run(pair.name, func(t *testing.T) {
+			if first, second := shapeOf(t, pair.first), shapeOf(t, pair.second); first == second {
+				t.Errorf("GET %s?%s and ?%s both named search_shape=%s, want two shapes", route, pair.first.Encode(), pair.second.Encode(), first)
+			}
+		})
+	}
+
+	// names names each text of the set of every kind, which a search naming no kind runs.
+	own := searchKinds(0).statements()
+	names := map[string]string{
+		own.keyword: "keyword", own.keywordSeveral: "keywordSeveral", own.keywordUntil: "keywordUntil",
+		own.keywordSeveralUntil: "keywordSeveralUntil", own.meaningEvery: "meaningEvery",
+		own.meaningScoped: "meaningScoped", own.meaningJoined: "meaningJoined", own.meaningSeveral: "meaningSeveral",
+		own.meaningSeveralJoined: "meaningSeveralJoined", own.meaningJoinedUntil: "meaningJoinedUntil",
+		own.meaningSeveralJoinedUntil: "meaningSeveralJoinedUntil",
+	}
+	if len(names) != 11 {
+		t.Fatalf("the set of every kind builds %d distinct texts, want 11: a text two statements share is named for one of them alone", len(names))
+	}
+	// ranSince counts each of the set's texts the server started since the statement mark.
+	ranSince := func(mark int) map[string]int {
+		ran := map[string]int{}
+		for _, seen := range statements.statements()[mark:] {
+			if name, searched := names[seen.sql]; searched {
+				ran[name]++
+			}
+		}
+		return ran
+	}
+	for _, row := range []struct {
+		want      string
+		query     url.Values
+		statement string
+		runs      int
+	}{
+		{"keyword-several", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "project": both}, own.keywordSeveral, 1},
+		{"keyword-until", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "to": {to}}, own.keywordUntil, 1},
+		{"keyword-several-until",
+			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "project": both, "to": {to}}, own.keywordSeveralUntil, 1},
+		{"keyword-degraded-several", url.Values{"q": {v2DegradedQuery}, "project": both}, own.keywordSeveral, 1},
+		{"keyword-degraded-until", url.Values{"q": {v2DegradedQuery}, "to": {to}}, own.keywordUntil, 1},
+		{"keyword-degraded-several-until",
+			url.Values{"q": {v2DegradedQuery}, "project": both, "to": {to}}, own.keywordSeveralUntil, 1},
+		{"meaning-scoped-several", url.Values{"q": {"lighthouse"}, "project": both}, own.meaningSeveral, 1},
+		{"meaning-joined-several",
+			url.Values{"q": {"lighthouse"}, "project": both, "author": {"alice"}}, own.meaningSeveralJoined, 1},
+		{"meaning-joined-until", url.Values{"q": {"lighthouse"}, "to": {to}}, own.meaningJoinedUntil, 1},
+		{"meaning-joined-several-until",
+			url.Values{"q": {"lighthouse"}, "project": both, "to": {to}}, own.meaningSeveralJoinedUntil, 1},
+		{"keyword-several+broadened",
+			url.Values{"q": {v2BroadenedQuery}, "keywords_only": {"true"}, "project": both}, own.keywordSeveral, 2},
+		{"meaning-joined-several-until+broadened",
+			url.Values{"q": {v2BroadenedQuery}, "project": both, "to": {to}}, own.meaningSeveralJoinedUntil, 2},
+		{"none", url.Values{"q": {"the of"}, "project": both, "to": {to}}, "", 0},
+	} {
+		t.Run(row.want, func(t *testing.T) {
+			mark := len(statements.statements())
+			line, _ := sendSearch(t, handler, logged, route, row.query, false)
+			if got, _ := horizontest.Field(line, "search_shape"); got != row.want {
+				t.Errorf("GET %s?%s names search_shape=%s, want %s: %s", route, row.query.Encode(), got, row.want, line)
+			}
+			ran := ranSince(mark)
+			want := map[string]int{}
+			if row.runs > 0 {
+				want[names[row.statement]] = row.runs
+			}
+			if !maps.Equal(ran, want) {
+				t.Errorf("GET %s?%s, which names %s, ran %v of the search's statements, want %v", route, row.query.Encode(), row.want, ran, want)
+			}
+			requireNoQueryOnTheLine(t, line, row.query)
+		})
+	}
+
+	t.Run("keyword fallback after a meaning timeout over two projects", func(t *testing.T) {
+		endSearchStatementsAt(t, 100*time.Millisecond)
+		release := holdMeaningStatements(t, database)
+		defer release()
+		query := url.Values{"q": {"lighthouse"}, "project": both}
+		mark := len(statements.statements())
+		line, key := sendSearch(t, handler, logged, route, query, false)
+		if shape, _ := horizontest.Field(line, "search_shape"); shape != "meaning-scoped-several" {
+			t.Errorf("the request line lost the meaning statement's shape meaning-scoped-several: %s", line)
+		}
+		if fallback, _ := horizontest.Field(line, "search_fallback"); fallback != "keyword-several" {
+			t.Errorf("the request line names search_fallback=%s, want keyword-several: %s", fallback, line)
+		}
+		if ran, want := ranSince(mark), map[string]int{"meaningSeveral": 1, "keywordSeveral": 1}; !maps.Equal(ran, want) {
+			t.Errorf("GET %s?%s ran %v of the search's statements, want %v", route, query.Encode(), ran, want)
+		}
+		requireSearchWarning(t, logged, "dispatch search: meaning statement ended", key, "meaning-scoped-several")
+		requireNoQueryOnTheLine(t, line, query)
+	})
 }
 
 // The answerer's own search (goingSearch) runs on a context of the going request's, which still
