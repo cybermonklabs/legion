@@ -1,7 +1,9 @@
 kind: Added
 body: |-
-  The Dispatch OpenAPI document declares `ask_leading_blocks` on `GET /api/v1/reference-targets`,
-  which gives each ask's member the leading blocks of its question as `text_tree`.
+  The Dispatch OpenAPI document declares `leading_blocks` on `GET /api/v1/reference-targets`, the
+  names read that gives each ask's, comment's and message's member the leading blocks of its text
+  as `text_tree`, and both documents declare `artifact_kind` and `latest_version` on a reference
+  target, which a member naming a document carries under that option.
 time: 2026-11-30T06:00:00Z
 custom:
     Issue: INFRA-6706

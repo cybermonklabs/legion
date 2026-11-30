@@ -4714,8 +4714,13 @@ type GraphReferences struct {
 // after the first, as the coverage and the results reads take it, and any other block answers the
 // tree of its stored text as it stands. A block of a comment, a message or an ask whose closing
 // fence stands four spaces or a tab in answers the tree of its whole stored text, its opening line
-// included, since that fence closes nothing in its text. Only a member whose Kind is block carries
-// one, and only for a caller that sent `Dispatch-Trees: 1`.
+// included, since that fence closes nothing in its text. A member whose Kind is block carries one
+// for a caller that sent `Dispatch-Trees: 1`. With `leading_blocks=true` such a caller is also
+// given one on a member naming an ask, a comment or a message that is not gone and not deleted:
+// the leading blocks of the tree the item's own read answers for its text (question_tree,
+// body_tree), whole and in order, up to and including the first at which their text reaches 240
+// runes; and a member naming a block pinned to a version is named, and given its tree, by the
+// text that version held. Without the option no member of any other kind carries one.
 type ReferenceTarget struct {
 	Ref  string `json:"ref"`
 	Kind string `json:"kind"`
@@ -4737,6 +4742,16 @@ type ReferenceTarget struct {
 	DeletedAt *time.Time  `json:"deleted_at,omitempty"`
 	DeletedBy *Actor      `json:"deleted_by,omitempty"`
 	TextTree  DisplayTree `json:"text_tree,omitempty"`
+	// ArtifactKind and LatestVersion are a document's kind (doc, image, file) and its greatest
+	// version number, as its own summary gives them (GET /api/v1/issues/{key}/summary, GET
+	// /api/v1/projects/{key}/artifacts/{slug}/summary), on a member naming a document - an
+	// issue's spec or another document of it, a project document, an agent conversation's
+	// document, pinned to a version or not - that is not gone, in an answer to a request that
+	// sent `leading_blocks=true`: a link draws an image document's picture from them. Both are
+	// absent on every other member, on every member of an answer without the option, and
+	// LatestVersion on a document with no version.
+	ArtifactKind  string `json:"artifact_kind,omitempty"`
+	LatestVersion *int   `json:"latest_version,omitempty"`
 }
 
 // ReferenceTargets is GET /api/v1/reference-targets: one member per ?ref= the request named, in

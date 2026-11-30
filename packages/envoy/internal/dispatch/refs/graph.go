@@ -568,14 +568,19 @@ func Node(ctx context.Context, q Queryer, who model.Actor, kind, id string, byRe
 // the one entry for a target nothing addresses now: a block of a deleted post. Text is the text
 // Name is cut from, whole: an ask's question, a comment's or a message's body, an issue's or a
 // component's title, a document's name and a block's stored excerpt; "" for a person, a session
-// and a role, whose node holds no text.
+// and a role, whose node holds no text. ArtifactKind and LatestVersion are a document's kind and
+// greatest version number, as GET /api/v1/issues/{key}/summary and the project document's
+// summary give them, read by the statement that reads its name; "" and nil on a target of any
+// other kind, and LatestVersion nil too on a document with no version.
 type TargetName struct {
-	Name      string
-	Text      string
-	Gone      bool
-	EditedAt  *time.Time
-	DeletedAt *time.Time
-	DeletedBy *model.Actor
+	Name          string
+	Text          string
+	Gone          bool
+	EditedAt      *time.Time
+	DeletedAt     *time.Time
+	DeletedBy     *model.Actor
+	ArtifactKind  string
+	LatestVersion *int
 }
 
 // TargetNames is the words each of targets is named by where who is shown a reference to it
@@ -614,6 +619,7 @@ func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 	for key, node := range nodes {
 		names[Target{Kind: key[0], ID: key[1]}] = TargetName{
 			Name: node.name(origins), Text: node.text, EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
+			ArtifactKind: node.artifactKind, LatestVersion: node.latestVersion,
 		}
 	}
 	if err := deletedPostBlocks(ctx, q, who, targets, names); err != nil {
@@ -675,11 +681,14 @@ func deletedPostBlocks(ctx context.Context, q Queryer, who model.Actor, targets 
 }
 
 // resolvedNode is a graph node with the text an excerpt is cut from: a block's is its stored
-// excerpt, already cut.
+// excerpt, already cut. A document's also carries its kind and its greatest version number, nil
+// for one with no version, which TargetNames answers beside its name (TargetName).
 type resolvedNode struct {
 	model.GraphNode
-	text   string
-	refKey string
+	text          string
+	refKey        string
+	artifactKind  string
+	latestVersion *int
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes
@@ -804,7 +813,8 @@ func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 
 // loadArtifactNodes resolves artifact nodes. An artifact is made by its creator; its last change
 // is its latest version, by that version's authors. It belongs to its issue, else to the session
-// whose conversation owns it, else (a project document) to no node.
+// whose conversation owns it, else (a project document) to no node. Its kind and the number of
+// that latest version are read beside them, for TargetNames (resolvedNode).
 func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	predicate := `a.id::text = any($1)`
 	if byRefKey {
@@ -812,10 +822,10 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, latest.authors, latest.created_at
+		       a.created_by, a.created_at, latest.authors, latest.created_at, latest.number
 		from artifacts a
 		left join lateral (
-			select v.authors, v.created_at from artifact_versions v
+			select v.authors, v.created_at, v.number from artifact_versions v
 			where v.artifact_id = a.id order by v.number desc limit 1
 		) latest on true
 		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2"), ids, VisibilityArg(who))
@@ -830,7 +840,8 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 		var createdBy, authors []byte
 		var createdAt time.Time
 		var versionAt *time.Time
-		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &name, &kind, &primary, &createdBy, &createdAt, &authors, &versionAt); err != nil {
+		var latestVersion *int
+		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &name, &kind, &primary, &createdBy, &createdAt, &authors, &versionAt, &latestVersion); err != nil {
 			return fmt.Errorf("scan artifact node: %w", err)
 		}
 		lookup := id
@@ -847,7 +858,7 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 		case session != nil:
 			node.Parent = &model.NodeParent{Kind: "session", ID: *session}
 		}
-		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey}
+		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey, artifactKind: kind, latestVersion: latestVersion}
 	}
 	return rows.Err()
 }

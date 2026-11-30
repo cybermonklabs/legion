@@ -39704,6 +39704,9 @@
           "ambiguous": {
             "type": "boolean"
           },
+          "artifact_kind": {
+            "type": "string"
+          },
           "deleted_at": {
             "format": "date-time",
             "type": "string"
@@ -39720,6 +39723,9 @@
           },
           "kind": {
             "type": "string"
+          },
+          "latest_version": {
+            "type": "integer"
           },
           "name": {
             "type": "string"

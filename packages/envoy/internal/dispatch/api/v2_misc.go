@@ -199,7 +199,9 @@ type referenceTargetsV2Query struct {
 // listReferenceTargetsV2 answers GET /api/v2/reference-targets: one page of the members GET
 // /api/v1/reference-targets answers whole (referenceTargets), read from the decoded query, under
 // an ETag of its own. The trees are resolved before the tag is made, as the v1 read resolves them,
-// because the tag hashes them. It has no `ask_trees`, so it gives no ask's member a tree.
+// because the tag hashes them. It takes no `leading_blocks`, so it answers no names read: no
+// ask's, comment's, message's or document's member carries a tree or a document's fields, and a
+// reference the grammar cannot read refuses it.
 func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

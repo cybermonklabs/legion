@@ -1,11 +1,13 @@
 kind: Added
 body: |-
-  `GET /api/v1/reference-targets` takes `ask_leading_blocks=true`: for a caller that sent
-  `Dispatch-Trees: 1`, each member naming an ask carries the leading blocks of its question's
-  tree as `text_tree` (the blocks of the ask read's `question_tree`, whole, up to the first at
-  which their text reaches 240 runes). The dashboard's reference labels name asks from this one
-  batched read and no longer read each ask whole. A request without the option is answered as
-  before.
+  `GET /api/v1/reference-targets` takes `leading_blocks=true`, the names read a page names every
+  reference's label from: for a caller that sent `Dispatch-Trees: 1`, each member naming an ask,
+  a comment or a message carries the leading blocks of its text's tree as `text_tree` (the blocks
+  of the `question_tree` or `body_tree` its own read answers, whole, up to the first at which their
+  text reaches 240 runes); each member naming a document carries `artifact_kind` and
+  `latest_version`, which the ETag hashes; a block pinned to a version is named by that version's
+  text; and a reference the grammar cannot read, or one to a party, is answered gone rather than
+  refusing the read. A request without the option is answered as before, under the same ETag.
 time: 2026-11-30T06:00:00Z
 custom:
     Issue: INFRA-6706

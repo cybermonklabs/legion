@@ -336,11 +336,15 @@ type referenceTargetsQuery struct {
 	// resolved in the scope the reference names, and a prefix two or more items carry
 	// answers that member gone with ambiguous: true, and every other member is answered.
 	Ref []string `query:"ref"`
-	// AskLeadingBlocks, `true`, gives each member naming an ask, for a caller that sent
-	// Dispatch-Trees: 1, the leading blocks of its question's tree as text_tree: the blocks of
-	// the question_tree GET /api/v1/asks/{id} answers, whole, up to the first at which their
-	// text reaches 240 runes. Any other value gives an ask's member no tree.
-	AskLeadingBlocks bool `query:"ask_leading_blocks"`
+	// LeadingBlocks, `true`, makes the read the page's names read, which names every label:
+	// for a caller that sent Dispatch-Trees: 1, each member naming an ask, a comment or a
+	// message that is not gone and not deleted carries the leading blocks of its text's tree as
+	// text_tree (the blocks of the question_tree or body_tree its own read answers, whole, up to
+	// the first at which their text reaches 240 runes); each member naming a document carries
+	// artifact_kind and latest_version; a block pinned to a version is named by that version's
+	// text; and a reference the grammar cannot read, or one to a party, is answered gone rather
+	// than refusing the read. Any other value reads as its absence.
+	LeadingBlocks bool `query:"leading_blocks"`
 }
 
 // referencesQuery is GET /api/v1/references's query: the edges of one node.

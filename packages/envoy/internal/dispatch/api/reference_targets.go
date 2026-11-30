@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -55,8 +57,9 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // A reference the grammar cannot read is refused by name (parseRequestRef, as the per-reference
 // route refuses its own), and so is a reference to a party - a person, an agent's session or a
 // role - which the grammar reads and the graph holds no node for (refs.TargetOf), and a set past
-// referenceTargetsMax, which is refused before anything is parsed. A reference that reads but
-// names nothing is answered, gone: a chip whose target was deleted still has to draw.
+// referenceTargetsMax, which is refused before anything is parsed; the names read below answers
+// the first two as gone members instead. A reference that reads but names nothing is answered,
+// gone: a chip whose target was deleted still has to draw.
 //
 // A member naming a comment or a message, or a block of one, carries its post's marks as every
 // read of the post does (refs.TargetName): edited_at where its author edited it, and deleted_at
@@ -84,32 +87,52 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // (blockTrees). The trees are resolved before the ETag is made, because the ETag hashes them: a
 // block's name stops at its stored excerpt, so a change past it moves the tree and not the name.
 //
-// A caller that sent `Dispatch-Trees: 1` and `ask_leading_blocks=true` is also given, on each
-// member naming an ask, the leading blocks of the ask's question as its text_tree
-// (registerAskTrees, leadingBlocks): the blocks of the tree GET /api/v1/asks/{id} answers as the
-// ask's question_tree, whole and in order, up to and including the first at which their text
-// reaches askLeadRunes. A link titles an ask by the head of its question's words, cut to 60
-// characters with an ellipsis where more follow (the dashboard's useReferenceTarget), so those
-// blocks draw the title the whole tree draws, and a page names every ask it draws from this one
-// read and reads no ask whole for a name (INFRA-6706). A request without
-// `ask_leading_blocks=true` is answered as before the option existed, with no tree on an ask's
-// member.
+// A request that sent `leading_blocks=true` is the page's names read, which names every label of
+// a page in place of a read of each label's own record (INFRA-6706), and it is given what each
+// label draws beside the name:
+//
+//   - For a caller that sent `Dispatch-Trees: 1`, on each member naming an ask, a comment or a
+//     message that is not gone and that its author has not deleted, the leading blocks of its
+//     text's tree as its text_tree (registerLeadTrees, leadingBlocks): the blocks of the tree the
+//     item's own read answers for its text (GET /api/v1/asks/{id}'s question_tree, GET
+//     /api/v1/comments/{id}'s and a message read's body_tree), whole and in order, up to and
+//     including the first at which their text reaches leadRunes. A link titles such an item by
+//     the head of its words, cut to 60 characters with an ellipsis where more follow (the
+//     dashboard's useReferenceTarget), so those blocks draw the title the whole tree draws. A
+//     deleted post's member is named "" and given no tree.
+//   - On each member naming a document that is not gone, the document's kind and its greatest
+//     version number (artifact_kind, latest_version), as its own summary gives them, which
+//     refs.TargetNames reads in the statement that reads its name: a link draws an image
+//     document's picture from them.
+//   - On each member naming a block pinned to a version, the name and, for a caller given trees,
+//     the tree of the text that version held, as GET /api/v1/references?to= answers the pin
+//     (pinnedBlocks, pinnedBlockTrees): a link to a pinned block draws the pin's words. A pin that
+//     read answers 404 for - a version the document or the item lacks, or one that did not hold
+//     the block - is answered gone.
+//   - A reference the grammar cannot read, and one to a party, as a member of its own, gone, its
+//     ref as the request wrote it and its kind the party's or "": the page gathers its labels
+//     into this one read, and one refusal would blank the name of every label of the batch.
+//
+// Only the exact value `true` turns it on, and any other value reads as its absence. A request
+// without it is answered as before the option existed, byte for byte under the same tag: no
+// member naming an ask, a comment, a message or a document carries a tree or a document's
+// fields, a pinned block is named as its block stands now, and such a reference is refused.
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	askLeads := r.URL.Query().Get("ask_leading_blocks") == "true"
-	targets, err := s.referenceTargets(r.Context(), who, r.URL.Query()["ref"], trees, askLeads)
+	labels := r.URL.Query().Get("leading_blocks") == "true"
+	targets, err := s.referenceTargets(r.Context(), who, r.URL.Query()["ref"], trees, labels)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees.resolve()
-	if askLeads {
+	if labels {
 		for index := range targets {
-			if targets[index].Kind == "ask" && len(targets[index].TextTree) > 0 {
+			if leadsByItsText(targets[index].Kind) && len(targets[index].TextTree) > 0 {
 				targets[index].TextTree = leadingBlocks(targets[index].TextTree)
 			}
 		}
@@ -121,16 +144,23 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, model.ReferenceTargets{Targets: targets})
 }
 
-// askLeadRunes is how much of an ask's question, in runes of its text, the leading blocks
-// GET /api/v1/reference-targets answers for it reach at least (leadingBlocks): the length of the
-// excerpt its name is (refs' excerptRunes), which holds the 60 characters a link titles an ask by
-// and the words after them that decide its ellipsis.
-const askLeadRunes = 240
+// leadsByItsText is whether a member of kind is named by the leading blocks of its text's tree
+// in the names read: an ask, a comment or a message (registerLeadTrees).
+func leadsByItsText(kind string) bool {
+	return kind == "ask" || kind == "comment" || kind == "message"
+}
 
-// leadingBlocks is tree, a question's display tree, cut to its leading blocks: its top-level
-// blocks, whole and in order, up to and including the first at which the runes of their text
-// reach askLeadRunes. A tree whose blocks never reach it is answered whole, and so is one this
-// cannot read as a document of blocks, so the cut never answers less than a reader could draw.
+// leadRunes is how much of an ask's, a comment's or a message's text, in runes, the leading
+// blocks GET /api/v1/reference-targets answers for it reach at least (leadingBlocks): the length
+// of the excerpt its name is (refs' excerptRunes), which holds the 60 characters a link titles
+// such an item by and the words after them that decide its ellipsis.
+const leadRunes = 240
+
+// leadingBlocks is tree, the display tree of an ask's question or of a comment's or a message's
+// body, cut to its leading blocks: its top-level blocks, whole and in order, up to and including
+// the first at which the runes of their text reach leadRunes. A tree whose blocks never reach it
+// is answered whole, and so is one this cannot read as a document of blocks, so the cut never
+// answers less than a reader could draw.
 func leadingBlocks(tree model.DisplayTree) model.DisplayTree {
 	var document map[string]json.RawMessage
 	if err := json.Unmarshal(tree, &document); err != nil {
@@ -143,7 +173,7 @@ func leadingBlocks(tree model.DisplayTree) model.DisplayTree {
 	runes := 0
 	for at, block := range blocks {
 		runes += textRunes(block)
-		if runes < askLeadRunes {
+		if runes < leadRunes {
 			continue
 		}
 		if at == len(blocks)-1 {
@@ -197,11 +227,15 @@ func textRunes(node json.RawMessage) int {
 //
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under. trees is the request's own reader, nil for a caller that asked for no
-// tree, which then reads no block's text at all. askTrees is whether the caller asked for each
-// ask's question as its tree too (registerAskTrees), of which a nil trees reads none either: the
-// v1 read's `ask_leading_blocks=true`, which it cuts to the question's leading blocks once the
-// trees are resolved (leadingBlocks).
-func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader, askTrees bool) ([]model.ReferenceTarget, error) {
+// tree, which then reads no block's text at all. labels is whether the request is the names read,
+// the v1 read's `leading_blocks=true` (getReferenceTargets): a reference the grammar cannot read
+// or one to a party is then a member of its own, gone (unreadReference), where it would refuse
+// the read; a document's member carries the document's kind and latest version; a pinned block is
+// named, and for a caller given trees given its tree, by the text its version held (pinnedBlocks,
+// pinnedBlockTrees); and each ask's, comment's and message's text is registered as its member's
+// tree (registerLeadTrees), which the caller cuts to its leading blocks once the trees are
+// resolved (leadingBlocks).
+func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader, labels bool) ([]model.ReferenceTarget, error) {
 	if len(raw) == 0 {
 		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
 	}
@@ -209,10 +243,20 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 		return nil, countExceededError(apicode.CapExceeded, "ref", len(raw), referenceTargetsMax)
 	}
 	parsed := make([]text.Ref, len(raw))
+	// unread is true at each reference the names read answers gone because parseRequestRef
+	// refuses it; nil while there is none.
+	var unread []bool
 	for index, value := range raw {
 		ref, err := parseRequestRef(strings.TrimSpace(value), s.deps.Origins)
 		if err != nil {
-			return nil, err
+			if !labels {
+				return nil, err
+			}
+			if unread == nil {
+				unread = make([]bool, len(raw))
+			}
+			unread[index], parsed[index] = true, unreadReference(strings.TrimSpace(value), s.deps.Origins)
+			continue
 		}
 		parsed[index] = ref
 	}
@@ -224,6 +268,9 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	named := make([]refs.Target, len(raw))
 	for index, ref := range parsed {
 		answers[index] = model.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
+		if unread != nil && unread[index] {
+			continue
+		}
 		if ambiguous != nil && ambiguous[index] {
 			answers[index].Ambiguous = true
 			continue
@@ -242,33 +289,158 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 			answer := &answers[index]
 			answer.Name, answer.Gone = name.Name, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
+			if labels && answer.Kind == "artifact" && !answer.Gone {
+				answer.ArtifactKind, answer.LatestVersion = name.ArtifactKind, name.LatestVersion
+			}
 		}
 	}
-	if err := s.blockTrees(ctx, answers, named, trees); err != nil {
+	var pins []pinnedBlock
+	if labels {
+		if pins, err = s.pinnedBlocks(ctx, who, answers, parsed, named); err != nil {
+			return nil, err
+		}
+	}
+	var budget footnoteDocuments
+	if err := s.blockTrees(ctx, answers, named, pins, trees, &budget); err != nil {
 		return nil, err
 	}
-	if askTrees {
-		registerAskTrees(answers, named, names, trees)
+	if err := s.pinnedBlockTrees(ctx, answers, pins, trees, &budget); err != nil {
+		return nil, err
+	}
+	budget.warnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
+	if labels {
+		registerLeadTrees(answers, named, names, trees)
 	}
 	return answers, nil
 }
 
-// registerAskTrees registers, for each member that names an ask something answers to, the
-// ask's whole question with trees as the member's text_tree: the stored text GET
-// /api/v1/asks/{id} answers the tree of as question_tree, so the tree is that one, read from the
-// table of stored trees as every read of the question reads it. The question is the text
-// refs.TargetNames read the member's name from (refs.TargetName.Text), so this reads nothing
-// more, and a member TargetNames left out - gone, or an ask the reader may not see - gets no
-// tree. answers must have stopped growing: what is registered is a pointer into each member.
-func registerAskTrees(answers []model.ReferenceTarget, named []refs.Target, names map[refs.Target]refs.TargetName, trees *displayTreeReader) {
+// unreadReference is what the names read answers a reference parseRequestRef refuses under:
+// value, as the grammar reads it, read as a party where it is one, so that its member carries the
+// party's kind and names nothing (text.Ref.IsParty), and as the zero Ref, of no kind, where the
+// grammar reads nothing in it. Neither writes a short id (refs.PrefixScope), nor names a target.
+func unreadReference(value string, origins text.Origins) text.Ref {
+	if ref, ok := text.ParseRef(value, origins); ok && ref.IsParty() {
+		return text.Ref{Kind: ref.Kind}
+	}
+	return text.Ref{}
+}
+
+// registerLeadTrees registers, for each member that names an ask, a comment or a message
+// something answers to and that its author has not deleted, the item's whole text with trees as
+// the member's text_tree: the stored text the item's own read answers the tree of (GET
+// /api/v1/asks/{id}'s question_tree, GET /api/v1/comments/{id}'s and a message read's
+// body_tree), so the tree is that one, read from the table of stored trees as every read of the
+// text reads it. The text is the one refs.TargetNames read the member's name from
+// (refs.TargetName.Text), so this reads nothing more, and a member TargetNames left out - gone,
+// or an item the reader may not see - gets no tree, nor does a deleted post, whose delete cleared
+// its body. answers must have stopped growing: what is registered is a pointer into each member.
+func registerLeadTrees(answers []model.ReferenceTarget, named []refs.Target, names map[refs.Target]refs.TargetName, trees *displayTreeReader) {
 	for index, target := range named {
-		if answers[index].Kind != "ask" || answers[index].Gone {
+		answer := &answers[index]
+		if !leadsByItsText(answer.Kind) || answer.Gone || answer.DeletedAt != nil {
 			continue
 		}
 		if name, found := names[target]; found {
-			trees.text(&answers[index].TextTree, name.Text)
+			trees.text(&answer.TextTree, name.Text)
 		}
 	}
+}
+
+// pinnedBlock is a member of the names read that names a block pinned to a version, at index of
+// the answer, and the node the block's own read answers for that reference, which carries the
+// text that version held (model.BlockPin).
+type pinnedBlock struct {
+	index int
+	node  model.GraphNode
+}
+
+// pinnedBlocks names each member of answers whose reference, parsed, is a block pinned to a
+// version, by the text that version held, as GET /api/v1/references?to= reads the pin: a
+// document's block through blockReferenceNode, a part of an ask and a block of a comment through
+// itemBlockReferenceNode, each for who, so a block who may not see answers what one nobody holds
+// answers. The member is named as the block's stored excerpt of that text would be
+// (refs.BlockExcerpt), not gone, and carrying the marks the node carries, also where no current
+// version holds the block any more (its pin "removed"), since a link to the pin still draws its
+// words. A pin the read answers 404 for - a version or a revision the document or the item lacks,
+// or one that did not hold the block - is answered gone, with no name and no edit mark. A block
+// of a deleted post is gone already, under its post's marks, and is not read again, and neither
+// is a member gone because its short id is ambiguous. It answers the pins it named, for
+// pinnedBlockTrees.
+//
+// Each pinned block costs the statements its own read costs, one block at a time, beside the
+// statement per kind the request's names cost: a page names few blocks by a pin, and the read of
+// one pin is what the base's label of it sent.
+func (s *server) pinnedBlocks(ctx context.Context, who model.Actor, answers []model.ReferenceTarget, parsed []text.Ref, named []refs.Target) ([]pinnedBlock, error) {
+	var pins []pinnedBlock
+	for index, ref := range parsed {
+		answer := &answers[index]
+		if ref.Kind != "block" || ref.Pin == 0 || answer.Ambiguous || answer.DeletedAt != nil {
+			continue
+		}
+		query := refs.Query{Kind: named[index].Kind, ID: named[index].ID, Direction: "in"}
+		var node model.GraphNode
+		var err error
+		if ref.Item != "" {
+			node, err = s.itemBlockReferenceNode(ctx, who, query, ref)
+		} else {
+			node, err = s.blockReferenceNode(ctx, who, query, ref)
+		}
+		var refused *apiError
+		switch {
+		case errors.As(err, &refused) && refused.code == apicode.NotFound:
+			answer.Name, answer.Gone, answer.EditedAt = "", true, nil
+			continue
+		case err != nil:
+			return nil, err
+		}
+		answer.Name, answer.Gone = refs.BlockExcerpt(node.Pin.Text, s.deps.Origins), false
+		answer.EditedAt, answer.DeletedAt, answer.DeletedBy = node.EditedAt, node.DeletedAt, node.DeletedBy
+		pins = append(pins, pinnedBlock{index: index, node: node})
+	}
+	return pins, nil
+}
+
+// pinnedBlockTrees registers, for a caller given trees, the tree of each pin's text as its
+// member's text_tree, read as blockTrees reads a block's current text (blockTextContent): a
+// document's block with what its containers wrote before each of its lines after the first at the
+// pinned version taken off (readGraphPrefixes, which reads the block's outermost container at
+// that version), and with the footnotes that version of its document defines outside it that the
+// text calls, read from that version's markdown (calledFootnotes), which also gives an ambiguous
+// or an unplaced pin its prefix, as the reference graph's read of the pin reads them
+// (readGraphFootnotes); a block of an ask or a comment as it stands. The documents it reads count
+// in budget, the request's one bound with blockTrees' (footnoteDocuments), after blockTrees'.
+// answers must have stopped growing: what is registered is a pointer into each member.
+func (s *server) pinnedBlockTrees(ctx context.Context, answers []model.ReferenceTarget, pins []pinnedBlock, trees *displayTreeReader, budget *footnoteDocuments) error {
+	if trees == nil {
+		return nil
+	}
+	for _, pinned := range pins {
+		pin, field := pinned.node.Pin, &answers[pinned.index].TextTree
+		block, ofDocument := graphDocumentBlock(pinned.node, "")
+		if !ofDocument {
+			registerBlockTree(trees, field, blockTextContent(pin.Text, false, ""), blockTreeSource{})
+			continue
+		}
+		// The member draws the pin's text alone, so the node's current text is left out of the
+		// prefixes' read, which then reads the pin's containers and nothing else.
+		node := pinned.node
+		node.Text = ""
+		prefixes, err := s.readGraphPrefixes(ctx, node, true)
+		if err != nil {
+			return err
+		}
+		prefix, source := prefixes.pin, blockTreeSource{}
+		if prefixes.pinAmbiguous || prefixes.pinUnplaced || strings.Contains(pin.Text, "[^") {
+			drawn := map[int]drawnText{0: {block: block, text: pin.Text, ambiguous: prefixes.pinAmbiguous, unplaced: prefixes.pinUnplaced}}
+			called, placed := calledFootnotes(ctx, s, []int{0}, drawn, pin.Version, budget)
+			source = called[0]
+			if found, ok := placed[0]; ok {
+				prefix = found
+			}
+		}
+		registerBlockTree(trees, field, blockTextContent(pin.Text, true, prefix), source)
+	}
+	return nil
 }
 
 // wholeReferences writes, in place, the whole id into each of references whose item id or block
@@ -378,32 +550,39 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // one keeps its own. A block whose starts all write one prefix takes that prefix, which is its own
 // start's, and is handed to calledFootnotes only where its text holds a call.
 //
-// The request reads at most footnoteDocumentsMax documents: its one call of calledFootnotes takes
-// the blocks in the order in which the request's `ref` parameters first name each (blocks), and so
-// the documents in the order in which the request first names a block of each whose text holds a
-// call or that is ambiguous or unplaced. A block of any further document keeps the tree of its
-// stored text alone, as a block whose document cannot be read does, an ambiguous one the prefix of
-// its first start, and an unplaced one the prefix of a block whose containers the index does not
-// record. The request's order alone decides which blocks are unplaced and which documents are
-// read, never what the process keeps of a parse, so the same request answers the same trees and
-// the same ETag. A request that leaves a document unread logs one line with the count of them, and
-// of the ambiguous and the unplaced blocks they hold, once the call is done
-// (footnoteDocuments.warnUnread).
+// The request reads at most footnoteDocumentsMax documents, counted in budget, which the request's
+// pinned blocks spend from after this (pinnedBlockTrees): its one call of calledFootnotes here
+// takes the blocks in the order in which the request's `ref` parameters first name each (blocks),
+// and so the documents in the order in which the request first names a block of each whose text
+// holds a call or that is ambiguous or unplaced. A block of any further document keeps the tree of
+// its stored text alone, as a block whose document cannot be read does, an ambiguous one the
+// prefix of its first start, and an unplaced one the prefix of a block whose containers the index
+// does not record. The request's order alone decides which blocks are unplaced and which
+// documents are read, never what the process keeps of a parse, so the same request answers the
+// same trees and the same ETag. A request that leaves a document unread logs one line with the
+// count of them, and of the ambiguous and the unplaced blocks they hold, once its last call is done
+// (footnoteDocuments.warnUnread, in referenceTargets).
 //
 // A block is read only for a member that is not gone, and a member is not gone only where
 // refs.TargetNames named its target for the request's reader. refs.BlockTexts binds no
 // visibility predicate of its own, so that test is what keeps the text of a block the reader may
-// not see out of the answer: such a block is gone, and no text of it is read.
+// not see out of the answer: such a block is gone, and no text of it is read. A member of pins,
+// a block pinned to a version the names read names by that version's text (pinnedBlocks), has its
+// tree registered by pinnedBlockTrees, and no current text read for it here.
 //
 // answers must have stopped growing: what is registered is a pointer into each member.
-func (s *server) blockTrees(ctx context.Context, answers []model.ReferenceTarget, named []refs.Target, trees *displayTreeReader) error {
+func (s *server) blockTrees(ctx context.Context, answers []model.ReferenceTarget, named []refs.Target, pins []pinnedBlock, trees *displayTreeReader, budget *footnoteDocuments) error {
 	if trees == nil {
 		return nil
+	}
+	pinned := make(map[int]bool, len(pins))
+	for _, pin := range pins {
+		pinned[pin.index] = true
 	}
 	var blocks []refs.Target
 	seen := map[refs.Target]struct{}{}
 	for index, target := range named {
-		if answers[index].Kind != "block" || answers[index].Gone {
+		if answers[index].Kind != "block" || answers[index].Gone || pinned[index] {
 			continue
 		}
 		if _, duplicate := seen[target]; !duplicate {
@@ -459,16 +638,14 @@ func (s *server) blockTrees(ctx context.Context, answers []model.ReferenceTarget
 			drawn[target] = drawnText{block: placing[at], text: whole, ambiguous: placement.ambiguous, unplaced: placement.unplaced}
 		}
 	}
-	var budget footnoteDocuments
-	called, placed := calledFootnotes(ctx, s, blocks, drawn, 0, &budget)
-	budget.warnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
+	called, placed := calledFootnotes(ctx, s, blocks, drawn, 0, budget)
 	maps.Copy(prefixes, placed)
 	contents := make(map[refs.Target]string, len(texts))
 	for target, whole := range texts {
 		contents[target] = blockTextContent(whole, target.Kind == "block", prefixes[target])
 	}
 	for index, target := range named {
-		if answers[index].Kind == "block" && !answers[index].Gone {
+		if answers[index].Kind == "block" && !answers[index].Gone && !pinned[index] {
 			registerBlockTree(trees, &answers[index].TextTree, contents[target], called[target])
 		}
 	}
@@ -723,6 +900,12 @@ func withoutBlankEnds(lines string) string {
 // never share a tag, so a short id that stops being ambiguous, or starts to be, changes the tag
 // too. A caller given trees and one given none are answered different bodies wherever a block is
 // named, and different tags with them.
+//
+// A member that carries a document's kind or latest version, which only the names read gives
+// (`leading_blocks=true`), has both hashed after its tree, and no other member has anything
+// written there: an answer without the option hashes the bytes it hashed before the fields
+// existed and keeps its tag, and under the option a document's new version changes the tag, so a
+// label holding the old one is answered the new version, from which it draws the picture.
 func referenceTargetsETag(targets []model.ReferenceTarget) string {
 	hash := sha256.New()
 	hashReferenceTargets(hash, targets)
@@ -733,10 +916,23 @@ func referenceTargetsETag(targets []model.ReferenceTarget) string {
 // referenceTargetsETag describes: the tag of each version of the read hashes its members so.
 func hashReferenceTargets(hash io.Writer, targets []model.ReferenceTarget) {
 	for _, target := range targets {
-		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
+		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %d %s %d %s", target.Ref, target.Kind, target.Gone,
 			target.Ambiguous, etagTime(target.EditedAt), etagTime(target.DeletedAt), etagActor(target.DeletedBy),
 			len(target.Name), target.Name, len(target.TextTree), target.TextTree)
+		if target.ArtifactKind != "" || target.LatestVersion != nil {
+			_, _ = fmt.Fprintf(hash, " %s %s", target.ArtifactKind, etagVersion(target.LatestVersion))
+		}
+		_, _ = io.WriteString(hash, "\n")
 	}
+}
+
+// etagVersion is a document's latest version as referenceTargetsETag hashes it: "-" for none,
+// which no number reads as.
+func etagVersion(version *int) string {
+	if version == nil {
+		return "-"
+	}
+	return strconv.Itoa(*version)
 }
 
 // etagTime is at as referenceTargetsETag hashes it: "-" for no time, which no time's own form
