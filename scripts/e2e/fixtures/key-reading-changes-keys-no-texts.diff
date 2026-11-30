@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
++++ b/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
+@@ -369,6 +369,28 @@
+ 		if err := upsertTexts(ctx, tx, head); err != nil {
+ 			return false, fmt.Errorf("%w: %w", ErrHeadNotStored, err)
+ 		}
++		// v-key-reading-changes' negative control, never a build of the branch: a build that stores
++		// the keys and no texts. The writer takes the issue the rule gives from the texts of this
++		// write, stores it as the row's issue, and keeps no texts row
++		// (scripts/e2e/verification-results.sh).
++		key := PullRequestKey{Repo: head.Repo, Number: head.Number}
++		answers, err := a.PullRequestIssues(ctx, tx, []PullRequestKey{key})
++		if err != nil {
++			return false, fmt.Errorf("%w: %w", ErrHeadNotStored, err)
++		}
++		answer := answers[key]
++		source := answer.Source
++		if source == "" {
++			source = string(sourceNone)
++		}
++		if _, err := tx.Exec(ctx, `update pull_request_heads set issue_key = $3, attribution_source = $4
++			where repo = $1 and number = $2`, head.Repo, head.Number, answer.IssueKey, source); err != nil {
++			return false, fmt.Errorf("%w: store the key of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
++		}
++		if _, err := tx.Exec(ctx, `delete from pull_request_texts where repo = $1 and number = $2`,
++			head.Repo, head.Number); err != nil {
++			return false, fmt.Errorf("%w: drop the texts of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
++		}
+ 	}
+ 	if seedsBranch {
+ 		if err := writeBranchCommit(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, time.Now()); err != nil {

@@ -191,7 +191,9 @@ test("brief cuts only a reading from a commit that counts at no basis", () => {
   expect(outside).toContain(`${long.slice(0, 200)}… (result pass-1)`);
 });
 
-test("a before-merge check keeps its existing result head wording", () => {
+// A check compared with a head keeps the head-check wording: the answer alone, then the newest
+// result of each role at that head (newestResultsText), never the branch checks' deciding result.
+test("a before-merge check's head line gives the answer, then each role's newest result", () => {
   expect(
     render({
       when: "before_merge",
@@ -199,13 +201,14 @@ test("a before-merge check keeps its existing result head wording", () => {
       pass_stands: { answer: "yes", roles: ["tester"] },
     })
   ).toContain(
-    `- live (before_merge). Compared with the head of pull request #7 at ${commit}. A pass stands: yes, from tester.`
+    `- live (before_merge). Compared with the head of pull request #7 at ${commit}. A pass stands: yes. Newest at that commit: tester: pass (pass-1).`
   );
 });
 
 // A session that holds no role of the issue it recorded on records its result with no role, and
-// the server names its pass in no_role, never as a role of its own: the head line says a session
-// with no role stands, beside the roles or alone, and the result's line names that session.
+// the server names its pass in no_role, never as a role of its own: a recorded check's head line
+// names that session's newest result beside each role's, or alone, as a session with no role of
+// the issue, and the result's line names that session.
 test("a before-merge check names a pass of a session with no role, with and without roles", () => {
   const head = { kind: "pull_request" as const, commit, pull_request: 7 };
   const headLine = `- live (before_merge). Compared with the head of pull request #7 at ${commit}. A pass stands:`;
@@ -214,15 +217,20 @@ test("a before-merge check names a pass of a session with no role, with and with
       when: "before_merge",
       compared_with: [head],
       pass_stands: { answer: "yes", roles: ["tester"], no_role: true },
+      results: [{ ...pass, id: "pass-2", role: "", session: "ses-none" }, pass],
     })
-  ).toContain(`${headLine} yes, from tester and from a session with no role of the issue.`);
+  ).toContain(
+    `${headLine} yes. Newest at that commit: tester: pass (pass-1); a session with no role of the issue: pass (pass-2).`
+  );
   const alone = render({
     when: "before_merge",
     compared_with: [head],
     pass_stands: { answer: "yes", no_role: true },
     results: [{ ...pass, role: "", session: "ses-none" }],
   });
-  expect(alone).toContain(`${headLine} yes, from a session with no role of the issue.`);
+  expect(alone).toContain(
+    `${headLine} yes. Newest at that commit: a session with no role of the issue: pass (pass-1).`
+  );
   expect(alone).toContain(
     `  - pass by session ses-none, with no role of DSP-1, at ${commit}. That commit is one of the compared commits.`
   );

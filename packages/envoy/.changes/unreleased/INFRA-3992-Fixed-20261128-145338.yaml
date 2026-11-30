@@ -10,27 +10,32 @@ body: |-
     `dispatch: …` declares no issue. Before, a pull request whose body declared an issue of another
     repository was credited to whatever issue of its own repository a merge commit's prose, or its
     own body's prose, mentioned, so every before-merge check of that issue needed a pass at the
-    head of another issue's work. A key that names no issue still does not stop the walk.
-    `AttributionRuleVersion` is 10, so the reconcile judges each stored merged row once more; an
-    open row is judged again at its next read. Migration
-    `20261128154633_delivery_pull_requests_trailer_keys` stores the trailer keys of the delivery
-    timeline's pull requests, and the reconcile reads them from GitHub once for every pull request
-    stored before them, a few dozen a pass, newest merge first. A `pull_request` webhook whose body
-    the listener cut (past 2048 characters) credits no issue at its event: the reconcile credits
-    the pull request at its next pass, from GitHub's whole body. A head write that could not read
-    every source, such as that one, now leaves the row unread rather than keeping an earlier read's
-    time, so the reconcile reads it again, a merged row too: a long body edited before its merge
-    no longer keeps the issue an earlier read credited for good. Migration
-    `20261128191029_pull_request_heads_merged_unread_any_issue` rebuilds the index of the
-    reconcile's merged rows to match; reads and writes of pull request heads wait through that
-    build. A `pull_request` webhook whose commit-message read GitHub rate-limits now writes the
-    head it reports, unread, where it wrote nothing, so the reconcile reads that pull request at
-    its next pass. An edit of a merged pull request's title or body now moves the delivery
-    timeline's credit as well as the head's: the reconcile reads that pull request's attribution
-    inputs from GitHub again, where they were read once, at the merge, and a read already under
-    way when the edit arrives does not count as that read. A `pull_request` webhook keyed by a
-    name its repository was renamed away from now reaches the delivery timeline's row under the
-    new name, for an edit and for a merge alike.
+    head of another issue's work. A key that names no issue still does not stop the walk. An issue
+    of another repository whose external link names the pull request still takes it, in any
+    repository, as the link rule of this release says.
+    `AttributionRuleVersion` is 10. Every reader judges a stored row by the rule of the build that
+    reads it, from the texts of its last read of GitHub, so a row an older rule judged is judged
+    again at that read, with no read of GitHub; the number is what the release before this one
+    reads, and a results read that must order a merged row stamped below it refreshes that row
+    once. The trailer keys are the reading's own answer over those texts
+    (`attribution_keys`, migration `20261117122117`), so they reach every stored pull request at
+    its next read and no pull request is read from GitHub again for them. A `pull_request` webhook
+    whose body the listener cut (past 2048 characters) credits no issue of its own either: the
+    intake takes no fact from an envelope and reads the pull request from GitHub, so the whole
+    body credits it at the webhook's own event. A read that could not read every source stores its
+    texts without the commit messages, so the facts line reads that pull request again, a merged
+    row too, and, where no source above the commit messages names an issue Dispatch holds, the
+    statement answers that its issue is not known meanwhile rather than keeping an earlier read's
+    credit. An edit of a merged pull request's title or body moves the delivery timeline's credit
+    as well as the head's, since one statement answers both rows from those texts, and a read
+    already under way when the edit arrives does not count as that read. One race stays open:
+    GitHub's API can lag its own webhook, and where it answers the edit's one read with the merged
+    copy from before the edit, those texts are stored as current. A merged answer owes no read, and
+    the facts line does not take a row whose texts are current and whose messages are read, so both
+    rows keep the credit of the text before the edit until another read of the pull request from
+    GitHub stores it again. A `pull_request` webhook keyed by a name its repository was renamed
+    away from now reaches the delivery timeline's row under the new name, for an edit and for a
+    merge alike.
 time: 2026-11-28T14:53:38.000000000Z
 custom:
     Issue: INFRA-3992

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -23,6 +25,74 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// deleteIssueExternalLinks deletes every external link of the issue key, in tx: a PATCH that
+// replaces the links writes each one it sends again. The statement that gives a pull request's
+// issue reads the links as they stand at each read (delivery's attributedTerms), so a link this
+// write gives or takes away reaches every reader of the pull requests it names with no mark.
+func deleteIssueExternalLinks(ctx context.Context, tx pgx.Tx, key string) error {
+	_, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = $1`, key)
+	return err
+}
+
+// linkedPullRequestLockSpace is the first key of the transaction locks a link write takes on each
+// pull request it links (lockLinkedPullRequests), so they share no key with another advisory lock.
+const linkedPullRequestLockSpace = "dispatch-issue-external-link"
+
+// linkFormsSQL is every link, lowercased, that holds what link holds, link being an expression of
+// one URL: where link names a pull request (delivery.LinkedPullRequestSQL, the link write's rule),
+// each link of that pull request, in its /pull/ and its /issues/ form under each name whose
+// canonical name is its repository's by renames, the pairs the boot read
+// (delivery.PullRequestLinksSQL), which is what the statement reads as that pull request; and else
+// link itself, lowercased, a URL in any letter case. The link check of a write and of a create
+// compares other issues' links with it under lower(), which issue_external_links_url_lower serves
+// with one probe a form.
+func linkFormsSQL(renames refs.Renames, link string) string {
+	return `coalesce((select ` + delivery.PullRequestLinksSQL(renames, "lp.repo", "lp.number") + ` from ` +
+		delivery.LinkedPullRequestSQL(link) + ` lp), array[lower(` + link + `)])`
+}
+
+// linkLockFormSQL is the one text every link that holds what link holds reads as (linkFormsSQL):
+// for a link of a pull request, its /pull/ URL under the canonical name of its repository by
+// renames, lowercased, and for any other URL, the URL lowercased.
+func linkLockFormSQL(renames refs.Renames, link string) string {
+	return `coalesce((select lower('https://github.com/' || ` + refs.CanonicalRepoSQL(renames, "lp.repo") + ` || '/pull/' || lp.number) from ` +
+		delivery.LinkedPullRequestSQL(link) + ` lp), lower(` + link + `))`
+}
+
+// lockLinkedPullRequests takes, in tx, one transaction lock for each pull request the links name,
+// under the one form all of its links read as (linkLockFormSQL), so /pull/N and /issues/N of one
+// pull request, in any letter case and under any name of its repository, take one lock. The link
+// check of a write reads committed rows, so without the lock two writes at once could each find
+// the other's link absent and both store it on two issues. With it, the second write waits for
+// the first to commit or roll back, and its check then reads the first's row and refuses with 409
+// EXTERNAL_LINK_TAKEN. The forms are locked one at a time in byte order, so two writes that link
+// the same pull requests take their locks in one order and cannot wait on each other. A URL that
+// names no pull request takes a lock of its own text in lower case, which costs one lock and holds
+// nothing else back. Two forms whose hashes meet only make one write wait for the other.
+func lockLinkedPullRequests(ctx context.Context, tx pgx.Tx, renames refs.Renames, links []model.ExternalLink) error {
+	urls := make([]string, 0, len(links))
+	for _, link := range links {
+		urls = append(urls, link.URL)
+	}
+	rows, err := tx.Query(ctx, `
+		select distinct `+linkLockFormSQL(renames, "u.url")+` collate "C" as form
+		from unnest($1::text[]) u(url) order by form`, urls)
+	if err != nil {
+		return fmt.Errorf("read the pull requests the links name: %w", err)
+	}
+	forms, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the pull requests the links name: %w", err)
+	}
+	for _, form := range forms {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`,
+			linkedPullRequestLockSpace, form); err != nil {
+			return fmt.Errorf("lock the links to %s: %w", form, err)
+		}
+	}
+	return nil
+}
 
 // issueUpdatedNow is the value every write that stamps an issue's updated_at itself sets it to:
 // the statement's own moment, clock_timestamp(), and never below what the row already holds. A
@@ -779,8 +849,22 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// refused before the transaction takes its id, and the write phase rewrites the links in one
 	// round trip (writeExternalLinks) rather than a read and an insert per link after its first
 	// write gave it the id.
+	//
+	// The lock of each pull request the links name is taken before that read: the read reads
+	// committed rows, so without it two writes at once, one of /pull/N and one of /issues/N of
+	// one pull request on two issues, could each find nothing and both store their link. Each
+	// write takes those locks in one order, so the second waits for the first to commit and its
+	// read then sees the first's row. An advisory lock gives the transaction no id of its own,
+	// so the read phase still holds none.
+	var heldExternalLinks []string
 	if input.ExternalLinks != nil {
-		if err := refuseTakenExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+		for _, link := range before.ExternalLinks {
+			heldExternalLinks = append(heldExternalLinks, link.URL)
+		}
+		if err := lockLinkedPullRequests(ctx, tx, s.deps.Renames, *input.ExternalLinks); err != nil {
+			return issueWriteResult{}, err
+		}
+		if err := refuseTakenExternalLinks(ctx, tx, s.deps.Renames, key, heldExternalLinks, *input.ExternalLinks); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -831,7 +915,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 
 	if input.ExternalLinks != nil {
-		if err := writeExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+		// No event of a pull request carries a link to it. So each pull request that this write
+		// links owes a read of GitHub, in any repository, where no head row of it is stored. The
+		// next reconcile pass reads it and stores its head (R5 of the results lookup,
+		// delivery.Attributor.OweLinkedPullRequestReads). The owes go in the links' own batch.
+		owed := addedLinks(heldExternalLinks, *input.ExternalLinks)
+		if err := writeExternalLinks(ctx, tx, key, *input.ExternalLinks, func(write *store.WriteBatch) error {
+			return s.deps.Attributor.QueueLinkedPullRequestReads(write, owed)
+		}); err != nil {
 			return issueWriteResult{}, err
 		}
 		changed = true
@@ -1309,15 +1400,38 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 	return true
 }
 
+// addedLinks is each URL of sent that held does not have in any letter case: the links that a
+// write adds to an issue. The statement ties a link to a pull request without case
+// (delivery's attributedTerms), so a URL held before in other letters adds no link.
+func addedLinks(held []string, sent []model.ExternalLink) []string {
+	var added []string
+	for _, link := range sent {
+		if !slices.ContainsFunc(held, func(url string) bool { return strings.EqualFold(url, link.URL) }) {
+			added = append(added, link.URL)
+		}
+	}
+	return added
+}
+
 // refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the
 // patch cannot write: one whose URL is no absolute HTTP(S) URL, 400 INVALID_URL
 // (validateExternalURL); one whose URL another issue holds, 409 EXTERNAL_LINK_TAKEN naming the
-// URL and that issue, since a URL links exactly one issue (issue_external_links_url); and one
-// whose URL the request names a second time, 409 EXTERNAL_LINK_TAKEN naming the URL and key,
-// which would already hold it. key's own links are left out of the read, since the patch
-// replaces them. It is one statement of the patch's read phase, and none for a patch that clears
-// the links, so the write phase holds no read per link (writeExternalLinks).
-func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
+// URL and that issue; and one whose URL the request names a second time, 409
+// EXTERNAL_LINK_TAKEN naming the URL and key, which would already hold it. key's own links are
+// left out of the read, since the patch replaces them. It is one statement of the patch's read
+// phase, and none for a patch that clears the links, so the write phase holds no read per link
+// (writeExternalLinks).
+//
+// A pull request's issue is read through every link that names it (delivery's attributedTerms),
+// so another issue that holds a link of that pull request holds the sent link here: its /pull/N
+// or /issues/N form, in any letter case, under the name its repository has today or one it was
+// renamed away from (linkFormsSQL), each under lower(), which issue_external_links_url_lower
+// serves. Another URL is held by another issue that holds it in any letter case. The read names
+// the lesser key in byte order, so the answer turns on no row order, and it never refuses a link
+// this issue held before the write, in any case, form or name (held): the client sends the
+// issue's links again with each write, and an issue of a pair two writes at once stored keeps
+// its own.
+func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, renames refs.Renames, key string, held []string, links []model.ExternalLink) error {
 	if len(links) == 0 {
 		return nil
 	}
@@ -1325,7 +1439,14 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 	for index, link := range links {
 		urls[index] = link.URL
 	}
-	rows, err := tx.Query(ctx, `select url, issue_key from issue_external_links where url = any($1) and issue_key <> $2`, urls, key)
+	forms := linkFormsSQL(renames, "u.url")
+	rows, err := tx.Query(ctx, `
+		select u.url, o.issue_key from unnest($1::text[]) u(url)
+			cross join lateral (
+				select l.issue_key from issue_external_links l
+				where lower(l.url) = any(`+forms+`) and l.issue_key <> $2
+				  and not exists (select 1 from unnest($3::text[]) b(url) where lower(b.url) = any(`+forms+`))
+				order by l.issue_key collate "C" limit 1) o`, urls, key, held)
 	if err != nil {
 		return err
 	}
@@ -1351,7 +1472,8 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 }
 
 // writeExternalLinks replaces key's external links with links in one round trip: the delete of
-// the links it holds and one insert of every link it names, as a batch of their own
+// the links it holds and one insert of every link it names, with what owe queues after them (the
+// reads the links owe, delivery.Attributor.QueueLinkedPullRequestReads), as a batch of their own
 // (store.RunWrite), so nothing of this process comes between the statements while the
 // transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
 // first write; one another issue took since is the unique index's refusal
@@ -1368,7 +1490,7 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 // (TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock). The answer reads the
 // links ordered by URL (issueExternalLinksStatement), so the order of the insert changes no
 // answer.
-func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
+func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink, owe func(*store.WriteBatch) error) error {
 	urls := make([]string, len(links))
 	kinds := make([]string, len(links))
 	for index, link := range links {
@@ -1384,7 +1506,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 				order by link.url
 			`, key, urls, kinds)
 		}
-		return nil
+		return owe(write)
 	})
 	if isUniqueViolation(err) {
 		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))

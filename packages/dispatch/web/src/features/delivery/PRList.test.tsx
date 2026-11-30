@@ -7,8 +7,9 @@ import type { DeliveryPR } from "../../api/types";
 import { surfaceBg, surfaceMutedBg, surfaceMutedHoverBg } from "../../theme/classes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import { ISSUE_NOT_KNOWN, NO_ISSUE } from "./lib/facets";
 import { ROW_HEIGHT_PX } from "./lib/prList";
-import { PRList } from "./PRList";
+import { columnFacetValue, PRList } from "./PRList";
 
 const base: DeliveryPR = {
   additions: 1,
@@ -121,6 +122,15 @@ function scrolledTo(top: number): void {
     box.scrollTop = top;
     box.dispatchEvent(new Event("scroll"));
   });
+}
+
+/** The text in the Issue column of the drawn row of the pull request `id`. */
+function issueCellOf(id: string): string | null | undefined {
+  const headers = [...document.querySelectorAll("thead th")];
+  const column = headers.findIndex((header) => header.getAttribute("data-column") === "issue");
+  const row = document.querySelector(`[data-pr-row="${id}"]`);
+  if (column < 0 || row === null) throw new Error(`no Issue column, or no drawn row of ${id}`);
+  return row.children[column]?.textContent;
 }
 
 test("the list renders only its first window of rows, and a taller viewport renders more", () => {
@@ -371,4 +381,39 @@ test("the list stacks its title's header in a box under 640 px, and no other", (
     rect.mockRestore();
     restore();
   }
+});
+
+// A PR with no issue shows the cause: "Not known yet" until Dispatch reads its commit messages,
+// else "No issue".
+test("a pull request whose issue is not known reads Not known yet, and one with no issue reads No issue", () => {
+  const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
+  try {
+    renderList([
+      { ...base, issue: null, issue_not_known: true },
+      {
+        ...base,
+        id: "acme/widgets#2",
+        issue: null,
+        issue_not_known: false,
+        number: 2,
+        url: "https://github.com/acme/widgets/pull/2",
+      },
+    ]);
+    // Control: a PR whose issue_not_known is false keeps "No issue".
+    expect(issueCellOf("acme/widgets#2")).toBe("No issue");
+    expect(issueCellOf("acme/widgets#1")).toBe("Not known yet");
+  } finally {
+    cleanup();
+    restore();
+  }
+});
+
+// The server counts and selects a PR whose issue is not known yet as "__issue_not_known__"; the
+// Issue column's filter, which replaced the facet panel, names that value in words, apart from
+// "No issue".
+test("the Issue filter reads the value of an issue that is not known as Not known yet, apart from No issue", () => {
+  const names = { issueTitles: {}, sessionGroups: [] };
+  // Control: "__no_issue__" reads "No issue".
+  expect(columnFacetValue("issue", NO_ISSUE, names)).toBe("No issue");
+  expect(columnFacetValue("issue", ISSUE_NOT_KNOWN, names)).toBe("Not known yet");
 });

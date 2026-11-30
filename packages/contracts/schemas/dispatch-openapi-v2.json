@@ -7965,6 +7965,45 @@
         }
       }
     },
+    "/api/v2/delivery/attribution": {
+      "get": {
+        "description": "What the attribution of the stored pull requests still waits on, counted at the request, with no delivery settings and no App key: {facts_left, reads_left, facts_refused, reading, keys_on_another_reading, moves_queued, links_in_two_cases, owed_failures, owed_failures_oldest_at, owed_refusals, owed_refusals_since}. reads_left is the pull requests a reconcile pass still reads the facts of: an open or merged results row whose texts are not current or whose commit messages are not read, and a timeline row with no results row; a pull request GitHub proved absent is in no count. facts_left is the part of them with no facts, whose issue is the stored one or not known; facts_refused the part whose last read GitHub refused. reading is the identity of the reading that runs now, and keys_on_another_reading the stored texts whose keys another reading made. moves_queued is the changes of a pull request's issue that wait for their events. links_in_two_cases is the URLs, folded to lower case and a pull request's /issues/N form to its /pull/N form, that more than one issue links. owed_failures and owed_refusals count the pull requests whose head is not read while a read of GitHub is owed: GitHub did not answer the read, or GitHub refuses it; a link recorded as unreadable is owed no read and is in neither count. owed_failures_oldest_at is the oldest time a failure is owed since. owed_refusals_since is the oldest time a refusal is refused since, or owed since where an older release owed it. Each time is absent where its count is 0. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2DeliveryAttribution",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttributionCounts"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
+      }
+    },
     "/api/v2/delivery/measures": {
       "get": {
         "description": "The four delivery measures and Sami's KPI targets for [from, to) (default the last 7 days) and the same facets the timeline takes: deploys a day, lead time (merge, first commit and open to production; open to merge), change failure rate per PR and per deploy (flags_source says whether stored flags fed it), time to restore, rework share, deploy-run success, a per-UTC-day series, the open P0 issues with no owner, and whether each target is met; 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
@@ -8153,7 +8192,7 @@
     },
     "/api/v2/delivery/timeline": {
       "get": {
-        "description": "The delivery timeline within [from, to) (default the last 7 days), the search q (title or PR id) and the given facets (repeatable repo, parent_agent, session, issue, priority (P0-P3, the priority the PR's issue resolves to: its own, else that of the nearest issue above it that has one), component (a parent includes its children), author, rework, deployed; __no_issue__, __no_priority__, __no_component__ and __no_session__ select by cause): merges with each PR's issue title, priority (that resolved priority's label) with priority_from (the key of the issue it comes from, null where it is the issue's own) and effective components, successful production deploys with every window PR they shipped first, pipeline failures with each run's production job and failing step, and merged work waiting to deploy, each PR's deployed_status (deployed, waiting, not_tracked) computed from stored facts; facet_counts (each facet counted with every other facet applied and its own ignored), color_counts (with none applied), the components and issue titles the window names, data freshness, and measures (what GET /api/v1/delivery/measures answers for the same window, search and facets); 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
+        "description": "The delivery timeline within [from, to) (default the last 7 days), the search q (title or PR id) and the given facets (repeatable repo, parent_agent, session, issue, priority (P0-P3, the priority the PR's issue resolves to: its own, else that of the nearest issue above it that has one), component (a parent includes its children), author, rework, deployed; __no_issue__, __issue_not_known__, __no_priority__, __no_component__ and __no_session__ select by cause, __issue_not_known__ a PR whose issue is not known yet): merges with each PR's issue title, priority (that resolved priority's label) with priority_from (the key of the issue it comes from, null where it is the issue's own) and effective components, successful production deploys with every window PR they shipped first, pipeline failures with each run's production job and failing step, and merged work waiting to deploy, each PR's deployed_status (deployed, waiting, not_tracked) computed from stored facts; facet_counts (each facet counted with every other facet applied and its own ignored), color_counts (with none applied), the components and issue titles the window names, data freshness, and measures (what GET /api/v1/delivery/measures answers for the same window, search and facets); 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
         "operationId": "getApiV2DeliveryTimeline",
         "parameters": [
           {
@@ -8745,7 +8784,7 @@
     },
     "/api/v2/going-actions": {
       "get": {
-        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: 26 of the 47 tool specs agents operate Dispatch with, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. A review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off, and the loop that proposes operations must never propose either. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
+        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: 26 of the 48 tool specs agents operate Dispatch with, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. A review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off, and the loop that proposes operations must never propose either. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
         "operationId": "getApiV2GoingActions",
         "parameters": [
           {
@@ -10566,7 +10605,7 @@
     },
     "/api/v2/issues/{key}/checks": {
       "get": {
-        "description": "The checks of the issue's Verification document in document order, each with its attributes, serves (the references of the statements its block's serves attribute names, each as the block writes it, in the block's order; absent where the block names none), its text - a link's text, never its target - the version its words last changed in and their digest, and results, the results recorded against it from any issue, newest first by when the recording transaction began. Each check carries compared_with, the commits and branches its results are compared with: for a before_merge check the pull request heads Dispatch holds for the check's issue, merged true on a merged pull request's final head: the open and merged pull requests attributed to the issue, and those its external links name (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) in a repository it does not resolve to, a linked one's head carrying that repository as repo (owner/name); for an after_merge check, merge_commit where Dispatch holds the work's merge on that branch, for the branch the issue's newest merged pull request merged into and the repository's default branch unless Dispatch knows the work has not reached it (with no merged pull request in that repository, its default branch alone; where Dispatch cannot tell which merged last, the merged ones' branches and the default branch); for a default_branch check the repository's default branch; a repository in which the issue links a merged pull request adds its own such branches after them, each carrying repo. Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), read_failed (a read Dispatch makes did not answer) or not_merged (an after_merge check whose issue Dispatch holds no merge of, in its own repository or through a linked pull request). Each check carries pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A before_merge check compared with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull request of the issue, or with none open the final head of the newest merged one, the one that merged last; its state from the results at its own commit alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check stands only where one stands at each subject; where Dispatch cannot tell which merged pull request merged last, it names no subject and answers unknown for read_failed. Each result carries commit_stands (at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked repository is decided by that repository: a before_merge one by the pull request heads compared with, and an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged linked pull request merged into, then its default branch unless Dispatch knows the work has not reached it). A basis in a linked repository carries it as repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can tell it from the issue's own repository, which carries none. Each result also carries check_words_moved, and retracted where a retraction stands against it, which makes it no evidence. A check CI proves carries ci, read from that check run at the head of each open pull request of the issue, each in that pull request's own repository, or with none open at the final head of the newest merged one: ci is the read of the open pull request of the highest number, each subject carries the read at its own head, and a result is derived from the run at each head on every read, standing at the head it was read at. at=\u003ccommit\u003e compares the checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY otherwise). limit 1 to 200 (default 50) and offset; an issue with no Verification document answers no checks. A caller that sent Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, links and references kept, and each result's observed_tree, the tree its observed text is shown as. 404 ISSUE_NOT_FOUND.",
+        "description": "The checks of the issue's Verification document in document order, each with its attributes, serves (the references of the statements its block's serves attribute names, each as the block writes it, in the block's order; absent where the block names none), its text - a link's text, never its target - the version its words last changed in and their digest, and results, the results recorded against it from any issue, newest first by when the recording transaction began. Each check carries compared_with, the commits and branches its results are compared with: for a before_merge check the pull request heads Dispatch holds for the check's issue, merged true on a merged pull request's final head: the open and merged pull requests attributed to the issue, and those its external links name (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) in a repository it does not resolve to, a linked one's head carrying that repository as repo (owner/name); for an after_merge check, merge_commit where Dispatch holds the work's merge on that branch, for the branch the issue's newest merged pull request merged into and the repository's default branch unless Dispatch knows the work has not reached it (with no merged pull request in that repository, its default branch alone; where Dispatch cannot tell which merged last, the merged ones' branches and the default branch); for a default_branch check the repository's default branch; a repository in which the issue links a merged pull request adds its own such branches after them, each carrying repo. Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue Dispatch holds no merge of, in its own repository or through a linked pull request), head_not_read (Dispatch has not read the head of a pull request of the issue yet) or issue_not_known (Dispatch does not know yet whether a pull request it read is this issue's). Each check carries pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A before_merge check compared with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull request of the issue, or with none open the final head of the newest merged one, the one that merged last; its state from the results at its own commit alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check stands only where one stands at each subject; where Dispatch cannot tell which merged pull request merged last, it names no subject and answers unknown for read_failed. Each result carries commit_stands (at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked repository is decided by that repository: a before_merge one by the pull request heads compared with, and an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged linked pull request merged into, then its default branch unless Dispatch knows the work has not reached it). A basis in a linked repository carries it as repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can tell it from the issue's own repository, which carries none. Each result also carries check_words_moved, and retracted where a retraction stands against it, which makes it no evidence. A check CI proves carries ci, read from that check run at the head of each open pull request of the issue, each in that pull request's own repository, or with none open at the final head of the newest merged one: ci is the read of the open pull request of the highest number, each subject carries the read at its own head, and a result is derived from the run at each head on every read, standing at the head it was read at. at=\u003ccommit\u003e compares the checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY otherwise). limit 1 to 200 (default 50) and offset; an issue with no Verification document answers no checks. A caller that sent Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, links and references kept, and each result's observed_tree, the tree its observed text is shown as. 404 ISSUE_NOT_FOUND.",
         "operationId": "getApiV2IssuesByKeyChecks",
         "parameters": [
           {
@@ -12638,7 +12677,7 @@
     },
     "/api/v2/issues/{key}/results": {
       "post": {
-        "description": "Record one result of one check, a bearer naming its session in actor. {key} is the issue the result is recorded on; check names a check block of its Verification document or of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK, and a check CI proves 409 CHECK_PROVED_BY_CI. role is optional and never stored: the stored role is the role the recording session holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-set), and the empty string for a session that holds none and for a person. While the project of {key} records proven sessions (PATCH /api/v2/projects/\u003cproject\u003e), a session's role is taken only from a credential that proves that session, and a credential that proves no session, such as the shared token, records with no role whatever session it names. A role the request names is at most 32 characters of a-z and -, verdict pass or fail, commit 40 lowercase hex (400 RESULT_INPUT otherwise), and the counts default to 0; a pass counting any failed, skipped or excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch stores at the commit decides with no read), or by one in which the issue's external links name an open or merged GitHub pull request (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) and that Dispatch's GitHub App is installed on and can read; a record reads at most 10 linked pull requests. A commit no such repository holds is 400 RESULT_COMMIT_UNKNOWN, naming the commit, each repository asked and each linked pull request Dispatch could not read or set aside. A read of a linked pull request or a linked repository that did not answer (a rate limit, a 5xx, a transport failure), where no repository is shown to hold the commit, is 502 GITHUB_UNREADABLE naming that repository, and records nothing: record the result again, after the Retry-After a rate limit carries. An issue that resolves to no repository takes any commit, and one whose repository, or an attributed pull request's repository, Dispatch cannot read takes it unless such a linked read did not answer. A result at the commit of a linked or an attributed pull request's repository keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. A closed issue takes a result only for an after_merge or default_branch check (409 ISSUE_CLOSED). A check reworded by a document version at each of the two attempts this write makes is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. Answers 201, line the pull-request body line the result implies, and appends result.recorded on the check's issue; the answer carries role_notice where the request named a role, saying which role Dispatch recorded instead, and where a session's result is stored with no role, saying why (the project's proven-sessions setting where the credential does not prove the session, else that the session is not among the role holders the Legion daemon last published) and when a second record helps; role_not_taken is the named role where it is not the role stored. 404 ISSUE_NOT_FOUND.",
+        "description": "Record one result of one check, a bearer naming its session in actor. {key} is the issue the result is recorded on; check names a check block of its Verification document or of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK, and a check CI proves 409 CHECK_PROVED_BY_CI. role is optional and never stored: the stored role is the role the recording session holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-set), and the empty string for a session that holds none and for a person. While the project of {key} records proven sessions (PATCH /api/v2/projects/\u003cproject\u003e), a session's role is taken only from a credential that proves that session, and a credential that proves no session, such as the shared token, records with no role whatever session it names. A role the request names is at most 32 characters of a-z and -, verdict pass or fail, commit 40 lowercase hex (400 RESULT_INPUT otherwise), and the counts default to 0; a pass counting any failed, skipped or excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch stores at the commit decides with no read), or by one in which the issue's external links name an open or merged GitHub pull request (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) and that Dispatch's GitHub App is installed on and can read; a record reads at most 10 linked pull requests. A commit no such repository holds is 400 RESULT_COMMIT_UNKNOWN, naming the commit, each repository asked and each linked pull request Dispatch could not read or set aside. Where Dispatch cannot read one of those repositories, the one the check's issue resolves to or a linked one (the App is not installed on it or cannot read it, GitHub's 403 that is no rate limit, or a read of it or of a pull request linked in it does not answer: a rate limit, a 5xx, a transport failure), and no repository is shown to hold the commit, the result is stored, taken to be at a commit of the repository the check's issue resolves to. An issue that resolves to no repository takes any commit. A result at the commit of a linked or an attributed pull request's repository keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. A closed issue takes a result only for an after_merge or default_branch check (409 ISSUE_CLOSED). A check reworded by a document version at each of the two attempts this write makes is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. Answers 201, line the pull-request body line the result implies, and appends result.recorded on the check's issue; the answer carries role_notice where the request named a role, saying which role Dispatch recorded instead, and where a session's result is stored with no role, saying why (the project's proven-sessions setting where the credential does not prove the session, else that the session is not among the role holders the Legion daemon last published) and when a second record helps; role_not_taken is the named role where it is not the role stored. 404 ISSUE_NOT_FOUND.",
         "operationId": "postApiV2IssuesByKeyResults",
         "parameters": [
           {
@@ -12726,7 +12765,6 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
-          "GITHUB_UNREADABLE": 502,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -12851,7 +12889,6 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
-          "GITHUB_UNREADABLE": 502,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -25790,6 +25827,58 @@
         ],
         "type": "object"
       },
+      "AttributionCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "facts_left": {
+            "type": "integer"
+          },
+          "facts_refused": {
+            "type": "integer"
+          },
+          "keys_on_another_reading": {
+            "type": "integer"
+          },
+          "links_in_two_cases": {
+            "type": "integer"
+          },
+          "moves_queued": {
+            "type": "integer"
+          },
+          "owed_failures": {
+            "type": "integer"
+          },
+          "owed_failures_oldest_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "owed_refusals": {
+            "type": "integer"
+          },
+          "owed_refusals_since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reading": {
+            "type": "string"
+          },
+          "reads_left": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "facts_left",
+          "reads_left",
+          "facts_refused",
+          "reading",
+          "keys_on_another_reading",
+          "moves_queued",
+          "links_in_two_cases",
+          "owed_failures",
+          "owed_refusals"
+        ],
+        "type": "object"
+      },
       "BasisLearnedAt": {
         "additionalProperties": false,
         "properties": {
@@ -26734,7 +26823,10 @@
               "no_pull_request",
               "no_repository",
               "repository_unreadable",
-              "read_failed"
+              "read_failed",
+              "not_merged",
+              "head_not_read",
+              "issue_not_known"
             ],
             "type": "string"
           },
@@ -26747,8 +26839,20 @@
               "null"
             ]
           },
+          "heads_not_read": {
+            "items": {
+              "$ref": "#/components/schemas/HeadNotRead"
+            },
+            "type": "array"
+          },
           "issue_key": {
             "type": "string"
+          },
+          "issues_not_known": {
+            "items": {
+              "$ref": "#/components/schemas/IssueNotKnown"
+            },
+            "type": "array"
           },
           "negative_control": {
             "type": "string"
@@ -29819,6 +29923,9 @@
               "string"
             ]
           },
+          "issue_not_known": {
+            "type": "boolean"
+          },
           "issue_title": {
             "type": [
               "null",
@@ -32353,6 +32460,30 @@
         ],
         "type": "object"
       },
+      "HeadNotRead": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "type": "integer"
+          },
+          "refused_as": {
+            "enum": [
+              "app_not_installed",
+              "repository_unreadable",
+              "pull_request_not_found"
+            ],
+            "type": "string"
+          },
+          "refused_since": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "number"
+        ],
+        "type": "object"
+      },
       "HoldPersistenceInput": {
         "properties": {
           "duration": {
@@ -33155,6 +33286,18 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "IssueNotKnown": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number"
+        ],
         "type": "object"
       },
       "IssueProgress": {
@@ -38825,6 +38968,26 @@
         ],
         "type": "object"
       },
+      "PossibleHead": {
+        "additionalProperties": false,
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "pull_request": {
+            "type": "integer"
+          },
+          "repo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "pull_request",
+          "commit"
+        ],
+        "type": "object"
+      },
       "PostCorrectionV2": {
         "additionalProperties": false,
         "properties": {
@@ -40269,10 +40432,15 @@
           "basis": {
             "$ref": "#/components/schemas/CheckBasis"
           },
+          "possible_head": {
+            "$ref": "#/components/schemas/PossibleHead"
+          },
           "reason": {
             "enum": [
               "repository_unreadable",
-              "read_failed"
+              "read_failed",
+              "head_not_read",
+              "issue_not_known"
             ],
             "type": "string"
           },

@@ -2575,7 +2575,7 @@ func TestGithubPayloadFields(t *testing.T) {
 		},
 		{
 			// A fork's pull request names its own repository as the head's; Dispatch compares no
-			// check's results with such a head (delivery's headAttribution).
+			// check's results with such a head (delivery's attributedTerms, own_head).
 			name:  "a fork's pull request names the fork as its head repository",
 			event: "pull_request",
 			body: map[string]any{
@@ -2594,8 +2594,7 @@ func TestGithubPayloadFields(t *testing.T) {
 		},
 		{
 			// GitHub sends every action with the pull request as it stands, so a label after an
-			// unmerged close carries `closed`: the action alone says nothing of the state, and
-			// Dispatch stores the state from this field (delivery's recordPullRequestHead).
+			// unmerged close carries `closed`: the action alone says nothing of the state.
 			name:  "a pull request labeled after it closed unmerged carries its closed state",
 			event: "pull_request",
 			body: map[string]any{

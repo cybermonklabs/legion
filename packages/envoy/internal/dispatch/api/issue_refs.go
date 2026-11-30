@@ -30,12 +30,10 @@ func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, issueRefResolved{Key: key})
 }
 
-// resolveIssueRef resolves an existing native key or external GitHub link.
-// Creating a missing external issue is the responsibility of POST /issues.
-//
-// An external reference finds a link stored under either name of its repository's rename pair
-// (refs.Renames.URLSpellings), so `sjawhar/legion#1955` and `cybermonklabs/legion#1955` reach
-// the same issue, whichever name its link was stored under.
+// resolveIssueRef resolves an existing native key or external GitHub link, through the one read
+// of the links (issueRefKeys): the one issue that reference names, pgx.ErrNoRows where it names
+// none, and 409 AMBIGUOUS_ISSUE_REF where it names more than one. Creating a missing external
+// issue is the responsibility of POST /issues.
 func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error) {
 	keys, err := s.issueRefKeys(ctx, ref)
 	if err != nil {
@@ -78,13 +76,18 @@ func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	var urls []string
-	for _, link := range externalURLs(repo, number) {
-		urls = append(urls, s.deps.Renames.URLSpellings(link)...)
-	}
+	// The link rule is one for every reader (linkFormsSQL): the reference is read as the URL the
+	// external create stores, its /issues/ form, and a link of that pull request or issue in
+	// either form, in any letter case, under any name of its repository is found through it, so
+	// `sjawhar/legion#1955` and `cybermonklabs/legion#1955` reach the same issue, whichever name
+	// its link was stored under, and an issue that holds the URL in another letter case is found
+	// too. Two issues that hold one link in two cases are both answered, which resolveIssueRef
+	// reads as AMBIGUOUS_ISSUE_REF. A link the rule refuses, of a name GitHub cannot have, is
+	// found only as that URL. issue_external_links_url_lower serves the read.
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select distinct issue_key from issue_external_links where url = any($1) order by issue_key
-	`, urls)
+		select distinct issue_key from issue_external_links
+		where lower(url) = any(`+linkFormsSQL(s.deps.Renames, "$1::text")+`) order by issue_key
+	`, externalURL(repo, number))
 	if err != nil {
 		return nil, err
 	}
@@ -124,11 +127,4 @@ func externalRef(ref string) (repo string, number string, err error) {
 
 func externalURL(repo, number string) string {
 	return "https://github.com/" + repo + "/issues/" + number
-}
-
-func externalURLs(repo, number string) []string {
-	return []string{
-		externalURL(repo, number),
-		"https://github.com/" + repo + "/pull/" + number,
-	}
 }

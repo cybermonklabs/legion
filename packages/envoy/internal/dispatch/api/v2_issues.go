@@ -105,7 +105,7 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 // attributes out of the live document (resolveCheck, checkBlockAttributes).
 func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(documentRefusals([]apicode.Refusal{
-		undeclaredKeyRefusal, issueMissingRefusal, gitHubReadFailedRefusal, resultInputInvalidRefusal,
+		undeclaredKeyRefusal, issueMissingRefusal, resultInputInvalidRefusal,
 		{Condition: apicode.ResultCountsContradict, Code: apicode.ResultContradicts},
 		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
@@ -532,7 +532,7 @@ type issueChecksV2Query struct {
 // (R3).
 type checkV2 struct {
 	model.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed"`
+	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,head_not_read,issue_not_known"`
 }
 
 // issueChecksV2 is GET /api/v2/issues/{key}/checks's answer: the envelope of checks, the issue and

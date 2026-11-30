@@ -1,0 +1,32 @@
+-- 20261130033605_pull_request_texts_repository_ids.up.sql
+--
+-- GitHub's ids of the two repositories of a pull request, so the head is judged the pull
+-- request's own by ids and not by names (INFRA-6554).
+--
+--   pull_request_texts.head_repo_id  GitHub's id of the repository the head branch is in
+--                                    (head.repo.id over REST, headRepository.databaseId over
+--                                    GraphQL), from the same read as head_repo. Null where GitHub's
+--                                    answer gave none, a deleted fork's null head among them, and on
+--                                    every row stored before this migration.
+--   pull_request_texts.base_repo_id  GitHub's id of the pull request's own repository (base.repo.id,
+--                                    baseRepository.databaseId), from the same read. Null where the
+--                                    answer gave none, and on every row stored before this migration.
+--
+-- The statement that reads a pull request's issue (delivery.attributedTerms) takes its texts only
+-- from a head in the pull request's own repository (own_head). It compared names: the head
+-- repository's name had to be one of the names of the pull request's repository, its old names
+-- through each rename pair included. A repository created under a renamed repository's old name,
+-- a fork of it among them, has that name, so a pull request from such a fork read as one from the
+-- repository itself, and its title credited an issue. A repository keeps its id through every
+-- rename, and a new one has an id of its own. own_head now compares the two ids where the texts
+-- hold both, and the name only where they do not. Every read of GitHub of this release stores both
+-- ids, and a row stored before keeps the name rule until its next read stores them: every row
+-- stored before holds no ids, and a rule of ids alone would judge each of them a fork's.
+--
+-- No stored row can fail a statement here: both columns are nullable with no default, so each
+-- statement writes the catalog alone, and the census answers 0. The release before names
+-- pull_request_texts in none of its statements. Rolling back past this migration is an image
+-- rollback alone.
+alter table pull_request_texts
+  add column head_repo_id bigint,
+  add column base_repo_id bigint;

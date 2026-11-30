@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -43,8 +44,10 @@ func ScanSettings(row pgx.Row) (DeliverySettings, error) {
 	return settings, nil
 }
 
-// ErrNoSettings is "delivery_settings has no row yet": intake and reconcile stay idle, and the
-// API answers that delivery is not configured, rather than guessing a repository.
+// ErrNoSettings is "delivery_settings has no row yet": the steps of the delivery timeline stay
+// idle and the API answers that delivery is not configured, rather than guessing a repository.
+// The intake still writes every pull request's head and the reconcile still reads the heads
+// (Intake.Run, Reconcile.runOnce): a recorded result is compared with them in every deployment.
 var ErrNoSettings = errors.New("delivery settings are not configured")
 
 // GetSettings reads the one delivery_settings row in q (the pool, or a transaction a read of
@@ -260,9 +263,11 @@ func PruneMergedPullRequestProgress(ctx context.Context, pool *store.Pool, keep 
 
 // PullRequestColumns is the delivery_pull_requests select list ScanPullRequest reads, in scan
 // order.
-const PullRequestColumns = `repo, number, title, url, author, created_at, merged_at, first_commit_at, merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial, unfetchable_at, unfetchable_reason, updated_at, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys`
+const PullRequestColumns = `repo, number, title, url, author, created_at, merged_at, first_commit_at, merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial, unfetchable_at, unfetchable_reason, updated_at`
 
-// ScanPullRequest decodes one PullRequestColumns row into a DeliveryPullRequest.
+// ScanPullRequest decodes one PullRequestColumns row into a DeliveryPullRequest. Its IssueKey is
+// the stored column. A reader of the timeline replaces it with the statement's answer
+// (attributedIssues).
 func ScanPullRequest(row pgx.Row) (DeliveryPullRequest, error) {
 	return scanPullRequest(row)
 }
@@ -271,65 +276,52 @@ func ScanPullRequest(row pgx.Row) (DeliveryPullRequest, error) {
 // PullRequestColumns, scanned into extra in order.
 func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 	var pr DeliveryPullRequest
-	var inputs AttributionInputs
 	dest := []any{
 		&pr.Repo, &pr.Number, &pr.Title, &pr.URL, &pr.Author, &pr.CreatedAt, &pr.MergedAt,
 		&pr.FirstCommitAt, &pr.MergeCommitSHA, &pr.Additions, &pr.Deletions, &pr.Rework,
 		&pr.IssueKey, &pr.Sessions, &pr.Partial, &pr.UnfetchableAt, &pr.UnfetchableReason, &pr.UpdatedAt,
-		&inputs.TitleKeys, &inputs.CitedIssues, &inputs.BranchKeys, &inputs.CommitKeys,
-		&inputs.BodyTrailerKeys, &inputs.CommitTrailerKeys,
 	}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return DeliveryPullRequest{}, err
-	}
-	if inputs.TitleKeys != nil {
-		pr.Attribution = &inputs
 	}
 	return pr, nil
 }
 
 // UpsertPullRequest writes pr, keyed on (repo, number). Every field pr carries overwrites the
-// stored row's EXCEPT when doing so would regress a complete row (Partial: false, real attribution
-// already resolved) to a partial one: the WHERE clause on the UPDATE refuses that specific case,
-// leaving the existing complete row untouched instead. This matters because reconcile's merged-PR
-// search re-finds every PR merged in roughly the last hour on every five-minute pass (its own
-// overlap window), including ones intake's live NATS path already completed moments earlier with
-// real session/issue attribution the search result can't carry -- without this guard, reconcile
-// would silently wipe that attribution back to empty within one pass of every merge, deterministic
-// and immediate, not a race. A live intake write that knows only the envelope's fields passes nil
-// for the rest and Partial true the first time a PR is seen; a later completing fetch or reconcile
-// pass overwrites that same row with the complete fields and Partial false, which the WHERE clause
-// always allows (excluded.partial = false never regresses anything). The one shared upsert both
-// paths call, so "the reconcile catches a missed event" and "the completing fetch completes a
-// partial row" are the same code path, never two implementations that can drift. Every call also
-// clears unfetchable_at/unfetchable_reason to null: a successful write is itself the "it is
-// fetchable after all" signal, whichever path (a webhook retry, a later reconcile pass) made it.
+// stored row's EXCEPT when doing so would regress a complete row (Partial: false) to a partial
+// one: the WHERE clause on the UPDATE refuses that specific case, leaving the existing complete
+// row untouched instead. This matters because reconcile's merged-PR search re-finds every PR
+// merged in roughly the last hour on every five-minute pass (its own overlap window), including
+// ones intake's live NATS path already completed moments earlier with real sessions the search
+// result can't carry -- without this guard, reconcile would silently wipe them back to empty
+// within one pass of every merge, deterministic and immediate, not a race. A live intake write
+// that knows only the envelope's fields passes nil for the rest and Partial true the first time
+// a PR is seen; a later completing fetch or reconcile pass overwrites that same row with the
+// complete fields and Partial false, which the WHERE clause always allows (excluded.partial =
+// false never regresses anything). The one shared upsert both paths call, so "the reconcile
+// catches a missed event" and "the completing fetch completes a partial row" are the same code
+// path, never two implementations that can drift. Every call also clears
+// unfetchable_at/unfetchable_reason to null: a successful write is itself the "it is fetchable
+// after all" signal, whichever path (a webhook retry, a later reconcile pass) made it.
+//
+// The write stores no issue, and it does not read pr.IssueKey. The statement gives the issue of a
+// pull request at each read. SyncAttributions keeps the stored issue_key on that answer for the
+// release before. The title and each session go through freeText, because Postgres stores no NUL
+// in a text value. This function is the one writer of both columns, so no caller cleans them.
 func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
-	sessions := pr.Sessions
-	if sessions == nil {
-		// pgx sends a nil slice as SQL NULL, not the column default: an explicit insert value
-		// always wins over the default, so a nil Sessions here would violate the not-null
-		// constraint instead of quietly becoming '{}'.
-		sessions = []string{}
-	}
-	// A write that carries no attribution inputs (a search result, a partial envelope row) keeps
-	// the ones stored, which only a read of the pull request's text replaces. A write that carries
-	// them stores all six, never a nil slice (SQL NULL). No write here ends an edit's stale mark
-	// (ForgetAttributionInputs): this write does not say when its read began, so only the
-	// backfill's store, which does, ends it (StoreAttributionInputs).
-	var inputs [6][]string
-	if a := pr.Attribution; a != nil {
-		inputs = [6][]string{nonNil(a.TitleKeys), nonNil(a.CitedIssues), nonNil(a.BranchKeys), nonNil(a.CommitKeys),
-			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys)}
+	// make, not pr.Sessions as it is: pgx sends a nil slice as SQL NULL, not the column default,
+	// and an explicit insert value always wins over the default, so a nil Sessions would violate
+	// the not-null constraint instead of quietly becoming '{}'.
+	sessions := make([]string, len(pr.Sessions))
+	for i, session := range pr.Sessions {
+		sessions[i] = freeText(session)
 	}
 	_, err := pool.Exec(ctx, `
 		insert into delivery_pull_requests (
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,
-			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
-			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys
+			merge_commit_sha, additions, deletions, rework, sessions, partial
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		on conflict (repo, number) do update set
 			title = excluded.title,
 			url = excluded.url,
@@ -341,98 +333,17 @@ func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullReq
 			additions = excluded.additions,
 			deletions = excluded.deletions,
 			rework = excluded.rework,
-			issue_key = excluded.issue_key,
 			sessions = excluded.sessions,
 			partial = excluded.partial,
-			attribution_title_keys = coalesce(excluded.attribution_title_keys, delivery_pull_requests.attribution_title_keys),
-			attribution_cited_issues = coalesce(excluded.attribution_cited_issues, delivery_pull_requests.attribution_cited_issues),
-			attribution_branch_keys = coalesce(excluded.attribution_branch_keys, delivery_pull_requests.attribution_branch_keys),
-			attribution_commit_keys = coalesce(excluded.attribution_commit_keys, delivery_pull_requests.attribution_commit_keys),
-			attribution_body_trailer_keys = coalesce(excluded.attribution_body_trailer_keys, delivery_pull_requests.attribution_body_trailer_keys),
-			attribution_commit_trailer_keys = coalesce(excluded.attribution_commit_trailer_keys, delivery_pull_requests.attribution_commit_trailer_keys),
 			unfetchable_at = null,
 			unfetchable_reason = null,
 			updated_at = now()
 		where delivery_pull_requests.partial or not excluded.partial
 	`,
-		pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
-		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
-		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5],
+		pr.Repo, pr.Number, freeText(pr.Title), pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
+		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, sessions, pr.Partial,
 	)
 	return err
-}
-
-func nonNil(list []string) []string {
-	if list == nil {
-		return []string{}
-	}
-	return list
-}
-
-// StoreAttributionInputs writes the attribution inputs the backfill read for a complete row, the
-// session trailers its commits name and the issue resolved from them, leaving every other fact
-// the row holds alone, and ends the row's stale mark (ForgetAttributionInputs). It is the one
-// write that ends that mark.
-//
-// listed is the row's updated_at as the backfill listed it, before its read of GitHub began, and
-// the write applies only while the row still holds it. The writes this guard orders a store
-// against all move updated_at: the forget, strictly past the value the row holds, and the two
-// writes of inputs read from the pull request's text, this function and UpsertPullRequest, to
-// now(). So a forget or a completion that ran after the listing, which the read may not have
-// seen, voids this store, and the row stays listed for a later pass, whose read begins after it.
-// A new writer of the stale mark, or of inputs read from the text, must move updated_at the same
-// way. No other write of the row writes either, and updated_at is no version of the whole row:
-// MarkPullRequestUnfetchable, RecordDeployedEvents and the rename pass leave it as it is (the
-// rename pass rewrites the stored cited issues to a repository's new name, which is no read of
-// the text), and AttributePullRequests moves it only where it moves the issue.
-//
-// The backfill also stores a row's own inputs back where GitHub answers its pull request or
-// repository gone (readAttributionInputs): the row keeps the inputs, sessions and issue it has, a
-// null trailer column becomes empty, which the batch reads exactly as it read the null, and the
-// stale mark ends. So the backfill does not ask again every pass, and the row is not marked
-// unfetchable (MarkPullRequestUnfetchable): it is complete, the timeline's metrics read it, and
-// nothing would clear that mark.
-func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, issueKey *string) error {
-	_, err := pool.Exec(ctx, `
-		update delivery_pull_requests
-		set attribution_title_keys = $3, attribution_cited_issues = $4, attribution_branch_keys = $5,
-			attribution_commit_keys = $6, sessions = $7, issue_key = $8, attribution_checked_at = now(),
-			attribution_body_trailer_keys = $9, attribution_commit_trailer_keys = $10,
-			attribution_inputs_stale = false, updated_at = now()
-		where repo = $1 and number = $2 and updated_at = $11
-	`, repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
-		nonNil(inputs.CommitKeys), nonNil(sessions), issueKey, nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys), listed)
-	return err
-}
-
-// ForgetAttributionInputs marks repo#number's delivery row's attribution inputs stale, so the
-// backfill reads them from GitHub again (ListUnreadAttributionPullRequests). GitHub lets a merged
-// pull request's title and body be edited, which changes what the inputs were read from, and
-// nothing else reads a merged row's inputs again: the batch resolves the stored ones
-// (AttributePullRequests), so without this the delivery row stays credited by the text as it was
-// at the merge while the edit moves the head row. The stored inputs stay until the read replaces
-// them, so the batch keeps crediting the row by them meanwhile, and a read GitHub answers gone
-// stores them back as they are (StoreAttributionInputs) rather than leaving a row with no inputs,
-// which the batch would skip for good.
-//
-// The mark is safe to end only where a read that began after this forget has been stored, so the
-// forget also moves updated_at past the value the row holds, and the backfill's store applies
-// only while the row holds the updated_at it listed (StoreAttributionInputs): a read already in
-// flight when the edit arrived stores nothing, and the next pass reads the edited text. It marks
-// the row whatever its state. A partial row's completion may have read the text before the edit
-// and write after this, and no write but the backfill's ends the mark (UpsertPullRequest), so the
-// completed row is read once more; an unfetchable row is read again once a write makes it
-// fetchable.
-func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int) error {
-	_, err := pool.Exec(ctx, `
-		update delivery_pull_requests
-		set attribution_inputs_stale = true, updated_at = greatest(clock_timestamp(), updated_at + interval '1 microsecond')
-		where repo = $1 and number = $2
-	`, repo, number)
-	if err != nil {
-		return fmt.Errorf("forget the attribution inputs of %s#%d: %w", repo, number, err)
-	}
-	return nil
 }
 
 // WaitingPullRequest is one pull request ListPullRequestsWaitingAt answers, with the run that
@@ -451,8 +362,9 @@ type WaitingPullRequest struct {
 // finished before at had shipped by then, and every one merged at or after it had not: that
 // creation (latestShipBefore), read through delivery_runs_kind_created newest first, is the one
 // bound this needs. The shipping run is read here rather than from the window's own runs, which
-// start at the window and so can miss a run created before it.
-func ListPullRequestsWaitingAt(ctx context.Context, pool *store.Pool, deployRepo string, production Production, at time.Time) ([]WaitingPullRequest, error) {
+// start at the window and so can miss a run created before it. Each pull request's issue is the
+// statement's answer (attributedIssues), as on the timeline window.
+func (a *Attributor) ListPullRequestsWaitingAt(ctx context.Context, pool *store.Pool, deployRepo string, production Production, at time.Time) ([]WaitingPullRequest, error) {
 	rows, err := pool.Query(ctx, pullRequestsWaitingAtQuery, deployRepo, production.JobNames, at, maxPullRequestsPerWindow, production.ApplyStep)
 	if err != nil {
 		return nil, err
@@ -468,7 +380,21 @@ func ListPullRequestsWaitingAt(ctx context.Context, pool *store.Pool, deployRepo
 		w.DeliveryPullRequest = pr
 		waiting = append(waiting, w)
 	}
-	return waiting, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	prs := make([]DeliveryPullRequest, len(waiting))
+	for i := range waiting {
+		prs[i] = waiting[i].DeliveryPullRequest
+	}
+	issues, err := a.attributedIssues(ctx, pool, prs)
+	if err != nil {
+		return nil, err
+	}
+	for i, issue := range issues {
+		waiting[i].IssueKey, waiting[i].IssueNotKnown = issue.Key, issue.NotKnown
+	}
+	return waiting, nil
 }
 
 // pullRequestsWaitingAtQuery is ListPullRequestsWaitingAt's read, built once, at start.
@@ -476,7 +402,7 @@ var pullRequestsWaitingAtQuery = `
 		select ` + PullRequestColumns + `, ship.run_id, ship.completed_at
 		from delivery_pull_requests pr
 		` + shippingRunJoin("$1", "$2", "$5") + `
-		where pr.repo = $1 and pr.merged_at < $3 and pr.merged_at >= coalesce((
+		where lower(pr.repo) = lower($1) and pr.merged_at < $3 and pr.merged_at >= coalesce((
 			` + latestShipBefore("$1", "$2", "$5", "$3") + `
 		), '-infinity')
 		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
@@ -585,24 +511,26 @@ func DeletePullRequest(ctx context.Context, pool *store.Pool, repo string, numbe
 	return err
 }
 
-// MarkPullRequestUnfetchable records that repo#number's completing fetch answered a permanent
-// 404 or 410 (FetchPullRequest's ErrPullRequestNotFound) or a 404 resolving which installation
-// covers the repository (githubapp.ErrNoInstallation): the pull request or its repository no
-// longer exists, or no longer reaches this token. ListPartialPullRequests and
-// ListUnreadAttributionPullRequests stop returning the row until a later successful
-// UpsertPullRequest clears it (a webhook retry, or a reconcile pass once the repository or PR
-// becomes reachable again). Conditioned on the row still needing that fetch (partial, or its
-// attribution inputs never read): a concurrent write (a live webhook, or another goroutine of
-// this same reconcile pass racing a retried fetch) can complete the row between this caller's own
-// failed fetch and this UPDATE running, and marking it unfetchable after that would silently
-// throw the completion away. A complete row with stored inputs is never marked: where GitHub
-// answers it gone, the backfill stores those inputs back instead (readAttributionInputs,
-// StoreAttributionInputs).
-func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo string, number int, reason string) error {
+// MarkPullRequestUnfetchable records that GitHub no longer has repo#number, once
+// pullRequestAbsent proved it: the facts line marks a timeline row with no results row
+// (readFactsLine), and the completion of a partial row marks that row
+// (completePartialPullRequest). ListPartialPullRequests and the facts line stop reading the row
+// until a later successful UpsertPullRequest clears it (a webhook retry, or a reconcile pass once
+// the pull request becomes reachable again). Conditioned on the row still needing a read: it is
+// partial, or no results row of the pull request exists under any name of its repository, which
+// is the timeline row the facts line reads (factsLineJudged). A concurrent write (a live webhook,
+// a read-through, or another goroutine of this same reconcile pass racing a retried fetch) can
+// complete the row, or store its results row, between this caller's own failed fetch and this
+// UPDATE running, and marking it unfetchable after that would throw GitHub's answer away. The
+// condition names no attribution_* column: the contracting migration of the next release drops
+// them, and this build reads none of them.
+func (a *Attributor) MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo string, number int, reason string) error {
 	_, err := pool.Exec(ctx, `
-		update delivery_pull_requests
+		update delivery_pull_requests d
 		set unfetchable_at = now(), unfetchable_reason = $3
-		where repo = $1 and number = $2 and (partial or attribution_title_keys is null)
+		where d.repo = $1 and d.number = $2 and (d.partial or not exists (
+			select 1 from pull_request_heads x
+			where x.number = d.number and lower(`+refs.CanonicalRepoSQL(a.renames, "x.repo")+`) = lower(`+refs.CanonicalRepoSQL(a.renames, "d.repo")+`)))
 	`, repo, number, reason)
 	return err
 }
@@ -627,32 +555,6 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 		where partial and unfetchable_at is null
 		order by repo, number
 	`)
-}
-
-// attributionInputsUnread is the condition on a delivery_pull_requests row whose attribution
-// inputs the backfill reads from GitHub, the one statement of that rule: the inputs were never
-// read (a row stored before they were), the trailer keys were not (a row stored before
-// 20261128154633, or by the release before it, which names neither column), or an edit after the
-// merge marked them stale (ForgetAttributionInputs), which only a backfill read that began after
-// the edit's forget ends (StoreAttributionInputs). The batch reads a null trailer column as no
-// trailer, so such a row read no further would be judged by its mentions alone for good, while
-// its head row is judged by its trailer. Every write of this build stores all six inputs or none,
-// so the body's trailer keys stand for both. delivery_pull_requests_attribution_unread is partial
-// on it. Only the first term may lead to MarkPullRequestUnfetchable: a row with stored inputs
-// keeps them (readAttributionInputs).
-const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_inputs_stale)`
-
-// ListUnreadAttributionPullRequests lists up to limit complete rows whose attribution inputs
-// the backfill reads (attributionInputsUnread), newest merge first: the reconcile's backfill of
-// them, through delivery_pull_requests_attribution_unread.
-func ListUnreadAttributionPullRequests(ctx context.Context, pool *store.Pool, limit int) ([]DeliveryPullRequest, error) {
-	return listPullRequests(ctx, pool, `
-		select `+PullRequestColumns+`
-		from delivery_pull_requests
-		where `+attributionInputsUnread+` and not partial and unfetchable_at is null
-		order by merged_at desc nulls last, repo, number
-		limit $1
-	`, limit)
 }
 
 func listPullRequests(ctx context.Context, pool *store.Pool, query string, args ...any) ([]DeliveryPullRequest, error) {
@@ -1079,6 +981,14 @@ func listRunJobsFailedForRuns(ctx context.Context, pool *store.Pool, repo string
 	return runJobsByRun(ctx, pool, runIDs, runJobsFailedForRunsQuery, repo, runIDs, nonNil(names))
 }
 
+// nonNil is list, or an empty list where list is nil: pgx binds a nil slice as SQL NULL.
+func nonNil(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
+}
+
 // namedAndFailedJobs is, of each of runs, its jobs named holds (ListRunJobsForRuns) and those
 // failed holds (listRunJobsFailedForRuns, nil for none), in ListRunJobs' order, with no entry for a
 // run neither holds a job of: what one read of both answers. The two reads answer no job in
@@ -1407,8 +1317,9 @@ const maxPullRequestsPerWindow = 50_000
 // page's live merge keeps: applyDelta.ts's ORDERS.prs), up to maxPullRequestsPerWindow: the API's
 // timeline window and the facet computations that run over it. A partial row (merged_at still
 // null) is never in range and so never appears here — exactly right, since its lead time and
-// shipped status are not yet knowable.
-func ListPullRequestsInWindow(ctx context.Context, q Querier, from, to time.Time) ([]DeliveryPullRequest, error) {
+// shipped status are not yet knowable. Each pull request's issue is the statement's answer
+// (attributedIssues), the answer the results route reads too, never the stored issue_key alone.
+func (a *Attributor) ListPullRequestsInWindow(ctx context.Context, q Querier, from, to time.Time) ([]DeliveryPullRequest, error) {
 	rows, err := q.Query(ctx, `
 		select `+PullRequestColumns+`
 		from delivery_pull_requests
@@ -1416,29 +1327,44 @@ func ListPullRequestsInWindow(ctx context.Context, q Querier, from, to time.Time
 		order by merged_at, (repo || '#' || number) collate "C"
 		limit $3
 	`, from, to, maxPullRequestsPerWindow)
-	return scanPullRequests(rows, err)
+	return a.attributedPullRequests(ctx, q, rows, err)
 }
 
 // listRepoPullRequestsInWindow lists every population pull request of repo merged in [from, to),
 // in ListPullRequestsInWindow's order, up to maxPullRequestsPerWindow: deploysOf's read of
 // Deploys.Earlier, which Containment restricts to the deploy repository so pull requests of other
 // repositories neither enter Earlier nor consume its row limit before a repository's first deploy.
-func listRepoPullRequestsInWindow(ctx context.Context, q Querier, repo string, from, to time.Time) ([]DeliveryPullRequest, error) {
+// Each pull request's issue is the statement's answer, as ListPullRequestsInWindow's.
+func (a *Attributor) listRepoPullRequestsInWindow(ctx context.Context, q Querier, repo string, from, to time.Time) ([]DeliveryPullRequest, error) {
 	rows, err := q.Query(ctx, `
 		select `+PullRequestColumns+`
 		from delivery_pull_requests
-		where repo = $1 and merged_at >= $2 and merged_at < $3
+		where lower(repo) = lower($1) and merged_at >= $2 and merged_at < $3
 		order by merged_at, (repo || '#' || number) collate "C"
 		limit $4
 	`, repo, from, to, maxPullRequestsPerWindow)
-	return scanPullRequests(rows, err)
+	return a.attributedPullRequests(ctx, q, rows, err)
 }
 
-func scanPullRequests(rows pgx.Rows, err error) ([]DeliveryPullRequest, error) {
+// attributedPullRequests scans rows of PullRequestColumns, the answer of a query that failed with
+// err when err is set, and gives each pull request the statement's answer for its issue
+// (attributedIssues) in place of the stored issue_key.
+func (a *Attributor) attributedPullRequests(ctx context.Context, q Querier, rows pgx.Rows, err error) ([]DeliveryPullRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	return collectPullRequests(rows)
+	prs, err := collectPullRequests(rows)
+	if err != nil {
+		return nil, err
+	}
+	issues, err := a.attributedIssues(ctx, q, prs)
+	if err != nil {
+		return nil, err
+	}
+	for i, issue := range issues {
+		prs[i].IssueKey, prs[i].IssueNotKnown = issue.Key, issue.NotKnown
+	}
+	return prs, nil
 }
 
 // listPullRequestsMergedBefore lists every population pull request merged before to, in

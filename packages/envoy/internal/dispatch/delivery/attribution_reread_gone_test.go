@@ -4,123 +4,107 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// storedAttribution is what a delivery row holds that the attribution reads: its six inputs, its
-// session trailers and its issue. A column that holds null reads as a nil slice, and an empty
-// array as an empty one.
-type storedAttribution struct {
-	titleKeys, citedIssues, branchKeys, commitKeys, bodyTrailerKeys, commitTrailerKeys, sessions []string
-	issue                                                                                        *string
-}
-
-func readStoredAttribution(t *testing.T, ctx context.Context, pool *store.Pool, number int) storedAttribution {
+// storedTrailerKeys is what a texts row holds of the two trailer sources the reading answers
+// (attribution_keys): the keys the body's `Dispatch:` lines name and the keys the commit
+// messages' do.
+func storedTrailerKeys(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) (body, commits []string) {
 	t.Helper()
-	var row storedAttribution
-	if err := pool.QueryRow(ctx, `
-		select attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys, sessions, issue_key
-		from delivery_pull_requests where repo = 'acme/gadgets' and number = $1`, number).Scan(
-		&row.titleKeys, &row.citedIssues, &row.branchKeys, &row.commitKeys,
-		&row.bodyTrailerKeys, &row.commitTrailerKeys, &row.sessions, &row.issue); err != nil {
-		t.Fatalf("read #%d's attribution: %v", number, err)
+	if err := pool.QueryRow(ctx, `select body_trailer_keys, commit_trailer_keys from pull_request_texts
+		where repo = $1 and number = $2`, repo, number).Scan(&body, &commits); err != nil {
+		t.Fatalf("read the trailer keys of %s#%d: %v", repo, number, err)
 	}
-	return row
+	return body, commits
 }
 
-// sameStoredAttribution reports whether a and b hold the same arrays, null apart from empty, and
-// the same issue.
-func sameStoredAttribution(a, b storedAttribution) bool {
-	for _, pair := range [][2][]string{
-		{a.titleKeys, b.titleKeys}, {a.citedIssues, b.citedIssues}, {a.branchKeys, b.branchKeys},
-		{a.commitKeys, b.commitKeys}, {a.bodyTrailerKeys, b.bodyTrailerKeys},
-		{a.commitTrailerKeys, b.commitTrailerKeys}, {a.sessions, b.sessions},
-	} {
-		if (pair[0] == nil) != (pair[1] == nil) || !slices.Equal(pair[0], pair[1]) {
-			return false
-		}
-	}
-	return creditedTo(a.issue) == creditedTo(b.issue)
-}
-
-func (row storedAttribution) String() string {
-	return fmt.Sprintf("title %v, cited %v, branch %v, commits %v, body trailer %v, commit trailer %v, sessions %v, issue %q",
-		row.titleKeys, row.citedIssues, row.branchKeys, row.commitKeys, row.bodyTrailerKeys, row.commitTrailerKeys,
-		row.sessions, creditedTo(row.issue))
-}
-
-// TestAPullRequestGoneFromGitHubKeepsTheInputsItHas: the backfill reads again a delivery row whose
-// inputs are stored but stale — its trailer keys were never read (#503), or an edit after the
-// merge asked for a fresh read (#504). When GitHub answers that the pull request is gone, that
-// row is not marked unfetchable: it is complete, the timeline's metrics read it, and nothing clears
-// the mark. Nor does it lose the inputs it has, which are all the batch can credit it by. The read
-// ends, the row keeps every input, its sessions and its issue exactly, #503's null trailer columns
-// becoming empty, and the backfill does not list it again.
+// TestAPullRequestGoneFromGitHubKeepsTheTextsItHas: a pull request whose texts a read stored, and
+// that GitHub then answers gone, keeps those texts and the issue the statement reads from them.
+// The facts line's read is refused, so the row is stamped (attribution_absent_at where the proof
+// of absence came, facts_refused_at else) and never written over with nothing: a row whose texts
+// were dropped, or whose issue a refusal cleared, would leave every result at its head standing
+// at no basis. Its timeline row is not marked unfetchable either, since a results row of the pull
+// request is stored (MarkPullRequestUnfetchable): it is complete, and the timeline's metrics read
+// it.
 //
-// The pull request names something in every input, so an input written over with an empty array,
-// or with another read's, differs from the one stored, and the check before the read fails the
-// test where the fixture would not show that.
-func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
+// #503's texts hold an issue in every source, so a read that wrote the row over with nothing, or
+// with another pull request's answer, differs from what is stored here.
+func TestAPullRequestGoneFromGitHubKeepsTheTextsItHas(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
-	fake := newFakeGitHub(t)
+	seedDeliverySettings(t, ctx, pool)
+	const number = 503
 	pull := firstSourcePull{
 		title: "feat: the work", body: "Closes #12.\n\nDispatch: " + issues.own, branch: "agent/" + issues.own,
 		commits: []string{"Do the work\n\nDispatch: " + issues.own + "\nOmp-Session: session-gone"},
 		merged:  true,
 	}
-	for _, number := range []int{503, 504} {
-		fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, `{"message":"Not Found"}`)
-		})
-		storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.own)
+	fake := newFakeGitHub(t)
+	serveFirstSourcePull(t, fake, number, &pull)
+	if _, _, err := unrenamed().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/gadgets", number, time.Now()); err != nil {
+		t.Fatalf("read #%d: %v", number, err)
 	}
-	stored := readStoredAttribution(t, ctx, pool, 504)
-	for name, column := range map[string][]string{
-		"title keys": stored.titleKeys, "cited issues": stored.citedIssues, "branch keys": stored.branchKeys,
-		"commit keys": stored.commitKeys, "body trailer keys": stored.bodyTrailerKeys,
-		"commit trailer keys": stored.commitTrailerKeys, "sessions": stored.sessions,
-	} {
-		if len(column) == 0 {
-			t.Fatalf("the fixture stores no %s (%s): an overwrite with an empty array would look like a kept input", name, stored)
-		}
+	storeFirstSourceDelivery(t, ctx, pool, number, pull, nil)
+	if _, err := unrenamed().SyncAttributions(ctx, pool); err != nil {
+		t.Fatalf("write the issue of every stored pull request: %v", err)
 	}
-	eraseFirstSourceTrailerKeys(t, ctx, pool, 503)
-	if err := ForgetAttributionInputs(ctx, pool, "acme/gadgets", 504); err != nil {
-		t.Fatalf("forget #504's inputs, as an edit after the merge does: %v", err)
+	stored, found := storedTextsOf(t, ctx, pool, "acme/gadgets", number)
+	if !found {
+		t.Fatalf("#%d has no texts row after its read, so a read that dropped one would show nothing", number)
+	}
+	bodyTrailer, _ := storedTrailerKeys(t, ctx, pool, "acme/gadgets", number)
+	if len(bodyTrailer) == 0 || len(stored.titleKeys) == 0 || len(stored.citedIssues) == 0 || len(stored.branchKeys) == 0 {
+		t.Fatalf("#%d's texts hold body trailer keys %v, title keys %v, cited issues %v and branch keys %v; want each named, else a read over with nothing would look like a kept text",
+			number, bodyTrailer, stored.titleKeys, stored.citedIssues, stored.branchKeys)
 	}
 
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())
-	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
-		t.Fatalf("read the unread attribution inputs: %v", err)
+	// GitHub answers the pull request gone, and proves its repository still holds no such pull
+	// request, so the facts line stamps the row absent.
+	gone := newFakeGitHub(t)
+	gone.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	// A texts row that does not describe the stored head puts the pull request in the facts line
+	// (factsLineJudged), which is the read GitHub refuses here.
+	if _, err := pool.Exec(ctx, `update pull_request_texts set head_sha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+		where repo = 'acme/gadgets' and number = $1`, number); err != nil {
+		t.Fatalf("store #%d's texts as the texts of another head: %v", number, err)
 	}
-	withEmptyTrailers := stored
-	withEmptyTrailers.bodyTrailerKeys, withEmptyTrailers.commitTrailerKeys = []string{}, []string{}
-	for number, want := range map[int]storedAttribution{503: withEmptyTrailers, 504: stored} {
-		var unfetchable bool
-		if err := pool.QueryRow(ctx, `select unfetchable_at is not null from delivery_pull_requests where repo = 'acme/gadgets' and number = $1`,
-			number).Scan(&unfetchable); err != nil {
-			t.Fatalf("read #%d: %v", number, err)
-		}
-		if unfetchable {
-			t.Errorf("after GitHub answered #%d gone it is marked unfetchable, want it complete and in the timeline's metrics", number)
-		}
-		if got := readStoredAttribution(t, ctx, pool, number); !sameStoredAttribution(got, want) {
-			t.Errorf("after GitHub answered #%d gone it holds\n  %s\nwant\n  %s", number, got, want)
-		}
+	reconcile := NewReconcile(pool, gone.newTestClient(), events.NewBroker(), unrenamed())
+	if err := reconcile.reconcilePullRequestHeads(ctx, time.Now(), newAbsenceBudget()); err != nil {
+		t.Fatalf("read the facts line: %v", err)
 	}
-	listed, err := ListUnreadAttributionPullRequests(ctx, pool, attributionBackfillRows)
-	if err != nil {
-		t.Fatalf("list the unread rows: %v", err)
+
+	after, found := storedTextsOf(t, ctx, pool, "acme/gadgets", number)
+	if !found {
+		t.Fatalf("after GitHub answered #%d gone its texts row is gone, want it kept: the refusal is no read of the pull request", number)
 	}
-	if len(listed) != 0 {
-		t.Errorf("the backfill still lists %d rows after GitHub answered both gone, want none: a gone pull request is read once", len(listed))
+	after.headSHA = stored.headSHA
+	if !reflect.DeepEqual(after, stored) {
+		t.Errorf("after GitHub answered #%d gone its texts read\n  %+v\nwant\n  %+v", number, after, stored)
+	}
+	var unfetchable bool
+	if err := pool.QueryRow(ctx, `select unfetchable_at is not null from delivery_pull_requests where repo = 'acme/gadgets' and number = $1`,
+		number).Scan(&unfetchable); err != nil {
+		t.Fatalf("read #%d's timeline row: %v", number, err)
+	}
+	if unfetchable {
+		t.Errorf("after GitHub answered #%d gone its timeline row is marked unfetchable, want it complete and in the timeline's metrics: a results row of it is stored", number)
+	}
+	var stamped bool
+	if err := pool.QueryRow(ctx, `select attribution_absent_at is not null or attribution_refused_at is not null
+		from pull_request_heads where repo = 'acme/gadgets' and number = $1`, number).Scan(&stamped); err != nil {
+		t.Fatalf("read #%d's results row: %v", number, err)
+	}
+	if !stamped {
+		t.Errorf("after GitHub answered #%d gone its results row is stamped neither absent nor refused, so the facts line reads it first at every pass", number)
 	}
 }

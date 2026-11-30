@@ -50,6 +50,9 @@ import {
   sessionConfigFile,
   sessionDispatchSettings,
 } from "../../packages/envoy-client/src/session-settings";
+import { version as piEnvoyVersion } from "../../packages/pi-envoy/package.json" with {
+  type: "json",
+};
 import { sessionDispatchClient } from "../../packages/pi-envoy/src/dispatch-session";
 
 /** The client methods a request may name: every write a role makes that the rig drives. */
@@ -110,14 +113,20 @@ async function cliClient(): Promise<DispatchClient> {
   ).newClient();
 }
 
+/** What this rig's plugin client names itself to Dispatch, as the extension names itself
+ *  (`PI_ENVOY_USER_AGENT`, packages/pi-envoy/extensions/envoy.ts): the plugin's own package and
+ *  its version. */
+const PLUGIN_USER_AGENT = `pi-envoy/${piEnvoyVersion}`;
+
 /** The client pi-envoy's extension builds for one request of its own, as timedDispatchClient
- *  builds it, acting as `session`. */
+ *  builds it, acting as `session` and naming itself as the extension does. */
 async function pluginClient(): Promise<DispatchClient> {
   const made = await sessionDispatchClient(
     sessionConfigFile("omp", process.env),
     cwd,
     { deadlineMs: PLUGIN_REQUEST_MS },
-    () => session
+    () => session,
+    PLUGIN_USER_AGENT
   );
   if (made === undefined) throw new Error("the plugin's session has no Dispatch configured");
   return made.client;
