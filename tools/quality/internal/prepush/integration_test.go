@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -20,8 +21,9 @@ import (
 // TestIntegrationExecutedCIParity holds the command to CI on one pull request head: it clones the
 // repository at the head the CI run QUALITY_PARITY_RUN checked, runs prepush on the same merge (the
 // target commit that run's checkout merged into), and requires every check to have run where CI
-// ran it with CI's verdict (CompareParity), with QUALITY_PARITY_FULL_RUN, when set, the full run
-// of the same head that runs what CI holds back on the pull request. Then, select-only, its two
+// ran it with CI's verdict (CompareParity), with QUALITY_PARITY_FULL_RUN, when set, a full run
+// (a merge group's) that runs what CI holds back on the pull request, compared only when its
+// head's tree is the tree this run checked. Then, select-only, its two
 // post-selector controls: the same comparison must fail once a reusable workflow's input is
 // dropped from its call, and once one check's condition is flipped. QUALITY_PARITY_OUT, when set,
 // keeps the local result and CI's records as evidence.
@@ -74,6 +76,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		t.Fatalf("run %d's checkout merged %s, and the run names head %s", id, head, meta.HeadSHA)
 	}
 	var full []CIJob
+	var fullTree string
 	if raw := os.Getenv("QUALITY_PARITY_FULL_RUN"); raw != "" {
 		fid, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
@@ -82,6 +85,15 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		if full, err = ReadRunJobs(ctx, gh, repo, fid); err != nil {
 			t.Fatal(err)
 		}
+		var run struct {
+			HeadCommit struct {
+				TreeID string `json:"tree_id"`
+			} `json:"head_commit"`
+		}
+		if err := ghJSON(ctx, gh, fmt.Sprintf("repos/%s/actions/runs/%d", repo, fid), &run); err != nil {
+			t.Fatal(err)
+		}
+		fullTree = run.HeadCommit.TreeID
 	}
 
 	// A run recorded before the markers tests definitions that carry none: QUALITY_PARITY_OVERLAY=1
@@ -114,6 +126,11 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		return res
 	}
 	res := runAt(false, nil)
+	// A full run holds the lane rewrite's checks to CI only when it tested this run's tree.
+	if full != nil && fullOfTree(res, full, fullTree) == nil {
+		t.Logf("the full run's tree %s is not this run's merge tree %s, so the lane-only checks are not compared", fullTree, res.Selection.TreeID)
+	}
+	full = fullOfTree(res, full, fullTree)
 	findings := append(CompareParity(res, jobs, full), unclassifiedFindings(unclassified)...)
 	if out := os.Getenv("QUALITY_PARITY_OUT"); out != "" {
 		if err := os.MkdirAll(out, 0o755); err != nil {

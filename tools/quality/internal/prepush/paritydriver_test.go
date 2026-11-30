@@ -97,7 +97,7 @@ func CompareParity(local run.CIResult, pr, full []CIJob) []string {
 				continue
 			}
 			if full == nil {
-				findings = append(findings, fmt.Sprintf("%s: the lane rewrite selected it, and there is no full run to show CI runs it", name))
+				findings = append(findings, fmt.Sprintf("UNKNOWN: %s: the lane rewrite selected it, and no full run of the same tree was recorded to show CI runs it", name))
 				continue
 			}
 			f, ok := stepOf(fullJobs, r)
@@ -362,4 +362,13 @@ func ciNumber(job CIJob, index int) int {
 		}
 	}
 	return index + 2
+}
+
+// fullOfTree is full, the jobs of a full run whose head commit has the tree tree, when that is the
+// tree the local run checked; else nil, so each lane-only check is not held to it.
+func fullOfTree(local run.CIResult, full []CIJob, tree string) []CIJob {
+	if tree == "" || tree != local.Selection.TreeID {
+		return nil
+	}
+	return full
 }

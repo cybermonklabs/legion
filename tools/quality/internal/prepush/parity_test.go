@@ -91,3 +91,20 @@ func TestCompareParityCountsInitializeContainers(t *testing.T) {
 		t.Fatalf("StoppedBefore with services: %v", got)
 	}
 }
+
+// A full run holds the lane rewrite's checks to CI only when it tested the same tree: a full run
+// of another tree is dropped, and each lane-only check is then UNKNOWN, naming the check.
+func TestAFullRunOfAnotherTreeIsNotCompared(t *testing.T) {
+	r := localCheck("test / test", "Test the notices", 1, run.StepPassed, "lane")
+	res := local(r)
+	res.Selection.TreeID = "aaaa"
+	pr := []CIJob{ciJob("test / test", 1, CIStep{Number: 1, Name: "Set up job", Conclusion: "success"}, CIStep{Number: 3, Name: "Test the notices", Conclusion: "skipped"})}
+	full := []CIJob{ciJob("test / test", 1, CIStep{Number: 1, Name: "Set up job", Conclusion: "success"}, CIStep{Number: 3, Name: "Test the notices", Conclusion: "success"})}
+	if got := CompareParity(res, pr, fullOfTree(res, full, "aaaa")); len(got) != 0 {
+		t.Fatalf("a full run of the same tree: %v", got)
+	}
+	got := CompareParity(res, pr, fullOfTree(res, full, "bbbb"))
+	if len(got) != 1 || !strings.HasPrefix(got[0], "UNKNOWN: test / test: test/Test the notices") || !strings.Contains(got[0], "no full run of the same tree") {
+		t.Fatalf("a full run of another tree: %v", got)
+	}
+}
