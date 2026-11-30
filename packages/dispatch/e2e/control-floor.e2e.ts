@@ -185,8 +185,7 @@ test("with touch the floor holds @phone @pr", async ({ browser }, testInfo) => {
 });
 
 // SLOW(>=2s): an issue seeded and the view row's Keys dialog opened with touch on.
-// @pr: R4 keeps the floor for a dialog the view row opens, with touch on.
-test("a dialog keeps the floor with touch @pr", async ({ browser }) => {
+test("a dialog keeps the floor with touch", async ({ browser }) => {
   const seed = await seedFloor();
   const context = await aliceWith(browser, true);
   try {
@@ -219,8 +218,7 @@ const BASE_HEIGHTS: Readonly<Record<1280 | 1440, readonly number[]>> = {
 };
 
 // SLOW(>=2s): an issue seeded and read at two widths, with a mouse and with touch.
-// @pr: R4 changes nothing from 1280 px: the toolbar and Focus branch keep the base's heights with a mouse and with touch.
-test("at 1280 px and above nothing changes @pr", async ({ browser }) => {
+test("at 1280 px and above nothing changes", async ({ browser }) => {
   const seed = await seedFloor();
   for (const hasTouch of [false, true]) {
     const pointer = hasTouch ? "touch" : "a mouse";
@@ -259,8 +257,7 @@ function legacyWidth(condition: string): string {
   return condition.replace(/\(width\s*<=\s*(\d+px)\)/g, "(max-width: $1)");
 }
 
-// @pr: R4's condition: a device whose primary pointer is a mouse and which also has a touch screen keeps the floor.
-test("the floor's rule is keyed to any coarse pointer @pr", async ({ browser }) => {
+test("the floor's rule is keyed to any coarse pointer", async ({ browser }) => {
   const seed = await seedFloor();
   const context = await aliceWith(browser, false);
   try {

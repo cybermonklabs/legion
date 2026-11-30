@@ -887,8 +887,7 @@ test("an approval whose Verification changed since its request is approved from 
 });
 
 // SLOW(>=2s): a request of two documents seeded through four writes, then read and approved.
-// @pr: The other half of the fault: an approval whose spec changed is approved from the Inbox, in one answer.
-test("an approval whose spec changed since its request is approved from the Inbox @phone @pr", async ({
+test("an approval whose spec changed since its request is approved from the Inbox @phone", async ({
   browser,
 }) => {
   const seed = await seedPairedRequest("spec");
@@ -923,8 +922,7 @@ test("an approval whose spec changed since its request is approved from the Inbo
 });
 
 // SLOW(>=2s): a request of two documents seeded through five writes, and an answer refused.
-// @pr: A refused approval: the head shows Dispatch's words and sends nothing more.
-test("a refused approval in the Inbox writes nothing more @phone @pr", async ({ browser }) => {
+test("a refused approval in the Inbox writes nothing more @phone", async ({ browser }) => {
   const seed = await seedPairedRequest("verification");
   const refusal = "Only the issue's assignee may approve this request.";
   const alice = await asUser(browser, "alice");
