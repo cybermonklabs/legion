@@ -104,14 +104,17 @@ func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
 	})
 }
 
-// Dispatch does not answer while step records are due, and no phase waits for it.
+// Dispatch does not answer while step records are due, and no phase waits for it but the merge.
 // The handoff records of planning, implementing and testing are Dispatch's own, which the daemon
 // reads at each of those completions, so Dispatch stops once the issue is in reviewing, with the
-// record of every step from there on still to be written; the review, the acceptance, the retro
-// and the merge then walk the issue to done, and once Dispatch is back on the same database the
-// issue's seven records reach it, each ended. The control holds the outage real: while Dispatch is
-// stopped, the outbox holds the issue's step records unfinished and the read finds no server.
-func TestAPhaseNeverWaitsForDispatch(t *testing.T) {
+// record of every step from there on still to be written; the review, the acceptance and the retro
+// then walk the issue to merging. The merger's start reads Dispatch's approval of the tree's spec
+// before it acts (R4 of dispatch://INFRA-6065, the outbox's designGateStandsInDispatch), so it
+// waits for Dispatch, and once Dispatch is back on the same database the merge walks the issue to
+// done and its seven records reach it, each ended. The control holds the outage real: while
+// Dispatch is stopped, the outbox holds the issue's step records unfinished and the read finds no
+// server.
+func TestNoPhaseButTheMergeWaitsForDispatch(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
 	r.plan()
@@ -121,7 +124,6 @@ func TestAPhaseNeverWaitsForDispatch(t *testing.T) {
 	r.review("APPROVED", phase.Accepting)
 	r.accept()
 	r.retro()
-	r.merge()
 
 	t.Run("control", func(t *testing.T) {
 		if unfinished := r.unfinishedRows(record.OutboxKindStepRecord); unfinished == 0 {
@@ -133,6 +135,7 @@ func TestAPhaseNeverWaitsForDispatch(t *testing.T) {
 	})
 
 	r.dispatch.start()
+	r.merge()
 	want := stepRecordsSeven
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
 	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within
@@ -410,21 +413,23 @@ func (r *stepRecordsRig) rollBackOwnersPlans() {
 	}
 }
 
-// The record of a member of a tree: a child's acceptance is the work of the architect that owns
-// the child when its step starts, so the record of its step 5 names that architect, with the
-// session its claim holds and the model that answered it last. The child stands in reviewing under
-// the walk's root, on a pull request of its own; a person's approval moves it to accepting.
+// The record of a member of a tree: a child's acceptance is the work of the child's own architect,
+// the owner of its acceptance (record.OwnerClaim), never of an architect above it, so the record of
+// its step 5 names that architect, with the session its claim holds and the model that answered it
+// last. The child stands in reviewing under the walk's root, on a pull request of its own; a
+// person's approval moves it to accepting.
 //   - The child's own architect holds its role: a launch an earlier daemon began, which the boot
 //     relaunches. It signs the child off through its own route while its last answer waits on its
 //     claim's feed (heldRequest), so the record's model is the one its stream read ahead of the
 //     request: the request waited for the child architect's stream, which the record names.
-//   - The control: the child's own architect was never started, so it holds no role, the tree's
-//     architect owns the child, and it signs the child off.
-func TestAChildsAcceptanceRecordNamesItsOwningArchitect(t *testing.T) {
+//   - The child's own architect was never started, so it holds no role. The record still names it,
+//     with no session and no model, since it has no claim to read them from, and the tree's
+//     architect, which keeps its sign_off, signs the child off.
+func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
 	t.Parallel()
 	acceptance := func(r *stepRecordsRig, child string, agent claim.Token, session, model string) {
 		r.t.Helper()
-		r.waitStepsOf(child, "the child's acceptance as its owning architect's", func(read stepRecordsRead) error {
+		r.waitStepsOf(child, "the child's acceptance as its own architect's", func(read stepRecordsRead) error {
 			got := read.find("step", 5, 1)
 			switch {
 			case got.ID == "":
@@ -464,12 +469,11 @@ func TestAChildsAcceptanceRecordNamesItsOwningArchitect(t *testing.T) {
 		r.waitPhaseOf(child, phase.Retro)
 		acceptance(r, child, own, architect.session, "stand-in/child-architect-second")
 	})
-	t.Run("control: the child's own architect was never started", func(t *testing.T) {
+	t.Run("the child's own architect was never started", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		child := r.childInAccepting()
 		r.signOff(child)
-		architect := r.worker(claim.RoleArchitect)
-		acceptance(r, child, r.token(claim.RoleArchitect), architect.session, stepRecordsModel)
+		acceptance(r, child, r.tokenOf(child, claim.RoleArchitect), "", "")
 	})
 }
 
@@ -516,17 +520,28 @@ func TestACompletionNamesTheModelItsStreamReadAheadOfIt(t *testing.T) {
 }
 
 // The record of the architect's own step: a move back out of accepting ends the acceptance, the
-// step of the architect that owns the child (the tree's: the child's own was never started), as
-// its sign-off does, so its record names the model whose answer the
-// architect's stream read ahead of the request, though the claim's machine has not decided that
-// answer yet when the request arrives (heldRequest). The architect answers with one model and then
-// with another, and the child's acceptance ends failed, back at implementing, with the architect's
-// session and the second model.
+// step of the child's own architect, the owner of its acceptance (record.OwnerClaim), as its
+// sign-off does, so its record names the model whose answer the owner's stream read ahead of the
+// request, though the claim's machine has not decided that answer yet when the request arrives
+// (heldRequest). The child's own architect holds its role: a launch an earlier daemon began, which
+// the boot relaunches. It answers with one model and then with another, and the child's
+// acceptance ends failed, back at implementing, with its session and the second model.
 func TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
-	child := r.childInAccepting()
-	architect := r.worker(claim.RoleArchitect)
+	child, number := r.seedChildInReviewing()
+	own := r.tokenOf(child, claim.RoleArchitect)
+	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
+		Token: own, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleArchitect,
+		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+	}); err != nil {
+		t.Fatalf("record the unfinished launch of %s's own architect: %v", child, err)
+	}
+	writePrompt(t, r.cfg, own)
+	r.restart()
+	architect := r.workerOf(child, claim.RoleArchitect)
+	r.publishReview(number, "APPROVED")
+	r.waitPhaseOf(child, phase.Accepting)
 	architect.model = "stand-in/architect-first"
 	architect.answer()
 	architect.send(shimwire.AgentStart{})
@@ -535,17 +550,16 @@ func TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast(t *test
 	if status, body := r.heldRequest(architect, "stand-in/architect-second", "/legion/v1/phase/backward", map[string]any{
 		"grantId": grant, "issue": child, "to": "implementing", "reason": "the acceptance found a gap",
 	}); status != http.StatusOK {
-		t.Fatalf("the tree architect's move back of %s = %d %s, want 200", child, status, body)
+		t.Fatalf("the move back of %s by its own architect = %d %s, want 200", child, status, body)
 	}
 	r.waitPhaseOf(child, phase.Implementing)
-	tree := r.token(claim.RoleArchitect)
 	r.waitStepsOf(child, "the acceptance the architect moved back", func(read stepRecordsRead) error {
 		switch got := read.find("step", 5, 1); {
 		case got.ID == "" || got.EndedAt == nil || got.Result != "failed" || got.ReturnedTo == nil || *got.ReturnedTo != 2:
 			return fmt.Errorf("the acceptance of %s is %+v, want it ended failed, returned to step 2", child, got)
-		case got.Agent != string(tree) || got.Session != architect.session || got.Model != "stand-in/architect-second":
+		case got.Agent != string(own) || got.Session != architect.session || got.Model != "stand-in/architect-second":
 			return fmt.Errorf("the acceptance of %s names agent %q, session %q and model %q; want %s, %s and the model that answered last, stand-in/architect-second",
-				child, got.Agent, got.Session, got.Model, tree, architect.session)
+				child, got.Agent, got.Session, got.Model, own, architect.session)
 		}
 		return nil
 	})
@@ -626,30 +640,42 @@ func (r *stepRecordsRig) heldRequest(c *stepClaimant, model, path string, body a
 	}
 }
 
-// seedChildInReviewing records a child of the walk's root, created in Dispatch and held by the
-// daemon's store in reviewing at generation 1, on an open pull request of its own at
-// stepRecordsHead that GitHub reports clean, and answers its key and its pull request's number.
+// seedChildInReviewing records a child of the walk's root on the pull request after the walk's
+// (seedChildOn). It answers the child's key and its pull request's number.
 func (r *stepRecordsRig) seedChildInReviewing() (string, int) {
+	r.t.Helper()
+	number := r.number + 1
+	return r.seedChildOn(number, "A child in the walk's tree"), number
+}
+
+// seedChildOn records a child of the walk's root titled title, created in Dispatch and held by the
+// daemon's store in reviewing at generation 1. It stands on open pull request number at
+// stepRecordsHead, which GitHub reports clean, with its reviewer's round completed, so a person's
+// approval ends the round (workflow's reviewRound). It answers the child's key.
+func (r *stepRecordsRig) seedChildOn(number int, title string) string {
 	t := r.t
 	t.Helper()
 	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "A child in the walk's tree"}, http.StatusCreated, &created)
-	number := r.number + 1
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
 	parent := r.key
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutIssue(ctx, tx, record.Issue{
 			Key: created.Key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Parent: &parent, Project: r.cfg.Project,
-			Title: "A child in the walk's tree", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
+			Title: title, Phase: phase.Reviewing, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
 			Rank: created.Rank, LastDispatchSeq: created.LastSeq, HandedOver: true,
 		}); err != nil {
+			return err
+		}
+		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: created.Key, Role: claim.RoleReviewer, Claim: "seeded-reviewer",
+			HandoffCommit: stepRecordsHead, HandoffRecord: "review-1", HandoffVersion: 1, Summary: "reviewed"}); err != nil {
 			return err
 		}
 		return r.records.PutPullRequest(ctx, tx, stepRecordsPullRequest(created.Key, number))
 	}); err != nil {
 		t.Fatalf("seed %s: %v", created.Key, err)
 	}
-	return created.Key, number
+	return created.Key
 }
 
 // A model whose name holds U+0000 is a name no store can hold: PostgreSQL's text and jsonb, the

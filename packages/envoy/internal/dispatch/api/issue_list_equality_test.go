@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -215,6 +216,98 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The four listing statements as main wrote them at f04675be, before dispatch://INFRA-5609 changed
+// them: the unpaged text (listIssuesQuery), the paged one (listIssuesPageQuery) and the pinned
+// forms of both (listPinnedIssuesQuery, listPinnedIssuesPageQuery), each the package's own text at
+// that commit byte for byte (sha256 96127ada…, b2ad7487…, c2956baa… and 9736e54c…), frozen in
+// testdata so no change to the package moves them. They take the arguments today's texts take:
+// $1 to $17, the pinned forms' login at $18, and the paged texts' page after them.
+//
+//go:embed testdata/listing-main-f04675be-unpaged.sql
+var mainF04675beListing string
+
+//go:embed testdata/listing-main-f04675be-paged.sql
+var mainF04675bePagedListing string
+
+//go:embed testdata/listing-main-f04675be-pinned.sql
+var mainF04675bePinnedListing string
+
+//go:embed testdata/listing-main-f04675be-pinned-paged.sql
+var mainF04675bePinnedPagedListing string
+
+// mainListingText is main's text at f04675be of sent, one of the four listing statements, the
+// oracle the listing's comparisons hold its answers to (compareWithMergeBase).
+func mainListingText(t *testing.T, sent string) string {
+	t.Helper()
+	switch sent {
+	case listIssuesQuery:
+		return mainF04675beListing
+	case listIssuesPageQuery:
+		return mainF04675bePagedListing
+	case listPinnedIssuesQuery:
+		return mainF04675bePinnedListing
+	case listPinnedIssuesPageQuery:
+		return mainF04675bePinnedPagedListing
+	}
+	t.Fatalf("the listing sent a statement that is none of its four texts")
+	return ""
+}
+
+// No shape of the listing reads more than main's text of the same request, or answers other bytes:
+// R4 of dispatch://INFRA-5609 makes a priority's list cheaper, and must make no other listing
+// dearer. On the corpus of production's counts (seedListCorpus), each request below is made of
+// the server, its answer is held to main's text's answer byte for byte (compareWithMergeBase), and
+// the statement it sent and main's text of the same statement (mainListingText) are each read with
+// the arguments it sent, under the plan made for them and under the generic plan
+// (countSpeedStatement): today's may read no more shared buffers than main's. Each count is the
+// fewest of six reads of one plan, so it repeats exactly while the plan does, and every shape read
+// at most 0.95 times main's buffers when the bound was set (build Job infra-5609-r4-proof-t9kdf,
+// 2026-11-28), so the bound is main's count itself with no allowance. It was written against a
+// variant of INFRA-5609 that read each matched issue back by its address, a buffer for each, and
+// did not land: it read production's unfiltered page of 50 at 3.3 times main's buffers (17,754
+// against 5,421). The shapes are the dashboard's pages (every issue, the open ones, one
+// project's), the unpaged list of open issues, and the three a priority's page sends.
+func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
+	t.Parallel()
+	corpus := seedListCorpus(t)
+	trace := &speedTrace{}
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
+	custom := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
+	genericPlan := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
+	connection, err := corpus.database.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("take a connection of the corpus: %v", err)
+	}
+	defer connection.Release()
+	largest := corpus.priorities[0]
+	for _, shape := range []struct{ name, target string }{
+		{"an unfiltered page of 50", "/api/v1/issues?limit=50"},
+		{"the open issues' page of 50", "/api/v1/issues?open=true&limit=50"},
+		{"a project's page of 50", "/api/v1/issues?project=PRD02&limit=50"},
+		{"the open issues, unpaged", "/api/v1/issues?open=true"},
+		{"a priority's list", "/api/v1/issues?advances=" + largest},
+		{"a priority's open list", "/api/v1/issues?advances=" + largest + "&open=true"},
+		{"a priority's page of 50", "/api/v1/issues?advances=" + largest + "&limit=50"},
+	} {
+		_, listing := compareWithMergeBase(t, handler, trace, custom, genericPlan, shape.target)
+		mainText := mainListingText(t, listing.sql)
+		for _, generic := range []bool{false, true} {
+			plan := "the plan made for its arguments"
+			if generic {
+				plan = "the generic plan"
+			}
+			today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
+			then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, mainText, listing.arguments, generic)
+			t.Logf("%s (%s) under %s answers main's bytes and reads %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
+				shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
+			if today.buffers > then.buffers {
+				t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
+					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
+			}
+		}
 	}
 }
 
@@ -474,9 +567,9 @@ func issueFactText(t *testing.T, value any) string {
 
 // issueListRows runs one unpaged listing statement and returns its rows as text, one string per
 // row, which is how two statements' answers are compared here. `advances` says whether the
-// statement carries this change's three `advances` columns and the two of the move, which main's
-// does not: the listing's are dropped so that the comparison runs over the columns both
-// statements answer.
+// statement carries this change's three `advances` columns, the two of the move and the two of
+// the resolved priority, which main's does not: the listing's are dropped so that the comparison
+// runs over the columns both statements answer.
 func issueListRows(t *testing.T, database *store.Store, statement string, arguments []any, advances bool) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, arguments...)
@@ -503,16 +596,18 @@ func issueListRows(t *testing.T, database *store.Store, statement string, argume
 
 // advancesColumnsAt is where the three `advances` columns stand in a listing row
 // (issueSummaryColumns): behind the seven the issue's own table answers and the blockers, and
-// ahead of the two cells of the move, which stand ahead of the assignee.
+// ahead of the two cells of the move, which stand ahead of the resolved priority and its source,
+// which stand ahead of the assignee.
 const advancesColumnsAt = 8
 
 // issueRowWithoutAdvances is a listing row as main's statement answered it: main carried no
-// `advances` and no move, so the five columns this change added are not its to answer and the
-// comparison runs over the columns both statements carry. They are read instead by
-// TestAdvancesInheritance and TestTheListingAnswersTheFaultLists, which this comparison's fixture
-// cannot reach: no issue of it states a relation, and no request here asks for the move, which
-// this function requires, so a row carrying either would be a fixture or a request that outgrew
-// the oracle rather than a silent pass.
+// `advances`, no move and no resolved priority, so the seven columns this change added are not
+// its to answer and the comparison runs over the columns both statements carry. The first five
+// are read instead by TestAdvancesInheritance and TestTheListingAnswersTheFaultLists, which this
+// comparison's fixture cannot reach: no issue of it states a relation, and no request here asks
+// for the move, which this function requires, so a row carrying either would be a fixture or a
+// request that outgrew the oracle rather than a silent pass. The resolved priority and its source
+// are read by TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove.
 func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	t.Helper()
 	own, revision, inherited := values[advancesColumnsAt], values[advancesColumnsAt+1], values[advancesColumnsAt+2]
@@ -522,7 +617,7 @@ func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	if movedAt, movedBy := values[advancesColumnsAt+3], values[advancesColumnsAt+4]; movedAt != nil || movedBy != nil {
 		t.Fatalf("a listed row of a request that asked for no move answered it moved at %v by %v, want neither", movedAt, movedBy)
 	}
-	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+5:])
+	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:])
 }
 
 // issueListPage runs a paged listing statement and returns the rows of its page and the count it

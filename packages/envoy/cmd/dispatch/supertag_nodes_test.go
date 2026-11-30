@@ -82,11 +82,11 @@ var unreleasedVersionsBelowTheBackfill = []int{
 	20261116085957, 20261116094741, 20261116112354, 20261116232217, 20261117025900, 20261117025901,
 	20261117025902, 20261117025903, 20261117025904, 20261117025905, 20261117025906, 20261117025907,
 	20261117025908, 20261117025909, 20261117025910, 20261117100008, 20261117100010, 20261117100015,
-	20261117100016, 20261118161237, 20261118181230, 20261118212431, 20261119020700, 20261119020800,
-	20261119020900, 20261119021000, 20261120004315, 20261120004316, 20261120004317, 20261120020130,
-	20261120023712, 20261120131444, 20261120140001, 20261120140002, 20261120140003, 20261120140004,
-	20261120140005, 20261120140006, 20261120140007, 20261120140008, 20261120150130, 20261120204136,
-	20261121043859,
+	20261117100016, 20261117100023, 20261118161237, 20261118181230, 20261118212431, 20261119020700,
+	20261119020800, 20261119020900, 20261119021000, 20261120004315, 20261120004316, 20261120004317,
+	20261120020130, 20261120023712, 20261120131444, 20261120140001, 20261120140002, 20261120140003,
+	20261120140004, 20261120140005, 20261120140006, 20261120140007, 20261120140008, 20261120150130,
+	20261120204136, 20261121043859,
 }
 
 // releasedThroughTheBackfill is how many migrations each v34.11.x release holds, all of them
@@ -883,18 +883,38 @@ func requireASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T, ctx co
 func requireNoRouteOrCommandWritesAType(t *testing.T) {
 	t.Helper()
 	var index bytes.Buffer
-	if err := api.WriteRouteIndex(&index); err != nil {
+	if err := api.WriteRouteIndex(&index, 1); err != nil {
 		t.Fatalf("read the route table: %v", err)
 	}
+	type indexedRoute struct {
+		Method string `json:"method"`
+		Path   string `json:"path"`
+		Auth   string `json:"auth"`
+	}
 	var table struct {
-		Routes []struct {
-			Method string `json:"method"`
-			Path   string `json:"path"`
-			Auth   string `json:"auth"`
-		} `json:"routes"`
+		Routes []indexedRoute `json:"routes"`
 	}
 	if err := json.Unmarshal(index.Bytes(), &table); err != nil {
 		t.Fatalf("read the route index: %v", err)
+	}
+	// The /api/v2 index lists its routes under items; a route of either version may write no type.
+	var indexV2 bytes.Buffer
+	if err := api.WriteRouteIndex(&indexV2, 2); err != nil {
+		t.Fatalf("read the /api/v2 route table: %v", err)
+	}
+	var tableV2 struct {
+		Items []indexedRoute `json:"items"`
+	}
+	if err := json.Unmarshal(indexV2.Bytes(), &tableV2); err != nil {
+		t.Fatalf("read the /api/v2 route index: %v", err)
+	}
+	if len(tableV2.Items) == 0 {
+		t.Fatal("the /api/v2 route index lists no route, so its check below reads nothing")
+	}
+	for _, route := range tableV2.Items {
+		if namesAType(route.Path) && route.Method != "GET" {
+			t.Errorf("%s %s addresses a type node and writes; no route creates, retitles or deletes one", route.Method, route.Path)
+		}
 	}
 	schemaRoutes := 0
 	for _, route := range table.Routes {

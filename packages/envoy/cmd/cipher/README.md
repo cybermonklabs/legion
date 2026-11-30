@@ -62,9 +62,10 @@ machine in
 login`), register an agent session (`agent-secrets register --exec -- <agent>`), and inspect a
 session's grants (`agent-secrets self`). People and agents manage the agent secrets themselves with
 `agent-secrets secret list|show|create|set|retag|delete|restore`, which calls the broker's own
-store (AWS Secrets Manager or GCP Secret Manager) under whatever cloud credential its environment
-gives it - the store's own IAM decides what that credential may do - and then asks the broker to
-reread each secret written, so the change
+store (AWS Secrets Manager or GCP Secret Manager, or, on a local stack, the memory store's file the
+broker's settings name as `memory_secrets_file`) under whatever credential its environment gives
+it - the store's own IAM decides what that credential may do; the memory store takes none - and
+then asks the broker to reread each secret written, so the change
 is served at once; those forms need no helper and no session. On GCP, `secret create` makes the
 secret, empty and with its tags, before it asks for the value, so a store that refuses the create
 asks for none; until the value is added, a failure or a hang-up, interrupt, quit or termination
@@ -363,6 +364,11 @@ agent-secrets result-grant -- dispatch result --project ACME --check BUNDLE-c1 \
   --verdict pass --commit "$GITHUB_SHA" --observed 'the command the job ran'
 ```
 
+A job records its result of a check of an issue's Verification document whose `ci_check` names
+the job the same way, with `dispatch result --issue KEY --check c1 --verdict pass --commit
+"$GITHUB_SHA"`; the rule entry `DISPATCH_RESULTS_TOKEN` then allows `POST` under
+`/api/v1/issues/` beside `/api/v1/projects/`.
+
 `result-grant` trades the job's GitHub identity at the broker's token endpoint for the proxy
 placeholder of a result grant (`requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`),
 proving the trade with a key it makes in memory and never writes. It needs
@@ -383,7 +389,13 @@ and Dispatch's writes reach the proxy, while the broker's own name stays. The br
 is held to the bound hosts the same way: a broker host that is a bound host, a parent domain of
 one or a name under one is left out, so that bound host's writes still reach the proxy. An entry
 is compared without one trailing dot, its fully qualified spelling, so `dispatch.example.test.` is
-left out as `dispatch.example.test` is. See
+left out as `dispatch.example.test` is. An IPv6 address written without brackets is compared
+whole: the digits after its last colon are a group of the address, not a port. In a Kubernetes pod
+the list ends with the cluster API server's address, the IP address in `KUBERNETES_SERVICE_HOST`,
+unless the grant binds it: a Service range can be public address space (GKE's default is
+`34.118.224.0/20`) that no private range covers, and through the proxy that address is the
+broker's network's, whose cluster ranges the proxy refuses: without the entry, `kubectl` under a
+grant gets `Forbidden`. See
 [`ci-results.md`](../../../envoy-client/docs/ci-results.md) for the job and broker settings.
 
 ## Install
@@ -554,7 +566,11 @@ the command finds: on AWS, the AWS SDK's own order, in the broker's account (acc
 Cloud, `CLOUDSDK_AUTH_ACCESS_TOKEN`, else the credentials file `GOOGLE_APPLICATION_CREDENTIALS`
 names, else the gcloud configuration or login `CLOUDSDK_ACTIVE_CONFIG_NAME` or
 `CLOUDSDK_CORE_ACCOUNT` names, else the well-known credentials file, else the active gcloud
-account, else the metadata server. A source that is present but broken stops the command, and so
+account, else the metadata server. The memory store of a local stack takes no sign-in: the forms
+write the file the broker's settings name, which names no person, so `--owner me` is refused
+there and the owner is named outright. Each store opens through the store registry, and a broker
+whose settings name a store this build does not hold is refused before any store is called. A
+source that is present but broken stops the command, and so
 does a profile variable that names a profile the AWS config does not hold; every form prints the
 source it used (`using …`) before its first store call, and a store refusal names it and how to
 choose another from that source. The store's IAM decides what each may do. `--owner me` is the

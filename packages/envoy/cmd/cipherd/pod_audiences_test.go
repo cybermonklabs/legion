@@ -186,10 +186,11 @@ func requireRefusal(t *testing.T, who string, got readerRefusal, want readerWant
 // The token login spends its source address's bucket (a burst of 10) before it verifies the
 // token, and its account's (a burst of 5) once the token verifies, and each broker process holds
 // its own (api.DefaultLauncherLimits). So the broker of the readers makes two token logins, M1's,
-// and M3 runs on a further broker of the same settings on a schema of its own, which makes eight,
+// and M3 runs on a further broker of the same settings on a database of its own, which makes eight,
 // two of them accepted, so that its logins do not move the launcher credential M1's rows hold. A
 // 429 is a failure of the row that meets it (requireRefusal), never a pass or a refusal.
 func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
+	t.Parallel()
 	rig := newEdgeRig(t)
 	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
@@ -455,7 +456,8 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 			"BROKER_DATABASE_URL=" + storetest.URL(t),
 			"BROKER_LISTEN_ADDR=127.0.0.1:0",
 			"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-			"BROKER_FAKE_SECRETS_FILE=" + emptySecretsFile(t),
+			"BROKER_SECRETS_STORE=memory",
+			"BROKER_MEMORY_SECRETS_FILE=" + emptyMemoryFile(t),
 		}})
 		requireRefusal(t, "a broker with neither setting answered the daemon's token login",
 			refusalFromBody(tokenLoginAt(t, off.Addr, clusterToken(t, rig.cluster, rig.key, registrarAccount, podAudienceNew, "", false))),
@@ -476,6 +478,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 // both settings' routes. The database it is given is unreachable, so a broker that took the list
 // fails on the host instead of on the setting.
 func TestTheBrokerBinaryRefusesAPodAudienceListAtStart(t *testing.T) {
+	t.Parallel()
 	binary := buildBroker(t)
 	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
@@ -527,6 +530,7 @@ func TestTheBrokerBinaryRefusesAPodAudienceListAtStart(t *testing.T) {
 // listed audience and takes one of its own. With neither BROKER_K8S_OIDC_ISSUER nor
 // BROKER_K8S_OIDC_AUDIENCE the boot reads no key set and builds no pod verifier.
 func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *testing.T) {
+	t.Parallel()
 	const operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
 	cluster := oidctest.New(t)
 	key := cluster.PublishKey(t, "signing-key")
@@ -537,7 +541,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	load := func(t *testing.T, settings ...[]string) config.Config {
 		t.Helper()
 		env := map[string]string{"BROKER_DATABASE_URL": "postgres://unused", "BROKER_PUBLIC_URL": "https://secrets.internal.example"}
-		for _, setting := range slices.Concat(append([][]string{productionEnv(t)}, settings...)...) {
+		for _, setting := range slices.Concat(append([][]string{productionEnv(t, nil)}, settings...)...) {
 			name, value, _ := strings.Cut(setting, "=")
 			env[name] = value
 		}

@@ -18,6 +18,7 @@ import {
 import { LEFT_OUT, leftOutAt, leftOutWords, type ReadTime, readTime } from "./as-of";
 import type { DispatchToolResult, ReadingContext, SessionContext } from "./context";
 import { dispatchAnswered, refusalWithCode } from "./failures";
+import { priorityText } from "./render-issue";
 
 /**
  * `dispatch answers`: the answers this session's asks have been given since it last read them;
@@ -27,8 +28,7 @@ import { dispatchAnswered, refusalWithCode } from "./failures";
 export async function answersCommand(
   context: ReadingContext<SessionContext>
 ): Promise<DispatchToolResult> {
-  const { configUrl, input, newClient: dispatchClient, reading } = context;
-  const sessionId = input.sessionId?.trim();
+  const { configUrl, hostSession: sessionId, newClient: dispatchClient, reading } = context;
   if (!sessionId) throw new Error("host session id is required for dispatch answers");
   const cut = reading.cut;
   const response = await dispatchClient()
@@ -74,8 +74,7 @@ function whoamiPerson(identity: WhoamiResponse): string | null {
  * and then neither does it.
  */
 export async function whoamiCommand(context: SessionContext): Promise<DispatchToolResult> {
-  const { input, newClient: dispatchClient } = context;
-  const sessionId = input.sessionId?.trim();
+  const { hostSession: sessionId, newClient: dispatchClient } = context;
   if (!sessionId) throw new Error("host session id is required for dispatch whoami");
   const client = dispatchClient();
   const identity = await client.whoami();
@@ -249,9 +248,12 @@ function inboxAskOwner(row: InboxRow): { readonly label: string; readonly ref: s
   return { label: row.id, ref: row.id };
 }
 
+/** One ask of the Inbox: its owner, the priority its issue works at with the issue it takes it
+ *  from where that is another (`priorityText`), or `P-` for none, its kind, the head of its
+ *  question and its `dispatch://` address. */
 function inboxAskLine(row: InboxRow, asOf: string | undefined): string {
   const { label, ref } = inboxAskOwner(row);
-  const priority = row.priority === null ? "P-" : `P${row.priority}`;
+  const priority = priorityText(row) ?? "P-";
   // A read at a cut leaves out an ask's question where a restore changed its wording with no event.
   const question: string | undefined = row.question;
   const text =

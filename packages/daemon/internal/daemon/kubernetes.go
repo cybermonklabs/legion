@@ -392,6 +392,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 			MinAgeMinutes: t.MinAgeMinutes, IntervalSeconds: t.IntervalSeconds,
 		}
 	}
+	var watchedWorkflows []sandbox.WatchedWorkflow
+	for _, entry := range cfg.Projects[cfg.Project].WatchedWorkflows {
+		watchedWorkflows = append(watchedWorkflows, sandbox.WatchedWorkflow(entry))
+	}
 	opts := sandbox.Options{
 		Namespace: k.Namespace, Project: project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
@@ -400,6 +404,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
 		Dispatch: credential,
 		NATSURLs: cfg.NatsURLs,
+		// The controller this runtime launches reads the project's watched workflows from its
+		// registration's answer, and is relaunched when they change (sandbox's address record), so
+		// its new registration answers the new list.
+		ControllerWatchedWorkflows: watchedWorkflows,
 		// The controller this runtime launches is told the project's channels, and is relaunched
 		// when they change (sandbox's address record).
 		ControllerSlackChannels: cfg.Projects[cfg.Project].SlackChannels,
@@ -421,12 +429,13 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		MemoryGuard:           launcherMemoryGuard(k.MemoryGuard.IssuePods),
 		ControllerMemoryGuard: launcherMemoryGuard(k.MemoryGuard.ControllerPod),
 		LeakCheckSetting:      cfg.LeakCheck,
+		Contracts:             sandboxContracts(),
 		BootTimeout:           cfg.WorkerBootTimeout,
 		RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
 		BusyBackoff:           busyBackoffFirst,
 		TerminationGrace:      cfg.WorkerStopTimeout,
 		ProbeInterval:         cfg.ProbeInterval,
-		AdoptTimeout:          cfg.SlowCommandTimeout,
+		SlowCommandTimeout:    cfg.SlowCommandTimeout,
 		AgentSecrets:          agentSecrets,
 		RepositoryCache:       cache,
 		VolumeTrim:            volumeTrim,
@@ -434,6 +443,13 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	}
 	opts.ExperimentVariants = experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	return opts, nil
+}
+
+// sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against: this
+// daemon's contract, which each pod it makes records, and the floor and first floor of
+// internal/api's version.go (dispatch://INFRA-4754 R5).
+func sandboxContracts() sandbox.Contracts {
+	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor, FirstFloor: api.DaemonAPIFirstFloor}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the

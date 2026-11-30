@@ -318,6 +318,8 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     resolved_repo: null,
     status: "testing",
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     rank: "U",
     title: "Ship the release",
     open_asks: [],
@@ -562,6 +564,7 @@ test("ProofDocument compares a selected version with the current settled text wh
   queryClient.setQueryData(["artifact", artifact.id, "text"], {
     markdown: "Use Postgres",
     version: 2,
+    unsettled: false,
   });
   queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
     authors: [{ id: "alice", kind: "user" }],
