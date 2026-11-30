@@ -15,9 +15,10 @@ package api
 // reviewer `409 VERDICT_REVIEWER_NOT_LIVE`, and the verdict a session the controller did not name
 // for that pull request and head `403 VERDICT_REVIEWER_NOT_NAMED` and a word that is no reviewer's
 // verdict `400 REVIEWER_VERDICT_REQUIRED`. A repository name that is not `owner/name` is `400
-// INVALID_REPOSITORY`; GitHub's refusal of the read of the pull request is `502
-// GITHUB_READ_REFUSED`, its rate limit `503 GITHUB_RATE_LIMITED` with its `Retry-After`, and any
-// other failed read `502 PULL_REQUEST_READ_FAILED`. Each refusal records nothing. Both answer the
+// INVALID_REPOSITORY`; GitHub's refusal of the read of the pull request, a 403 that is no rate
+// limit, is `502 GITHUB_READ_REFUSED`, its rate limit `503 GITHUB_RATE_LIMITED` with its
+// `Retry-After`, and any other failed read, a 401 among them, `502 PULL_REQUEST_READ_FAILED`. Each
+// refusal records nothing. Both answer the
 // empty object the fact routes answer (AnswerEmptyObject), an answer older than them, so this entry
 // adds them to that answer's routes and adds no answer, no key of the state and no value of an
 // enumerated field: no caller of an older contract is served anything new, and a plugin below this

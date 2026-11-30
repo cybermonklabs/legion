@@ -579,9 +579,10 @@ func TestANewSideReviewerWithdrawsTheEarlierOne(t *testing.T) {
 }
 
 // The route's read of the pull request names what GitHub answered: a refusal (403) is a 502 that a
-// retry does not mend, GitHub's rate limit a 503 carrying its Retry-After, GitHub's own failure a
-// 502 to retry, and a 404, which GitHub also answers where the App cannot read the repository, is
-// refused VERDICT_CALLER_FORBIDDEN and logged. Each records nothing.
+// retry does not mend, GitHub's rate limit a 503 carrying its Retry-After, GitHub's own failure and
+// a token it no longer takes (401) a 502 to retry, since the daemon's read drops the App's leases
+// on a 401 and the next call mints anew, and a 404, which GitHub also answers where the App cannot
+// read the repository, is refused VERDICT_CALLER_FORBIDDEN and logged. Each records nothing.
 func TestASideReviewNamesWhatGitHubAnswered(t *testing.T) {
 	for _, tc := range []struct {
 		name, code, retryAfter string
@@ -590,6 +591,7 @@ func TestASideReviewNamesWhatGitHubAnswered(t *testing.T) {
 		{name: "a refused read", answered: http.StatusForbidden, status: http.StatusBadGateway, code: "GITHUB_READ_REFUSED"},
 		{name: "the rate limit", answered: http.StatusTooManyRequests, status: http.StatusServiceUnavailable, code: "GITHUB_RATE_LIMITED", retryAfter: "30"},
 		{name: "GitHub's own failure", answered: http.StatusInternalServerError, status: http.StatusBadGateway, code: "PULL_REQUEST_READ_FAILED"},
+		{name: "a token GitHub no longer takes", answered: http.StatusUnauthorized, status: http.StatusBadGateway, code: "PULL_REQUEST_READ_FAILED"},
 		{name: "no pull request the App can read", answered: http.StatusNotFound, status: http.StatusForbidden, code: "VERDICT_CALLER_FORBIDDEN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
