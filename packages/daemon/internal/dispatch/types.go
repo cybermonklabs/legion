@@ -419,11 +419,12 @@ type CheckBasis struct {
 // PassStands is Dispatch's answer for one check: whether a pass of it stands (PassStandsYes,
 // PassStandsNo, PassStandsUnknown) and, for an answer that is not yes, why (the PassStandsReason
 // values). Results is the ids of the results that decide the answer, where the rule that answers
-// names them, newest first, and Commit is their commit, "" where Results is empty. A before_merge
-// check carries a subject for each head a pass must stand at: each open pull request's head, or,
-// where none is open, the newest merged one's final head. Deploy is the current deploy of the
-// program a live check reads (subject production or graph), nil for a check of code and for a live
-// check whose program Dispatch holds no deploy of.
+// names them, the pass before the fail for PassStandsReasonPassAndFail, and Commit is their
+// commit, "" where Results is empty. A before_merge check carries a subject for each head a pass
+// must stand at: each open pull request's head, or, where none is open, the newest merged one's
+// final head. Deploy is the current deploy of the program a live check reads (subject
+// production or graph), nil for a check of code and for a live check whose program Dispatch holds
+// no deploy of.
 type PassStands struct {
 	Answer   string              `json:"answer"`
 	Reason   string              `json:"reason,omitempty"`

@@ -706,9 +706,11 @@ type issueCheckResults struct {
 // (ci-run:<check run id>).
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
-// The only read of GitHub it leaves is the check runs of a check CI proves, read at each open pull
-// request head as on every read: the derived result of each is that head's, and stands at the named
-// commit only where that commit is the head.
+// The only read of GitHub it leaves is the check runs of a check CI proves, read at the heads a
+// read naming no commit reads, and at the named commit too, in the repository the issue resolves
+// to (ciNamedHead): the read at the named commit is the check's `ci`, and the result it derives
+// decides the check there as a head's own decides that head (namedCommitStands). A result another
+// head's run derived stands at the named commit only where that head is at the commit.
 //
 // At a cut the read reads the checks of the Verification document's version then, makes no read
 // of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
