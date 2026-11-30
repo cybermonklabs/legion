@@ -19,8 +19,7 @@
 //
 // DatabaseURL, Delayed, CommitFaults and PoolBounded are the rewrites of LEGION_TEST_PG_DSN a test
 // binary of this module makes, each through rewriteDSN; DatabaseURL's comment says which callers
-// make them and what the check refuses. RandomName names an empty database or Template's
-// initial schema and each clone of it.
+// make them and what the check refuses.
 package testdb
 
 import (
@@ -272,8 +271,7 @@ func dropDeadlineError(cause, err error, attempts int, reason, name, backends st
 		err, name, attempts, reason, name, backends, cause)
 }
 
-// RandomName is prefix with a random suffix, so two databases of one prefix never collide. It is
-// exported for internal/testpg, which names its template and each clone with it.
+// RandomName is prefix with a random suffix, so two databases of one prefix never collide.
 func RandomName(prefix string) (string, error) {
 	var suffix [8]byte
 	if _, err := rand.Read(suffix[:]); err != nil {

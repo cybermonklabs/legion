@@ -1132,9 +1132,9 @@ A `runtime.AddCleanup` or `runtime.SetFinalizer` added in another package puts `
 ## A database a Go test creates
 
 A Go test that creates a Postgres database writes `create database … strategy file_copy`, as
-`packages/envoy/internal/dispatch/store/storetest`, the daemon's `internal/testpg` and Envoy's
-`internal/testpg/testdb` do. Without
-it, PostgreSQL 15 and later copy the source database through the write-ahead log, every page of it:
+`packages/envoy/internal/dispatch/store/storetest` and each module's `internal/testpg/testdb` do.
+Without it, PostgreSQL 15 and later copy the source database through the write-ahead log, every
+page of it:
 4.4 MB of log for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's
 migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log. A file
 copy writes a few hundred bytes. `storetest`'s own test fails when a clone writes more than a
@@ -1193,11 +1193,12 @@ applies the files that leaves them as they are reuses the template the earlier c
 apply part of the migration set by hand and assert what `Migrate` then returns, which a migrated
 clone would not let them do.
 `internal/store` cannot import `internal/testpg`, which imports it. Both use
-`packages/daemon/internal/testpg/testdb.Template`: the package's `TestMain` supplies the migration
-callback, and the fixture migrates once, makes separate file-copy clones and waits for every drop.
-The store's `migratedStore` takes a clone of that initial schema. Its `emptyStore` still creates an
-empty database and runs no migration, so migration, upgrade and rollback tests keep their original
-starting states. `testdb` imports no package of the module except `internal/testwait`.
+`packages/daemon/internal/testpg/testdb.Template`, which migrates once, makes separate file-copy
+clones and waits for every drop: `testpg.Main` supplies the daemon's migration for the packages
+that clone through `testpg`, and `internal/store`'s own `TestMain` supplies it for the store's
+tests. The store's `migratedStore` takes a clone of that migrated schema. Its `emptyStore` makes an
+empty database and runs no migration, for the migration, upgrade and rollback tests.
+`testdb` imports no package of the module except `internal/testwait`.
 A panic, timeout or kill can leave `legion_store_test_template_<hex>` and pending clones behind.
 After the test binary stops, remove each leftover with `drop database <name> with (force)`.
 Each of those tests runs beside the others on databases and pools of its own, four at a time unless

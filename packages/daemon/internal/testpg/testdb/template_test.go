@@ -20,12 +20,11 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	var fixture Template
 	migrations := 0
 	var databases []string
-	for range cap(templateDropSlots) {
-		templateDropSlots <- struct{}{}
-	}
+	slotsHeld := make(chan struct{})
 	releaseDrops := sync.OnceFunc(func() {
-		for range cap(templateDropSlots) {
-			<-templateDropSlots
+		<-slotsHeld
+		for range cap(fixture.dropSlots) {
+			<-fixture.dropSlots
 		}
 	})
 	t.Cleanup(releaseDrops)
@@ -42,6 +41,10 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 			_, err = pool.Exec(ctx, "create table template_marker (value integer); insert into template_marker values (1)")
 			return err
 		}, func() int {
+			for range cap(fixture.dropSlots) {
+				fixture.dropSlots <- struct{}{}
+			}
+			close(slotsHeld)
 			t.Run("independent clones", func(t *testing.T) {
 				ctx := context.Background()
 				for range 2 {
@@ -104,7 +107,6 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	if !returned {
 		code = testwait.Receive(t, "template lifecycle after releasing clone-drop slots", completed)
 	}
-	fixture.drops.Wait()
 	if code != 0 {
 		t.Errorf("template lifecycle returned %d, want 0", code)
 	}
@@ -130,11 +132,58 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	}
 }
 
+// Each Template bounds the drops on its own admin pool: a Template whose drop slots are all held
+// does not hold another Template's drops, which run on that other's pool.
+func TestATemplateWaitsOnlyForItsOwnDropSlots(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
+		t.Skip(SkipMessage)
+	}
+	noSchema := func(context.Context, string) error { return nil }
+	var holder, other Template
+	slotsHeld, released, holderDone := make(chan struct{}), make(chan struct{}), make(chan int, 1)
+	release := sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
+	go func() {
+		holderDone <- holder.Main("legion_testdb_holder", noSchema, func() int {
+			for range cap(holder.dropSlots) {
+				holder.dropSlots <- struct{}{}
+			}
+			close(slotsHeld)
+			<-released
+			for range cap(holder.dropSlots) {
+				<-holder.dropSlots
+			}
+			return 0
+		})
+	}()
+	testwait.Receive(t, "the first Template holding its drop slots", slotsHeld)
+	otherDone := make(chan int, 1)
+	go func() {
+		otherDone <- other.Main("legion_testdb_other", noSchema, func() int {
+			t.Run("one clone", func(t *testing.T) {
+				other.Clone(t, "legion_testdb_other_clone")
+			})
+			return 0
+		})
+	}()
+	if code := testwait.Receive(t, "the second Template's Main, its clone dropped, while the first holds its own drop slots", otherDone); code != 0 {
+		t.Errorf("the second Template's Main returned %d, want 0", code)
+	}
+	release()
+	if code := testwait.Receive(t, "the first Template's Main", holderDone); code != 0 {
+		t.Errorf("the first Template's Main returned %d, want 0", code)
+	}
+}
+
 // Drops can occupy at most half the admin connections, regardless of the test pool's size.
 func TestTheAdminPoolHoldsTwiceTheDropsInFlightWhateverTheDSNSets(t *testing.T) {
 	// Not parallel: it changes the process's PGPORT and PGUSER with t.Setenv.
 	t.Setenv("PGPORT", "")
 	t.Setenv("PGUSER", "legion_test")
+	var fixture Template
+	fixture.Main("legion_testdb_unused", func(context.Context, string) error { return nil }, func() int { return 0 })
+	drops := cap(fixture.dropSlots)
 	for _, dsn := range []string{
 		"postgres://legion_test@127.0.0.1:5433/legion?sslmode=disable",
 		"postgres://legion_test@127.0.0.1:5433/legion?pool_max_conns=2&sslmode=disable",
@@ -144,9 +193,9 @@ func TestTheAdminPoolHoldsTwiceTheDropsInFlightWhateverTheDSNSets(t *testing.T) 
 		if err != nil {
 			t.Fatalf("templateAdminConfig(%s): %v", dsn, err)
 		}
-		if config.MaxConns != int32(2*cap(templateDropSlots)) || config.MinConns != 0 {
+		if config.MaxConns != int32(2*drops) || config.MinConns != 0 {
 			t.Errorf("the admin pool on %s holds %d connections (at least %d), want %d: twice the %d drops in flight, and none held open",
-				dsn, config.MaxConns, config.MinConns, 2*cap(templateDropSlots), cap(templateDropSlots))
+				dsn, config.MaxConns, config.MinConns, 2*drops, drops)
 		}
 	}
 }

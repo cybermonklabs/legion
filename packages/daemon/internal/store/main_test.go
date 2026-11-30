@@ -25,7 +25,13 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const storeTestParallelism = 4
 
-var migratedStoreTemplate testdb.Template
+var (
+	migratedStoreTemplate testdb.Template
+	// migratedStoreMigrations counts the runs of migratedStoreTemplate's migration callback. The
+	// template's sync.Once runs it before any Clone returns, so a test reads it race-free once it
+	// has called migratedStore.
+	migratedStoreMigrations int
+)
 
 // TestMain sets the package's default parallelism and owns its migrated fixture's cleanup.
 func TestMain(m *testing.M) {
@@ -34,6 +40,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Exit(migratedStoreTemplate.Main("legion_store_test", func(ctx context.Context, dsn string) error {
+		migratedStoreMigrations++
 		store, err := Open(ctx, dsn)
 		if err != nil {
 			return fmt.Errorf("open the template database: %w", err)

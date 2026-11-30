@@ -14,14 +14,14 @@ import (
 )
 
 // Template migrates one database and gives every test a separate file-copy clone. The caller
-// supplies the migration so a store's own tests can use it without importing the store.
-// Main waits for clone drops before it removes the template and closes its admin pool.
+// supplies the migration because this package must not import internal/store: the store's own
+// tests import this package, so that import would be a cycle.
 // A file copy avoids writing the schema into WAL for every test; asynchronous drops share
 // checkpoints without making the next test wait behind all of its predecessors' drops.
 type Template struct {
-	main    bool
-	prefix  string
-	migrate func(context.Context, string) error
+	prefix    string
+	migrate   func(context.Context, string) error
+	dropSlots chan struct{}
 
 	once     sync.Once
 	err      error
@@ -38,7 +38,7 @@ type Template struct {
 // test DSN's pool bounds. Main must enclose the package's test run so all cleanup is awaited.
 func (s *Template) Clone(t testing.TB, prefix string) string {
 	t.Helper()
-	if !s.main {
+	if s.migrate == nil {
 		t.Fatal("enclose the package's test run with testdb.Template.Main or testpg.Main before cloning a database")
 	}
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
@@ -72,8 +72,14 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 
 // Main runs the tests, waits for their clone drops, then drops the initial schema. A failed
 // drop makes a passing run fail instead of leaving a database behind silently.
+//
+// migrate builds the initial schema. It runs once, lazily at the first Clone, and never when no
+// test clones. It gets a URL of the new database that carries the test DSN's pool bounds, and it
+// must close every pool it opens before it returns: Postgres does not copy a database that has a
+// connection.
 func (s *Template) Main(prefix string, migrate func(context.Context, string) error, run func() int) int {
-	s.prefix, s.migrate, s.main = prefix, migrate, true
+	s.prefix, s.migrate = prefix, migrate
+	s.dropSlots = make(chan struct{}, templateAdminConns/2)
 	code := run()
 	if s.admin == nil {
 		return code
@@ -81,7 +87,7 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 	defer s.admin.Close()
 	s.drops.Wait()
 	for _, failure := range s.dropFails {
-		fmt.Fprintf(os.Stderr, "testpg: %s\n", failure)
+		fmt.Fprintf(os.Stderr, "testdb: %s\n", failure)
 		if code == 0 {
 			code = 1
 		}
@@ -92,7 +98,7 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 	ctx, cancel := templateTeardownContext()
 	defer cancel()
 	if err := Drop(ctx, s.admin, s.template); err != nil {
-		fmt.Fprintf(os.Stderr, "testpg: drop the template database %s: %v\n", s.template, err)
+		fmt.Fprintf(os.Stderr, "testdb: drop the template database %s: %v\n", s.template, err)
 		if code == 0 {
 			code = 1
 		}
@@ -100,17 +106,16 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 	return code
 }
 
-// At most half of the admin connections drop databases at once, leaving connections for
-// clones. A forced drop waits for a checkpoint, so letting drops occupy every connection
-// would move that wait back onto the next test's clock.
+// templateAdminConns is the size of each Template's admin pool. At most half of those connections
+// drop databases at once (dropSlots), leaving connections for clones. A forced drop waits for a
+// checkpoint, so letting drops occupy every connection would move that wait back onto the next
+// test's clock.
 const templateAdminConns = 4
-
-var templateDropSlots = make(chan struct{}, templateAdminConns/2)
 
 func (s *Template) dropInBackground(name string) {
 	s.drops.Go(func() {
-		templateDropSlots <- struct{}{}
-		defer func() { <-templateDropSlots }()
+		s.dropSlots <- struct{}{}
+		defer func() { <-s.dropSlots }()
 		ctx, cancel := templateTeardownContext()
 		defer cancel()
 		if err := Drop(ctx, s.admin, name); err != nil {
@@ -159,8 +164,8 @@ func (s *Template) prepare(dsn string) error {
 	if err := s.migrate(ctx, templateURL); err != nil {
 		return fmt.Errorf("migrate the template database: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "testpg: migrated template %s in %s\n", s.prefix, time.Since(started).Round(time.Millisecond))
-	// A connected template cannot be cloned. The migration callback has closed its pools.
+	fmt.Fprintf(os.Stderr, "testdb: migrated template %s in %s\n", s.prefix, time.Since(started).Round(time.Millisecond))
+	// Refuse every later connection, so no session holds the template when a test clones it.
 	if _, err := admin.Exec(ctx, "alter database "+name+" with allow_connections false"); err != nil {
 		return fmt.Errorf("close the template database to connections: %w", err)
 	}
