@@ -114,9 +114,8 @@ const queuedRuns = 3
 // queuedRunBound bounds a run from its daemon's boot to its verdict. A merger that acts as its
 // prompt says on the conflict scenario reads the pull request and the rules, fetches and tests the
 // base, comments, dequeues, merges the base forward, runs the tests, pushes, asks the reviewer,
-// waits for its wake, enqueues and watches the entry merge: two turns of many commands each, which
-// took up to fifteen minutes in this pod's runs. The bound leaves room above that and stops a
-// merger that wanders: its sessions end with it.
+// waits for its wake, enqueues and watches the entry merge: two turns of many commands each. The
+// bound gives that work room and stops a merger that wanders: its sessions end with it.
 const queuedRunBound = 20 * time.Minute
 
 // queuedWatchLimit is the count of watch reads after which a run ends: a merger that only watches

@@ -10,6 +10,9 @@
 # from (its checkout, or a scratch tree of a base commit), and reads the subshell's status and the
 # driver's proof.log afterwards, to count the proof's checks and judge its negative control. In a
 # run of both parts it hands each part's run the driver its plan check built (DRIVER).
+# merger-queued-conflict.sh calls it in a subshell of its own too, over its checkout, hands that
+# run the driver its plan check built (DRIVER), and reads the subshell's status and the driver's
+# proof.log afterwards, to count each scenario's runs and judge each one's control.
 # busy-relaunch-delivery.sh's negative control also calls it in a subshell of its own, whose root
 # is a `git archive` of the base commit, so this run's EXIT trap is that subshell's and the script
 # goes on to read the run's proof.log.
@@ -34,9 +37,10 @@
 # built that way before the run: the check then notes DRIVER and builds nothing. proof runs the
 # one test TEST against them and holds that it passed, under the test binary's own deadline
 # TIMEOUT (a Go duration; 20m when the caller gives none, or gives it empty):
-# approved-version-news.sh's part two runs real model sessions for longer than that. The driver
-# check builds with STAMP when the caller gives one (build_daemon_driver's second argument), and
-# owner-steps-client.sh alone gives one; a handed DRIVER was stamped, or not, by its caller.
+# approved-version-news.sh's part two and merger-queued-conflict.sh run real model sessions for
+# longer than that. The driver check builds with STAMP when the caller gives one
+# (build_daemon_driver's second argument), and owner-steps-client.sh alone gives one; a handed
+# DRIVER was stamped, or not, by its caller.
 #
 # SLUG names the run's own files: the work directory legion-e2e-SLUG.<pid>.* under TMPDIR (or /tmp
 # when it is unset), which holds the broker's store and the driver binary SLUG.test, where the
