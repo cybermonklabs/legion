@@ -2123,12 +2123,12 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
 
   // The act's end stands: the pointer travels over the list the view hides while the bar's
   // Dismiss of the open row and another is out, so the list keeps drawing both rows
-  // (`useMotionHold`). The reader's wheel over the parked mark is read while the open row is named
-  // leaving, so the landing is owed again with that row, the view. Dispatch refuses the Dismiss,
+  // (`useMotionHold`). The reader's wheel over the view's scroller is read while the open row is
+  // named leaving, so the landing is owed again with that row, the view. Dispatch refuses the Dismiss,
   // which ends the names and puts the rows back: the open row is still listed with the focus in
   // its view, so it did not go, and nothing lands. The landing a refusal with no act before it
-  // makes is made on that same mark (`a refused Dismiss of the open row ends its name`, above).
-  test("the act's end stands: a wheel over the parked mark of an open row a refused Dismiss then keeps lands nothing once no row is named leaving", async () => {
+  // makes is on that same scroller (`a refused Dismiss of the open row ends its name`, above).
+  test("the act's end stands: a wheel over the view's scroller lands nothing if a refused Dismiss keeps the open row and no row is named leaving", async () => {
     const user = userEvent.setup();
     restores.push(movableReadingPaneWidth(390).restore);
     const threads = serveHeldDismiss();
@@ -2162,10 +2162,10 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   });
 
   // The open row is a row: a focus anywhere in the view is a focus in the open row. The reader's
-  // Shift+Tab takes the focus from the parked mark onto the view head's Dismiss, a control of the
-  // view that is no mark: read once the key has been answered, it stands in the open row, which is
-  // leaving, so the landing is owed again, and is made on the next row's view's scroller.
-  test("the open row is a row: Shift+Tab from the parked mark onto the view head's Dismiss leaves the focus in the open row, and the landing is made in the next row's view", async () => {
+  // Shift+Tab takes the focus from the view's scroller onto Dismiss in the view head. When the
+  // key is read, the focus is still in the leaving row. The landing is owed again and is made
+  // on the next row's view's scroller.
+  test("the open row is a row: Shift+Tab from the view's scroller onto the view head's Dismiss leaves the focus in the open row, and the landing is made in the next row's view", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
     const dismiss = within(screen.getByTestId("inbox-reading-view")).getByRole("button", {
@@ -2182,14 +2182,14 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   });
 
   // Cancelled: the reader's own act ends what is owed, and is read once the page has answered it.
-  // Where it leaves the focus in the open row - on the parked mark, or on another control of the
-  // view a key moved it to - or on the body because the control it was on went with the view,
+  // Where it leaves the focus in the open row - on the view's scroller, or on another control of
+  // the view a key moved it to - or on the body because the control it was on went with the view,
   // the landing stays owed, and is made on the next row's view's scroller. The Tab forward is
   // read on a thread whose view draws its reply box after the scroller in the Tab order
   // (`roots`), so the next control of the view is that box.
   const stillOwed: readonly (readonly [string, ViewReader, boolean?])[] = [
     [
-      "Tab from the parked mark onto the next control of the view, a key with its own keyup",
+      "Tab from the view's scroller onto the next control of the view, a key with its own keyup",
       async (user) => {
         await user.keyboard("{Tab}");
         await act(afterTask);
@@ -2198,21 +2198,21 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
       true,
     ],
     [
-      "⌘C on the parked mark, whose keyup never comes",
+      "⌘C on the view's scroller, whose keyup never comes",
       async (_user, held) => {
         metaKeyDown(held.mark, "c", "KeyC");
         await act(afterTask);
       },
     ],
     [
-      "a press on the parked mark that the engine cancels",
+      "a press on the view's scroller that the engine cancels",
       async (_user, held) => {
         await pressFor100ms(held.mark, held.mark, "pointercancel");
         await act(afterTask);
       },
     ],
     [
-      "a wheel over the parked mark",
+      "a wheel over the view's scroller",
       async (_user, held) => {
         act(() => {
           held.mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
@@ -2254,7 +2254,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   // root the issue's comments do not hold draws no reply box. The Tab takes the focus out of the
   // view - the scroller is its last stop - which is the reader's own doing and no place in the
   // leaving row: it ends what is owed, and the open row's going pulls no focus back.
-  test("Cancelled: Tab from the parked mark of a view with no control after it takes the focus out of the view, ends what is owed, and nothing pulls the focus back once the open row goes", async () => {
+  test("Cancelled: Tab from the view's scroller with no control after it takes the focus out of the view, ends what is owed, and nothing pulls the focus back once the open row goes", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
     await user.keyboard("{Tab}");
@@ -2379,8 +2379,8 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   }
 
   // A key pressed with Meta is read a task after its keydown, since macOS sends no keyup for a
-  // key released while Meta is held: ⌘C on the parked mark leaves the focus in the open row, so
-  // the landing is owed again and made once the row goes.
+  // key released while Meta is held: ⌘C on the view's scroller leaves the focus in the open row,
+  // so the landing is owed again and made once the row goes.
   test("When the act is read: ⌘C, whose keyup never comes, is read a task after its keydown, and the landing is made once the open row goes", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
@@ -2390,8 +2390,8 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     await landsInView(held.next);
   });
 
-  // A modifier pressed alone is no act: Shift held on the parked mark ends nothing, so the open
-  // row's going while it is held is landed at once, before its keyup.
+  // A modifier pressed alone is no act: Shift held on the view's scroller ends nothing, so the
+  // open row's going while it is held is landed at once, before its keyup.
   test("When the act is read: Shift held alone is no act, and the open row's going while it is held is landed at once", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
@@ -2402,9 +2402,9 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   });
 
   // A wheel is read one task after it, once the page has answered it: here the focus leaves the
-  // parked mark for the body in the wheel's own task, so the read finds it there with the mark
-  // still in the page, the reader's own doing, and nothing is owed. A read in the wheel's own
-  // dispatch would find the focus in the open row and owe the landing again.
+  // view's scroller for the body in the wheel's own task. The scroller is still in the page, so
+  // the reader moved the focus, and nothing is owed. A read during wheel dispatch would find the
+  // focus in the open row and owe the landing again.
   test("When the act is read: a wheel is read a task after it, so a focus moved onto the body in its own task ends what is owed", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);

@@ -199,8 +199,7 @@ const BAR_CONTROL_CLASS = `shrink-0 rounded-lg text-sm font-medium ${controlPadd
  *  after its last row (the list section's `pb-[var(--inbox-selection-bar-top,0px)]`). It is the
  *  Inbox's own rather than the bar's default, which the project List reads
  *  (`SELECTION_BAR_TOP_PROPERTY`): the drawer opened over the List covers the List's bar, so its
- *  list keeps no room for that bar, and the List keeps none for the drawer's (the architect's
- *  rule, dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a). */
+ *  list keeps no room for that bar, and the List keeps none for the drawer's. */
 const INBOX_SELECTION_BAR_TOP_PROPERTY = "--inbox-selection-bar-top";
 
 /** The values a field offers, in the order its control lists them: its vocabulary, the one the
@@ -2275,9 +2274,7 @@ function InboxBody({
   // those rows away: a Dismiss's or a Move to Inbox's rows (`dismissedHere`), and a Snooze's, the
   // bar's and a row's own (`snoozedHere`). The list keeps a snoozed row in its band only until
   // the write lands, and its move into a folded Later then is no press's doing, so a focus put on
-  // it falls to the page's body - which is what the bar's Snooze left in WebKit, eight times in
-  // eight repeats (builds Job `infra-3135-infra-3135-r29t-snp-vfht5`). So the name stands until
-  // the read that places the row.
+  // it falls to the page's body in WebKit. So the name stands until the read that places the row.
   /** Whether a press of the reader's is taking this row off the view: a Dismiss's or a Move to
    *  Inbox's (`dismissedHere`), and a Snooze's, the bar's or a row's own, from the pick until the
    *  list draws the first read answered after its write (`snoozedHere`). The answer the bar's
@@ -2317,10 +2314,10 @@ function InboxBody({
    *  took names its row only until the page no longer draws it (`forgetDismissed`), and a Snooze
    *  only until the read that moves the row out of its band. Were the name to end there, the
    *  hand-off would find its one row named by nothing and drawn nowhere, make the owed landing on
-   *  no mark and no stop, and leave the focus on the page's body, as it did in Chromium, Firefox
-   *  and WebKit (builds Job `infra-3135-i-inboxb-npg4f`). A row no press named is never here. A
-   *  press refused or undone while the list draws its row ends its name there (`leavingNow`), and
-   *  a row the list draws again ends it here. Written by the names' effect only. */
+   *  no mark and no stop, and leave the focus on the page's body in Chromium, Firefox and WebKit.
+   *  A row no press named is never here. A press refused or undone while the list draws its row
+   *  ends its name there (`leavingNow`), and a row the list draws again ends it here. Written by
+   *  the names' effect only. */
   const openRowTaken = useRef<string | undefined>(undefined);
   // The names the hand-off reads, kept after every commit and before it reads them in that commit
   // (`useLastMarkedPlace`, below).
@@ -2331,14 +2328,13 @@ function InboxBody({
   // A Snooze's name is made while its write is out, with the reads the list draws then, and ends
   // in the first commit that draws a read Dispatch answered after that write (`useInboxReads`). It
   // outlives `snoozing` and `bulkSnoozing`, which empty when the write settles, because a commit
-  // after that settle can still draw the row in its band: in WebKit the bar's hand-off read the
-  // row marked last still listed there, and named by nothing, in four of eight repeats when the
-  // name ended at the settle (builds Job `infra-3135-infra-3135-r30f-s70p`). The row does not wait
-  // for that read to leave: under `?group=none` it left in the commit the bar went in, with the
-  // read still held (builds Job `infra-3135-infra-3135-r30t-heldp`, Chromium), and the hand-off
-  // lands once it has left (`useLastMarkedPlace` waits only while a named row is listed). The
-  // first read answered after the write is the one that places the row out of its band wherever
-  // Dispatch took the snooze. No read begun before Dispatch took it can be that read: each snooze
+  // after that settle can still draw the row in its band. In WebKit the bar's hand-off can read
+  // the row marked last still listed there with no name if the name ends at the settle. The row
+  // does not have to wait for that read to leave. In Chromium, with `?group=none`, it can leave in
+  // the commit that removes the bar while the read is still held. The hand-off lands once the row
+  // leaves (`useLastMarkedPlace` waits only while a named row is listed). The first read answered
+  // after the write is the one that places the row out of its band wherever Dispatch took the
+  // snooze. No read begun before Dispatch took it can be that read: each snooze
   // write cancels the Inbox's reads in flight at the pick and holds back every read asked while it
   // is out until Dispatch has taken it (`useAskSnooze.tsx`: the row's write through `holds` and
   // `cancelQueries` in `onMutate`, the bar's through `holdBackReads` and `cancelQueries` in
@@ -3372,9 +3368,8 @@ function InboxBody({
   // are the rows the bar's hand-off waits for (`leavingNow`), a Dismiss's, a Move to Inbox's and a
   // Snooze's, a row's own or the bar's, for as long as the hand-off waits for them: a snoozed row
   // the motion hold keeps drawn after its write lands is named until it goes, and its going after
-  // the landing moves no row (the tester's red row of INFRA-3135's round 29, builds Job
-  // `infra-3135-i-h5-g6tnd`, where the anchor named it only while the write was out and scrolled
-  // the list back by its height). Beside them, the rows an Assign to me, a hand-on, an answer, a
+  // the landing moves no row. If its name ended with the write, the anchor could scroll the list
+  // back when the row leaves. Beside them, the rows an Assign to me, a hand-on, an answer, a
   // decline, a question back or a reply lets go of, which then leave the list where the read no
   // longer lists them there; the row of an approval request the reader reviewed from the column's
   // head, from the press until the page no longer draws it (`reviewedHere`), since the read that

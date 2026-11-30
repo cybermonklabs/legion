@@ -946,16 +946,9 @@ function stillAt(scrolls: readonly number[], boxes: readonly Element[]): boolean
  *  found it in sight (`scrolls`). Until a read has found it in sight no scroll took it from
  *  them. A control focused below the fold is one the engine is still to scroll into view -
  *  WebKit does so a frame after the focus - and a scroll the page makes first can leave it there.
- *  Measured in WebKit at 390x664: the Inbox's list keeping its rows in place (`ViewportAnchor`)
- *  scrolled the page 203 px before the engine's own scroll, which had not come by the Enter on
- *  the thread's Dismiss just focused, and that press's loss was read as one the reader had
- *  scrolled out of sight, and left on the body. Nor does a move of the page's own draw, with no
- *  scroll, take it from them. At 390x664 the project List's Merge of an epic group drawn last
- *  left the focus on the body in Chromium and WebKit: its draw moved the source's two issues under
- *  the target's heading line and drew the source epic's own row under the source's line, which
- *  took the source's focused Epic actions 153 px down, from 347..391 px to 500..544 px, below the
- *  list's box, with the page's `scrollY` still 513 and the box's `scrollTop` still 20, and the
- *  loss of those actions was read as one the reader had scrolled out of sight. */
+ *  A move caused by the page's own draw, without a scroll, does not count as the reader
+ *  scrolling a control out of sight. Merging epics, for example, can move a focused heading
+ *  control below the list's visible area without changing any scroll position. */
 function readSight(watched: Sight): void {
   if (inSight(watched.element, watched.boxes)) {
     saveScrolls(watched);

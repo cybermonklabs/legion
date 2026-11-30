@@ -619,10 +619,9 @@ function TableHeaderCell<TData>({
  *  detached element - else the nearest before it, then each one before that: the control at that
  *  place in its own line (the next heading's Epic actions for a lost Epic actions), else the
  *  nearest before that place there. Only a control the reader can see now (`inSightNow`) is named;
- *  where none is, this names none, and the table's own stop takes the focus (`DataTable`). Measured
- *  in builds Job `infra-3135-m32-p09i-8smhv`: once an epic's merge has moved its issues under the
- *  target's heading line, the read that takes the source's line away moves the target's up into
- *  its place, and the walk back over the main content from there reached the column head. */
+ *  where none is, this names none, and the table's own stop takes the focus (`DataTable`). After
+ *  an epic merge moves the source's issues under the target's heading line, the read that
+ *  removes the source's line moves the target's line into its place. */
 function headingAtPlace(
   body: HTMLTableSectionElement | null,
   lost: Element,
