@@ -488,12 +488,16 @@ if [ "$command" = tab ]; then
     --token-file "$token_file" "${split_flags[@]}" ${EVALBENCH_RECOMPUTE_ARGS:-} || drive=$?
   tab_drive_status recompute.ts "" "$drive"
   stop_server
-  # A split run's recompute server lines, whole and in log order (the header).
+  # A split run's recompute server lines, whole and in log order (the header). The drives run under
+  # bun, which leaves this script's stdout (a pipe the Job's log reads) non-blocking, so a burst of
+  # lines can fail with EAGAIN ("Resource temporarily unavailable"); the descriptor is set back to
+  # blocking before they are printed.
   if [ "$split" = 1 ]; then
     serverlog=$work/server-recompute.serverlog
     tail -c +"$((recompute_log_from + 1))" "$recompute_log" |
       grep -F -e 'delivery live hub read changes' -e 'delivery live hub timed a recompute' \
         -e 'the eval day-row refresher read a page' -e "refresher's pass took" >"$serverlog" || true
+    python3 -c 'import os; os.set_blocking(1, True)'
     sed 's/^/SERVERLOG /' "$serverlog"
     echo "RESULT tab recompute serverlog lines=$(($(wc -l <"$serverlog")))"
   fi
