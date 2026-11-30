@@ -52,9 +52,7 @@ func startReplica(t *testing.T, urls []string, keys testnats.CalloutKeys, servic
 	service, err := start(t.Context(), settings, deps, decide)
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	require.NoError(t, service.Ready(ctx), "the auth service's subscription never reached the hub")
+	require.NoError(t, service.Ready(testwait.Context(t)), "the auth service's subscription never reached the hub")
 	return service
 }
 
@@ -310,6 +308,19 @@ func (e *serverErrors) seen(want string) bool {
 	return slices.ContainsFunc(e.lines, func(line string) bool { return strings.Contains(line, want) })
 }
 
+// count is how many errors the server sent that contain want.
+func (e *serverErrors) count(want string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for _, line := range e.lines {
+		if strings.Contains(line, want) {
+			n++
+		}
+	}
+	return n
+}
+
 // operatorConn is the operator's connection as its commands make one: user service and its
 // platform token through natscred.Service, the operator's own inbox prefix, the server's
 // asynchronous errors kept, and each disconnect and reconnect signalled.
@@ -463,17 +474,74 @@ func createsStreamWith(t *testing.T, nc *nats.Conn, subject string, config map[s
 	require.NoError(t, err, "%s was refused", subject)
 }
 
-// refused requires a request on subject to get no answer, and the server to report a publish
-// permissions violation naming subject.
+// outcome sends one request on subject and waits for its decisive outcome: either a publish
+// permissions violation naming subject raises the connection's count above what it was before the
+// request, or the request itself returns. nats-server drops a publish it refuses before routing it
+// and sends no-responders only for one it routed (client.go, processInboundClientMsg), so an
+// answer or nats.ErrNoResponders means the grant admitted the write and outcome returns an error
+// naming subject and what came. When the violation comes first, outcome cancels the request and
+// waits for it to end with context.Canceled and no message.
+//
+// The server's violation names no request, so every write of a subject on a connection goes
+// through outcome before a later count of that subject is taken.
+func (o *operatorConn) outcome(t *testing.T, subject string, body any) error {
+	t.Helper()
+	payload := encoded(t, body)
+	want := `Permissions Violation for Publish to "` + subject + `"`
+	before := o.errs.count(want)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	type requestResult struct {
+		msg *nats.Msg
+		err error
+	}
+	type reading struct {
+		violations int
+		answered   bool
+		result     requestResult
+	}
+	done := make(chan requestResult, 1)
+	go func() {
+		msg, err := o.RequestWithContext(ctx, subject, payload)
+		done <- requestResult{msg: msg, err: err}
+	}()
+	got := testwait.Until(t, fmt.Sprintf("a publish violation or answer for %s", subject), func() (reading, bool) {
+		select {
+		case res := <-done:
+			return reading{violations: o.errs.count(want), answered: true, result: res}, true
+		default:
+		}
+		after := o.errs.count(want)
+		return reading{violations: after}, after > before
+	})
+	describe := func(res requestResult) error {
+		switch {
+		case res.msg != nil:
+			return fmt.Errorf("%s was answered: %s", subject, res.msg.Data)
+		case res.err == nil:
+			return fmt.Errorf("%s was answered with no message", subject)
+		case errors.Is(res.err, nats.ErrNoResponders):
+			return fmt.Errorf("%s was admitted by the server with no responders (%w)", subject, res.err)
+		default:
+			return fmt.Errorf("%s returned %w", subject, res.err)
+		}
+	}
+	if got.answered {
+		return describe(got.result)
+	}
+	cancel()
+	res := testwait.Receive(t, fmt.Sprintf("the cancelled request on %s to return", subject), done)
+	if res.msg != nil || !errors.Is(res.err, context.Canceled) {
+		return describe(res)
+	}
+	return nil
+}
+
+// refused requires a request on subject to draw this request's own publish permissions violation
+// rather than an answer or no-responders, waiting on that violation or answer through outcome.
 func (o *operatorConn) refused(t *testing.T, subject string, body any) {
 	t.Helper()
-	msg, err := o.Request(subject, encoded(t, body), time.Second)
-	if err == nil {
-		t.Fatalf("%s was answered: %s", subject, msg.Data)
-	}
-	require.ErrorIs(t, err, nats.ErrTimeout, "%s", subject)
-	want := `Permissions Violation for Publish to "` + subject + `"`
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, want, func() bool { return o.errs.seen(want) })
+	require.NoError(t, o.outcome(t, subject, body))
 }
 
 // encoded is body as a request's payload: nil for none, bytes as they are, anything else as JSON.
@@ -518,21 +586,17 @@ func putProtectedKey(t *testing.T, js nats.JetStreamContext, key string) protect
 	return protectedKey{subject: "$KV." + bus.SessionBucket + "." + key, sequence: sequence, value: "put by the admin"}
 }
 
-// checkUnchanged checks that the key's last stored message stays the admin's put for three
-// seconds, past the time a snapshot's chunks or a republish reach it, and fails the test naming
-// the key and what was stored over it, going on, so a test checking two keys names both.
+// checkUnchanged reads the key's last stored message once and, where it is not the admin's put,
+// fails the test naming the key and what was stored over it, going on, so a test checking two keys
+// names both. Its caller calls it only once every write aimed at the key has had its outcome
+// (outcome), so the key can no longer change by them.
 func (k protectedKey) checkUnchanged(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		msg, err := js.GetLastMsg(kvBucket(bus.SessionBucket), k.subject)
-		require.NoError(t, err, "read %s", k.subject)
-		if msg.Sequence != k.sequence || string(msg.Data) != k.value {
-			t.Errorf("the protected key %s was written: sequence %d (%q) became sequence %d (%q, headers %v)",
-				k.subject, k.sequence, k.value, msg.Sequence, msg.Data, msg.Header)
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
+	msg, err := js.GetLastMsg(kvBucket(bus.SessionBucket), k.subject)
+	require.NoError(t, err, "read %s", k.subject)
+	if msg.Sequence != k.sequence || string(msg.Data) != k.value {
+		t.Errorf("the protected key %s was written: sequence %d (%q) became sequence %d (%q, headers %v)",
+			k.subject, k.sequence, k.value, msg.Sequence, msg.Data, msg.Header)
 	}
 }
 

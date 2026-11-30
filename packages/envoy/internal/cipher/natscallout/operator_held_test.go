@@ -220,9 +220,11 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	created := streamConfig(t, adminNC, sessions)
 	measure := map[string]any{"name": "ENVOY_MEASURE", "subjects": []string{"envoy.measure.>"}, "storage": "file", "num_replicas": 1}
 
-	// The first token lives a few seconds, so the held user's expiry closes the connection below;
-	// every later one an hour.
-	reader := &tokenLives{account: operatorAccount, lives: []time.Duration{time.Hour, time.Hour, time.Hour, 4 * time.Second, time.Hour}}
+	// The fourth token lives 2 s, so the held user's expiry closes the connection below; every
+	// other one lives an hour. unsignedServiceToken writes the expiry in whole seconds, so the
+	// user expires 1 to 2 s after its token is read, and the steps between the decision and the
+	// row turning released take tens of milliseconds.
+	reader := &tokenLives{account: operatorAccount, lives: []time.Duration{time.Hour, time.Hour, time.Hour, 2 * time.Second, time.Hour}}
 	operator := r.connectOperator(t, reader)
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, 0), natsgrant.OperatorPhaseReleased)
 	snapshot := map[string]any{"deliver_subject": operator.NewRespInbox(), "no_consumers": true, "chunk_size": snapshotChunk}
@@ -288,11 +290,7 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	require.Less(t, short.Expires.Sub(short.done), 5*time.Second, "the held user outlived its token")
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	drain(operator.reconnected)
-	select {
-	case <-operator.reconnected:
-	case <-time.After(15 * time.Second):
-		t.Fatal("the held connection was not closed and reconnected at its user's expiry")
-	}
+	testwait.Receive(t, "the held connection closed and reconnected at its user's expiry", operator.reconnected)
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen+1), natsgrant.OperatorPhaseReleased)
 	operator.refused(t, "$JS.API.STREAM.LIST", nil)
 }
