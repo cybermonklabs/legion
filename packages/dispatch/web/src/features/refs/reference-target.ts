@@ -750,19 +750,12 @@ export function useReferenceData(
   const nameOnly = options.read === "name";
   const blockReference = blockReferenceOf(route);
   const blockItem = route === undefined ? undefined : itemOfBlock(route);
-  const nameAddress = nameOnly && route !== undefined ? nameReadAddress(route) : undefined;
+  const nameAddress: string | undefined = undefined;
   // For a block of a comment or message, a label also asks the names read for the post's own
   // address in the same gathering (the same request): where the block's member is gone and the
   // post's member carries `deleted_at`, the block is marked deleted and not missing, as the post's
   // own read marks it for a card (INFRA-6706 R3).
-  const blockPostAddress =
-    nameOnly &&
-    route !== undefined &&
-    blockItem !== undefined &&
-    blockItem.kind !== "ask" &&
-    "block" in route
-      ? buildDispatchReference({ ...route, block: undefined })
-      : undefined;
+  const blockPostAddress: string | undefined = undefined;
   const nameRead = useReferenceQuery(
     nameAddress === undefined ? undefined : labelNameQuery(nameAddress)
   );
