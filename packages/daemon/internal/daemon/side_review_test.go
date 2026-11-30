@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -43,8 +44,8 @@ func (sideReviewers) Claims(context.Context) ([]supervise.Claim, error) {
 }
 
 // sideAPI is the daemon's API over rig's workflow runtime, its side-review routes wired to the
-// writer as serve wires them (api.Options.VerdictEntry and WriteVerdict), and the grant of the
-// project's controller session it takes the calls under.
+// writer as serve wires them (api.Options.VerdictEntry, WriteVerdict and ReadPullRequest), and the
+// grant of the project's controller session it takes the calls under.
 type sideAPI struct {
 	handler http.Handler
 	grant   string
@@ -62,8 +63,9 @@ func newSideAPI(t *testing.T, rig *verdictRig) sideAPI {
 		Supervisor: sideReviewers{},
 		Pool:       rig.pool, Record: w.records, Grants: grants, Tokens: sideTokens{}, GitHubAPI: w.githubAPI,
 		Serving: w.repositories.serving, Log: w.log,
-		VerdictEntry: w.verdictEntry,
-		WriteVerdict: func(repository string, number int, head string) { w.queueVerdictWrite("", repository, number, head) },
+		VerdictEntry:    w.verdictEntry,
+		WriteVerdict:    func(repository string, number int, head string) { w.queueVerdictWrite("", repository, number, head) },
+		ReadPullRequest: w.readSidePullRequest,
 	})
 	return sideAPI{handler: server.Handler, grant: grant.ID}
 }
@@ -143,6 +145,27 @@ func TestLegionVerdictFromTheControllersRelayOfTheNamedSideReviewer(t *testing.T
 	rig.written(t)
 	if turned := rig.github.legionRuns("side-1"); len(turned) != 1 || turned[0].ID != runs[0].ID || turned[0].Conclusion != "failure" {
 		t.Fatalf("legion-verdict runs on side-1 after ses_s's changes = %+v, want run %d alone, turned to failure", turned, runs[0].ID)
+	}
+}
+
+// The side-review routes read their pull request with the writer's own read, which makes no call
+// while GitHub's rate limit stands on the owner, as no call of the writer or its sweep there does:
+// with the limit of the core budget held on acme, the controller's naming of ses_s is refused
+// GITHUB_RATE_LIMITED, and GitHub is asked nothing.
+func TestASideReviewCallWaitsOnTheWritersRateLimit(t *testing.T) {
+	t.Parallel()
+	rig := newVerdictRig(t, nil, []config.VerdictRepository{sideEntry}, nothingSeeded)
+	rig.github.mu.Lock()
+	rig.github.pulls[95] = sidePull
+	rig.github.mu.Unlock()
+	rig.w.verdicts.hold("acme", githubrest.BudgetCore, time.Hour)
+	side := newSideAPI(t, rig)
+	status, code := side.post(t, "/legion/v1/pull-request-reviewer", map[string]any{"repository": "acme/widgets", "number": 95, "head": "side-1", "session": "ses_s"})
+	if status != http.StatusServiceUnavailable || code != "GITHUB_RATE_LIMITED" {
+		t.Fatalf("the naming of ses_s while acme's limit stands = %d %s, want 503 GITHUB_RATE_LIMITED", status, code)
+	}
+	if served := rig.github.served(); served != 0 {
+		t.Fatalf("GitHub served %d requests, want none while acme's limit stands", served)
 	}
 }
 

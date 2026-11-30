@@ -3,11 +3,13 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -42,6 +45,28 @@ type sideGitHub struct {
 	// failures is the status GitHub answers a pull request's read with in place of the pull
 	// request, by number: 429 carries a Retry-After of 30 seconds, as GitHub's rate limit does.
 	failures map[int]int
+	// mintFails, where it is set, is the failure of each mint of the read token, and GitHub is
+	// asked nothing.
+	mintFails error
+}
+
+// read is the daemon's read of a pull request as the side-review routes take it
+// (Options.ReadPullRequest): GET /pulls/{number} under the repository with the implement App's read
+// token for its owner, or a PullRequestMintError where the mint fails.
+func (g *sideGitHub) read(ctx context.Context, repository ghrepo.Repository, number int) (githubrest.PullRequest, error) {
+	g.mu.Lock()
+	mintFails := g.mintFails
+	g.mu.Unlock()
+	if mintFails != nil {
+		return githubrest.PullRequest{}, PullRequestMintError{Err: mintFails}
+	}
+	lease, err := handoffTokens{}.ReadToken(ctx, appauth.Implement, repository.Owner())
+	if err != nil {
+		return githubrest.PullRequest{}, PullRequestMintError{Err: err}
+	}
+	client := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(g.url, repository)}
+	var pull githubrest.PullRequest
+	return pull, client.Get(ctx, "/pulls/"+strconv.Itoa(number), &pull)
 }
 
 func newSideGitHub(t *testing.T) *sideGitHub {
@@ -150,7 +175,7 @@ func newSideRigServing(t *testing.T, serving func(ghrepo.Repository) ghrepo.Repo
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: rig.supervisor, BootTokens: rig.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: rig.store, Grants: credential.New(nil),
-		Pool: rig.store.Pool(), Record: record.NewStore(), Tokens: handoffTokens{}, GitHubAPI: rig.github.url,
+		Pool: rig.store.Pool(), Record: record.NewStore(), Tokens: handoffTokens{}, GitHubAPI: rig.github.url, ReadPullRequest: rig.github.read,
 		Log: slog.New(slog.NewTextHandler(rig.serverLog, nil)), Serving: serving,
 		VerdictEntry: func(repository ghrepo.Repository) (config.VerdictRepository, bool) {
 			if found, ok := entry(repository); ok {
@@ -583,6 +608,21 @@ func TestASideReviewNamesWhatGitHubAnswered(t *testing.T) {
 				t.Fatalf("side reviewers after the refusal = %+v, want none", reviewers)
 			}
 		})
+	}
+}
+
+// A read token the route's read could not mint is a 502 to send again, GITHUB_TOKEN_FAILED, and
+// records nothing: GitHub was asked nothing.
+func TestASideReviewWhoseReadTokenWasNotMintedIsSentAgain(t *testing.T) {
+	rig := newSideRig(t)
+	rig.github.mu.Lock()
+	rig.github.mintFails = errors.New("GitHub answered the mint with 502")
+	rig.github.mu.Unlock()
+	recorder := rig.nameReviewer(PullRequestReviewerRequest{GrantID: rig.controllerGrant(), Repository: "acme/widgets", Number: 7,
+		Head: sideHead, Session: "ses_s"})
+	refused(t, recorder, http.StatusBadGateway, "GITHUB_TOKEN_FAILED")
+	if reviewers, _ := rig.sideRows(); len(reviewers) != 0 {
+		t.Fatalf("side reviewers after the refusal = %+v, want none", reviewers)
 	}
 }
 

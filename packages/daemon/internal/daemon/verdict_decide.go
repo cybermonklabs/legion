@@ -10,11 +10,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/verdict"
@@ -117,13 +119,13 @@ func (w *workflowRuntime) pullRequestsAt(ctx context.Context, target verdictTarg
 	serving := w.repositories.serving(target.repository)
 	client, err := verdictReadClient(ctx, w.tokens, w.githubAPI, serving)
 	if err != nil {
-		return nil, false, gitHubReadError{fmt.Errorf("mint the read token for %s: %w", serving, err)}
+		return nil, false, gitHubReadError{err: fmt.Errorf("mint the read token for %s: %w", serving, err), mint: true}
 	}
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	defer cancel()
 	listed, err := githubrest.GetPages[githubrest.PullRequest](read, client, "/commits/"+head+"/pulls")
 	if err != nil {
-		return nil, false, gitHubReadError{fmt.Errorf("list the pull requests of %s at %s: %w", serving, head, err)}
+		return nil, false, gitHubReadError{err: fmt.Errorf("list the pull requests of %s at %s: %w", serving, head, err)}
 	}
 	for _, pull := range listed {
 		if pull.State == "open" && pull.Head.SHA == head {
@@ -360,23 +362,51 @@ func (w *workflowRuntime) readVerdictPullRequest(ctx context.Context, repository
 	serving := w.repositories.serving(repository)
 	client, err := verdictReadClient(ctx, w.tokens, w.githubAPI, serving)
 	if err != nil {
-		return githubrest.PullRequest{}, gitHubReadError{fmt.Errorf("mint the read token for %s: %w", serving, err)}
+		return githubrest.PullRequest{}, gitHubReadError{err: fmt.Errorf("mint the read token for %s: %w", serving, err), mint: true}
 	}
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	defer cancel()
 	var pull githubrest.PullRequest
 	if err := client.Get(read, "/pulls/"+strconv.Itoa(number), &pull); err != nil {
-		return githubrest.PullRequest{}, gitHubReadError{fmt.Errorf("read pull request %s#%d: %w", serving, number, err)}
+		return githubrest.PullRequest{}, gitHubReadError{err: fmt.Errorf("read pull request %s#%d: %w", serving, number, err)}
 	}
 	return pull, nil
 }
 
+// readSidePullRequest is the side-review routes' read of pull request number of repository
+// (api.Options.ReadPullRequest): the writer's own read (readVerdictPullRequest), on the
+// installation of the owner GitHub serves the repository under. It makes no call while GitHub's
+// rate limit of the core budget, met by the writer or its sweep, stands on that owner
+// (verdictWriter.limitLeft), and answers an intake.RetryLater naming the wait left; a limit GitHub
+// answers it with is held there, and a 401 drops the implement App's leases there, as a write's
+// are. A token it could not mint is an api.PullRequestMintError.
+func (w *workflowRuntime) readSidePullRequest(ctx context.Context, repository ghrepo.Repository, number int) (githubrest.PullRequest, error) {
+	owner := w.verdictOwner(repository)
+	if left := w.verdicts.limitLeft(owner, githubrest.BudgetCore); left > 0 {
+		return githubrest.PullRequest{}, &intake.RetryLater{After: left,
+			Err: fmt.Errorf("read pull request %s#%d: GitHub's rate limit stands on %s for another %s, so the read was not made", repository, number, owner, left)}
+	}
+	pull, err := w.readVerdictPullRequest(ctx, repository, number)
+	var read gitHubReadError
+	if errors.As(err, &read) && read.mint {
+		return githubrest.PullRequest{}, api.PullRequestMintError{Err: read.err}
+	}
+	if w.heldVerdictLimit(owner, err, "repository", repository.String(), "pull_request", number) == 0 && err != nil {
+		w.forgetRefusedLease(repository, err)
+	}
+	return pull, err
+}
+
 // gitHubReadError is the failure of a read of GitHub's that a decision of a head needs beside the
 // record: the open pull requests at the head (pullRequestsAt), or a pull request no record holds
-// (readVerdictPullRequest). A head's write that cannot read the other pull requests there keeps its
-// own failure, since that needs none of them (decideHead); a failure of the store is none of these,
-// and fails the write, which the writers' sweep makes again.
-type gitHubReadError struct{ err error }
+// (readVerdictPullRequest), mint being whether the read token could not be minted. A head's write
+// that cannot read the other pull requests there keeps its own failure, since that needs none of
+// them (decideHead); a failure of the store is none of these, and fails the write, which the
+// writers' sweep makes again.
+type gitHubReadError struct {
+	err  error
+	mint bool
+}
 
 func (e gitHubReadError) Error() string { return e.err.Error() }
 func (e gitHubReadError) Unwrap() error { return e.err }
