@@ -23,7 +23,6 @@ import {
   installNodeWriteHold,
   installOutlineReadHold,
   installProseReadHold,
-  logOwedSpread,
   logSlowedSpread,
   markWindow,
   moveTest,
@@ -1306,8 +1305,9 @@ test("new rows, unplaced new row changes, Delete and statement Indents draw with
 
 // SLOW(>=2s): seeds the largest shape, runs five 412 refusals (second context of the same person
 // moving the same row, with a second move queued behind it) and five 409 DELETE_COUNT_MOVED
-// refusals (agent writing a block under the node while the confirm is open) at 1440 and 390. The
-// 412's two ends are recorded while their bound is owed; the 409 holds its bound.
+// refusals (agent writing a block under the node while the confirm is open) at 1440 and 390. Both
+// ends of the 412 and the 409 hold the 200 ms bound: Verification v21 owes neither of this row's
+// refusals.
 test("refusals draw back and settle within 200 ms", async ({ browser }) => {
   test.setTimeout(ROW_MS.refusals);
   await phase(browser, seedLargestShape, async (page, seeded) => {
@@ -1419,10 +1419,17 @@ test("refusals draw back and settle within 200 ms", async ({ browser }) => {
           const refusedPatch = patches[0];
           expect(refusedPatch?.status, `412 ${width.label} run ${run}: expected 412`).toBe(412);
           const tree = classifyTreeRequests(win.requests, key);
+          // One read of the loaded pages (R3): its first page names no cursor, and each next page
+          // of the same read names one.
           expect(
             tree.outlines.length,
-            `412 ${width.label} run ${run}: expected one tree read after refusal`
+            `412 ${width.label} run ${run}: expected a read of the loaded pages after the refusal`
           ).toBeGreaterThanOrEqual(1);
+          expect(
+            tree.outlines.filter((request) => !new URLSearchParams(request.search).has("cursor"))
+              .length,
+            `412 ${width.label} run ${run}: expected exactly one read of the loaded pages after the refusal`
+          ).toBe(1);
           const lastOutlinePage = tree.outlines.at(-1);
           const end1Start = refusedPatch?.responseEnd ?? refusedPatch?.answeredAt ?? 0;
           const end2Start = lastOutlinePage?.responseEnd ?? lastOutlinePage?.answeredAt ?? 0;
@@ -1446,10 +1453,9 @@ test("refusals draw back and settle within 200 ms", async ({ browser }) => {
       await peerContext.close();
     }
 
-    // The refused move's two ends are recorded and gated nowhere while their bound is owed
-    // (`OWED_HEADING`); every other act of the file holds its bound.
-    logOwedSpread("412 refusal end 1 (held place + line)", end1Times.desktop, end1Times.phone);
-    logOwedSpread("412 refusal end 2 (server place)", end2Times.desktop, end2Times.phone);
+    // The refused move's two ends hold the 200 ms bound, as every other act of the file does.
+    assertGateSpread("412 refusal end 1 (held place + line)", end1Times.desktop, end1Times.phone);
+    assertGateSpread("412 refusal end 2 (server place)", end2Times.desktop, end2Times.phone);
 
     // Second refusal: 409 DELETE_COUNT_MOVED (agent writes a block under D while confirm is open).
     const treeArtifactId = (await treeOf(key)).tree ?? "";
