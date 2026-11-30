@@ -27,7 +27,6 @@ import {
   logSlowedSpread,
   markWindow,
   moveTest,
-  OWED_HEADING,
   pairOrder,
   type ResolvedClockRequest,
   type RouteHold,
@@ -95,7 +94,8 @@ import { asUser } from "./users";
  * with no retry. Every timed write holds the node route (`/api/v1/issues/{key}/nodes/{id}`)
  * until the end frame is read, and every new row picked from the node menu holds the tree
  * document's room the same way, so a page that waits for the server, or for the room, cannot
- * pass. The acts whose bound this base owes are recorded and gated nowhere (`OWED_HEADING`).
+ * pass. The two readings whose bound this base owes, the new row's placing and the refused move's
+ * second end, are printed and fail nothing (the placing's own line, and `OWED_HEADING`).
  */
 
 const DRAWN_BEFORE_ANSWER = "the row is drawn at its new place before the answer";
@@ -1228,9 +1228,10 @@ test("new rows, unplaced new row changes, Delete and statement Indents draw with
 
     // C. Statement Indents from the node menu (with no row editing the spec):
     // one shaped by a decision of the seed (1 PATCH, 0 outline reads, 1 Decisions read),
-    // and one not shaped by any decision (1 PATCH, 0 tree reads). Their readings are recorded
-    // and gated nowhere while the bound is owed (`OWED_HEADING`); the requests are held to the
-    // table either way.
+    // and one not shaped by any decision (1 PATCH, 0 tree reads). This row holds their requests
+    // to the table of R3; the bound on a statement's Indent is `c-use`'s, owed until this branch's
+    // base holds part T's memo of the outline's rows, so the row prints each reading and gates
+    // none.
     const fullTree = await treeOf(key);
     const shapedTargets = new Set(
       (fullTree.tuples ?? []).filter((tuple) => tuple.kind === "shaped").map((tuple) => tuple.to.id)
@@ -1281,7 +1282,7 @@ test("new rows, unplaced new row changes, Delete and statement Indents draw with
           hold: writesHold,
         }
       );
-      console.log(`${OWED_HEADING} | ${label}: 1440x900 ${ms.toFixed(1)} ms`);
+      console.log(`change-time recorded, requests gated | ${label}: 1440x900 ${ms.toFixed(1)} ms`);
       await expectWrite200(sent, stmtCount + 1, label);
       await expectRowStableFor(page, moved, label);
       const win = await readWindow(page, stmtMark);
