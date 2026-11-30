@@ -1,5 +1,5 @@
 {
-  "version": 11,
+  "version": 12,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -107,7 +107,39 @@
       "name": "requirement",
       "content": "paragraph+",
       "render": "host",
-      "attributes": {},
+      "attributes": {
+        "kind": {
+          "kind": "enum",
+          "choices": ["behavior", "structure", "property"],
+          "since": 12,
+          "creatable_since": 13
+        },
+        "under": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "supports": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "about": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "base": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "removes": {
+          "kind": "bool",
+          "since": 12,
+          "creatable_since": 13
+        }
+      },
       "since": 3,
       "creatable_since": 3
     },
@@ -189,10 +221,116 @@
           "kind": "string",
           "since": 6,
           "creatable_since": 7
+        },
+        "statement": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "procedure": {
+          "kind": "enum",
+          "choices": ["program", "query", "agent"],
+          "since": 12,
+          "creatable_since": 13
+        },
+        "runner": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "selector": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "job": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "time_limit": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "base": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "removes": {
+          "kind": "bool",
+          "since": 12,
+          "creatable_since": 13
         }
       },
       "since": 3,
       "creatable_since": 3
+    },
+    {
+      "name": "component",
+      "content": "paragraph+",
+      "render": "host",
+      "attributes": {
+        "name": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "kind": {
+          "kind": "enum",
+          "choices": ["interface"],
+          "since": 12,
+          "creatable_since": 13
+        },
+        "under": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "joins": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "base": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "removes": {
+          "kind": "bool",
+          "since": 12,
+          "creatable_since": 13
+        }
+      },
+      "since": 12,
+      "creatable_since": 13
+    },
+    {
+      "name": "conclusion",
+      "content": "paragraph+",
+      "render": "host",
+      "attributes": {
+        "statement": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
+        },
+        "difference": {
+          "kind": "enum",
+          "choices": ["files_differ", "code_breaks", "check_wrong", "statement_wrong"],
+          "since": 12,
+          "creatable_since": 13
+        },
+        "no_statement": {
+          "kind": "bool",
+          "since": 12,
+          "creatable_since": 13
+        }
+      },
+      "since": 12,
+      "creatable_since": 13
     }
   ]
 }
