@@ -66,6 +66,8 @@ import {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { ReferenceNamesProvider } from "../refs/reference-names";
+import type { ReferencedByPage } from "../refs/referenced-by-pages";
+import { edgesBySource } from "../refs/referenced-by-sources";
 import { buildDispatchReference, buildIssuePath } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
@@ -161,6 +163,41 @@ const OTHER_WAITER_REFERENCES: GraphReferences = {
   ...NOTHING_REFERENCES,
   edges: [waitingEdge("CORE-6", "Write the notes")],
 };
+
+/** `read` as the one page of CORE-1's Referenced by list that `GET /api/v1/reference-rows`
+ *  answers: its edges, each source with the citing nodes of its rows, and no page after it. */
+function referencedByPageOf(read: GraphReferences): ReferencedByPage {
+  const edges = read.edges ?? [];
+  return {
+    items: edges,
+    limit: 20,
+    more: false,
+    node: read.node,
+    offset: 0,
+    sources: [...edgesBySource(edges)].map(([key, { nodes }]) => ({ key, nodes: nodes.size })),
+    total: null,
+  };
+}
+
+/** Referenced by's two reads of CORE-1's list on the new page, each answered by what `read`
+ *  answers as it is sent: its first page holds `read`'s edges, and its count is how many they
+ *  are. */
+function answerReferencedBy(read: () => Promise<GraphReferences>) {
+  const page = spyOn(api, "getReferencedByPage").mockImplementation(() =>
+    read().then(referencedByPageOf)
+  );
+  const count = spyOn(api, "getReferencedByCount").mockImplementation(() =>
+    read().then((answer) => ({ count: answer.edges?.length ?? 0 }))
+  );
+  return {
+    count,
+    page,
+    restore: () => {
+      page.mockRestore();
+      count.mockRestore();
+    },
+  };
+}
 
 /** Reads what waits on CORE-1 again, the Blocks row's read, as an event of its references reads
  *  it: `getReferences` answers `answer` from then on, or, where `answer` is a failure, fails this
@@ -2928,10 +2965,14 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+  const nothing = {
     edges: [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-  });
+  };
+  // Blocks reads one kind of what references the issue; the list reads its first page and its
+  // count.
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(nothing);
+  const lists = answerReferencedBy(async () => nothing);
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
   try {
@@ -2960,6 +3001,7 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
   } finally {
     unmount();
     getReferences.mockRestore();
+    lists.restore();
     restore();
   }
 });
@@ -2972,15 +3014,11 @@ test("in Details, Referenced by's Retry keeps the focus while the read it sent i
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
-  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  // The list reads what references the issue with no kind, and its first read fails; Blocks reads
-  // one kind of it.
-  const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
-    options === undefined ? Promise.reject(readFailure()) : Promise.resolve(NOTHING_REFERENCES)
-  );
-  const listReads = () =>
-    getReferences.mock.calls.filter(([to, options]) => to === reference && options === undefined)
-      .length;
+  // The list reads its first page and its count, and its first reads fail; Blocks reads one kind
+  // of what references the issue.
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(() => Promise.reject(readFailure()));
+  const listReads = () => lists.page.mock.calls.length;
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
   const stopBlurring = emulateChromiumFocusFixup();
 
@@ -2991,7 +3029,7 @@ test("in Details, Referenced by's Retry keeps the focus while the read it sent i
     const list = await screen.findByRole("region", { name: "Referenced by" });
     const retry = await within(list).findByRole("button", { name: "Retry" });
 
-    getReferences.mockImplementationOnce(() => new Promise(() => undefined));
+    lists.page.mockImplementationOnce(() => new Promise(() => undefined));
     const reads = listReads();
     act(() => retry.focus());
     await user.keyboard("{Enter}");
@@ -3013,6 +3051,7 @@ test("in Details, Referenced by's Retry keeps the focus while the read it sent i
     stopBlurring();
     unmount();
     getReferences.mockRestore();
+    lists.restore();
     restore();
   }
 });
@@ -3089,12 +3128,16 @@ function referencedByDetails() {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
-  const listKey = ["references", "to", buildDispatchReference({ key: "CORE-1", kind: "issue" })];
+  const listKey = [
+    "referenced-by",
+    buildDispatchReference({ key: "CORE-1", kind: "issue" }),
+    "details",
+  ];
   let listAnswer = (): Promise<GraphReferences> => Promise.reject(readFailure());
-  // The list reads what references the issue with no kind; Blocks reads one kind of it.
-  const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
-    options === undefined ? listAnswer() : Promise.resolve(NOTHING_REFERENCES)
-  );
+  // The list reads its first page and its count, each what `listAnswer` answers as it is sent;
+  // Blocks reads one kind of what references the issue.
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(() => listAnswer());
   const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
   const stopBlurring = emulateChromiumFocusFixup();
   const answerList = (answer: () => Promise<GraphReferences>) => {
@@ -3119,6 +3162,7 @@ function referencedByDetails() {
       stopBlurring();
       unmount();
       getReferences.mockRestore();
+      lists.restore();
       restore();
     },
     user,
@@ -3333,10 +3377,11 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
-  // The list reads what references the issue with no kind; Blocks reads one kind of it.
-  const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
-    options === undefined ? Promise.reject(readFailure()) : Promise.resolve(NOTHING_REFERENCES)
-  );
+  // The list reads its first page and its count, which fail; Blocks reads one kind of what
+  // references the issue.
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  let listAnswer = (): Promise<GraphReferences> => Promise.reject(readFailure());
+  const lists = answerReferencedBy(() => listAnswer());
   const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
   const stopBlurring = emulateChromiumFocusFixup();
 
@@ -3349,7 +3394,7 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
     drawIssue(getIssue, queryClient, { ...issue, referenced_by_count: 0 });
     await screen.findByText(referencedByControlName(0));
 
-    getReferences.mockResolvedValue(NOTHING_REFERENCES);
+    listAnswer = async () => NOTHING_REFERENCES;
     act(() => retry.focus());
     await user.keyboard("{Enter}");
     await within(list).findByText("Nothing references this yet.");
@@ -3363,6 +3408,7 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
     stopBlurring();
     unmount();
     getReferences.mockRestore();
+    lists.restore();
     restore();
   }
 });
@@ -3373,7 +3419,8 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
 test("outside Details, Referenced by draws its line over the list it holds, and its Retry is disabled while the read it sent is out", async () => {
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  // Today's header reads the issue's list a page at a time, and sends no count read.
+  const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
@@ -3385,14 +3432,14 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
 
   try {
     await screen.findByText("Nothing references this yet.");
-    getReferences.mockRejectedValueOnce(readFailure());
-    await act(() => queryClient.refetchQueries({ queryKey: ["references", "to", reference] }));
+    lists.page.mockRejectedValueOnce(readFailure());
+    await act(() => queryClient.refetchQueries({ queryKey: ["referenced-by", reference] }));
     const retry = await screen.findByRole("button", { name: "Retry" });
     expect(
       screen.queryByText("Nothing references this yet."),
       "outside Details, the line took away the list it is drawn over"
     ).toBeInTheDocument();
-    getReferences.mockImplementationOnce(() => new Promise(() => undefined));
+    lists.page.mockImplementationOnce(() => new Promise(() => undefined));
     await user.click(retry);
     await waitFor(() =>
       expect(retry, "Retry outside Details is not disabled while its read is out").toBeDisabled()
@@ -3401,7 +3448,7 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
   } finally {
     view.unmount();
     queryClient.clear();
-    getReferences.mockRestore();
+    lists.restore();
   }
 });
 
@@ -3415,17 +3462,19 @@ test("closing References or Details takes an open Referenced by list, and its re
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+  const nothing = {
     edges: [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-  });
+  };
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(nothing);
+  const lists = answerReferencedBy(async () => nothing);
   const { queryClient, redraw, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  // What reads the list (`ReferencedBy`'s `referencesQuery`). The control's own watch of that
-  // read's cache, which counts the rows it lists, is `enabled: false` and reads nothing.
+  // What reads the list's pages (`ReferencedBy`'s `referencedByPagesQuery`).
   const listReaders = () =>
     (
-      queryClient.getQueryCache().find({ exact: true, queryKey: ["references", "to", reference] })
-        ?.observers ?? []
+      queryClient
+        .getQueryCache()
+        .find({ exact: true, queryKey: ["referenced-by", reference, "details"] })?.observers ?? []
     ).filter((observer) => observer.options.enabled !== false).length;
 
   try {
@@ -3463,6 +3512,7 @@ test("closing References or Details takes an open Referenced by list, and its re
   } finally {
     unmount();
     getReferences.mockRestore();
+    lists.restore();
     restore();
     window.localStorage.removeItem(userPreferenceStorageKey("alice", "issue.margin-sections"));
   }
@@ -3483,15 +3533,17 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
   const titles = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   // Blocks is answered with one issue that waits on this one, whose title Blocks then reads, and
-  // the Referenced by list with nothing.
+  // the Referenced by list's first page and its count with nothing.
   const getReferences = spyOn(api, "getReferences").mockImplementation(async (_to, options) => ({
     edges: options?.kind === "blocked_by" ? [waitingEdge("CORE-12", "Wire the release")] : [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   }));
-  // The Referenced by list's read, which names no kind of reference (`referencesQuery`).
-  const listReads = () =>
-    getReferences.mock.calls.filter(([to, options]) => to === reference && options === undefined)
-      .length;
+  const lists = answerReferencedBy(async () => ({
+    edges: [],
+    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+  }));
+  // The Referenced by list's reads: its pages and its count.
+  const listReads = () => lists.page.mock.calls.length + lists.count.mock.calls.length;
   const client = appClient();
   const { unmount } = renderDetails(undefined, OPEN_DRAWER, client);
 
@@ -3503,7 +3555,7 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
       expect(titleReads(titles, blocker)).toBe(1);
       expect(blocksReads(getReferences, reference)).toBe(1);
       expect(titleReads(titles, waiter)).toBe(1);
-      expect(listReads()).toBe(1);
+      expect(listReads()).toBe(2);
       expect(api.listProjects).toHaveBeenCalledTimes(1);
       // The live Legion query waits on /ws/live, which this setup never opens: reads alone settle.
       expect(client.isFetching({ predicate: (query) => !isLiveQuery(query) })).toBe(0);
@@ -3522,12 +3574,13 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
       titleReads(titles, waiter),
       "a window focus read the titles of the issues that wait on this one again"
     ).toBe(1);
-    expect(listReads(), "a window focus read what references the issue again").toBe(1);
+    expect(listReads(), "a window focus read what references the issue again").toBe(2);
     expect(api.listProjects, "a window focus read the projects again").toHaveBeenCalledTimes(1);
   } finally {
     unmount();
     titles.mockRestore();
     getReferences.mockRestore();
+    lists.restore();
     restore();
     restoreWindowFocus();
   }

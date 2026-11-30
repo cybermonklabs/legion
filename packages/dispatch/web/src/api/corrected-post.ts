@@ -3,6 +3,7 @@ import type {
   AskThreadRow,
   CommentThreadPage,
   MessageThreadPage,
+  ReferencedByRowsV2,
 } from "@legion/contracts";
 import {
   type InfiniteData,
@@ -203,6 +204,13 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
    *  or a block of it, and each edge whose other end is, as the Referenced by panel lists them. A
    *  refusal of it that lists a post is written too (`REFUSAL_FAMILIES`). */
   "references to": (answer, post) => markedGraphRead(answer as GraphReferences, post),
+  /** An issue's Referenced by list read a page at a time (`referencedByPagesQuery`,
+   *  `["referenced-by", …]`, pages): each row of each page whose other end is the post or a block
+   *  of it, as a graph read's edges are written. */
+  "referenced-by": (answer, post) =>
+    isPages<ReferencedByRowsV2>(answer)
+      ? markedPages(answer, (page) => markedReferencedByPage(page, post))
+      : undefined,
   /** The search palette's answers (`["search", …]`): each hit of the post. */
   search: (answer, post) => markedSearch(answer as SearchResponse, post),
 };
@@ -309,6 +317,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "project-default-assignees": "each project's default assignee",
   projects: "the projects",
   "references questions": "which asks a source cites, by id (census C.15)",
+  "referenced-by-count":
+    "how many rows an issue's Referenced by list holds (`referencedByCountQuery`): a number",
   related: "issues related by their words, printed by owner label alone (census C.15)",
   signins: "the reader's sign-ins",
   subscribers: "who follows an issue, a document or an ask",
@@ -352,6 +362,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  *   its edges whose other end is: the node with no text, no tree and no pinned text, and an edge
  *   with no excerpt. The server answers a read of a deleted post's block 404, which no cached
  *   answer holds, and the node's mark is what a reference to the block reads the deletion from;
+ * - each row of each page of an issue's Referenced by list read a page at a time
+ *   (`["referenced-by", …]`) whose other end is the post or a block of it, as a graph read's edge;
  * - each row of an issue's references read (`["issue", key, "references"]`) whose node is the
  *   post or a block of it: the node marked as a graph read's is, and the row's `name`, the head
  *   of the post's words, empty;
@@ -1311,6 +1323,17 @@ function markedGraphRead(read: GraphReferences, post: CorrectedPost): GraphRefer
   return node === undefined && edges === undefined
     ? undefined
     : { ...read, edges: edges ?? read.edges, node: node ?? read.node };
+}
+
+/** A page of an issue's Referenced by list (`referencedByPagesQuery`) once `post` is corrected:
+ *  each of its rows whose other end is the post or a block of it, as a graph read's edges are
+ *  written (`markedGraphRead`); undefined where none is. Its node is the issue, no post. */
+function markedReferencedByPage(
+  page: ReferencedByRowsV2,
+  post: CorrectedPost
+): ReferencedByRowsV2 | undefined {
+  const marked = markedGraphRead({ edges: page.items, node: page.node }, post);
+  return marked === undefined ? undefined : { ...page, items: marked.edges };
 }
 
 /** `edge` once `post` is corrected, where its other end is the post or a block of it: that end

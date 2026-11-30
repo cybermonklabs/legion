@@ -117,7 +117,7 @@ export function unknownEventTargets(raw: unknown): RefreshTarget[] {
       when: (_data, query) =>
         query.queryKey.slice(1).some((part) => keyPartNames(part, issue, document)),
     },
-    referencePanels(
+    ...referencePanels(
       ({ node }) =>
         (issue !== undefined && node.issue_key === issue) ||
         (document !== undefined &&
@@ -453,17 +453,52 @@ function architectureListing(project: string, key: string): RefreshTarget {
   };
 }
 
-/** Every backlink panel (`ReferencedBy`'s `["references", "to", ref]`) whose read `matches`. */
-function referencePanels(matches: (references: GraphReferences) => boolean): RefreshTarget {
-  return {
-    queryKey: ["references", "to"],
-    when: (data) => data !== undefined && matches(data as GraphReferences),
-  };
+/** An issue's Referenced by list read a page at a time (`referencedByPagesQuery`,
+ *  `["referenced-by", ref, surface]`) as a backlink panel's read of the same list: the issue, and
+ *  the rows of every page held; undefined for a read holding no page. */
+function heldPagesRead(data: unknown): GraphReferences | undefined {
+  const pages = rowsOf(field(data, "pages"));
+  const node = field(pages[0], "node");
+  return typeof node === "object" && node !== null
+    ? ({ edges: pages.flatMap((page) => rowsOf(field(page, "items"))), node } as GraphReferences)
+    : undefined;
 }
 
-/** The backlink panel of exactly one reference, as `ReferencedBy` keys it. */
-function referencePanel(reference: string): RefreshTarget {
-  return { exact: true, queryKey: ["references", "to", reference] };
+/**
+ * Every list of what references a node whose read `matches`: each backlink panel (`ReferencedBy`'s
+ * `["references", "to", ref]`), and each issue's list read a page at a time, its pages
+ * (`["referenced-by", ref, surface]`) by the same test of the rows they hold (`heldPagesRead`) and
+ * its count (`["referenced-by-count", ref, surface]`) by the test of its pages. A test of the rows
+ * reads those of the pages held alone; an event that moves a row of the list names the issue too
+ * (`references_changed`, `changedReferenceTargets`).
+ */
+function referencePanels(matches: (references: GraphReferences) => boolean): RefreshTarget[] {
+  const pagesMatch = (data: unknown) => {
+    const read = heldPagesRead(data);
+    return read !== undefined && matches(read);
+  };
+  return [
+    {
+      queryKey: ["references", "to"],
+      when: (data) => data !== undefined && matches(data as GraphReferences),
+    },
+    { queryKey: ["referenced-by"], when: pagesMatch },
+    {
+      queryKey: ["referenced-by-count"],
+      when: (_data, query, client) =>
+        pagesMatch(client?.getQueryData(["referenced-by", ...query.queryKey.slice(1)])),
+    },
+  ];
+}
+
+/** The backlink panel of exactly one reference, as `ReferencedBy` keys it, and where the reference
+ *  names an issue, the pages and the count of its list on each surface. */
+function referencePanel(reference: string): RefreshTarget[] {
+  return [
+    { exact: true, queryKey: ["references", "to", reference] },
+    { queryKey: ["referenced-by", reference] },
+    { queryKey: ["referenced-by-count", reference] },
+  ];
 }
 
 // The document an ask or comment event touches: a block ask names the document that holds its
@@ -517,7 +552,7 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
   if (id !== undefined) {
     targets.push({ queryKey: ["comment", id] });
     if (event.type === "comment.edited" || event.type === "comment.deleted") {
-      targets.push(itemBlockReads("comment", id));
+      targets.push(...itemBlockReads("comment", id));
     }
   }
   const root = payloadString(event, "reply_to");
@@ -539,7 +574,7 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
  * post's own edit does, and its delete, which re-indexes the post with an empty body. A message
  * has both since the post corrections gave it them.
  */
-function itemBlockReads(kind: "comment" | "message", id: string): RefreshTarget {
+function itemBlockReads(kind: "comment" | "message", id: string): RefreshTarget[] {
   const prefix = `${kind}/${id}#`;
   return referencePanels(({ node }) => node.kind === "block" && node.id.startsWith(prefix));
 }
@@ -550,7 +585,7 @@ function appendRepliedBlock(targets: RefreshTarget[], event: DispatchEvent): voi
   const replied = payloadValue(event, "reply_block");
   const node = field(replied, "node");
   if (typeof node === "string") {
-    targets.push(referencePanels((read) => read.node.kind === "block" && read.node.id === node));
+    targets.push(...referencePanels((read) => read.node.kind === "block" && read.node.id === node));
   }
 }
 
@@ -603,7 +638,7 @@ function appendDocumentPanel(targets: RefreshTarget[], event: DispatchEvent): vo
   const documents = new Set([eventDocument(event), event.artifact_id ?? undefined]);
   for (const id of documents) {
     if (id !== undefined) {
-      targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
+      targets.push(...referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
     }
   }
 }
@@ -957,7 +992,7 @@ function issueWriteTargets(
     const parent = payloadString(event, "parent");
     const blockers = payloadStrings(event, "blocked_by") ?? [];
     targets.push(
-      referencePanels(
+      ...referencePanels(
         ({ edges, node }) =>
           node.kind === "issue" &&
           (node.id === parent ||
@@ -1532,7 +1567,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push({ exact: true, queryKey: ["decisions", key] });
     } else {
       // An uploaded document is an `attached_to` edge into its issue.
-      targets.push(referencePanel(issueReference));
+      targets.push(...referencePanel(issueReference));
       // An issue's decisions.md sends this event alone on its first upload, no version, and the
       // outline and the margin beside the spec read the decisions under events alone
       // (`EVENT_FRESH`), so without this they draw none of them until a reload. The server names
@@ -1554,7 +1589,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact.id] },
       issueSummaryOf(key, event),
-      referencePanel(issueReference)
+      ...referencePanel(issueReference)
     );
     return targets;
   }
@@ -1662,7 +1697,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (event.type === "message.edited" || event.type === "message.deleted") {
       const id = payloadString(event, "id");
       if (id !== undefined) {
-        targets.push(itemBlockReads("message", id));
+        targets.push(...itemBlockReads("message", id));
       }
     }
     appendRepliedBlock(targets, event);
@@ -1687,7 +1722,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // The child's `child_of` edge into this issue is a row of its backlink panel. Its detail
     // (the Children tab, the rollups), above, is all a child's status move changes here: the
     // child's own event names the ancestors further up.
-    targets.push(referencePanel(issueReference));
+    targets.push(...referencePanel(issueReference));
     return targets;
   }
   if (event.type === "child.status") {
@@ -1715,6 +1750,8 @@ const EVERY_REFERENCE_READ: readonly RefreshTarget[] = [
   { queryKey: ["artifact"] },
   { queryKey: inboxKey },
   { queryKey: ["references", "to"] },
+  { queryKey: ["referenced-by"] },
+  { queryKey: ["referenced-by-count"] },
 ];
 
 /** The reads that carry the backlinks of every target of one kind, which an event that cut that
@@ -1724,7 +1761,7 @@ const EVERY_REFERENCE_READ: readonly RefreshTarget[] = [
  *  asks), the Inbox and every ask panel; every document panel; every block's graph read and every
  *  document panel, which lists the edges at its blocks. */
 const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarget[]>>> = {
-  artifact: [referencePanels(({ node }) => node.kind === "artifact")],
+  artifact: referencePanels(({ node }) => node.kind === "artifact"),
   ask: [
     { queryKey: ["ask"] },
     { queryKey: ["ask-thread"] },
@@ -1734,10 +1771,10 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
       when: (data) => rowsOf<{ question?: unknown }>(data).some((row) => "question" in row),
     },
     { queryKey: inboxKey },
-    referencePanels(({ node }) => node.kind === "ask"),
+    ...referencePanels(({ node }) => node.kind === "ask"),
   ],
-  block: [referencePanels(({ node }) => node.kind === "block" || node.kind === "artifact")],
-  issue: [{ queryKey: ["issue"] }, referencePanels(({ node }) => node.kind === "issue")],
+  block: referencePanels(({ node }) => node.kind === "block" || node.kind === "artifact"),
+  issue: [{ queryKey: ["issue"] }, ...referencePanels(({ node }) => node.kind === "issue")],
 };
 
 /**
@@ -1769,7 +1806,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
       targets.push(
         { exact: true, queryKey: ["issue", target.id] },
         { exact: true, queryKey: ["issue", target.id, "references"] },
-        referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
+        ...referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );
       continue;
     }
@@ -1778,24 +1815,24 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
       // `ReferencedBy` keys it), and one opened on another spelling of the same document, or any
       // when the entry names no address, found by the node its read reports.
       if (target.ref !== undefined) {
-        targets.push(referencePanel(target.ref));
+        targets.push(...referencePanel(target.ref));
       }
       const id = target.id;
-      targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
+      targets.push(...referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
       continue;
     }
     if (target.kind === "block") {
       // The read opened on the address the server names, and every read of the same block node
       // (a pinned reference's, or another spelling), found by the node its read reports.
       if (target.ref !== undefined) {
-        targets.push(referencePanel(target.ref));
+        targets.push(...referencePanel(target.ref));
       }
       const id = target.id;
-      targets.push(referencePanels(({ node }) => node.kind === "block" && node.id === id));
+      targets.push(...referencePanels(({ node }) => node.kind === "block" && node.id === id));
       const document = target.artifact_id;
       if (document !== undefined && document !== null) {
         targets.push(
-          referencePanels(({ node }) => node.kind === "artifact" && node.id === document)
+          ...referencePanels(({ node }) => node.kind === "artifact" && node.id === document)
         );
       }
       continue;
@@ -1807,7 +1844,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
     if (target.issue_key !== undefined && target.issue_key !== null) {
       targets.push(
         { queryKey: ["asks", target.issue_key] },
-        referencePanel(buildDispatchReference({ id, key: target.issue_key, kind: "ask" }))
+        ...referencePanel(buildDispatchReference({ id, key: target.issue_key, kind: "ask" }))
       );
       continue;
     }
@@ -1816,7 +1853,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
     if (target.artifact_id !== undefined && target.artifact_id !== null) {
       targets.push({ queryKey: ["artifact", target.artifact_id, "asks"] });
     }
-    targets.push(referencePanels(({ node }) => node.kind === "ask" && node.id === id));
+    targets.push(...referencePanels(({ node }) => node.kind === "ask" && node.id === id));
   }
   return targets;
 }

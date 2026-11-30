@@ -59,11 +59,19 @@ export interface ListPages<E extends Element> {
   /** The list's Show more, which the list draws under its entries: for a list of `count`
    *  entries, nothing once every entry is drawn. `entry` is the list's entry at a place of it,
    *  as the page draws it, which the press moves the focus to: by default the child of `list`
-   *  at that place. `className` places the control in the list that draws it. */
+   *  at that place. `className` places the control in the list that draws it.
+   *
+   *  A list whose entries come from pages it reads one at a time names two more. `next` is the
+   *  read of its next page, given while a page is left to read and the next entries are not all
+   *  held: the control is drawn while it is given, whatever `count` says, and a press awaits it
+   *  before it draws. `counted` is false while the list's count is not known yet, `count` being
+   *  then the entries it holds, and the control says "Show more" with no number. */
   readonly more: (
     count: number,
     entry?: (index: number) => Element | null | undefined,
-    className?: string
+    className?: string,
+    next?: () => Promise<unknown>,
+    counted?: boolean
   ) => ReactNode;
 }
 
@@ -81,24 +89,61 @@ export interface ListPages<E extends Element> {
  * page as the last press takes the control away. A control that a change made elsewhere takes
  * away, as the list falls to what it draws, hands nothing on: that loss is not the reader's, and
  * the focus stays on the page's body.
+ *
+ * A press whose next entries wait on the read of the list's next page (`more`'s `next`) shows at
+ * once that it took the press: the control reads busy, and is never disabled, so the focus stays
+ * on it, and a press made while that read is out joins it. Once the read has ended the press
+ * draws as above: the entries the read brought, or, where it failed, which the list says under
+ * the entries it holds, none.
  */
 export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   const [drawn, setDrawn] = useState(LIST_PAGE);
+  const [reading, setReading] = useState(false);
+  // Whether a press waits on the read of the next page, as the press lands: the render's
+  // `reading` can be older than a second press made before React draws the first.
+  const pressed = useRef(false);
   const list = useRef<E>(null);
   return {
     drawn,
     list,
-    more: (count, entry = (index) => list.current?.children[index], className = "") =>
-      count <= drawn ? null : (
+    more: (
+      count,
+      entry = (index) => list.current?.children[index],
+      className = "",
+      next,
+      counted = true
+    ) => {
+      if (count <= drawn && next === undefined) return null;
+      const drawNext = () => {
+        flushSync(() => {
+          setReading(false);
+          setDrawn(drawn + LIST_PAGE);
+        });
+        focusEntry(entry(drawn));
+      };
+      return (
         <ShowMore
+          busy={reading}
           className={className}
-          left={count - drawn}
+          left={counted && count > drawn ? count - drawn : undefined}
           onMore={() => {
-            flushSync(() => setDrawn(drawn + LIST_PAGE));
-            focusEntry(entry(drawn));
+            if (next === undefined) {
+              drawNext();
+              return;
+            }
+            if (pressed.current) return;
+            pressed.current = true;
+            setReading(true);
+            void next()
+              .catch(() => undefined)
+              .then(() => {
+                pressed.current = false;
+                drawNext();
+              });
           }}
         />
-      ),
+      );
+    },
   };
 }
 
@@ -137,20 +182,33 @@ function focusEntry(entry: Element | null | undefined): void {
 }
 
 /** Show more, on a line of its own under a list's entries: how many entries are left, "Show more
- *  (25 left)" (`ShowMoreWords`), in the look of the history's own control (`IssueHistory.tsx`). */
+ *  (25 left)" (`ShowMoreWords`), or "Show more" alone while the list's count is not known, in the
+ *  look of the history's own control (`IssueHistory.tsx`), faded while it is `busy`. */
 function ShowMore({
+  busy,
   className,
   left,
   onMore,
 }: {
+  busy: boolean;
   className: string;
-  left: number;
+  left: number | undefined;
   onMore: () => void;
 }): ReactNode {
   return (
     <div className={`w-full ${className}`}>
-      <button className={SHOW_MORE_CONTROL} onClick={onMore} type="button" {...pageChrome}>
-        <ShowMoreWords count={<span {...authorText}>{left}</span>} />
+      <button
+        aria-busy={busy || undefined}
+        className={`${SHOW_MORE_CONTROL} aria-busy:opacity-50`}
+        onClick={onMore}
+        type="button"
+        {...pageChrome}
+      >
+        {left === undefined ? (
+          <span>{CONTROL_LABELS.show_more}</span>
+        ) : (
+          <ShowMoreWords count={<span {...authorText}>{left}</span>} />
+        )}
       </button>
     </div>
   );

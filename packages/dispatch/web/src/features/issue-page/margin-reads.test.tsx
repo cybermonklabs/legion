@@ -172,11 +172,17 @@ test.each(BESIDE)(
 // (`IssueMargin.test.tsx`'s window-focus case).
 test("with no drawer, a focus past 30 s reads Referenced by's list again", async () => {
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+  // An issue's list is read a page at a time: its first page, which holds every row of it.
+  const getReferencedByPage = spyOn(api, "getReferencedByPage").mockResolvedValue({
+    items: [],
+    limit: 20,
+    more: false,
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+    offset: 0,
+    sources: [],
+    total: null,
   });
-  restore = () => getReferences.mockRestore();
+  restore = () => getReferencedByPage.mockRestore();
   const client = appClient();
   const view = render(
     <MemoryRouter>
@@ -189,11 +195,11 @@ test("with no drawer, a focus past 30 s reads Referenced by's list again", async
   );
   try {
     await waitFor(() => {
-      expect(getReferences).toHaveBeenCalledTimes(1);
+      expect(getReferencedByPage).toHaveBeenCalledTimes(1);
       expect(client.isFetching()).toBe(0);
     });
     await focusPastStaleness(client);
-    await waitFor(() => expect(getReferences).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getReferencedByPage).toHaveBeenCalledTimes(2));
   } finally {
     view.unmount();
   }

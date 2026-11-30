@@ -11,6 +11,7 @@ import type { GraphEdge, GraphReferences } from "../../api/types";
 import type { BlockItemKind } from "./block-reference";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
+import { edgesBySource } from "./referenced-by-sources";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -47,9 +48,22 @@ function blockEdge(
 }
 
 /** The panel over a client that already holds CORE-1's summary: an excerpt that is the head of
- *  a stored body is drawn by the renderer, which reads a reference in it as its target's name. */
+ *  a stored body is drawn by the renderer, which reads a reference in it as its target's name.
+ *  An issue's list is read a page at a time, so for an issue `read`'s edges are its one page,
+ *  each source with the citing nodes of its rows; any other node's list reads `read` whole. */
 function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(read);
+  const edges = read.edges ?? [];
+  const getReferencedByPage = spyOn(api, "getReferencedByPage").mockResolvedValue({
+    items: edges,
+    limit: 20,
+    more: false,
+    node: read.node,
+    offset: 0,
+    sources: [...edgesBySource(edges)].map(([key, { nodes }]) => ({ key, nodes: nodes.size })),
+    total: null,
+  });
+  restorePages = () => getReferencedByPage.mockRestore();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["issue-summary", "CORE-1"], {
     documents: [],
@@ -77,9 +91,13 @@ function excerptRows(source: Element): (string | null | undefined)[][] {
 }
 
 let restore: (() => void) | undefined;
+/** Puts back the page read `renderPanel` stubs. */
+let restorePages: (() => void) | undefined;
 afterEach(() => {
   restore?.();
   restore = undefined;
+  restorePages?.();
+  restorePages = undefined;
 });
 
 test("an answers edge is labelled Answer", async () => {

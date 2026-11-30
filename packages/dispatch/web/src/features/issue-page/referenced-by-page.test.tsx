@@ -23,6 +23,8 @@ import { issue as marginIssue } from "../margin/margin-fixture";
 import type { BlockItemKind } from "../refs/block-reference";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferencedBy } from "../refs/ReferencedBy";
+import type { ReferencedByPage } from "../refs/referenced-by-pages";
+import { edgesBySource } from "../refs/referenced-by-sources";
 import { buildDispatchReference } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { referencedByControlName } from "./details-names";
@@ -137,8 +139,47 @@ const READ: GraphReferences = {
   node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: REFERENCE }),
 };
 
+/** The page of `edges` from `offset` that `GET /api/v1/reference-rows` answers for CORE-1's list:
+ *  its 20 rows, whether rows follow, and each source it holds rows of with the citing nodes of all
+ *  of that source's rows. */
+function pageAt(edges: readonly GraphEdge[], offset: number): ReferencedByPage {
+  const items = edges.slice(offset, offset + 20);
+  const nodes = edgesBySource(edges);
+  return {
+    items,
+    limit: 20,
+    more: offset + 20 < edges.length,
+    node: READ.node,
+    offset,
+    sources: [...edgesBySource(items).keys()].map((key) => ({
+      key,
+      nodes: nodes.get(key)?.nodes.size ?? 0,
+    })),
+    total: null,
+  };
+}
+
+/** CORE-1's list of `edges` read a page at a time, each page answered from them (`pageAt`), and
+ *  its count, `count`. */
+function answerPages(edges: readonly GraphEdge[], count: number) {
+  const page = spyOn(api, "getReferencedByPage").mockImplementation(async ({ offset = 0 }) =>
+    pageAt(edges, offset)
+  );
+  const counted = spyOn(api, "getReferencedByCount").mockResolvedValue({ count });
+  return {
+    count: counted,
+    page,
+    restore: () => {
+      page.mockRestore();
+      counted.mockRestore();
+    },
+  };
+}
+
 test("with page false an issue's own comment that references it is listed, and with page true it, a block of it, an own ask and an own message are left out while another issue's comment is kept", async () => {
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(READ);
+  // Both surfaces answer every row, as a server that filters none would: the list leaves out
+  // what it does not list itself (`listedEdges`). The count is the new page's, of its one row.
+  const reads = answerPages(READ.edges ?? [], 1);
   const client = clientWithSummaries();
   const panel = (page: boolean) => (
     <MemoryRouter>
@@ -162,6 +203,12 @@ test("with page false an issue's own comment that references it is listed, and w
 
     view.rerender(panel(true));
     const pageList = screen.getByRole("region", { name: "Referenced by" });
+    await waitFor(() =>
+      expect(
+        pageList.querySelectorAll(":scope > ul > li"),
+        "the page draws no source"
+      ).toHaveLength(1)
+    );
     expect(pageList.textContent, "the page lists the issue's own comment").not.toContain(
       "own comment cites it"
     );
@@ -203,7 +250,7 @@ test("with page false an issue's own comment that references it is listed, and w
   } finally {
     view.unmount();
     client.clear();
-    getReferences.mockRestore();
+    reads.restore();
   }
 });
 
@@ -214,9 +261,8 @@ test("with page false an issue's own comment that references it is listed, and w
 // joins it whatever the press asks, since the query holds no data to keep (TanStack's
 // `Query.fetch`), so no case counts its reads.
 test("Details' Referenced by Retry pressed by keyboard after the list's first read failed keeps the focus while it reads", async () => {
-  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
-    new Error("the references are down")
-  );
+  const reads = answerPages(READ.edges ?? [], 1);
+  reads.page.mockRejectedValue(new Error("the references are down"));
   const client = clientWithSummaries();
   const view = render(
     <MemoryRouter>
@@ -232,8 +278,8 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
     const retry = await within(list).findByRole("button", { name: "Retry" });
     restoreFocus = emulateChromiumFocusFixup();
     // The read the Retry sends is held out until the case lets it land.
-    const again = Promise.withResolvers<GraphReferences>();
-    getReferences.mockImplementation(() => again.promise);
+    const again = Promise.withResolvers<ReferencedByPage>();
+    reads.page.mockImplementation(() => again.promise);
     retry.focus();
     await userEvent.keyboard("{Enter}");
     await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
@@ -242,7 +288,7 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
       "Details' Referenced by Retry left the focus on the page while it read"
     ).toHaveFocus();
     await act(async () => {
-      again.resolve(READ);
+      again.resolve(pageAt(READ.edges ?? [], 0));
     });
     await waitFor(() =>
       expect(list.textContent).toContain(
@@ -254,7 +300,7 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
     restoreFocus?.();
     view.unmount();
     client.clear();
-    getReferences.mockRestore();
+    reads.restore();
   }
 });
 
@@ -325,12 +371,11 @@ function stubDetailsReads(details: IssueDetails): () => void {
 test("Details' Referenced by reads no count until its list is read, then the rows it lists", async () => {
   const user = userEvent.setup();
   const restore = stubDetailsReads({ ...issue, referenced_by_count: 5 });
+  // Details' Blocks reads what waits on the issue (`blocked_by`) while the drawer is open; the
+  // list reads its pages and its count, beside its first page.
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(READ);
-  // The list's own read: the issue's reference with no kind. Details' Blocks reads the same
-  // reference for `blocked_by` alone while the drawer is open.
-  const listReads = () =>
-    getReferences.mock.calls.filter(([to, options]) => to === REFERENCE && options === undefined)
-      .length;
+  const reads = answerPages(READ.edges ?? [], 1);
+  const listReads = () => reads.page.mock.calls.length + reads.count.mock.calls.length;
   const drawer: MarginDrawer = { open: true, setOpen: () => undefined, setPage: () => undefined };
   const { unmount } = renderDetails(drawer);
 
@@ -347,12 +392,14 @@ test("Details' Referenced by reads no count until its list is read, then the row
       await screen.findByRole("button", { name: referencedByControlName(1) }),
       "Referenced by's control does not read the rows its list shows"
     ).toBe(toggle);
-    expect(listReads()).toBe(1);
+    expect(reads.page).toHaveBeenCalledTimes(1);
+    expect(reads.count).toHaveBeenCalledTimes(1);
     const list = screen.getByRole("region", { name: "Referenced by" });
     expect(within(list).getByRole("link", { name: "Comment · CORE-2" })).toBeInTheDocument();
   } finally {
     unmount();
     getReferences.mockRestore();
+    reads.restore();
     restore();
   }
 });
@@ -363,10 +410,7 @@ test("Details' Referenced by reads no count until its list is read, then the row
 test("with page each excerpt is drawn whole, with no clamp and no Show more, and without page it is clamped as before", async () => {
   const lines = Array.from({ length: 6 }, (_, index) => `Line ${index + 1} of the citing comment.`);
   const excerpt = lines.join("\n");
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    ...READ,
-    edges: [itemEdge("CORE-2", "comment", OTHER_COMMENT, excerpt)],
-  });
+  const reads = answerPages([itemEdge("CORE-2", "comment", OTHER_COMMENT, excerpt)], 1);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const panel = (page: boolean) => (
     <MemoryRouter>
@@ -405,7 +449,7 @@ test("with page each excerpt is drawn whole, with no clamp and no Show more, and
   } finally {
     view.unmount();
     client.clear();
-    getReferences.mockRestore();
+    reads.restore();
   }
 });
 
@@ -449,16 +493,17 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
   const user = userEvent.setup();
   const restore = stubDetailsReads({ ...issue, referenced_by_count: 45 });
   const comments = Array.from({ length: 42 }, (_, index) => otherIssueComment(index + 1));
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [
-      ...comments.slice(0, 19),
-      notesBlock("b1"),
-      notesBlock("b2"),
-      notesBlock("b3"),
-      ...comments.slice(19),
-    ],
-    node: READ.node,
-  });
+  const edges = [
+    ...comments.slice(0, 19),
+    notesBlock("b1"),
+    notesBlock("b2"),
+    notesBlock("b3"),
+    ...comments.slice(19),
+  ];
+  // Details' Blocks reads the issue's references of one kind; the list reads its pages and its
+  // count.
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({ edges, node: READ.node });
+  const reads = answerPages(edges, 45);
   const drawer: MarginDrawer = { open: true, setOpen: () => undefined, setPage: () => undefined };
   const { unmount } = renderDetails(drawer);
 
@@ -472,7 +517,9 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
     ).toBeInTheDocument();
     const list = screen.getByRole("region", { name: "Referenced by" });
     const rows = () => [...list.querySelectorAll<HTMLElement>(":scope > ul > li > ul > li")];
-    expect(rows(), "the list does not draw its first 20 rows").toHaveLength(20);
+    await waitFor(() =>
+      expect(rows(), "the list does not draw its first 20 rows").toHaveLength(20)
+    );
     const notes = rows()[19]?.parentElement;
     expect(notes?.children, "the notes' card does not draw its rows before the cut").toHaveLength(
       1
@@ -482,7 +529,7 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
 
     act(() => more.focus());
     await user.keyboard("{Enter}");
-    expect(rows(), "Show more did not draw the next 20 rows").toHaveLength(40);
+    await waitFor(() => expect(rows(), "Show more did not draw the next 20 rows").toHaveLength(40));
     expect(notes?.children, "the notes' card did not draw the rest of its rows").toHaveLength(3);
     expect(more.textContent).toBe(showMoreName(5));
     expect(
@@ -492,7 +539,7 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
 
     act(() => more.focus());
     await user.keyboard("{Enter}");
-    expect(rows()).toHaveLength(45);
+    await waitFor(() => expect(rows()).toHaveLength(45));
     expect(more.isConnected, "Show more stayed once every row was drawn").toBe(false);
     const opened = rows()[40]?.parentElement?.parentElement;
     if (opened === null || opened === undefined) throw new Error("the list drew no 41st row");
@@ -503,6 +550,7 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
   } finally {
     unmount();
     getReferences.mockRestore();
+    reads.restore();
     restore();
   }
 });
