@@ -422,19 +422,30 @@ func TestASuggestionsRefusedQuoteSaysToQuoteOneBlock(t *testing.T) {
 	}
 }
 
-// TestALegionReadThatHoldsNoStateSaysLegionRunsNothingOfTheIssue: a read of an issue's Legion
-// state (dispatch_read_issue_legion) whose answer holds none, state null, is told the model as the
-// route answered it followed by words that say Legion runs no phase of the issue and holds no place
-// in any line for it, naming the issue, and why: its project names no Legion daemon (configured
-// false), or names one and Dispatch holds no phase of the issue from it (configured true). The
-// words stay after the answer the model is given, beside the words of its times (shownResult), and
-// a block read of the saved step (ReadSavedResult) reads the route's answer alone. An answer that
-// holds a state, and a refusal, are told as the route answered them, with no such words.
-func TestALegionReadThatHoldsNoStateSaysLegionRunsNothingOfTheIssue(t *testing.T) {
+// TestALegionReadThatHoldsNoStateSaysWhatItHolds: a read of an issue's Legion state
+// (dispatch_read_issue_legion) whose answer holds none, state null, is told the model as the route
+// answered it followed by words that name the issue and say what the answer holds of it. Where
+// its project names no Legion daemon (configured false) and Legion never ran it (runs_revision 0),
+// Legion runs no phase of it and holds no place in any line for it. Where the project names one
+// and Dispatch's newest read of it succeeded, Dispatch holds no Legion state of the issue from that
+// daemon. Where Legion ran the issue (runs_revision above 0), which a daemon of another project
+// may do whether or not the project names one, or Dispatch has no read of the daemon (read null),
+// or its newest read failed (read.ok false), the answer cannot tell whether Legion runs the issue.
+// The words stay after the answer the model is given, beside the words of its times
+// (shownResult), and a block read of the saved step (ReadSavedResult) reads the route's answer
+// alone. An answer that holds a state, and a refusal, are told as the route answered them, with
+// no such words.
+func TestALegionReadThatHoldsNoStateSaysWhatItHolds(t *testing.T) {
 	answers := map[string]agentwire.CallAnswer{
 		"DEMO-7": {Status: http.StatusOK, Body: []byte(`{"issue":"DEMO-7","project":"DEMO","configured":false,"state":null,"read":null,"runs_revision":0}` + "\n")},
+		"DEMO-8": {Status: http.StatusOK, Body: []byte(`{"issue":"DEMO-8","project":"DEMO","configured":false,"state":null,"read":null,"runs_revision":2}` + "\n")},
 		"LGN-4": {Status: http.StatusOK, Body: []byte(`{"issue":"LGN-4","project":"LGN","configured":true,"state":null,` +
 			`"read":{"at":"2026-11-28T10:00:00Z","ok":true,"error":null},"runs_revision":0}` + "\n")},
+		"LGN-5": {Status: http.StatusOK, Body: []byte(`{"issue":"LGN-5","project":"LGN","configured":true,"state":null,"read":null,"runs_revision":0}` + "\n")},
+		"LGN-6": {Status: http.StatusOK, Body: []byte(`{"issue":"LGN-6","project":"LGN","configured":true,"state":null,` +
+			`"read":{"at":"2026-11-28T10:00:00Z","ok":false,"error":"connection refused"},"runs_revision":0}` + "\n")},
+		"LGN-7": {Status: http.StatusOK, Body: []byte(`{"issue":"LGN-7","project":"LGN","configured":true,"state":null,` +
+			`"read":{"at":"2026-11-28T10:00:00Z","ok":true,"error":null},"runs_revision":3}` + "\n")},
 		"LGN-1": {Status: http.StatusOK, Body: []byte(`{"issue":"LGN-1","project":"LGN","configured":true,"state":{"phase":"planning",` +
 			`"phase_since":"2026-11-28T09:00:00Z","phase_start_seen":false,"roles":[{"role":"planner","state":"working"}],"slot":null,` +
 			`"waiting_line":{"place":3,"length":3},"blocked_by":[],"waiting_on":null},"read":{"at":"2026-11-28T10:00:00Z","ok":true,"error":null},"runs_revision":0}` + "\n")},
@@ -458,9 +469,21 @@ func TestALegionReadThatHoldsNoStateSaysLegionRunsNothingOfTheIssue(t *testing.T
 		{"DEMO-7", "\n[Legion runs no phase of DEMO-7 and holds no place in any line for it: DEMO-7 has no slot and no place in a waiting line. " +
 			"This answer holds no Legion state (state is null) because the project DEMO names no Legion daemon (configured is false). " +
 			"It says nothing of which sessions hold a claim on DEMO-7: dispatch_read_role_holders answers that.]"},
-		{"LGN-4", "\n[Legion runs no phase of LGN-4 and holds no place in any line for it: LGN-4 has no slot and no place in a waiting line. " +
-			"This answer holds no Legion state (state is null) because Dispatch holds no phase of LGN-4 from the Legion daemon the project LGN names (configured is true). " +
+		{"DEMO-8", "\n[This answer cannot tell whether Legion runs DEMO-8: it holds no Legion state of DEMO-8 (state is null), " +
+			"but Legion has run DEMO-8 (runs_revision is above 0), and a state never shows a claim that the Legion daemon of a project other than DEMO runs on DEMO-8. " +
+			"It says nothing of which sessions hold a claim on DEMO-8: dispatch_read_role_holders answers that.]"},
+		{"LGN-4", "\n[Dispatch holds no Legion state of LGN-4 from the Legion daemon the project LGN names (configured is true), " +
+			"and its newest read of that daemon succeeded (read.ok is true), so this answer holds none (state is null). " +
 			"It says nothing of which sessions hold a claim on LGN-4: dispatch_read_role_holders answers that.]"},
+		{"LGN-5", "\n[This answer cannot tell whether Legion runs LGN-5: it holds no Legion state of LGN-5 (state is null), " +
+			"but Dispatch has no read of the Legion daemon the project LGN names (configured is true, read is null). " +
+			"It says nothing of which sessions hold a claim on LGN-5: dispatch_read_role_holders answers that.]"},
+		{"LGN-6", "\n[This answer cannot tell whether Legion runs LGN-6: it holds no Legion state of LGN-6 (state is null), " +
+			"but Dispatch's newest read of the Legion daemon the project LGN names failed (configured is true, read.ok is false). " +
+			"It says nothing of which sessions hold a claim on LGN-6: dispatch_read_role_holders answers that.]"},
+		{"LGN-7", "\n[This answer cannot tell whether Legion runs LGN-7: it holds no Legion state of LGN-7 (state is null), " +
+			"but Legion has run LGN-7 (runs_revision is above 0), and a state never shows a claim that the Legion daemon of a project other than LGN runs on LGN-7. " +
+			"It says nothing of which sessions hold a claim on LGN-7: dispatch_read_role_holders answers that.]"},
 		{"LGN-1", ""},
 		{"NONE-1", ""},
 	} {

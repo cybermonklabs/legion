@@ -16,33 +16,33 @@ import (
 
 // The words the bar's agent tells its model after a read of an issue's Legion state that holds
 // none (going/agent's legionNote), by the issue (%[1]s) and its project (%[2]s): the project names
-// no Legion daemon, or it names one and Dispatch holds no phase of the issue from it; and that the
-// answer says nothing of the sessions that hold a claim on the issue, which another read answers.
+// no Legion daemon, or it names one and Dispatch holds no Legion state of the issue from it after
+// a read that succeeded; and that the answer says nothing of the sessions that hold a claim on the
+// issue, which another read answers.
 const (
-	goingLegionNoState = "\n[Legion runs no phase of %[1]s and holds no place in any line for it: %[1]s has no slot and no place in a waiting line. " +
-		"This answer holds no Legion state (state is null) because "
 	goingLegionNoClaim  = " It says nothing of which sessions hold a claim on %[1]s: dispatch_read_role_holders answers that.]"
-	goingLegionNoDaemon = goingLegionNoState + "the project %[2]s names no Legion daemon (configured is false)." + goingLegionNoClaim
-	goingLegionNoPhase  = goingLegionNoState + "Dispatch holds no phase of %[1]s from the Legion daemon the project %[2]s names (configured is true)." + goingLegionNoClaim
+	goingLegionNoDaemon = "\n[Legion runs no phase of %[1]s and holds no place in any line for it: %[1]s has no slot and no place in a waiting line. " +
+		"This answer holds no Legion state (state is null) because the project %[2]s names no Legion daemon (configured is false)." + goingLegionNoClaim
+	goingLegionNoState = "\n[Dispatch holds no Legion state of %[1]s from the Legion daemon the project %[2]s names (configured is true), " +
+		"and its newest read of that daemon succeeded (read.ok is true), so this answer holds none (state is null)." + goingLegionNoClaim
 )
 
 // goingShownMember is a member the bar's agent writes into a tool result's body after a value the
 // issue page writes in words (going/agent's shownMembers), such as `,"at_shown":"2 hours ago"`.
 var goingShownMember = regexp.MustCompile(`,"[a-z_]+_shown":"[^"]*"`)
 
-// TestTheAgentSaysLegionRunsNothingOfAnIssueItsLegionReadHoldsNoStateOf: a run asked about an
-// issue's Legion phase, slot and waiting line calls dispatch_read_issue_legion through call_tool,
-// and the tool result its model reads next holds the route's answer and, where that answer holds
-// no Legion state, after it words that say Legion runs no phase of the issue and holds no place
-// in any line for it, naming the issue, and why: DEMO-1's project names no Legion daemon
-// (configured false), and LGN-4's names one that records nothing of it. LGN-1, which that daemon
-// records in planning and third in its waiting line, is read as the route answers it, with no
-// such words. The saved step reads back as the route's answer, which draw_block reads, and the
+// TestTheAgentSaysWhatAnIssuesLegionReadThatHoldsNoStateHolds: a run asked about an issue's Legion
+// phase, slot and waiting line calls dispatch_read_issue_legion through call_tool, and the tool
+// result its model reads next holds the route's answer and, where that answer holds no Legion
+// state, after it words that name the issue and say what the answer holds of it: DEMO-1's project
+// names no Legion daemon (configured false) and Legion never ran DEMO-1, so Legion runs no phase
+// of it and holds no place in any line for it; LGN-4's names one, whose read succeeded and records
+// nothing of LGN-4, so Dispatch holds no Legion state of it from that daemon. LGN-1, which that
+// daemon records in planning and third in its waiting line, is read as the route answers it, with
+// no such words. The saved step reads back as the route's answer, which draw_block reads, and the
 // public route answers each of the three as it did: its six members, each holding the seed's
-// value, and no words of the bar's. In 1 of 3 census runs the model, given only DEMO-7's
-// configured false and null state, told a person Legion was working on DEMO-7 in planning and that
-// it was third in the waiting line (run 2649b455, dispatch://INFRA-1588).
-func TestTheAgentSaysLegionRunsNothingOfAnIssueItsLegionReadHoldsNoStateOf(t *testing.T) {
+// value, and no words of the bar's.
+func TestTheAgentSaysWhatAnIssuesLegionReadThatHoldsNoStateHolds(t *testing.T) {
 	t.Parallel()
 	rig := newGoingAgentRig(t, nil)
 	loop := newGoingLoop(t, rig)
@@ -70,7 +70,7 @@ func TestTheAgentSaysLegionRunsNothingOfAnIssueItsLegionReadHoldsNoStateOf(t *te
 		words string
 	}{
 		{"DEMO-1", legionIssueBody{configured: false}, fmt.Sprintf(goingLegionNoDaemon, "DEMO-1", "DEMO")},
-		{"LGN-4", legionIssueBody{configured: true, read: lgnRead}, fmt.Sprintf(goingLegionNoPhase, "LGN-4", "LGN")},
+		{"LGN-4", legionIssueBody{configured: true, read: lgnRead}, fmt.Sprintf(goingLegionNoState, "LGN-4", "LGN")},
 		{"LGN-1", legionIssueBody{configured: true, read: lgnRead, state: &legionIssueWant{
 			phase: "planning", since: at, roles: []wireLegionRole{{"planner", "working"}},
 			line: &wireLegionWaitingLine{Place: 3, Length: 3}, blockedBy: []string{},

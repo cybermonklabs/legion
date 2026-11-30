@@ -750,30 +750,36 @@ func mendNote(call agentwire.CallRequest, answer agentwire.CallAnswer) string {
 	return suggestTargetNote
 }
 
-// What legionNote tells the model: the words that start it, which readResult finds it by, its
-// head, why the answer holds no state - the issue's project names no Legion daemon, or it names
-// one and Dispatch holds no phase of the issue from it, which is so whether that daemon was never
-// read, its reads failed, or its newest read records nothing of the issue - and its tail: what the
-// answer does not say, which sessions hold a claim on the issue, and the read that does
-// (dispatch_read_role_holders), whose fixed end every note ends with (legionNoteEnd). A model
-// told only what Legion does not run of an issue answered that no Legion role held a claim on it,
-// from no read (run 853a5617). Each names the issue (%[1]s) and its project (%[2]s).
+// What legionNote tells the model, each note naming the issue (%[1]s) and its project (%[2]s):
+// legionNoDaemon where the project names no Legion daemon and Legion never ran the issue;
+// legionNoState where the project names one and Dispatch's newest read of it succeeded; and
+// legionUnsure, that the answer cannot tell whether Legion runs the issue, with its reason, where
+// Legion ran the issue, which a daemon of another project may do (legionRan), Dispatch has no
+// read of the daemon (legionNoRead), or its newest read failed (legionReadFailed). Every note
+// starts with legionNoteStart and holds no other line break, so readResult finds it by the last
+// legionNoteStart, and ends with legionNoteTail, so the model reads no note as saying that no
+// session holds a claim on the issue.
 const (
-	legionNotePrefix = "\n[Legion runs no phase of "
-	legionNoteHead   = legionNotePrefix + "%[1]s and holds no place in any line for it: %[1]s has no slot and no place in a waiting line. " +
-		"This answer holds no Legion state (state is null) because "
-	legionNoDaemon = "the project %[2]s names no Legion daemon (configured is false)."
-	legionNoPhase  = "Dispatch holds no phase of %[1]s from the Legion daemon the project %[2]s names (configured is true)."
-	legionNoteEnd  = ": dispatch_read_role_holders answers that.]"
-	legionNoteTail = " It says nothing of which sessions hold a claim on %[1]s" + legionNoteEnd
+	legionNoteStart = "\n["
+	legionNoDaemon  = legionNoteStart + "Legion runs no phase of %[1]s and holds no place in any line for it: %[1]s has no slot and no place in a waiting line. " +
+		"This answer holds no Legion state (state is null) because the project %[2]s names no Legion daemon (configured is false)."
+	legionNoState = legionNoteStart + "Dispatch holds no Legion state of %[1]s from the Legion daemon the project %[2]s names (configured is true), " +
+		"and its newest read of that daemon succeeded (read.ok is true), so this answer holds none (state is null)."
+	legionUnsure = legionNoteStart + "This answer cannot tell whether Legion runs %[1]s: it holds no Legion state of %[1]s (state is null), but "
+	legionRan    = legionUnsure + "Legion has run %[1]s (runs_revision is above 0), " +
+		"and a state never shows a claim that the Legion daemon of a project other than %[2]s runs on %[1]s."
+	legionNoRead     = legionUnsure + "Dispatch has no read of the Legion daemon the project %[2]s names (configured is true, read is null)."
+	legionReadFailed = legionUnsure + "Dispatch's newest read of the Legion daemon the project %[2]s names failed (configured is true, read.ok is false)."
+	legionNoteEnd    = ": dispatch_read_role_holders answers that.]"
+	legionNoteTail   = " It says nothing of which sessions hold a claim on %[1]s" + legionNoteEnd
 )
 
 // legionNote is what the model is told after call's answer where it is a read of an issue's Legion
-// state (dispatch_read_issue_legion) that holds none, "" for any other: that Legion runs no phase
-// of the issue and holds no place in any line for it, and why, by the answer's configured. A
-// model given only the answer's `"state":null` told a person an issue was in planning and third
-// in the waiting line (run 2649b455). An answer that holds a state is told as the route answered
-// it, and so is a refusal, an answer the server cut and one that does not read as the route's.
+// state (dispatch_read_issue_legion) that holds none, "" for any other: what the answer holds of
+// the issue, by its configured, its read and its runs' revision, so a model given a null state
+// gives the issue no phase, slot or place in a line from it. An answer that holds a state is told
+// as the route answered it, and so is a refusal, an answer the server cut and one that does not
+// read as the route's.
 func legionNote(call agentwire.CallRequest, answer agentwire.CallAnswer) string {
 	if call.Tool != dispatchReadIssueLegion || answer.Status != http.StatusOK || answer.Cut {
 		return ""
@@ -783,14 +789,26 @@ func legionNote(call agentwire.CallRequest, answer agentwire.CallAnswer) string 
 		Project    string          `json:"project"`
 		Configured *bool           `json:"configured"`
 		State      json.RawMessage `json:"state"`
+		Read       *struct {
+			OK bool `json:"ok"`
+		} `json:"read"`
+		RunsRevision *int64 `json:"runs_revision"`
 	}
-	if json.Unmarshal(answer.Body, &read) != nil || read.Issue == "" || read.Project == "" || read.Configured == nil || string(read.State) != "null" {
+	if json.Unmarshal(answer.Body, &read) != nil || read.Issue == "" || read.Project == "" || read.Configured == nil || string(read.State) != "null" || read.RunsRevision == nil {
 		return ""
 	}
-	if *read.Configured {
-		return fmt.Sprintf(legionNoteHead+legionNoPhase+legionNoteTail, read.Issue, read.Project)
+	words := legionNoState
+	switch {
+	case *read.RunsRevision > 0:
+		words = legionRan
+	case !*read.Configured:
+		words = legionNoDaemon
+	case read.Read == nil:
+		words = legionNoRead
+	case !read.Read.OK:
+		words = legionReadFailed
 	}
-	return fmt.Sprintf(legionNoteHead+legionNoDaemon+legionNoteTail, read.Issue, read.Project)
+	return fmt.Sprintf(words+legionNoteTail, read.Issue, read.Project)
 }
 
 // cutLegionNote is rest, a saved result after its head, without the legionNote that ends it: the
@@ -801,7 +819,7 @@ func cutLegionNote(rest string, status int) string {
 	if status != http.StatusOK || !strings.HasSuffix(rest, legionNoteEnd) {
 		return rest
 	}
-	at := strings.LastIndex(rest, legionNotePrefix)
+	at := strings.LastIndex(rest, legionNoteStart)
 	if at < 0 {
 		return rest
 	}

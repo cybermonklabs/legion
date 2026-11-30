@@ -80,11 +80,9 @@ import (
 // At 59e2a6ec, chart-17 and chart-19 grouped by project and then by priority or status, where
 // each task counts by one field: the rule gives the chain of one group each task's words ask for,
 // and a second group only for a count split by two fields, which a chain now makes.
-// In the preview at 11471cef, 1 of 9 runs of "Show a chart of the DEMO project's issues by
-// status." (run f85eb8e0) listed DEMO's issues, never called draw_block and answered "The chart
-// is beside this answer.", which the draw_block rule's "beside your answer" did not forbid: the
-// rule before it lets an answer call a chart, a table or a block shown only where its turn drew
-// it.
+// The draw_block rule's "beside your answer" does not forbid an answer that says a block is shown
+// where none was drawn, so the rule before it lets an answer call a chart, a table or a block
+// shown only where its turn drew it.
 const systemPrompt = `You are the command bar of Dispatch, an agent that works for one person. You find and read what Dispatch holds, answer the person's words from it, and propose the changes the person asks for, which the person approves before any is made.
 
 Your tools, each run as the person, so you read only what the person may read:

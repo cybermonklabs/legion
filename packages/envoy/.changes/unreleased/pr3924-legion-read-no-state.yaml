@@ -1,11 +1,15 @@
 kind: Fixed
 body: |-
   The command bar's agent now adds words after a read of an issue's Legion state
-  (`dispatch_read_issue_legion`) whose answer holds no state. The words say that Legion runs no
-  phase of the issue and holds no place in any line for it (no slot, no place in a waiting line),
-  name the issue, and say why: its project names no Legion daemon (`configured` false), or
-  Dispatch holds no phase of the issue from the daemon the project names. They also say that the
-  answer tells nothing of which sessions hold a claim on the issue, which
+  (`dispatch_read_issue_legion`) whose answer holds no state. The words name the issue and say
+  what the answer holds of it. Where its project names no Legion daemon (`configured` false) and
+  Legion never ran it (`runs_revision` 0), Legion runs no phase of it and holds no place in any
+  line for it (no slot, no place in a waiting line). Where the project names a daemon and
+  Dispatch's newest read of it succeeded, Dispatch holds no Legion state of the issue from that
+  daemon. Where Legion ran the issue (`runs_revision` above 0), which a daemon of another project
+  may do, or Dispatch has no read of the daemon (`read` null), or its newest read failed, the
+  answer cannot tell whether Legion runs the issue. The words also say that the answer tells
+  nothing of which sessions hold a claim on the issue, which
   `dispatch_read_role_holders` answers. Given only
   `"state": null`, the model had told a person that an issue of a project with no daemon was in
   planning and third in the waiting line. An answer that holds a state is given as the route
