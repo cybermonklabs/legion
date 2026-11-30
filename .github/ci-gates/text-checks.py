@@ -4,7 +4,8 @@
 # binds packages/daemon and packages/envoy, packages/envoy/infra's own binds itself and
 # packages/envoy, and tools/go.work binds tools alone - so each Run's workspace names the module
 # files it reads. No Bun and no database: nothing here starts either, and the tools module's tests
-# that need a real linter skip unless QUALITY_REQUIRE_TOOLS=1, which no step sets.
+# that need a real linter skip unless QUALITY_REQUIRE_TOOLS=1, which the lint job's step of its
+# own sets and no step here does (.github/ci-gates/lint.quality_tools.py).
 GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
     *[step_run(TEXT_CHECK_JOB, TEXT_CHECK_STEPS[module], TEXT_CHECK_TEXT, module, [TEXT_CHECK_PKG])
       for module in TEXT_CHECK_MODULES],

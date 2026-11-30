@@ -2662,11 +2662,34 @@ check run, so the post step skips a fork's pull request; its job summary still h
 
 Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the lint job to claim the
 build's go command, and no gate file is added for it, since no new Python file is: the Run is in
-.github/ci-gates/lint.go_notices.py, one of the job's two gates. So a change to the quality
-command's own closure also runs the notices step and the release-path check. The tools module's
-unit tests run in the text-checks job and block like any test; the ones that need a real linter
-skip there (no step sets QUALITY_REQUIRE_TOOLS), since the report's own run on every pull request
-reads the real tools.
+.github/ci-gates/lint.go_notices.py, one of the job's two gates on `go_notices`. So a change to
+the quality command's own closure also runs the notices step and the release-path check. The
+tools module's unit tests run in the text-checks job and block like any test; the ones that run a
+real program run in this job, in the step below.
+
+That step, "Test each tool of the quality report against the real program at its pin", runs the
+module's integration tests: `go test -count=1 -run '^TestIntegration' ./quality/internal/tools/...` in
+`tools`, under .github/scripts/go-test.sh, with `QUALITY_REQUIRE_TOOLS=1` in its env. Each of
+those tests skips without that value (`tools/quality/internal/tools/exec_test.go#requireTools`),
+and together they are the one check that each tool installs or starts the real program at its pin
+and reads what that program printed: the report's own run above fails no job when a tool cannot
+be read, since each of its steps carries `continue-on-error` and no ruleset requires its check
+run, and the module's unit tests read captured output rather than running a program. The step is
+in the lint job because what the tests need is already here - Docker for the ShellCheck and
+sqruff images, the install above for the npm tools, git for each fixture repository - and a job
+of its own would cost the runner allocation and the queue wait this section weighs above.
+
+It runs behind a filter of its own, `quality_tools` (.github/ci-gates/lint.quality_tools.py):
+the tests install those programs and start containers on every run, and they can fail for a real
+reason only when tools/quality, the root configuration their fixtures copy or the lockfiles the
+npm tools' pins read change. The lint job's `if:` tests no filter, so the filter is the step's
+alone: ci.yaml hands the job the list of the filters that matched and the step reads its own out
+of it, as the test job's steps do
+(.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates). Its `go test` is the job's only
+one, so .github/actions/install-gotestsum runs before it behind the same filter and
+.github/actions/go-test-events-upload after it. That upload reads the step's own `outcome`
+instead of the filter: a condition that names the list of matched filters is that one shape
+whole, and `always() && (…)` is not it (rule 23 of .github/scripts/check-ci-filters.sh).
 
 The report sheds the four tools that read a whole tree (golangci-lint, tsc, dependency-cruiser and
 Knip) when the lint job waited more than 5 minutes for its runner, which it reads from its own

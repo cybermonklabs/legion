@@ -2720,8 +2720,10 @@ TEXT_CHECK_TEXT = f"go test -count=1 {TEXT_CHECK_PKG}"
 TEXT_CHECK_MODULES = (ENVOY, INFRA, DAEMON)
 TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_CHECK_MODULES}
 # The tools module (tools/, its own workspace tools/go.work, outside the root go.work): this job
-# runs its unit tests in one step (.github/ci-gates/text-checks.py), and the lint job builds the
-# quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
+# runs its unit tests in one step (.github/ci-gates/text-checks.py), the lint job builds the
+# quality report's command from it in another (.github/ci-gates/lint.go_notices.py), and the lint
+# job runs its integration tests, behind a filter of their own, in a third
+# (.github/ci-gates/lint.quality_tools.py).
 TOOLS_TEST_STEP = "Test the tools module"
 QUALITY_BUILD_STEP = "Build the quality report"
 GUARD_PACKAGE = "./internal/dispatch/api"
@@ -2729,6 +2731,37 @@ GUARD_STEP = "Test the Dispatch API's source guards (no database)"
 GUARD_SCRIPT = under_runner(ENVOY, "go test -count=1 -run "
                            f"'^({'|'.join(sorted(name for names in TEXT_CHECK_TESTS.values() for name in names))})$' "
                            f"{GUARD_PACKAGE}")
+
+# The lint job's run of the tools module's integration tests, the tests whose name begins
+# TestIntegration: each puts one tool of the quality report to the real tool at its pin, and each
+# skips unless QUALITY_REQUIRE_TOOLS=1, which the step's env sets
+# (`tools/quality/internal/tools/exec_test.go#requireTools`), so this step is the one place they
+# run. A -run is outside the simple form, so the step is pinned whole. A -run moves no closure -
+# the step compiles every test file of the package whichever tests the run then selects - so the
+# Run is the plain go test of the package, which is why this gate reads what every test of it
+# reads.
+QUALITY_TOOLS_JOB = "lint"
+QUALITY_TOOLS_MODULE = "tools"
+QUALITY_TOOLS_PACKAGE = "./quality/internal/tools/..."
+QUALITY_TOOLS_STEP = "Test each tool of the quality report against the real program at its pin"
+QUALITY_TOOLS_SCRIPT = under_runner(QUALITY_TOOLS_MODULE, f"go test -count=1 -run '^TestIntegration' {QUALITY_TOOLS_PACKAGE}")
+
+
+def quality_tools_reads():
+    """What the integration-test step reads beside its go command's closure and the //ci:reads
+    lines of the test files that closure compiles (the root .sqruff, .golangci.yml,
+    .dependency-cruiser.json, .markdownlint.jsonc, .ryl.toml and bun.lock, and the npm tools'
+    own project): the quality report's whole tree, which holds that project, the fixtures and the
+    captured outputs the tests compare with, the root lockfile the npm tools' pins are held to,
+    and the runner the step's go test runs under."""
+    return reads(
+        ("tools/quality/**", f"{at(QUALITY_TOOLS_JOB, QUALITY_TOOLS_STEP)}: the quality report's own files, the npm "
+                             "project its fixtures install and the captured outputs they read among them"),
+        ("bun.lock", "`tools/quality/internal/tools/tsc.go#Plan` takes the tsc pin from the root lockfile, which "
+                     "`tools/quality/internal/tools/tsc_test.go#TestNpmTypeScriptIsTheRootLockfiles` holds the npm "
+                     "tools' typescript pin to"),
+    ) + go_test_runner(QUALITY_TOOLS_JOB)
+
 
 # The claim model's job: the mention sender's claim model and the test of the rules it restates,
 # by name (CLAIM_MODEL_TESTS), the same declaration that leaves exactly those two out of envoy-go's

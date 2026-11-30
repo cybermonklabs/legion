@@ -8,6 +8,13 @@ name: CI job lint
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
+# This job runs on every non-draft run, gated by no filter of its own; two of its subjects are
+# gated all the same. The two notices steps and the release-path check read `go_notices`, an
+# output of its own, and the tools module's integration tests read `quality_tools` out of
+# `matched-filters`, the changes job's list of the filters that matched
+# (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates): a step of a called workflow
+# cannot read `needs.changes.outputs.<name>`, so ci.yaml hands this file both.
+#
 # Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
 # `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
@@ -30,6 +37,14 @@ on:
         description: >-
           `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the two notices steps and
           the release-path check below run when that filter matched.
+        type: string
+        required: true
+      matched-filters:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.outputs.matched_filters`: the paths filter's
+          list of the filters that matched, as JSON (`["go_notices","quality_tools"]`), or `all`
+          on a run that selects every job and on one whose filters fell open. The two steps that
+          run the tools module's integration tests below run when `quality_tools` is in it.
         type: string
         required: true
     secrets:
@@ -340,6 +355,42 @@ jobs:
           sc=(docker run --rm --cpus 1 --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh)
           a=0; xargs -0 -r -n 1 -a "$RUNNER_TEMP/alone" "${sc[@]}" --memory "${cap}g" --memory-swap "${cap}g" "$IMAGE" -c "$CHECK" sh || a=$?
           xargs -0 -r -n 32 -P "$jobs" -a "$RUNNER_TEMP/together" "${sc[@]}" --memory 4g --memory-swap 4g "$IMAGE" -c "$CHECK" sh && exit "$a"
+
+      # The go test below runs under .github/scripts/go-test.sh, so the gotestsum it runs is
+      # installed first, behind that step's own filter: a run the filter leaves the test out of
+      # needs no gotestsum.
+      - name: Install gotestsum
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"quality_tools"')
+        uses: ./.github/actions/install-gotestsum
+
+      # The tools module's integration tests (tools/quality/internal/tools): each puts one tool of
+      # the quality report to the real tool at its pin, and each skips unless
+      # QUALITY_REQUIRE_TOOLS=1, which only this step sets, so this is the one place they run.
+      # They need Docker (the ShellCheck and sqruff images), bun and git, which this runner and
+      # the install above give. Behind a filter of their own
+      # (.github/ci-gates/lint.quality_tools.py): they install the npm tools and start two
+      # containers, and can fail for a real reason only when the report's own files, the root
+      # configuration their fixtures copy or those tools' lockfiles change. The step reads that
+      # filter out of the list of the filters that matched, as this file's header says.
+      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
+      - id: quality-tools
+        name: Test each tool of the quality report against the real program at its pin
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"quality_tools"')
+        env:
+          QUALITY_REQUIRE_TOOLS: "1"
+        run: ../.github/scripts/go-test.sh go test -count=1 -run '^TestIntegration' ./quality/internal/tools/...
+        working-directory: tools
+
+      # Keep the go test events of the one go test step above, including on failure. Its filter
+      # cannot be named here - a condition that reads the list of matched filters is that one
+      # shape whole (rule 23 of .github/scripts/check-ci-filters.sh) - so this asks the step
+      # itself whether it ran.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always() && steps.quality-tools.outcome != 'skipped'
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
 
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - id: quality-build

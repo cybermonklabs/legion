@@ -105,8 +105,9 @@ jobs:
         working-directory: packages/daemon
       # The tools module's unit tests (tools/, the quality report's command and its packages): its
       # own workspace, tools/go.work, so it runs from inside that directory. Its tests that need a
-      # real linter skip here, since no step sets QUALITY_REQUIRE_TOOLS; the report's own run in
-      # the lint job reads the real tools on every pull request.
+      # real linter skip here, since no step of this job sets QUALITY_REQUIRE_TOOLS; the lint job
+      # runs those behind a filter of their own (.github/ci-gates/lint.quality_tools.py), and the
+      # report's own run there reads the real tools on every pull request.
       - name: Test the tools module
         run: ../.github/scripts/go-test.sh go test -count=1 ./...
         working-directory: tools
