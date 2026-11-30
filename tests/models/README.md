@@ -157,6 +157,8 @@ It lists `FAIL`, `NORESULT` and `NOTRUN` rows and properties not decided by this
 A selected deciding stage that produces no result records `NORESULT`.
 If no selected check ran for a model, the model also records `NORESULT`.
 On interruption, each model that did not start gets a `NORESULT` row with detail `interrupted`.
+The exception is `--all` when an interrupt arrives before the manifest loads.
+In that case, the report has no model rows and the summary says `Run interrupted.`.
 An interrupted command exits `1` and prints `models: interrupted`.
 An interrupted run still writes its report and summary.
 The binary exits `1` for `FAIL` or `NORESULT`, `2` for incorrect usage, and `3` for `NOTRUN` if no check failed.

@@ -83,6 +83,37 @@ func TestReportFramesAndEnds(t *testing.T) {
 	}
 }
 
+func TestFaultEventsFollowPropertiesInManifestOrder(t *testing.T) {
+	r := fixture()
+	r.Models[0].Properties = r.Models[0].Properties[2:4] // good, then bad
+	good := result("good", "go-tests", verdict.Pass, nil)
+	bad := result("bad", "go-tests", verdict.Fail, nil)
+	badFault, goodFault := bad, good
+	badFault.Fault, goodFault.Fault = "break-bad", "break-good"
+	r.Rows = []Row{good, bad, badFault, goodFault} // Fault order differs from property order.
+	var got []string
+	for _, e := range eventsFor(r) {
+		if e.Test == "" {
+			continue
+		}
+		if e.Action == "output" {
+			got = append(got, e.Output)
+		} else {
+			got = append(got, e.Action+" "+e.Test)
+		}
+	}
+	want := []string{
+		"run good", "=== RUN   good\n", good.Line() + "\n",
+		"run bad", "=== RUN   bad\n", bad.Line() + "\n",
+		badFault.Line() + "\n", goodFault.Line() + "\n",
+		"--- PASS: good (0.00s)\n", "pass good",
+		"--- FAIL: bad (0.00s)\n", "fail bad",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+}
+
 func TestPassingPackageOutputIsNotAFrame(t *testing.T) {
 	r := fixture()
 	duration := 2*time.Second + 12_345_590*time.Nanosecond
@@ -200,6 +231,18 @@ func TestSummaryNamesUndecidedProperties(t *testing.T) {
 	summary := r.Summary()
 	if !strings.Contains(summary, "`fixture` / `mutex`: not decided by this run.") || !strings.Contains(summary, "`fixture` / witness `bothEntered`: not decided by this run.") || strings.Contains(summary, "`good`: not decided") || strings.Contains(summary, "All selected checks passed.") {
 		t.Fatal(summary)
+	}
+}
+
+func TestFaultRowsDoNotDecideProperties(t *testing.T) {
+	for _, status := range []string{verdict.Pass, verdict.Fail} {
+		r := fixture()
+		row := result("mutex", "exhaustive", status, nil)
+		row.Fault = "break-mutex"
+		r.Rows = []Row{row}
+		if summary := r.Summary(); !strings.Contains(summary, "`fixture` / `mutex`: not decided by this run.") {
+			t.Errorf("%s fault decided the property:\n%s", status, summary)
+		}
 	}
 }
 

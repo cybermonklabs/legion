@@ -2,9 +2,11 @@
 package verdict
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -58,8 +60,12 @@ func Typecheck(out checker.Output, resultPath string) Verdict {
 	data, err := os.ReadFile(resultPath)
 	if err == nil && utf8.Valid(data) && json.Unmarshal(data, &result) == nil {
 		if len(result.Errors) != 0 {
-			trace, _ := json.MarshalIndent(result.Errors, "", "  ")
-			return Verdict{Status: Fail, Detail: "Quint reported errors", Trace: string(trace)}
+			var trace bytes.Buffer
+			encoder := json.NewEncoder(&trace)
+			encoder.SetEscapeHTML(false)
+			encoder.SetIndent("", "  ")
+			_ = encoder.Encode(result.Errors) // The raw messages were validated by Unmarshal.
+			return Verdict{Status: Fail, Detail: "Quint reported errors", Trace: strings.TrimSuffix(trace.String(), "\n")}
 		}
 		if result.Stage == "typechecking" && len(result.Modules) != 0 && len(result.Types) != 0 {
 			return Verdict{Status: Pass, Detail: "Quint checked types and effects"}

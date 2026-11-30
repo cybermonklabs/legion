@@ -34,12 +34,16 @@ func executeContext(ctx context.Context, dir string, args []string, stdout, stde
 	root := newRoot(dir, stdout, stderr)
 	root.SetArgs(args)
 	err := root.ExecuteContext(ctx)
+	ctxErr := ctx.Err()
 	var manifestErr *manifest.Error
 	var usage usageError
 	var selectionErr *selection.Error
 	var runStatus runExit
 	switch {
-	case ctx.Err() != nil:
+	case ctxErr != nil:
+		if err != nil && err != ctxErr && !errors.As(err, &usage) && !errors.As(err, &runStatus) {
+			fmt.Fprintf(stderr, "models: %v\n", err)
+		}
 		fmt.Fprintln(stderr, "models: interrupted")
 		return 1
 	case err == nil:

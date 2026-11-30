@@ -116,6 +116,17 @@ func TestMissingDecidingRowCountsAsNoResult(t *testing.T) {
 	}
 }
 
+func TestFaultRowDoesNotHideMissingDecidingRow(t *testing.T) {
+	s, m, _ := fixture(t)
+	s.results.Rows = []report.Row{{Model: m.ID, Property: "agrees", Stage: "go-tests", Fault: "break-agreement"}}
+	s.recordMissing(selection.Model{Model: m, Stages: []string{"go-tests"}}, 0, "")
+	rows := s.results.Rows
+	if len(rows) != 2 || rows[1].Property != "agrees" || rows[1].Stage != "go-tests" || rows[1].Fault != "" ||
+		rows[1].Verdict.Status != verdict.NoResult || rows[1].Verdict.Detail != "selected check did not produce a result" {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
 func TestGoInputsRequireTheSelectedDepth(t *testing.T) {
 	s, m, _ := fixture(t)
 	delete(m.Depths, "ci")
@@ -155,9 +166,41 @@ func TestSelectedPlantedFaultsAreNotRun(t *testing.T) {
 		rows[1].Verdict.Status != verdict.NotRun || s.results.ExitCode() != 3 {
 		t.Fatalf("rows=%+v, status=%d", rows, s.results.ExitCode())
 	}
-	const line = "NOTRUN fixture agrees go-tests fault break-agreement: planted faults run in the next pull request"
-	if !strings.Contains(stdout.String(), line) || !strings.Contains(s.results.Summary(), "go-tests fault break-agreement") {
+	const line = "NOTRUN fixture agrees fault break-agreement go-tests: planted faults run in the next pull request"
+	if !strings.Contains(stdout.String(), line) || !strings.Contains(s.results.Summary(), "- `fixture` / `agrees` / fault `break-agreement` (go-tests): **NOTRUN**") {
 		t.Fatalf("stdout:\n%s\nsummary:\n%s", stdout, s.results.Summary())
+	}
+}
+
+func TestWitnessAndTemporalFaultsRequireExhaustive(t *testing.T) {
+	s, m, _ := fixture(t)
+	m.Depths["ci"] = manifest.Depth{Simulate: &manifest.Search{}}
+	m.Properties = []manifest.Property{
+		{Name: "reach", Kind: "witness"},
+		{Name: "liveness", Kind: "hold", Temporal: true},
+	}
+	m.Faults = []manifest.Fault{
+		{Name: "break-liveness", Violates: "liveness"},
+		{Name: "break-reach", Violates: "reach"},
+	}
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		t.Fatalf("simulate-only stand-ins ran %v", c.Args)
+		return checker.Output{}
+	}
+	s.model(t.Context(), selection.Model{Model: m, Stages: []string{"simulate"}}, nil)
+	var got []report.Row
+	for _, row := range s.results.Rows {
+		if row.Fault != "" {
+			got = append(got, row)
+		}
+	}
+	var want []report.Row
+	for _, fault := range m.Faults {
+		want = append(want, report.Row{Model: m.ID, Property: fault.Violates, Stage: "exhaustive", Fault: fault.Name,
+			Verdict: verdict.Verdict{Status: verdict.NotRun, Detail: "fault requires exhaustive"}, Backend: report.Pipeline})
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("faults = %+v, want %+v", got, want)
 	}
 }
 

@@ -207,6 +207,40 @@ func TestCancellationDuringChangedSince(t *testing.T) {
 	assertInterruptedRun(t, root, []string{"run", "--all", "--depth", "ci", "--changed-since", "base"})
 }
 
+func TestCancelledRunPrintsReportAndSummaryWriteErrors(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	dir := filepath.Join(t.TempDir(), "missing")
+	reportPath, summaryPath := filepath.Join(dir, "report.jsonl"), filepath.Join(dir, "summary.md")
+	var stdout, stderr bytes.Buffer
+	args := []string{"run", "lock", "--depth", "ci", "--report", reportPath, "--summary", summaryPath}
+	code := executeContext(ctx, "", args, &stdout, &stderr)
+	want := fmt.Sprintf("models: open %s: %v\nopen %s: %v\nmodels: interrupted\n", reportPath, syscall.ENOENT, summaryPath, syscall.ENOENT)
+	if code != 1 || stderr.String() != want {
+		t.Fatalf("exit = %d, stderr = %q, want exit 1 and %q", code, stderr.String(), want)
+	}
+}
+
+func TestCancelledRunAllWithoutManifestWritesNoModelRows(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	dir := t.TempDir()
+	reportPath, summaryPath := filepath.Join(dir, "report.jsonl"), filepath.Join(dir, "summary.md")
+	var stdout, stderr bytes.Buffer
+	args := []string{"run", "--all", "--depth", "ci", "--report", reportPath, "--summary", summaryPath}
+	code := executeContext(ctx, "", args, &stdout, &stderr)
+	const want = "## Formal models\n\nRun interrupted.\n"
+	if code != 1 || stderr.String() != "models: interrupted\n" || stdout.String() != want {
+		t.Fatalf("%v = (%d, %q, %q)", args, code, stdout.String(), stderr.String())
+	}
+	if data, err := os.ReadFile(reportPath); err != nil || len(data) != 0 {
+		t.Fatalf("report = %q (%v), want empty file", data, err)
+	}
+	if data, err := os.ReadFile(summaryPath); err != nil || string(data) != want {
+		t.Fatalf("summary = %q (%v), want %q", data, err, want)
+	}
+}
+
 // The stand-in signals only after the expected Git call starts, then waits for cancellation.
 func interruptGit(t *testing.T, operation string) {
 	t.Helper()

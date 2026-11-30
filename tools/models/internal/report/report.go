@@ -27,17 +27,13 @@ type Row struct {
 	Elapsed                       *time.Duration
 }
 
-func (r Row) check() string {
-	if r.Fault != "" {
-		return r.Stage + " fault " + r.Fault
-	}
-	return r.Stage
-}
-
 func (r Row) Line() string {
 	subject := r.Model
 	if r.Property != "" {
 		subject += " " + r.Property
+	}
+	if r.Fault != "" {
+		subject += " fault " + r.Fault
 	}
 	completed := "no"
 	if r.Verdict.Status == verdict.Pass || r.Verdict.Status == verdict.Fail || r.Verdict.Searched {
@@ -54,7 +50,7 @@ func (r Row) Line() string {
 	if seed == "" {
 		seed = "none"
 	}
-	return fmt.Sprintf("%s %s %s: %s [backend=%s; bounds=%s; seed=%s; completed=%s%s]", r.Verdict.Status, subject, r.check(), r.Verdict.Detail, r.Backend, bounds, seed, completed, timing)
+	return fmt.Sprintf("%s %s %s: %s [backend=%s; bounds=%s; seed=%s; completed=%s%s]", r.Verdict.Status, subject, r.Stage, r.Verdict.Detail, r.Backend, bounds, seed, completed, timing)
 }
 
 type Timing struct {
@@ -107,7 +103,7 @@ func DecidingStages(p manifest.Property) []string {
 func decided(rows []Row, prop manifest.Property) bool {
 	stages := DecidingStages(prop)
 	return slices.ContainsFunc(rows, func(row Row) bool {
-		return row.Verdict.Status == verdict.Fail || (row.Verdict.Status == verdict.Pass && slices.Contains(stages, row.Stage))
+		return row.Fault == "" && (row.Verdict.Status == verdict.Fail || (row.Verdict.Status == verdict.Pass && slices.Contains(stages, row.Stage)))
 	})
 }
 
@@ -157,32 +153,43 @@ func (e event) end(action, seconds string) event {
 	return e
 }
 
+func rowEvents(base event, row Row, yield func(event) bool) bool {
+	return yield(base.output(row.Line()+"\n", false)) && (row.Verdict.Trace == "" || yield(base.output(row.Verdict.Trace, false)))
+}
+
 func (r Run) events(yield func(event) bool) {
 	grouped := r.group()
-	rows := func(base event, rs []Row) bool {
-		for _, row := range rs {
-			if !yield(base.output(row.Line()+"\n", false)) || (row.Verdict.Trace != "" && !yield(base.output(row.Verdict.Trace, false))) {
-				return false
-			}
-		}
-		return true
-	}
 	for _, model := range r.Models {
 		pkg := event{Package: "models:" + model.ID, Action: "start"}
 		modelRows := grouped[subject{model: model.ID}]
-		if !yield(pkg) || !rows(pkg, modelRows) {
+		if !yield(pkg) {
 			return
 		}
+		for _, row := range modelRows {
+			if !rowEvents(pkg, row, yield) {
+				return
+			}
+		}
 		bad := slices.ContainsFunc(modelRows, func(row Row) bool { return row.Verdict.Status != verdict.Pass })
+		var faults []Row
+		for _, row := range r.Rows {
+			if row.Model == model.ID && row.Fault != "" {
+				faults = append(faults, row)
+			}
+		}
+		var endings []event
 		for _, prop := range model.Properties {
 			test := event{Package: pkg.Package, Test: prop.Name, Action: "run"}
 			testRows := grouped[subject{model.ID, prop.Name}]
-			if !yield(test) || !yield(test.output("=== RUN   "+prop.Name+"\n", true)) || !rows(test, testRows) {
+			if !yield(test) || !yield(test.output("=== RUN   "+prop.Name+"\n", true)) {
 				return
 			}
 			allPass, failed := true, false
 			var elapsed time.Duration
 			for _, row := range testRows {
+				if row.Fault == "" && !rowEvents(test, row, yield) {
+					return
+				}
 				allPass = allPass && row.Verdict.Status == verdict.Pass
 				failed = failed || row.Verdict.Status == verdict.Fail
 				if row.Elapsed != nil {
@@ -198,7 +205,20 @@ func (r Run) events(yield func(event) bool) {
 			}
 			seconds := fmt.Sprintf("%.2f", elapsed.Seconds())
 			frame := fmt.Sprintf("--- %s: %s (%ss)\n", strings.ToUpper(action), prop.Name, seconds)
-			if !yield(test.output(frame, true)) || !yield(test.end(action, seconds)) {
+			terminal := test.end(action, seconds)
+			if len(faults) != 0 {
+				endings = append(endings, test.output(frame, true), terminal)
+			} else if !yield(test.output(frame, true)) || !yield(terminal) {
+				return
+			}
+		}
+		for _, row := range faults {
+			if !rowEvents(event{Package: pkg.Package, Test: row.Property}, row, yield) {
+				return
+			}
+		}
+		for _, e := range endings {
+			if !yield(e) {
 				return
 			}
 		}
@@ -276,7 +296,10 @@ func (r Run) Summary() string {
 		if row.Property != "" {
 			name += " / " + props[subject{row.Model, row.Property}]
 		}
-		fmt.Fprintf(&out, "- %s (%s): **%s** — %s\n", name, row.check(), row.Verdict.Status, row.Verdict.Detail)
+		if row.Fault != "" {
+			name += " / fault `" + row.Fault + "`"
+		}
+		fmt.Fprintf(&out, "- %s (%s): **%s** — %s\n", name, row.Stage, row.Verdict.Status, row.Verdict.Detail)
 	}
 	grouped := r.group()
 	for _, model := range r.Models {

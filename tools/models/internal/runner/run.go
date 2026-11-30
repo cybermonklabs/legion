@@ -194,6 +194,7 @@ func (s *session) recordFaults(model selection.Model, depth manifest.Depth) {
 		prop := model.Properties[i]
 		selected := func(stage string) bool { return slices.Contains(model.Stages, stage) }
 		var stage string
+		detail := "planted faults run in the next pull request"
 		switch {
 		case prop.GoTest != "":
 			if selected("go-tests") {
@@ -205,12 +206,16 @@ func (s *session) recordFaults(model selection.Model, depth manifest.Depth) {
 			}
 		case selected("exhaustive") && searchAtDepth("exhaustive", s.options.Depth, depth):
 			stage = "exhaustive"
-		case !prop.Temporal && prop.Kind != "witness" && selected("simulate") && searchAtDepth("simulate", s.options.Depth, depth):
-			stage = "simulate"
+		case selected("simulate") && searchAtDepth("simulate", s.options.Depth, depth):
+			if prop.Temporal || prop.Kind == "witness" {
+				stage, detail = "exhaustive", "fault requires exhaustive"
+			} else {
+				stage = "simulate"
+			}
 		}
 		if stage != "" {
 			s.record(report.Row{Model: model.ID, Property: prop.Name, Stage: stage, Fault: fault.Name,
-				Verdict: verdict.Verdict{Status: verdict.NotRun, Detail: "planted faults run in the next pull request"}, Backend: report.Pipeline})
+				Verdict: verdict.Verdict{Status: verdict.NotRun, Detail: detail}, Backend: report.Pipeline})
 		}
 	}
 }
@@ -219,7 +224,9 @@ func (s *session) recordMissing(model selection.Model, start int, fuzz string) {
 	m, stages := model.Model, model.Stages
 	ran := map[[2]string]bool{}
 	for _, row := range s.results.Rows[start:] {
-		ran[[2]string{row.Property, row.Stage}] = true
+		if row.Fault == "" {
+			ran[[2]string{row.Property, row.Stage}] = true
+		}
 	}
 	for _, p := range m.Properties {
 		deciding := report.DecidingStages(p)

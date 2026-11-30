@@ -19,7 +19,7 @@ func TestTypecheckRequiresStructuredResult(t *testing.T) {
 	}{
 		{"missing", "", NoResult, 0},
 		{"types and effects", `{"stage":"typechecking","modules":[{}],"types":{}}`, Pass, 0},
-		{"errors", `{"errors":[{"message":"wrong type"}]}`, Fail, 1},
+		{"errors", `{"errors":[{"message":"Trying to unify (int, int) => int with <a & b>"}]}`, Fail, 1},
 		{"empty errors", `{"stage":"typechecking","errors":[],"modules":[{}],"types":null}`, Pass, 0},
 		{"missing types", `{"stage":"typechecking","modules":[{}]}`, NoResult, 0},
 		{"empty modules", `{"stage":"typechecking","modules":[],"types":{}}`, NoResult, 0},
@@ -32,8 +32,13 @@ func TestTypecheckRequiresStructuredResult(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := Typecheck(checker.Output{Code: tc.code}, path); got.Status != tc.want {
+			got := Typecheck(checker.Output{Code: tc.code}, path)
+			if got.Status != tc.want {
 				t.Fatalf("%+v, want %s", got, tc.want)
+			}
+			const trace = "[\n  {\n    \"message\": \"Trying to unify (int, int) => int with <a & b>\"\n  }\n]"
+			if tc.want == Fail && got.Trace != trace {
+				t.Fatalf("trace = %q, want %q", got.Trace, trace)
 			}
 		})
 	}
