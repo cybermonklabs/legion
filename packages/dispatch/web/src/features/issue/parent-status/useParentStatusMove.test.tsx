@@ -645,9 +645,11 @@ test("asking: a choice confirmed sends the status change with that option", asyn
         keyedAttempt
       )
     );
-    // While it is out, nothing else of the question can be pressed.
+    // While it is out, no choice can be pressed again, while Keep as it is and Cancel stay open
+    // so the reader can close the question and reach Stop trying in Pending changes.
     expect(choice("Saving…")).toBeDisabled();
-    expect(choice("Cancel")).toBeDisabled();
+    expect(choice("Keep as it is")).toBeEnabled();
+    expect(choice("Cancel")).toBeEnabled();
     expect(move.patch).not.toHaveBeenCalled();
   } finally {
     surface.unmount();

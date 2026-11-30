@@ -96,9 +96,12 @@ function withStatusChange(
  * Where the rule would refuse it, the board asks the question (`question`), and a choice confirmed
  * sends the status change with that option, then a PATCH of the card's place (`rank`, and
  * `priority` for a lane move), and only then is the card placed. That PATCH's refusal leaves the
- * status as Dispatch changed it. A move of a card the board knew no parent or open child of that
- * Dispatch refuses under the rule asks the same question. A move tells its caller each time it
- * places the card (`OnPlaced`).
+ * status as Dispatch changed it. Closing the question while a chosen write is out ends the move
+ * (`writing`) without placing the card, so later drops and list reads do not wait on it; the
+ * write goes on, a later landing refreshes the board (`landStatusChange`), and a later refusal or
+ * stop is shown in `error` until the next move. A move of a card the board knew no parent or open
+ * child of that Dispatch refuses under the rule asks the same question. A move tells its caller
+ * each time it places the card (`OnPlaced`).
  *
  * With filters active, `labels` names the query the board actually renders (the same key the
  * List shares), so the optimistic write, rollback and refetch hit the list on screen; a
@@ -132,7 +135,9 @@ export function useBoardMoves(
 } {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string>();
-  const parentStatus = useParentStatusMove();
+  const parentStatus = useParentStatusMove({
+    onClosedWriteRefusal: setError,
+  });
   const { ask, move } = parentStatus;
   // The board says why a move was refused, over the card it rolled back. A move is one write to
   // its issue, so it goes in press order with every other write to that issue (`issue:<KEY>`) -
@@ -274,6 +279,7 @@ export function useBoardMoves(
         onPlaced?.();
         return;
       }
+      setError(undefined);
       // The status the move writes, where it moves the card to another column.
       const status = moved.input.status ?? undefined;
       const card = previous?.find((issue) => issue.key === key);

@@ -105,10 +105,13 @@ function ChoiceRow({
 /**
  * The question a status write asks when Dispatch's rule would refuse it (R24): a sibling of
  * `ConfirmDialog` on `useDialog`, so it traps focus, closes on Escape and gives focus back to the
- * control the person came from. A navigation closes it too, as Keep as it is does
- * (`useCloseOnNavigation`). It names the issues that hold the write, offers each choice those
- * issues allow with what its dry run says it changes, and "Keep as it is" and Cancel, which write
- * nothing. A choice is pressed only once its dry run has answered.
+ * control the person came from. A navigation closes it too, as Keep as it is, Cancel and the
+ * backdrop do (`useCloseOnNavigation`). Every way out closes the question at any time, including
+ * while a chosen write is out: the write goes on without the dialog so the reader can reach Stop
+ * trying in Pending changes, and a later refusal is shown by the surface outside any dialog. It
+ * names the issues that hold the write, offers each choice those issues allow with what its dry
+ * run says it changes, and "Keep as it is" and Cancel. A choice is pressed only once its dry run
+ * has answered.
  */
 export function ParentStatusDialog({ question }: { question: ParentStatusQuestion }): ReactNode {
   const keepRef = useRef<HTMLButtonElement>(null);
@@ -119,7 +122,6 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
   });
   useCloseOnNavigation(true, question.close);
   const title = `Move ${question.key} to ${statusText(question.status)}?`;
-  const closing = question.writing !== undefined;
   return (
     <>
       <div
@@ -172,22 +174,14 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
               {question.refusal}
             </p>
           )}
+          {/* Keep as it is and Cancel stay enabled while a choice is writing, as Escape and the
+              backdrop do: closing lets the chosen write go on so the reader can reach Stop trying
+              in Pending changes behind the dialog. */}
           <div className="flex items-center justify-end gap-2">
-            <button
-              className={buttonClasses}
-              disabled={closing}
-              onClick={question.close}
-              ref={keepRef}
-              type="button"
-            >
+            <button className={buttonClasses} onClick={question.close} ref={keepRef} type="button">
               Keep as it is
             </button>
-            <button
-              className={buttonClasses}
-              disabled={closing}
-              onClick={question.close}
-              type="button"
-            >
+            <button className={buttonClasses} onClick={question.close} type="button">
               Cancel
             </button>
           </div>

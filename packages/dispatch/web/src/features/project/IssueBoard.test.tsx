@@ -38,12 +38,13 @@ import {
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
+import { stoppedStatusChangeNote } from "../issue/parent-status/useParentStatusMove";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
 import { IssueBoard } from "./IssueBoard";
@@ -2791,6 +2792,91 @@ test("Shift+H of a card with an open child, its question's Move them with it lan
     ).toEqual([expect.stringContaining("Parent"), expect.stringContaining("Child")]);
   } finally {
     cleanup();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// INFRA-5613 R1: closing the board's parent-status question while a chosen write is out ends the
+// move without placing the card, so the board's scope and list reads are not held, and a later
+// stop or refusal is shown in the board's alert outside any dialog until the next move.
+test("board: writing - closing the question while a chosen write is out ends the move, and a later stop shows the stopped note until the next move", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["issues", "project", "CORE"] as const;
+  queryClient.setQueryData(queryKey, parentIssues);
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const hook = renderMoves(queryClient);
+  try {
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
+      await settle();
+    });
+    await act(async () => {
+      hook.result.current.question?.choose("include_children");
+      await settle();
+    });
+    expect(hook.result.current.question?.writing).toBe("include_children");
+    expect(boardMovesPending(queryClient)).toBe(1);
+
+    await act(async () => {
+      hook.result.current.question?.close();
+      await moved;
+    });
+    expect(hook.result.current.question).toBeUndefined();
+    expect(boardMovesPending(queryClient)).toBe(0);
+    expect(patchIssue).not.toHaveBeenCalled();
+
+    await act(async () => {
+      write.reject(new SendStoppedError());
+      await settle();
+    });
+    expect(hook.result.current.error).toBe(stoppedStatusChangeNote());
+    expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+
+    // The next move clears the stopped note.
+    await act(() => hook.result.current.moveCard("CORE-2", "todo", 0));
+    expect(hook.result.current.error).toBeUndefined();
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+test("board: writing - a chosen write that lands after the question closed refreshes the board without sending a rank PATCH", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["issues", "project", "CORE"] as const;
+  queryClient.setQueryData(queryKey, parentIssues);
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const hook = renderMoves(queryClient);
+  try {
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
+      await settle();
+    });
+    await act(async () => {
+      hook.result.current.question?.choose("include_children");
+      await settle();
+    });
+    await act(async () => {
+      hook.result.current.question?.close();
+      await moved;
+    });
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    expect(patchIssue).not.toHaveBeenCalled();
+    expect(hook.result.current.error).toBeUndefined();
+    expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+  } finally {
+    hook.unmount();
     patchIssue.mockRestore();
     statusChanges.mockRestore();
   }
