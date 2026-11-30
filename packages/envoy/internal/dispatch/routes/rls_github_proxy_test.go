@@ -310,6 +310,11 @@ func TestGitHubProxyEnforcesViewerRepositories(t *testing.T) {
 	t.Run("G2_a_repository_only_a_hidden_project_resolves_to_answers_not_installed", func(t *testing.T) {
 		rows := newProxyRows(t, true)
 		rows.requireHidden(t, proxyOpen, repoPriv, repoPrivParent, repoPrivDefault)
+		// The proxy keeps an answer for every reader of its client (githubapi's response cache), and
+		// proxyListed, who sees PRIV, reads PRIV's repositories held as proxyOpen's reads are: those
+		// kept answers are not proxyOpen's either, and GitHub is still sent nothing for them.
+		rows.requireProxied(t, proxyListed, repoPriv, repoPrivDefault)
+		rows.requireHidden(t, proxyOpen, repoPriv, repoPrivDefault)
 	})
 	t.Run("G3_a_repository_a_visible_and_a_hidden_project_share_is_proxied", func(t *testing.T) {
 		rows := newProxyRows(t, true)
