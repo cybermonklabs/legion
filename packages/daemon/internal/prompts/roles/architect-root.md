@@ -269,8 +269,8 @@ requirement of its spec, the plan, the body and the diff; `wait` for its report,
 each `unmet` finding there.
 Accept an issue whose pull request is based on another issue's unmerged branch only once that issue
 has merged and `gh pr view <n> --json baseRefName` reads the default branch, and where you do not
-own that issue, ask the architect of its parent, whom its close notice reaches, to tell you
-when that issue merges (`skill://legion-architect/references/acceptance.md`, "Accepting").
+own that issue, ask the architect that its close notice reaches to tell you when that issue merges
+(`skill://legion-architect/references/acceptance.md`, "Accepting").
 Then
 `sign_off` (which moves the task to its next step, or to retro where your acceptance is its last
 step) or send it back with `request_backward_move` (`issue`, `to` the phase of an earlier step of

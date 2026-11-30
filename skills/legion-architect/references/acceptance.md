@@ -23,8 +23,8 @@ Read, against the goal, every check and every requirement:
 4. `gh pr view <n> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
 
 - Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> --json baseRefName` reads the default branch.
-  Your prompt says how to set the base once that issue has merged.
-  Where you do not own that issue, ask its parent's architect (`role:legion-<project>-<parent key in lower case>-architect`), in a `dispatch comment` on it that mentions that role, to tell you on your role topic when that issue merges.
+  Your prompt says how to set the base and what to read again.
+  Where you do not own that issue, ask the architect its close notice reaches, the nearest architect above it that holds its role, else the tree root's, in a `dispatch comment` on it that mentions that role, to tell you on your role topic when that issue merges.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
