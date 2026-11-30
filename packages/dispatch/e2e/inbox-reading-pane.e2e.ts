@@ -831,15 +831,24 @@ test("an approval whose Verification changed since its request is approved from 
       await expect(strip, "the strip reads the request as approved").not.toContainText("Approved");
       const fit = await strip.evaluate((bar) => {
         const mark = bar.querySelector("[data-request-awaits]");
+        const title = bar.querySelector("[data-inbox-reading-title]");
         const previous = bar.querySelector("[data-inbox-previous]");
         const more = bar.querySelector("[data-inbox-more]");
-        if (mark === null || previous === null || more === null) {
-          throw new Error("the strip lost its mark or one of its controls");
+        if (mark === null || title === null || previous === null || more === null) {
+          throw new Error("the strip lost its mark, its title or one of its controls");
         }
+        // The mark's shown words, its first text, beside the words it reads out alone.
         const words = document.createRange();
-        words.selectNodeContents(mark);
+        words.selectNodeContents(mark.firstChild ?? mark);
+        // The item's key, the title's first text: drawn whole before the mark.
+        const key = document.createRange();
+        key.selectNodeContents(
+          document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode() ?? title
+        );
         return {
+          keyRight: key.getBoundingClientRect().right,
           lines: new Set([...words.getClientRects()].map((rect) => Math.round(rect.top))).size,
+          markLeft: mark.getBoundingClientRect().left,
           markRight: mark.getBoundingClientRect().right,
           moreRight: more.getBoundingClientRect().right,
           previousLeft: previous.getBoundingClientRect().left,
@@ -847,6 +856,9 @@ test("an approval whose Verification changed since its request is approved from 
         };
       });
       expect(fit.lines, "the strip's mark wraps").toBe(1);
+      expect(fit.keyRight, "the strip's mark covers the item's key").toBeLessThanOrEqual(
+        fit.markLeft + 0.5
+      );
       expect(fit.markRight, "the strip's mark runs under its controls").toBeLessThanOrEqual(
         fit.previousLeft + 0.5
       );

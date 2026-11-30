@@ -23,10 +23,11 @@ export const APPROVAL_REQUEST_WORDS = Object.freeze({
   approved: "Approved",
   approving: "Approving…",
   awaiting: "Awaiting approval",
-  /** After one document's name and version on a phone's reading strip: "Verification v2 awaits you". */
+  /** After a count on a phone's reading strip: "2 await you". */
+  await_you: "await you",
+  /** After one document's name and version on a phone's reading strip, read out and in its
+   *  title: "Verification v2 awaits you". */
   awaits_you: "awaits you",
-  /** After a count on a phone's reading strip: "2 documents await you". */
-  documents_await_you: "documents await you",
   documents: "Documents of this request",
   /** Dispatch's `ASK_EDITED`: a document of the request has a version the reader was not shown. */
   edited:
@@ -103,23 +104,32 @@ function stripName(name: string): string {
 
 /**
  * The request's state on a phone's reading strip (`PaneHead`'s `mark`) while a document of it
- * waits on the reader: which one, at the version the request names, or how many. The strip drew
- * the request's first document's chip alone, so a request whose spec stays approved while its
- * Verification document waits read "Approved v1" there, the fault this column fixes
- * (dispatch://INFRA-6757/spec#b-r-approve). One line: the strip holds one, and its title gives
- * up the width.
+ * waits on the reader: which one, at the version the request names, in the awaiting pill's
+ * colour, or how many. The strip drew the request's first document's chip alone, so a request
+ * whose spec stays approved while its Verification document waits read "Approved v1" there, the
+ * fault this column fixes (dispatch://INFRA-6757/spec#b-r-approve). One line, as wide as that
+ * chip: at 390 px the strip holds the item's key beside about 110 px of mark, and "Verification
+ * v2 awaits you" whole, 172 px, pushed the key under it and More off the screen. So "awaits you"
+ * is read out and shown as the mark's title, and the pill shows the document and its version.
  */
 export function RequestAwaits({ documents }: { documents: readonly RequestDocument[] }): ReactNode {
   const waiting = documents.filter(({ approved }) => approved === false);
   const only = waiting.length === 1 ? waiting[0] : undefined;
+  // Several waiting documents fit as a count; one is named, its "awaits you" read out alone.
+  const shown =
+    only === undefined
+      ? `${waiting.length} ${APPROVAL_REQUEST_WORDS.await_you}`
+      : `${stripName(only.document.name)} v${only.document.version}`;
   return (
     <span
       className={`${approvalPillClassName("awaiting", "compact")} whitespace-nowrap`}
       data-request-awaits=""
+      title={only === undefined ? shown : `${shown} ${APPROVAL_REQUEST_WORDS.awaits_you}`}
     >
-      {only === undefined
-        ? `${waiting.length} ${APPROVAL_REQUEST_WORDS.documents_await_you}`
-        : `${stripName(only.document.name)} v${only.document.version} ${APPROVAL_REQUEST_WORDS.awaits_you}`}
+      {shown}
+      {only === undefined ? null : (
+        <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span>
+      )}
     </span>
   );
 }
