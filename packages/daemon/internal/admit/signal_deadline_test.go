@@ -603,3 +603,38 @@ func TestATicksPassBeforeADueDeadlinesFiringLeavesTheFiringItsPass(t *testing.T)
 		t.Errorf("after the firing that came after the tick: %s, want the root started by the deadline's pass", got)
 	}
 }
+
+// S5: where a signal crosses its limit with no event, the firing of the project's one deadline
+// runs an admission pass. A tick's pass at the deadline's moment starts nothing below P0 and
+// records what it read of each series, the crossing among them. A report of model requests that
+// then arrives before the firing applies finds no series moved against that pass, so it runs no
+// pass of its own. The root the kills held at their limit must still start once the firing
+// applies: neither the tick nor the report may take the firing's pass away, which would leave the
+// root waiting for the next event that runs a pass.
+func TestAReportBetweenATicksPassAndADueDeadlinesFiringLeavesTheRootToStart(t *testing.T) {
+	pool := migratedPool(t)
+	lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 1}))
+	lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
+	acmeQueuedRoot(t, pool, gateQueued, "b")
+	lt.kill(t, pool, 1, clockAt(11, 25, 0))
+	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
+		t.Fatalf("after the kill's pass: %s, want the root held by the kills at their limit", got)
+	}
+	committed := committedDeadline(t, pool)
+	if !committed.Set || !committed.Due.Equal(clockAt(12, 25, 0)) {
+		t.Fatalf("the committed deadline is %+v, want 12:25:00, where the kill leaves its hour", committed)
+	}
+	lt.at(committed.Due)
+	tickThrough(t, pool, lt.admission, "tick-at-the-deadline")
+	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
+		t.Errorf("after the tick's pass at the deadline's moment: %s, want the root still waiting: the tick starts no issue below P0", got)
+	}
+	lt.at(committed.Due.Add(5 * time.Second))
+	lt.request(t, pool, "r1", committed.Due.Add(time.Second), 10)
+	afterReport := committedDeadline(t, pool)
+	applyThrough(t, pool, lt.admission, "signals", "fire-after-the-report", intake.SignalDeadline{At: committed.Due, Fence: committed.Fence})
+	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are [ACME-301]" {
+		t.Errorf("after the tick, a report and then the firing of the deadline committed at %s (fence %d): %s, want the root started; the report left the committed deadline at %+v",
+			committed.Due.Format("15:04:05"), committed.Fence, got, afterReport)
+	}
+}
