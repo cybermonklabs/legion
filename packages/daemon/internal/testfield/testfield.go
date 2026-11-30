@@ -32,14 +32,39 @@ func Read(text, key string) (string, error) {
 		if !ok {
 			continue
 		}
-		if strings.HasPrefix(value, `"`) {
-			unquoted, err := strconv.Unquote(value)
-			if err != nil {
-				return "", fmt.Errorf("the text gives %s as %s, which is no quoted string: %w", key, value, err)
-			}
-			value = unquoted
+		unquoted, err := unquote(value)
+		if err != nil {
+			return "", fmt.Errorf("the text gives %s as %s, which is no quoted string: %w", key, value, err)
 		}
-		return value, nil
+		return unquoted, nil
 	}
 	return "", fmt.Errorf("the text gives no %s field", key)
+}
+
+// Fields is every field of text by its key, for a test that compares the fields of a text as a
+// whole or reads one that may be absent (the map gives "" for it): each line `key: value`, cut at
+// its first `: `, with the first line of a key standing for it and its value as Read gives it. A
+// value that opens a quote and is no quoted string as a whole, as an inline list whose first item
+// is quoted is, stays as the encoder wrote it.
+func Fields(text string) map[string]string {
+	fields := map[string]string{}
+	for line := range strings.SplitSeq(text, "\n") {
+		key, value, ok := strings.Cut(line, ": ")
+		if _, seen := fields[key]; !ok || seen {
+			continue
+		}
+		if unquoted, err := unquote(value); err == nil {
+			value = unquoted
+		}
+		fields[key] = value
+	}
+	return fields
+}
+
+// unquote is value as the encoder wrote it, unquoted where it opens a quote.
+func unquote(value string) (string, error) {
+	if !strings.HasPrefix(value, `"`) {
+		return value, nil
+	}
+	return strconv.Unquote(value)
 }

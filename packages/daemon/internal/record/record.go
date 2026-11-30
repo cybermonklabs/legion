@@ -712,14 +712,12 @@ type ChildrenWait struct {
 }
 
 // WaitWords is the words ChildrenWait keeps beside its reason, as the issues table keeps them
-// (children_wait_words, one JSON object): the words after the bound that cut them, their author
-// and the time of the act, and the count the bound cut off or that more follows (texts.Words).
+// (children_wait_words, one JSON object): the words after the bound that cut them, with their
+// author, the time of the act, and the count the bound cut off or the mark that more follows
+// (texts.WordsMeta, which the object carries in its own keys, as a notice's words object does).
 type WaitWords struct {
-	Text string    `json:"text"`
-	By   string    `json:"by,omitempty"`
-	At   time.Time `json:"at,omitzero"`
-	Rest int       `json:"rest,omitempty"`
-	More bool      `json:"more,omitempty"`
+	Text string `json:"text"`
+	texts.WordsMeta
 }
 
 // WaitWordsOf is words as a wait keeps them, nil for none.
@@ -727,7 +725,7 @@ func WaitWordsOf(words *texts.Words) *WaitWords {
 	if words == nil || words.Text == "" {
 		return nil
 	}
-	return &WaitWords{Text: words.Text, By: words.By, At: words.At, Rest: words.Rest, More: words.More}
+	return &WaitWords{Text: words.Text, WordsMeta: texts.WordsMeta{By: words.By, At: words.At, Rest: words.Rest, More: words.More}}
 }
 
 // Words is the words as a block carries them.

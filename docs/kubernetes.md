@@ -3946,7 +3946,7 @@ This release adds fields to the payloads that its outbox queues:
 - A catch-up notice carries `catch_up.done`, the key of each issue that its architect owns and that is done, `catch_up.unreleased`, each child that the architect filed and did not release, and `catch_up.accepting`, the key of each issue that waits in accepting for the architect's acceptance.
   Each step of its `catch_up.gates` carries `document`, the step's document as a `dispatch://` link, and its kept approval carries its document in `catch_up.kept.document`.
 
-- An update-stalled notice carries `holds`, a word for what holds the round past its bound, and `refusal`, the runtime's refusal to replace the round's pod.
+- An update-stalled notice carries `holds`, a word for what holds the round past its bound, and `refusal`, the error the runtime gave when the replacement of the round's pod failed.
   It names the drift that the round was opened for as items: each changed image by its short digest in `update.images`, and the key of each changed setting in `update.settings`.
 
 - An update-stalled notice names who suspended each suspended claim that it lists (`update.waiting[].suspended_by`), `pause` for a claim that a project's pause stopped, whether or not that pause still owes the claim a launch, and whether a claim that it lists left the round's pod (`update.waiting[].left_round`).
@@ -4227,14 +4227,14 @@ For an issue with plan rows, the walk is the steps in `public.plan_steps` of the
 Through the wait the task stood at the held start's place, so where the issue goes to another step, the statement also moves the task to that step's place (`running_kind` and `position`), since the issue's phase and its task's place are two records of where it stands.
 It clears the held start, `children_wait_children` with it, which the shape check requires of every other phase.
 It clears `children_waited_at` as well: the earlier release's retry below hands a worker the phase entry its row already names, raised before the wait, and this release, rolled forward with the column standing, would refuse a completion of such an entry that arrives after the issue left its phase (workflow's `leftItsPhase`).
-Its `returning` list is the record of what it moved: the key and the phase it stands in now, whether its pull request merged (`merged`), and the held start, the held task, the held reason and the held children as they stood before the update, which the statement reads from the rows it moves (`moved`), since an update's `returning` gives the row it wrote.
+Its `returning` list is the record of what it moved: the key and the phase it stands in now, whether its pull request merged (`merged`), and the held start, the held task, the held reason, the held words and the held children as they stood before the update, which the statement reads from the rows it moves (`moved`), since an update's `returning` gives the row it wrote.
 It also returns the held children that merged during the wait (`held_merged`), as this release's return names them: each held child whose record stands at `done` with its pull request merged, with that pull request, in the order the wait recorded them.
-Keep it: the earlier release queues no start for any of these issues, and the statement clears the held task, the held reason and the held children, which say what each start was to hand its role.
+Keep it: the earlier release queues no start for any of these issues, and the statement clears the held task, the held reason and the held children, which say what each start was to hand its role; `held_words` is the words of another author behind the held reason (`children_wait_words`, one object of `text`, `by`, `at`, `rest` and `more`, null where the wait has none and on a wait an earlier release recorded, whose reason keeps its words inside the sentence).
 
 ```sql
 with moved as (
   select i.key, i.children_wait_start as held_start, i.children_wait_task as held_task, i.children_wait_reason as held_reason,
-    i.children_wait_children as held_children, i.generation, pr.merged, run.task, walk.after_position,
+    i.children_wait_words as held_words, i.children_wait_children as held_children, i.generation, pr.merged, run.task, walk.after_position,
     case
       when i.children_wait_start in ('planning', 'implementing') or pr.merged then i.children_wait_start
       when run.task is null then 'testing'
@@ -4284,7 +4284,7 @@ update public.issues as i
     children_wait_children = null, children_waited_at = null
   from moved
   where i.key = moved.key
-  returning i.key, i.phase, moved.merged, moved.held_start, moved.held_task, moved.held_reason, moved.held_children,
+  returning i.key, i.phase, moved.merged, moved.held_start, moved.held_task, moved.held_reason, moved.held_words, moved.held_children,
     moved.held_merged;
 ```
 
@@ -4294,7 +4294,7 @@ So, once the earlier daemon is up, start each one by hand, for the role of the p
 The earlier release's retry below starts the phase with a task of its own, whose reason is the operator's retry (`restartPhase` and `retryPhase` in that release's `workflow/engine.go`), so it carries neither the held task nor the held reason.
 Give each worker that work in a comment on the issue before the retry.
 Where the held start is `planning` or `implementing`, or `merged` is true, give the held task, since that task carries the reason (a tester's failures, a review's words).
-Otherwise the issue went from a held `testing`, `reviewing` or `accepting` to the phase the statement returned, by the rule above, which is `testing` on today's line: give the held start and the held reason, as this release's return names them in that step's task.
+Otherwise the issue went from a held `testing`, `reviewing` or `accepting` to the phase the statement returned, by the rule above, which is `testing` on today's line: give the held start, the held reason and the held words, as this release's return names them in that step's task, the words after the reason, as another author's, by their `by` at their `at`.
 In either case, name each child in `held_merged` with its pull request, as this release's return does; where it is null, no held child merged.
 For a tester, add the sentence every testing task of a parent ends with in this release (workflow's `baseMergeRun`), which the earlier release's task lacks, word for word, unless the held task you give ends with it already:
 
@@ -4450,7 +4450,7 @@ That is the one way the controller removes an issue pod whose workspace may hold
 A role whose running plugin predates the contract that added the op is asked all the same:
 its message tells it to push its work, let its subagents and background jobs finish or stop them, push what they made, put scratch evidence on Dispatch and end its turn, and its round ends at the bound whatever it does, so its pod is replaced like every other and the role resumes in its own session on the new image.
 A role on Claude Code, whose plugin is its pod image's own and which no install can move, keeps its pod and its plugin until the pod's idle release, and where the floor rises above its pod first, that same round carries it with no operator step ("Contract discipline" below).
-What holds a round past its bound is a claim under a suspension that holds (the operator's or the controller's, which the notice names with its holder), a pod replacement the cluster refuses, a pod the runtime cannot read, two pods at once, or no process in the round's pod where such a suspension holds a role of the round or the runtime cannot say which pod the issue's Sandbox holds,
+What holds a round past its bound is a claim under a suspension that holds (the operator's or the controller's, which the notice names with its holder), a pod replacement that fails (the notice names the runtime's error), a pod the runtime cannot read, two pods at once, or no process in the round's pod where such a suspension holds a role of the round or the runtime cannot say which pod the issue's Sandbox holds,
 and the daemon reports such a round to the project's controller as `update-stalled`, once, after the bound has passed.
 After this release deploys, move the project's controller onto this release's `skills/legion-controller`.
 The earlier playbook reads an `update-stalled` notice by its `waiting` entries, and for a role that did not answer and is not suspended it opens no ask: it sends that role the round's steps instead.
@@ -10026,9 +10026,9 @@ a replacement waits its pod out, its read up to `slow_command_timeout_seconds` a
 What the last sweep decided under the two limits is one line of `legion claims list` ("Contract discipline" above).
 
 A round that outlives its bound is told to the project's controller once, as an `update-stalled` notice, when the bound has passed and something still holds the round (`tellLateRound`, `tellUpdateStalled`).
-What holds it is a suspension that holds over an agent the round asks — the operator's or the controller's (`holdWords`, `holdsWordOf`), where each agent is named with its holder in its `suspended_by` — a pod replacement the cluster refuses (`ReplacePod`, or `ReplaceIssuePod` below), a pod the runtime cannot read (`tellUnreadPod`), no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`), or claims recording two pods at once.
+What holds it is a suspension that holds over an agent the round asks — the operator's or the controller's (`holdWords`, `holdsWordOf`), where each agent is named with its holder in its `suspended_by` — a pod replacement that fails (`ReplacePod`, or `ReplaceIssuePod` below), a pod the runtime cannot read (`tellUnreadPod`), no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`), or claims recording two pods at once.
 Its `holds` names that hold in one word (`operator` where the operator's suspension holds any agent of the round, `controller` where only the controller's does, `replacement-failed`, `pod-unread`, `no-process`, `no-pod` or `two-pods`), with the runtime's `refusal` where the replacement failed, and the notice names the issue, the round, the pod, the drift and every claim of the issue with a session that has not failed, a claim the round passed over included, with that claim's state and whether it answered (`noticeClaims`, `skill://legion-controller/references/escalation.md`).
-No process in the round's pod holds a round past its bound only where a suspension that holds is over an agent of the round, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement by issue below is refused or not offered.
+No process in the round's pod holds a round past its bound only where a suspension that holds is over an agent of the round, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement by issue below fails or is not offered.
 A pod the runtime cannot read decides nothing, so the round waits for a read that succeeds, and where a suspension that holds is over an agent of the same round, the notice names that suspension and its holder in place of the unread pod, since only a resume can end it.
 One round is told once, however many sweeps find it open.
 A round that waits for its roles before its bound is told to nobody, since the bound ends that wait by itself.
@@ -10113,7 +10113,7 @@ The pod's launcher reads the workspace first (`readPodWorkspace`), and that read
 The replacement's line names each member of the round that had not answered and whose work may be on the pod's disk (above), with a session now or with none (`lostClaims`), and where the replacement is made over a read that found work or failed, the issue's architect's `workspace-taken` notice names the same members.
 A member with no session now is named where an agent of it registered in the pod and it forgot that session since, as a launch that forgets the role's lost session does: that worker's unpushed work was on the disk.
 A member whose work cannot be on the pod's disk is left out, whatever it records by then, as a role that never ran an agent and is refused for the pod with no session is ([The daemon's own Dispatch credential](#the-daemons-own-dispatch-credential-dispatch_token_broker)).
-A replacement by issue that the cluster refuses is retried at the next sweep, and past the bound it is told as a refused `ReplacePod` is.
+A replacement by issue that fails is retried at the next sweep, and past the bound it is told as a failed `ReplacePod` is, with the runtime's error in `refusal`.
 
 A launch reads the same rule when it runs (`roundPodEndsAtLaunch`, the Sandbox runtime's `RoundPodEnds`, `relaunch.go`).
 Under the pod's launch turn, a launch that would keep the live pod of its issue asks the daemon whether the round over that pod ends by this rule, so the round's bound is read when the launch runs and not when its claim was resumed.

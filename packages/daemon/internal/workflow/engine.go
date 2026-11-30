@@ -692,8 +692,8 @@ func retryCause(retry PhaseMove) string {
 // retried start (childrenHold): the daemon's own sentence, which names who retried, and the
 // architect's words, where it gave any, apart for a block to carry, by the architect at the time of
 // the retry (PhaseMove.At), as the restarted role's task carries them (PhaseAssignment).
-func retryHeldCause(retry PhaseMove) (string, *texts.Words) {
-	if words := wordsOf(retry.Reason, string(claim.RoleArchitect), retry.At); words != nil {
+func retryHeldCause(retry PhaseMove) (string, *record.WaitWords) {
+	if words := record.WaitWordsOf(wordsOf(retry.Reason, string(claim.RoleArchitect), retry.At)); words != nil {
 		return "the architect retried this held phase", words
 	}
 	return retryCause(retry), nil

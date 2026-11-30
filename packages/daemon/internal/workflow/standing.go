@@ -276,25 +276,25 @@ func earlierWorkingCopy(task, key, opening string) (int, bool) {
 	return start + 1, true
 }
 
-// CarriedTaskText is the text of its task's block that a task carries, as the version of the plan
+// carriedTaskText is the text of its task's block that a task carries, as the version of the plan
 // gives it: the text of a version an owner gave (record.PlanVersion.Givers), trimmed, and none for
 // a version no owner gave. Version 0 of a default plan holds Legion's text, the same words for
 // every such task, which names its task (defaultTask) and its steps in its fields and is given by
 // no owner, so a run on it carries no text; a later version the owner gave an issue of a group that
 // runs the default steps holds the owner's, which it carries.
-func CarriedTaskText(version record.PlanVersion, text string) string {
+func carriedTaskText(version record.PlanVersion, text string) string {
 	if len(version.Givers()) == 0 {
 		return ""
 	}
 	return strings.TrimSpace(text)
 }
 
-// CarriedTaskWords is the words CarriedTaskText gives, as the block that carries them names them:
+// CarriedTaskWords is the words carriedTaskText gives, as the block that carries them names them:
 // by the giver the store added last (record.PlanVersion.Givers), at the time that giver first gave
 // the version (record.PlanVersion.GivenAt). A version no owner gave carries no words, the zero
 // Words.
 func CarriedTaskWords(version record.PlanVersion, text string) texts.Words {
-	text = CarriedTaskText(version, text)
+	text = carriedTaskText(version, text)
 	if text == "" {
 		return texts.Words{}
 	}
@@ -325,7 +325,7 @@ func ownersText(w Walk) *texts.Words {
 // which every start task sent after the version passes, the stored task of an owed entry
 // (record.PhaseRow.EntryTask) among them. A task a record drew carries the text in its task_text
 // block (taskTextBlock), added after its last block where the task was composed on text no owner
-// gave (CarriedTaskText) and holds none, as every task of a phase worker's plan task does
+// gave (carriedTaskText) and holds none, as every task of a phase worker's plan task does
 // (carriesTaskText), and drawn with the giver and the time words names, as a composing draws it
 // (ownersText); a task an earlier release composed in prose carries it in its owners part
 // (ownersPart), which is written again with today's opening sentence and names no giver or time,

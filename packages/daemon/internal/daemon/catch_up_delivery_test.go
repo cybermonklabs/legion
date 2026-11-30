@@ -239,9 +239,19 @@ func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsDecodedAndTellsTheSentenc
 			}
 			enqueueOutbox(t, d.pool, d.records, row)
 
-			queued, published := d.deliver(t)
-			if queued.CatchUp.Relaunch != tc.sentence {
-				t.Fatalf("the row holds the sentence of %d characters, want the whole of %d: the row keeps what main queued", len(queued.CatchUp.Relaunch), len(tc.sentence))
+			_, published := d.deliver(t)
+			// The delivery leaves the row as it found it (the lane finishes it after the run): the row
+			// the store holds after the run still carries main's catch_up.relaunch whole.
+			rows := catchUpRows(t, d.pool, "LEGION-1")
+			if len(rows) != 1 {
+				t.Fatalf("%d catch-ups of LEGION-1 in the outbox after the delivery, want main's row still queued", len(rows))
+			}
+			stored, err := record.DecodeOutboxPayload(rows[0])
+			if err != nil {
+				t.Fatalf("main's catch-up row does not decode after the delivery: %v", err)
+			}
+			if notice, ok := stored.(record.Notice); !ok || notice.CatchUp == nil || notice.CatchUp.Relaunch != tc.sentence {
+				t.Fatalf("the row holds %+v after the delivery, want the sentence of %d characters in catch_up.relaunch: the row keeps what main queued", stored, len(tc.sentence))
 			}
 			if len(published) != 1 {
 				t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))

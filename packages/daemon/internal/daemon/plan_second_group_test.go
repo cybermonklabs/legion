@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 )
 
 // secondGroup is the row of the experiment planning that an issue holds when it is drawn into
@@ -76,7 +77,7 @@ func TestTheSecondGroupTakesAChangeOfTheTextOfDefault(t *testing.T) {
 	r.plan()
 	implementer := r.worker(claim.RoleImplementer)
 	first := takeText(implementer)
-	if taskFieldsOf(first)["task"] != "default" || strings.Contains(first, "<task_text") || strings.Contains(first, now) {
+	if testfield.Fields(first)["task"] != "default" || strings.Contains(first, "<task_text") || strings.Contains(first, now) {
 		t.Fatalf("the implementer's start task = %q,\nwant it to run the task default and carry no owner's text: the issue runs the project's default steps, which hold no text of their own", first)
 	}
 

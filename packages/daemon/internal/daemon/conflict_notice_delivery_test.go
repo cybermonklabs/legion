@@ -193,6 +193,61 @@ func TestConflictNoticeRequeuesAfterTheSameHeadConflictsAgain(t *testing.T) {
 	}
 }
 
+// The conflict delivery a notice's row carries fences it by the pull request, its head and the
+// notice's owner, not by its base, and a retarget on GitHub changes the base under the head it
+// keeps (a synchronize that names the new base) while the workflow queues no other notice for the
+// head it has told. The row holds the base the pull request had when it was queued; the delivery
+// tells the base it has when the owner's session holds the role, as main's text, drawn then, did.
+func TestAConflictNoticeNamesTheBaseThePullRequestHasWhenItIsDelivered(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	publisher := &holderPublisher{}
+	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, key, claim.RoleTester))
+	publisher.setAbsent(topic)
+	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
+		Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: time.Now().Add(-2 * time.Minute)}
+	applyFact(t, pool, "github", "conflict-first", read, engine)
+	read.ReadAt = read.ReadAt.Add(time.Minute)
+	applyFact(t, pool, "github", "conflict-second", read, engine)
+	rows := roleMessageRows(t, pool, key)
+	if len(rows) != 1 {
+		t.Fatalf("role messages after the confirmed conflict = %+v, want the one conflict notice", rows)
+	}
+	queued, err := record.DecodeOutboxPayload(rows[0])
+	if err != nil {
+		t.Fatalf("the queued conflict notice does not decode: %v", err)
+	}
+	stored, err := queued.(record.RoleMessage).Record()
+	if err != nil || stored.(*texts.ConflictNoticeRecord).ConflictsWith != "main" {
+		t.Fatalf("the queued conflict notice holds %+v, %v; want a record of the base main", stored, err)
+	}
+
+	applyFact(t, pool, "github", "retargeted", intake.PullRequestSynchronized{
+		Repo: read.Repo, Number: read.Number, Branch: "legion/" + key, Base: "release", HeadSHA: read.HeadSHA, Before: read.HeadSHA,
+	}, engine)
+	if after := roleMessageRows(t, pool, key); len(after) != 1 || after[0].ID != rows[0].ID {
+		t.Fatalf("role messages after the retarget = %+v, want the one row queued before it", after)
+	}
+
+	token := launchedClaim(t, sup, key, key, claim.RoleTester)
+	machine, ok := sup.Machine(token)
+	if !ok {
+		t.Fatal("the tester has no claim")
+	}
+	publisher.setAbsent()
+	publisher.holdBy(func() string { return machine.Claim().Session })
+	drainAt(t, runner, 4*time.Minute, "the tester's launch holds the role")
+	_, delivered := publisher.snapshot()
+	want := record.ConflictNotice(key, &record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: "release"})
+	if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != noticeSummary(texts.ConflictNotice, key) ||
+		!reflect.DeepEqual(delivered[0].payload, &want) {
+		t.Fatalf("delivered %+v, want one conflict notice to the tester that names the base release", delivered)
+	}
+}
+
 // A conflict notice main's release queued is a role message with its body and its conflict
 // delivery and no kind. The runner publishes it once as its body, at the urgency the list gives the
 // conflict notice for the tester, under the kind's summary, and the workflow tells the conflict

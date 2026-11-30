@@ -1,6 +1,9 @@
 package testfield
 
-import "testing"
+import (
+	"maps"
+	"testing"
+)
 
 func TestReadGivesTheValueOfAFieldAsTheEncoderWroteIt(t *testing.T) {
 	t.Parallel()
@@ -16,6 +19,22 @@ func TestReadGivesTheValueOfAFieldAsTheEncoderWroteIt(t *testing.T) {
 		got, err := Read(text, tc.key)
 		if err != nil || got != tc.want {
 			t.Errorf("Read(%q) = %q, %v, want %q", tc.key, got, err, tc.want)
+		}
+	}
+}
+
+func TestFieldsGivesEveryFieldByItsKeyAsReadGivesIt(t *testing.T) {
+	t.Parallel()
+	text := "kind: worker-died\nissue: LEGION-1\nwhy: \"it said \\\"no\\\"\\nand left\"\nempty: \nother: x: y\n" +
+		"steps[2]: \"a b\",c\nissue: LEGION-2\nno colon in this line\n"
+	want := map[string]string{"kind": "worker-died", "issue": "LEGION-1", "why": "it said \"no\"\nand left", "empty": "",
+		"other": "x: y", "steps[2]": "\"a b\",c"}
+	if got := Fields(text); !maps.Equal(got, want) {
+		t.Errorf("Fields = %q, want %q: each key's first line, a quoted string unquoted, an inline list that opens a quote as written, and no entry for a line with no field", got, want)
+	}
+	for key := range want {
+		if read, err := Read(text, key); err == nil && read != Fields(text)[key] {
+			t.Errorf("Read(%q) = %q but Fields gives %q", key, read, Fields(text)[key])
 		}
 	}
 }

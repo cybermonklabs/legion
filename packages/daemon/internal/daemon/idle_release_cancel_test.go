@@ -18,13 +18,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // namesStop says whether task is a pod-wake record of the wake of kind whose stopped_by is stop.
 func namesStop(task, kind, stop string) bool {
-	fields := taskFieldsOf(task)
+	fields := testfield.Fields(task)
 	return fields["kind"] == string(texts.PodWake) && fields["wake"] == kind && fields["stopped_by"] == stop
 }
 
@@ -328,7 +329,7 @@ func TestACancelAfterASettlementWakeTellsTheRoleTheSettlement(t *testing.T) {
 
 	starts := startRequestsOf(t, rig.pool, rig.issue.Key)
 	settled := cancelledSettlement(rig.issue.Key, "head1 failed build")
-	if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || !maps.Equal(taskFieldsOf(starts[0].Task), settled) {
+	if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || !maps.Equal(testfield.Fields(starts[0].Task), settled) {
 		t.Fatalf("queued starts = %+v, want the cancel's one start of the implementer with a task that has the fields %v: the settlement reaches the role only through it, and the pod never went away",
 			starts, settled)
 	}
@@ -449,7 +450,7 @@ func TestACancelAfterASettlementWakeKeepsACheckLookQueuedForTheRole(t *testing.T
 	starts := startRequestsOf(t, rig.pool, rig.issue.Key)
 	settled := cancelledSettlement(rig.issue.Key, "head1 failed build")
 	if len(starts) != 2 || starts[0].CheckLook != 1 || !starts[0].CheckOpenedAt.Equal(opened) || starts[0].Task != lookTask ||
-		starts[1].Role != claim.RoleImplementer || starts[1].CheckLook != 0 || !maps.Equal(taskFieldsOf(starts[1].Task), settled) {
+		starts[1].Role != claim.RoleImplementer || starts[1].CheckLook != 0 || !maps.Equal(testfield.Fields(starts[1].Task), settled) {
 		t.Fatalf("queued starts = %+v, want the check's look as it was queued and then the cancel's start of the implementer with a task that has the fields %v: the look is no wake's start",
 			starts, settled)
 	}

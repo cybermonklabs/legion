@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 )
 
 // defaultText is Legion's text of the task default, where its owner gave none.
@@ -285,11 +286,11 @@ func plannerUnder(key, task string) string {
 // holdsOwnersText fails the test unless task, the start task of who, carries want as its task's
 // text and none of not. An owner's text is in the task's text block, on a line of its own. Legion's
 // text of the task default (defaultText) is given by no owner, so a run on it carries no text
-// (workflow.CarriedTaskText): the task names the task default in its fields and holds no text block.
+// (workflow's carriedTaskText): the task names the task default in its fields and holds no text block.
 func holdsOwnersText(t *testing.T, who, task, want string, not ...string) {
 	t.Helper()
 	if want == defaultText {
-		if taskFieldsOf(task)["task"] != planwords.DefaultTask || strings.Contains(task, "<task_text") {
+		if testfield.Fields(task)["task"] != planwords.DefaultTask || strings.Contains(task, "<task_text") {
 			t.Fatalf("the %s's start task = %q,\nwant it to run the task default and carry no text block", who, task)
 		}
 	} else if !strings.Contains(task, "\n"+want+"\n</task_text>") {

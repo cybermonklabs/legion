@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -73,7 +74,7 @@ func holdsText(t *testing.T, who, task, want, was string) {
 // place of the step the task is for, and the steps of the task in the order they run.
 func holdsStep(t *testing.T, who, task, name string, step int, steps ...string) {
 	t.Helper()
-	fields := taskFieldsOf(task)
+	fields := testfield.Fields(task)
 	var ran []string
 	for item := range strings.SplitSeq(fields["steps["+strconv.Itoa(len(steps))+"]"], ",") {
 		if unquoted, err := strconv.Unquote(item); err == nil {

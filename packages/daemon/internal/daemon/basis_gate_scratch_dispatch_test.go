@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
@@ -475,7 +476,7 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 	}
 	// The planner's task is the phase-assignment record, which names the ancestor R's spec is a view
 	// on (view_of): the readers' prompts say what a view's requirements and Coverage line are.
-	if fields := taskFieldsOf(r.entryTask(root.Key, claim.RolePlanner)); fields["kind"] != string(texts.PhaseAssignment) || fields["view_of"] != parent.Key {
+	if fields := testfield.Fields(r.entryTask(root.Key, claim.RolePlanner)); fields["kind"] != string(texts.PhaseAssignment) || fields["view_of"] != parent.Key {
 		t.Fatalf("the planner's task of %s has the fields %v, want a %s record with view_of: %s", root.Key, fields, texts.PhaseAssignment, parent.Key)
 	}
 	r.ready(root.Key)

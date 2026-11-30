@@ -2779,7 +2779,8 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 // the record its fields hold (record.RoleMessage.Record), at the urgency its builder decided; for
 // a row of no kind, which an earlier release queued, its body as the text it is, at med, the
 // urgency the list gives a role message that no rule names. A conflict notice's row of no kind is
-// one of these, and the conflict delivery it carries fences it and changes nothing it tells. Both
+// one of these and tells its body as it was queued; its row of a kind tells the record it holds
+// with the base drawn again from the pull request (conflictRoleMessage). Both
 // deliveries of a role message call it (roleMessage, conflictRoleMessage), each naming the summary
 // its publish goes under.
 func roleMessageTold(row record.OutboxRow, payload record.RoleMessage) (message any, urgency texts.Urgency, err error) {

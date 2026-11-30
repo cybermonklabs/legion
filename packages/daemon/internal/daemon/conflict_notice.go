@@ -17,8 +17,12 @@ import (
 
 // conflictRoleMessage uses held delivery because the conflict can still require the owner's
 // attention after that role resumes. A stale row finishes without waking the role. It tells what
-// the row's own fields hold, as any role message does (roleMessageTold): the pull request's head
-// is fenced by the row's conflict delivery, so the record queued with it names that head.
+// the row's own fields hold, as any role message does (roleMessageTold), with the one field the
+// row's conflict delivery does not fence drawn again: the delivery pins the pull request, its head
+// and the notice's owner, not its base, and a retarget can change the base under the same head
+// (workflow's pullRequestSynchronized) while the workflow never queues the notice again, so the
+// record's conflicts_with is the base the pull request has now. A row of no kind, which an earlier
+// release queued, tells its body.
 func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.supervisor == nil {
 		return errors.New("conflict notice executor has no claim supervisor")
@@ -27,9 +31,10 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	role, _ := token.Role() // DecodeOutboxPayload validates the token.
 	notice := *payload.Conflict
 	var issue *record.Issue
+	var pr *record.PullRequest
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		issue, err = workflow.ConflictNoticeAt(ctx, r.records, tx, row.Issue, notice, token)
+		issue, pr, err = workflow.ConflictNoticeAt(ctx, r.records, tx, row.Issue, notice, token)
 		return err
 	}); err != nil {
 		return err
@@ -42,6 +47,9 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	message, urgency, err := roleMessageTold(row, payload)
 	if err != nil {
 		return err
+	}
+	if told, kinded := message.(*texts.ConflictNoticeRecord); kinded {
+		told.ConflictsWith = pr.Base
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: role,
 		what: "the conflict notice for " + row.Issue, summary: noticeSummary(texts.ConflictNotice, row.Issue),

@@ -22,6 +22,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -321,7 +322,7 @@ func (r *personHandoverRig) restsOn(ancestor, root string, standing phase.Phase)
 
 // startTaskText is the text of the start task held, which the claim of key's architect holds as the
 // claim store keeps it (pending_task_deliveries.task): what the proof reads the fields of
-// (taskFieldsOf) and the records of (texts.Render) beside the structured record the claim store
+// (testfield.Fields) and the records of (texts.Render) beside the structured record the claim store
 // keeps with it (storedTask.Kept). It fails unless the claim still holds that delivery, so no
 // other task's text is read for it.
 func (r *personHandoverRig) startTaskText(key string, held storedTask) string {
@@ -355,7 +356,7 @@ func (r *personHandoverRig) keepsNoApprovalFrom(key string, held storedTask, fro
 		}
 	}
 	text := r.startTaskText(key, held)
-	if named := taskFieldsOf(text)["approved"]; named != "" {
+	if named := testfield.Fields(text)["approved"]; named != "" {
 		version, err := strconv.Atoi(named)
 		if err != nil {
 			t.Fatalf("the start task %s of %s names approved version %q, which is no number: %v", held.ID, key, named, err)
@@ -767,7 +768,7 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 	if started.Kept.KeptApproval != (record.KeptApproval{}) {
 		t.Fatalf("the start task of %s after its re-admission keeps the approval %+v, want none: no person approved its document", readmitted.root.Key, started.Kept.KeptApproval)
 	}
-	if named := taskFieldsOf(r.startTaskText(readmitted.root.Key, started))["approved"]; named != "" {
+	if named := testfield.Fields(r.startTaskText(readmitted.root.Key, started))["approved"]; named != "" {
 		t.Fatalf("the start task %s of %s after its re-admission names the approved version %s, want no approval of its document named", started.ID, readmitted.root.Key, named)
 	}
 	r.keepsNoApprovalFrom(readmitted.root.Key, started, readmitted.rootVersion)
@@ -788,7 +789,7 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 	// The task's text names that approval as its kept-decisions record's approved and latest, and the
 	// way of a view on an approved ancestor is the architect's prompt's (roles/architect-root.md),
 	// beside the first act the task names: claim, request approval, register the gate.
-	fields := taskFieldsOf(r.startTaskText(four.root.Key, started))
+	fields := testfield.Fields(r.startTaskText(four.root.Key, started))
 	if fields["approval_step"] != "spec" || fields["approved"] != fmt.Sprint(four.ownApproval.Version) || fields["latest"] != fmt.Sprint(latest) ||
 		fields["first_act[3]"] != "claim,request_approval,register_gate" {
 		t.Fatalf("the start task %s of %s after its re-admission has the fields %v, want its kept-decisions record to name approved: %d and latest: %d of the spec step, and the first act that requests approval and registers the gate",

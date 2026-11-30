@@ -617,7 +617,7 @@ func taskTextOpeningOf(t *testing.T, task string) string {
 }
 
 // A start's task composed on Legion's own text of the task default carries no task_text block,
-// since no owner gave that text (CarriedTaskText), and a later version an owner gives changes the
+// since no owner gave that text (carriedTaskText), and a later version an owner gives changes the
 // text of the running task: the send of the task a claim holds adds the block, so the owner's text
 // reaches the worker. The block stands on a line of its own after the last block of the task's
 // record, or after its fields where it has none, ahead of a reviewer's round, and in the first
@@ -676,10 +676,10 @@ func TestAHeldTaskComposedOnNoOwnersTextTakesTheTextALaterVersionGives(t *testin
 	}
 
 	byOwner := record.PlanVersion{Source: record.PlanSourceDefault, GivenBy: "legion-legion-legion-208-architect"}
-	if got := CarriedTaskText(record.PlanVersion{Source: record.PlanSourceDefault}, "The project's default steps."); got != "" {
-		t.Errorf("CarriedTaskText of version 0 of a default plan = %q, want none: no owner gave it", got)
+	if got := carriedTaskText(record.PlanVersion{Source: record.PlanSourceDefault}, "The project's default steps."); got != "" {
+		t.Errorf("carriedTaskText of version 0 of a default plan = %q, want none: no owner gave it", got)
 	}
-	if got := CarriedTaskText(byOwner, "  "+now+"\n"); got != now {
-		t.Errorf("CarriedTaskText of a version an owner gave = %q, want %q", got, now)
+	if got := carriedTaskText(byOwner, "  "+now+"\n"); got != now {
+		t.Errorf("carriedTaskText of a version an owner gave = %q, want %q", got, now)
 	}
 }

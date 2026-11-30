@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -118,25 +118,11 @@ func (r *ownerStepsRig) lookOpens(c *stepClaimant) (time.Time, string) {
 	c.answer()
 	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
 	c.waitState(supervise.StateWorking)
-	_, value, ok := strings.Cut(prompt.Message, "\ncheck_opened_at: ")
-	if !ok {
-		t.Fatalf("the production check task gives no check identity: %s", prompt.Message)
-	}
-	raw, _, _ := strings.Cut(value, "\n")
-	value, err := strconv.Unquote(raw)
-	if err != nil {
-		t.Fatalf("the task's check identity %s is no quoted string: %v", raw, err)
-	}
-	opened, err := time.Parse(time.RFC3339Nano, value)
+	opened, err := time.Parse(time.RFC3339Nano, testfield.Of(t, prompt.Message, "check_opened_at"))
 	if err != nil {
 		t.Fatalf("the task's check identity is not an RFC3339 instant: %v", err)
 	}
-	_, lookID, ok := strings.Cut(prompt.Message, "\nlook_id: ")
-	if !ok {
-		t.Fatalf("the production check task gives no look id: %s", prompt.Message)
-	}
-	lookID, _, _ = strings.Cut(lookID, "\n")
-	return opened, lookID
+	return opened, testfield.Of(t, prompt.Message, "look_id")
 }
 
 // reattach is c's pane coming up in its claim's latest launch, which must resume c's own session:

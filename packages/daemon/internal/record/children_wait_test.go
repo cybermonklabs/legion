@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // A parent's wait on its open children round-trips whole: the held start it keeps in
@@ -106,7 +107,7 @@ func TestStoreRoundTripsTheWordsBehindAHeldStart(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	since := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
-	words := &WaitWords{Text: "re-run the checks on the merged head", By: "architect", At: since.Add(-time.Minute), Rest: 12, More: true}
+	words := &WaitWords{Text: "re-run the checks on the merged head", WordsMeta: texts.WordsMeta{By: "architect", At: since.Add(-time.Minute), Rest: 12, More: true}}
 
 	waiting := issueFixture("LEGION-240")
 	waiting.Phase = phase.AwaitingChildren

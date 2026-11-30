@@ -61,7 +61,7 @@ type childrenHold struct {
 	// architect's retry. The move's notice carries them in a block of their own, by their author at
 	// their time (awaitingChildrenNotice), and the wait keeps them apart from its reason
 	// (record.ChildrenWait.Words) for the task a rebuilt return gives (returnTask).
-	CauseWords *texts.Words
+	CauseWords *record.WaitWords
 	// Open is each open Dispatch child of the parent, with the status that holds it and the issue
 	// above it a blocked_by link of its own names (record.OpenChild, Engine.childrenOpen). A move
 	// names at least one.
@@ -159,7 +159,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 		children[i] = child.Key
 	}
 	issue.ChildrenWait = &record.ChildrenWait{Start: hold.Start, Task: hold.Task, Reason: reason, Since: now, Children: children,
-		Words: record.WaitWordsOf(hold.CauseWords)}
+		Words: hold.CauseWords}
 	issue.ChildrenWaitedAt = &now
 	if err := e.writeIssueOn(ctx, tx, issue, w); err != nil {
 		return err
@@ -346,18 +346,18 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 // its author's words, by the reviewer or by the login of the person who wrote it, at the time of
 // the review, cut where a person wrote it as the next implementer's task cuts it (rejectionBody).
 // The other triggers have no words.
-func heldCause(trigger TriggerKind, from, to phase.Phase, handoff record.PhaseRow, reason string, now time.Time) (string, *texts.Words) {
+func heldCause(trigger TriggerKind, from, to phase.Phase, handoff record.PhaseRow, reason string, now time.Time) (string, *record.WaitWords) {
 	switch {
 	case trigger == TriggerBackward:
 		by := RoleFor(from)
-		return fmt.Sprintf("moved back to %s by the %s", to, by), wordsOf(reason, string(by), now)
+		return fmt.Sprintf("moved back to %s by the %s", to, by), record.WaitWordsOf(wordsOf(reason, string(by), now))
 	case trigger == TriggerReviewApproved:
 		return "a review approved the head", nil
 	case trigger == TriggerReviewRejected:
 		if handoff.Decision == nil {
 			return "a review asked for changes", nil
 		}
-		return "a review asked for changes", rejectionBody(*handoff.Decision)
+		return "a review asked for changes", record.WaitWordsOf(rejectionBody(*handoff.Decision))
 	}
 	return fmt.Sprintf("the %s completed %s", RoleFor(from), from), nil
 }
@@ -404,9 +404,9 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) 
 		notice.Summary = summary
 		words["summary"] = hold.Replaced.Words["summary"]
 	}
-	if held := hold.CauseWords; held != nil && held.Text != "" {
+	if held := hold.CauseWords; held != nil {
 		notice.HeldWords = held.Text
-		words["held_words"] = texts.WordsMeta{By: held.By, At: held.At, Rest: held.Rest, More: held.More}
+		words["held_words"] = held.WordsMeta
 	}
 	if len(words) > 0 {
 		notice.Words = words

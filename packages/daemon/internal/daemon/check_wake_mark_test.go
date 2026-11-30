@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -67,7 +68,7 @@ func TestACheckWakeRowIsToldByItsMarkNotByWhenItComesDue(t *testing.T) {
 			t.Fatalf("the earlier release's retry row's second run: %v", err)
 		}
 		task := checkLookTaskOf(t, pool, root.Key)
-		fields := taskFieldsOf(task)
+		fields := testfield.Fields(task)
 		if fields["woken_by"] != "retry" || fields["retry_of"] != "look bound" || strings.Contains(task, "<summary") {
 			t.Errorf("the look an earlier release's retry row started is woken_by %q with retry_of %q (a summary block: %t), want retry, naming look bound as why, with no summary: "+
 				"the row is that release's retry, due again at %s after its failed attempt, past the late report's wake_at %s",
@@ -108,7 +109,7 @@ func TestACheckWakeRowIsToldByItsMarkNotByWhenItComesDue(t *testing.T) {
 			t.Fatalf("the report's check_wake row: %v", err)
 		}
 		task := checkLookTaskOf(t, pool, root.Key)
-		fields := taskFieldsOf(task)
+		fields := testfield.Fields(task)
 		block := "\n<summary by=\"" + string(claim.RoleTester) + "\" at=\"" + reported.Format(time.RFC3339Nano) + "\">\n" + summary + "\n</summary>"
 		if fields["woken_by"] != "named" || fields["retry_of"] != "" || !strings.Contains(task, block) {
 			t.Errorf("the look the tester's own wake started is woken_by %q with retry_of %q, want named, with no retry_of and the summary %q in a block by the tester at %s",
@@ -161,15 +162,4 @@ func checkLookTaskOf(t *testing.T, pool *store.Pool, issue string) string {
 	}
 	t.Logf("the look's task:\n%s", start.Task)
 	return start.Task
-}
-
-// taskFieldsOf is each `key: value` line of task by its key.
-func taskFieldsOf(task string) map[string]string {
-	fields := map[string]string{}
-	for line := range strings.SplitSeq(task, "\n") {
-		if key, value, ok := strings.Cut(line, ": "); ok {
-			fields[key] = value
-		}
-	}
-	return fields
 }
