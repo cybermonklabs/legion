@@ -254,7 +254,7 @@ func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, liv
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(room)); err != nil {
 		return false, err
 	}
 	through := cursor.heldThrough()
@@ -500,7 +500,7 @@ func (c *roomCatchUps) catchUp(ctx context.Context, room string) {
 		// the room is closed as the move's own notice closes it (documentRoomsMoved), and a room
 		// whose close fails is read again after the next LISTEN (recheckMovedRooms).
 		c.settled(room)
-		service.closeMovedRoom(ctx, room)
+		service.closeMovedRoom(ctx, roomID(room))
 	default:
 		c.settled(room)
 	}

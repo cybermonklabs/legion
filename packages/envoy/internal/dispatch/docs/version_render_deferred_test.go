@@ -359,7 +359,7 @@ func raceWithAnUnclassifiedUpdate(t *testing.T, service *Service, serverURL, doc
 		}
 	}
 	testcleanup.Add(t, releaseRoom)
-	if err := lockDocumentRoom(ctx, holder, room); err != nil {
+	if err := lockDocumentRoom(ctx, holder, roomID(room)); err != nil {
 		t.Fatalf("take the advisory lock of the room %s: %v", room, err)
 	}
 	replica.mu.Lock()

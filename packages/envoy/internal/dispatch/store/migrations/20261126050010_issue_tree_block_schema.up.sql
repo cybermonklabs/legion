@@ -31,10 +31,10 @@
 --
 -- It also moves `check`'s `subject` and `program`, which 20261125125701_graph_supertags_check_subject
 -- declared read from version 6 and 20261126040700 moved to `creatable_since` 9, to `creatable_since`
--- 10, and leaves their `since` at 6: this release reads them and creates neither. The release
--- after #5416 that records real deploys has not shipped yet, and until it does no build creates a
--- check that names what it reads: their `creatable_since` moves with each block schema bump, one
--- above the version the file declares, until that release sets its final value. A build of
+-- 10, and leaves their `since` at 6: this release reads them and creates neither. Until a release
+-- that records real deploys sets their final value, no build creates a check that names what it
+-- reads: their `creatable_since` moves with each block schema bump, one above the version the file
+-- declares. A build of
 -- version 8 already reads them and creates neither, so the move changes nothing it does.
 --
 -- A type is a node of the store, and the server installs the schema it builds from those nodes,

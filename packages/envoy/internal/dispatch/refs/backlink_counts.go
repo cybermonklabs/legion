@@ -351,7 +351,7 @@ func blockLinkCarried(fromKind, alias string, deleted bool) string {
 // and the kinds the view answers from the tuples alone, with no projection row behind them (its
 // store class, migrations 20261126050001 and 20261126050002), which the graph read's store arm
 // reads by the same lists (keyedStoreArm): storeArmPointers out of any node, and
-// storeArmPlacements and authored_by out of a node of the kinds cybermonklabs/legion#4193 adds
+// storeArmPlacements and authored_by out of a node of the interaction and reasoning kinds
 // (graphstore.KindInteraction and the three beside it); an issue's relations, child_of and needs,
 // which issues and issue_links project, and duplicate_of and filed_from, which no row does, beside
 // a document's attached_to, the part_of to its issue the view answers by that name (migration

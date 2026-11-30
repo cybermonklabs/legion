@@ -98,28 +98,24 @@ import (
 // shows the spelling the change made. An A this renderer version wrote is compared byte for byte
 // alone.
 
-// CarriedReviewReasonPrefix opens the reason of every review Dispatch carries forward to a later
-// version, and is what tells such a review from one a person wrote on the version it names: the
-// number that follows it is the version the person approved. The Legion daemon reads the same
-// words from its own module (intake.CarriedApprovalReasonPrefix), which no import can share.
-const CarriedReviewReasonPrefix = model.CarriedReviewReasonPrefix
-
 // restoreReason is the reason a review carried to a version restoring the approved text records,
 // naming the version of the approval it stands for (approvalOrigin), where that version's text is
-// the text restored. Like every carried reason, it is written from CarriedReviewReasonPrefix
-// rather than spelling that opening itself, so the sentence and its reader
-// (model.CarriedFromVersion) cannot drift apart.
-const restoreReason = CarriedReviewReasonPrefix + "%d: this version's text is that version's, unchanged."
+// the text restored. Like every carried reason, it is written from model.CarriedReviewReasonPrefix,
+// which opens the reason of every review Dispatch carries forward to a later version, rather than
+// spelling that opening itself, so the sentence and its reader (model.CarriedFromVersion) cannot
+// drift apart. The Legion daemon reads the same words from its own module
+// (intake.CarriedApprovalReasonPrefix), which no import can share.
+const restoreReason = model.CarriedReviewReasonPrefix + "%d: this version's text is that version's, unchanged."
 
 // restoreCarriedReason is restoreReason where the approval restored is itself a carry: it names the
 // version the person approved (approvalOrigin), then the version whose text is restored, the one
 // that approval was carried to (restoredReason).
-const restoreCarriedReason = CarriedReviewReasonPrefix + "%d: this version's text is version %d's, unchanged, which that approval was carried to."
+const restoreCarriedReason = model.CarriedReviewReasonPrefix + "%d: this version's text is version %d's, unchanged, which that approval was carried to."
 
 // carriedReasonPrefix opens the reason of every review a carry case records, naming the version
-// of the approval it stands for (approvalOrigin): CarriedReviewReasonPrefix and the version. The
-// changes of the cases that carried follow it, joined, and carriedReasonEnd closes it.
-const carriedReasonPrefix = CarriedReviewReasonPrefix + "%d: "
+// of the approval it stands for (approvalOrigin): model.CarriedReviewReasonPrefix and the version.
+// The changes of the cases that carried follow it, joined, and carriedReasonEnd closes it.
+const carriedReasonPrefix = model.CarriedReviewReasonPrefix + "%d: "
 
 // carriedReasonEnd closes a carried reason after the changes it names (carryVerdict).
 const carriedReasonEnd = ", were the whole change since it."
@@ -255,11 +251,11 @@ func carryToLatest(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifa
 // queryDocumentStatement reports whether the document $1 is a query node of a converted issue -
 // its issue holds an issue_trees row and its node carries the supertag query - as ReviewStandJoin
 // reads it for every gate.
-const queryDocumentStatement = `
+var queryDocumentStatement = `
 	select exists (
 		select 1 from artifacts a
 		join issue_trees t on t.issue_key = a.issue_key
-		join graph_nodes n on n.kind = '` + graphstore.KindArtifact + `' and n.id = a.ref_key and n.supertag = '` + graphstore.SupertagQuery + `'
+		join graph_nodes n on ` + graphstore.QueryNodeSQL("n", "a") + `
 		where a.id = $1::uuid)`
 
 // textCarries reports whether an approval of artifactID carries to a later version by its text
@@ -386,7 +382,7 @@ func readVersionDefinitions(ctx context.Context, tx pgx.Tx, artifactID string, a
 				where v.kind = '`+graphstore.KindVersion+`' and v.id = a.ref_key || '@v' || $3::int::text)
 			else (select q.attributes->>'`+graphstore.AttributeDefinitionVersion+`'
 				from graph_nodes q
-				where q.kind = '`+graphstore.KindArtifact+`' and q.id = a.ref_key and q.supertag = '`+graphstore.SupertagQuery+`')
+				where `+graphstore.QueryNodeSQL("q", "a")+`)
 			end
 		from artifacts a
 		where a.id = $1

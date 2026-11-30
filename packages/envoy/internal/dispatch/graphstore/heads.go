@@ -497,17 +497,11 @@ var headWriteStatement = `
 // tables had when it was made, which it keeps until an ANALYZE or a change of a table's definition
 // drops it. A generic plan made while a probed table held a few pages reads it by a sequential
 // scan, which costs less than an index probe there, and goes on doing so once a block after the
-// rooms grow. Measured on 2026-11-25 by docs' TestThePassLockTimeGrowsLinearlyWithTheRoom as it
-// then stood, timing the first pass over each of six rooms in one database, with the statistics
-// of a near-empty graph_tuples: planRoomBlocks' read of the moved blocks scanned
-// issue_room_blocks once for each of 20,000 blocks, 54,048 rows each, in 36.7 s; blockAuthors
-// scanned document_block_texts once for each of 20,000 blocks, 34,066 rows each, in 33.8 s; and
-// the head write scanned issue_room_blocks, document_blocks, document_block_texts, artifacts and
-// issues once for each of 2,342 targets, in 7.3 s. Under a statement timeout of 45 s the
-// reconciliation's pass over 20,000 blocks took 7.04 times its pass over 4,682 (medians 55.9 s and
-// 7.9 s), above the bound it then held, 6.40; with no timeout that measurement ran 33 min 36 s. A
-// custom plan costs the planning of each run of a statement, and each of those reads runs once
-// over all its blocks, so a transaction plans it once, not once a block.
+// rooms grow: planRoomBlocks' read of the moved blocks, blockAuthors and the head write each then
+// scan a whole table once for each block or target they probe, so a pass's time grows with the
+// square of its room's blocks rather than with their number. A custom plan costs the planning of
+// each run of a statement, and each of those reads runs once over all its blocks, so a
+// transaction plans it once, not once a block.
 //
 // A request's own transactions are left out - a version write (docs' writeVersionTx) and the api
 // routes' head writes - and run under the server's default plan_cache_mode: a route that writes a

@@ -773,10 +773,12 @@ func (b *issueTreeBuilder) underPage(order []refs.Target) map[refs.Target]bool {
 
 // commentAnchorsStatement is the stored anchor of each comment $1 names that holds one: the
 // document anchor of comments.anchor, which the comments read answers as model.Anchor, or the node
-// anchor of comments.node_anchor (R31), beside the state of the node it names, read off that
-// node's graph_nodes row by the store kind and id the anchor holds. No comment holds both.
-const commentAnchorsStatement = `
-	select c.id::text, c.anchor, c.node_anchor, n.state
+// anchor of comments.node_anchor (R31), beside the state of the node it names, read through the
+// stale test (anchoredNodeStateExpr) over its graph_nodes row by the store kind and id the anchor
+// holds. No comment holds both.
+var commentAnchorsStatement = `
+	select c.id::text, c.anchor, c.node_anchor,
+	       case when c.node_anchor is not null then ` + anchoredNodeStateExpr(`n`, `c.node_anchor->>'node_kind'`, `c.node_anchor->>'node_id'`) + ` end
 	from comments c
 	left join graph_nodes n on c.node_anchor is not null and n.kind = c.node_anchor->>'node_kind' and n.id = c.node_anchor->>'node_id'
 	where c.id = any($1::uuid[]) and (c.anchor is not null or c.node_anchor is not null)`

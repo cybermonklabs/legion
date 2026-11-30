@@ -769,7 +769,7 @@ func TestATypedBlocksOwnTextIsNoNodeOfTheTreeRead(t *testing.T) {
 	createReferenceAPIProject(t, handler, "TOWN")
 	issue := createDigestIssue(t, handler, database, "TOWN", "A typed block's own text", ":::criterion{#k1}\nThe board answers each reader.\n:::\n", false)
 	key := issue.Key
-	tree := readDecisionDocument(t, database, key, issueTreeName)
+	tree := readDecisionDocument(t, database, key, docs.IssueTreeName)
 	succeeded(t, "alice writes a requirement, a paragraph and a callout into the issue's own fragment", editDocument(t, handler, tree.id, insertAtEnd(
 		":::requirement{#or1}\n"+ownTextRequirementWords+"\n:::\n\n"+ownTextProseWords+"\n\n"+
 			":::callout{#oc1 kind=\"note\" title=\"\"}\n"+ownTextCalloutWords+"\n\n- "+ownTextItemWords+"\n- The second item of the callout's list.\n:::\n")))

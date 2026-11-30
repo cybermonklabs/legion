@@ -80,9 +80,10 @@ var storeWriteCallSites = map[string]string{
 	// One pointer tuple a request appends, retracts or retargets out of a node of an issue
 	// (has_kind, triggered_by, constrained_by, prevented_by): the issue's owner lock, with the
 	// owner lock of the check's document for an append or a retarget of a prevented_by (api's
-	// lockReasoningOwners), then one Write of the tuple, or Retarget, which takes the node's row and
-	// writes through Write. It appends no event. Its order is the order
-	// TestEveryStoreWriteTakesOneLockOrder proves of Write, after the owner locks
+	// lockReasoningOwners), then, for a retarget, the node's row and the pointers it holds
+	// (graphstore.PlanRetarget), and one batch that appends the tuples through QueueWrite and
+	// writes their head rows. It appends no event. Its order is the order
+	// TestEveryStoreWriteTakesOneLockOrder proves of Write and Retarget, after the owner locks
 	// writeReasoningNodes takes first too.
 	"api/reasoning_write.go#writeReasoningPointer": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// One node's state a request writes or settles (api/node_state.go): the issue's owner lock,
@@ -233,23 +234,21 @@ var storeWriteCallSites = map[string]string{
 	// (kind, id) with their state tuples at the sentinel. Its driver removes a document no lens
 	// stands on, and a document a lens with a finding stands on too, holding each step that run
 	// takes in turn, the lens's and the finding's node rows and their state tuples among them.
-	// createIssueTree is an issue's tree artifact (R5 of the issue-tree spec): its node and its
-	// part_of to the issue through QueueNodes before the artifacts row that names the node and
-	// the issue_trees row, queued at the head of its caller's write phase, whose transaction holds
-	// the issue's owner lock and causes what the write stated under the event it appends - the
-	// order of the write it shares with createIssue's spec (the node, then the row), which
-	// TestEveryStoreWriteTakesOneLockOrder proves of the node write. createDecisionsQuery is the
-	// decisions query node of an issue born converted (T12b of the issue-tree plan): in the same
-	// queued step, after the tree's issue_trees row and the spec's document_rooms row, its node and
-	// its part_of through QueueNodes before the artifacts row naming the node, then its empty
-	// version 1 and that version's node, and createIssue causes what both stated under
-	// issue.created through QueueCaused. api's TestEveryObjectNodeWriterTakesTheStoreLockOrder runs
-	// createIssue born converted and holds it to those steps.
+	// docs/issue_room_plan.go#Queue writes an issue room's own artifacts (R5 of the issue-tree
+	// spec), as docs.PlanIssueTree and docs.PlanDecisionsQuery plan them: each node and its
+	// part_of to the issue through QueueNodes before the artifacts row that names the node, and
+	// for the tree the issue_trees row. createIssue queues both at the head of its write phase,
+	// whose transaction holds the issue's owner lock, the tree's rows, then the spec's
+	// document_rooms row, then the decisions query's, and causes what both stated under
+	// issue.created through QueueCaused - the order of the write it shares with createIssue's spec
+	// (the node, then the row), which TestEveryStoreWriteTakesOneLockOrder proves of the node
+	// write; the conversion runs each in its own transaction (writeRoomArtifact).
+	// api's TestEveryObjectNodeWriterTakesTheStoreLockOrder runs createIssue born converted and
+	// holds it to those steps.
 	"api/artifact_removal.go#removeArtifact":       "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/artifact_removal.go#removedDocumentNodes": "api#TestARemovalStatesItsDocumentGoneInTheStoreLockOrder",
-	"api/artifacts.go#createIssueTree":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	"docs/issue_room_plan.go#Queue":                "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/broadcasts.go#writeBroadcast":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	"api/issue_create.go#createDecisionsQuery":     "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/message_delivery.go#insertSessionReply":   "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/messages.go#createStoredMessage":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/reviews.go#openApprovalAsk":               "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
@@ -410,9 +409,10 @@ var storeWriteCallSites = map[string]string{
 	"docs/daemon_thread_step.go#queueDaemonThreadMoves": "docs#TestANodeUnderADaemonThreadMovesUnderItsIssue",
 	// R6's conversion of an issue into its room (docs.ConvertIssue), one transaction an issue
 	// under its owner lock and then each room's lock in sorted order: the tree, the query nodes and
-	// the decisions query, the moves of the blocks, the asks and the pointers at the old addresses,
+	// the decisions query - the tree and the decisions query each as the room's planner plans it
+	// (writeRoomArtifact) - the moves of the blocks, the asks and the pointers at the old addresses,
 	// then the facts its passes stated, caused under each document's artifact.version.
-	"docs/issue_conversion.go#writeTree":           "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+	"docs/issue_conversion.go#writeRoomArtifact":   "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	"docs/issue_conversion.go#writeQueries":        "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	"docs/issue_conversion.go#writeDecisionsQuery": "refs#TestCausedTakesTheStoreLockOrder",
 	"docs/issue_conversion.go#writeMoves":          "graphstore#TestEveryStoreWriteTakesOneLockOrder",
@@ -461,7 +461,7 @@ var storeWriteCallSites = map[string]string{
 	"graphstore/write.go#Write":                 "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	"graphstore/write.go#WriteState":            "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// Retarget moves one pointer through Write, after the row of the node it moves it out of
-	// (planRetarget, its read phase).
+	// (PlanRetarget, its read phase).
 	"graphstore/reasoning.go#Retarget": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// AddLensKind adds one kind to the lens catalogue through Write: the kind's constraint and
 	// lens_kind nodes in ascending (kind, id) and the constrained_by tuple between them, at the
@@ -503,7 +503,7 @@ var storeWriteCallSites = map[string]string{
 	// store write of its own, after the rows its path already holds: it stamps only the ask's node the
 	// answer's write took and appends the tuples last, so the site names the test that proves Caused's
 	// order.
-	"docs/version_render.go#closeSatisfiedApprovalRequests": "refs#TestCausedTakesTheStoreLockOrder",
+	"docs/digest_fill.go#closeSatisfiedApprovalRequests": "refs#TestCausedTakesTheStoreLockOrder",
 	// The publisher's record of a batch, which splices the store's arms into its statement, and
 	// its record of a fallback pass, which splices in what each published copy delivered.
 	"outbox/mentions.go#recordFallbackCopies": "outbox#TestAFallbackCopyThePassPublishedIsADelivery",

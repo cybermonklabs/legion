@@ -159,7 +159,7 @@ func TestCensusTableRunsOnlyTheTablesReadsUnderTheReadBound(t *testing.T) {
 				writes = &writeReading{c: &classifier{ctx: ctx, census: spy, catalog: spy}, statements: classified.statements, changedBy: map[string]string{}, reviewed: reviewedTriggers}
 			}
 			entry := &MigrationCensus{}
-			if err := censusTable(ctx, spy, row.touched, readBoundOptions(row.tableLimit, row.readTimeout), lockBound{setting: lockTimeoutSetting}, entry, writes); err != nil {
+			if err := censusTable(ctx, spy, row.touched, readBoundOptions(row.tableLimit, row.readTimeout), lockBound{setting: LockTimeoutSetting}, entry, writes); err != nil {
 				t.Fatalf("censusTable: %v", err)
 			}
 			if len(spy.savepoints) == 0 {
@@ -207,7 +207,7 @@ func TestCensusTableFailsByNameWhenTheEndOfItsReadsOutlastsTheReadBound(t *testi
 			t.Parallel()
 			ctx := context.Background()
 			spy := &spyTx{Tx: readBoundTx(t, ctx), plant: "select pg_sleep(10)"}
-			err := censusTable(ctx, spy, TouchedTable{Name: "things"}, readBoundOptions(CensusTableLimit, row.readTimeout), lockBound{setting: lockTimeoutSetting}, &MigrationCensus{}, &writeReading{})
+			err := censusTable(ctx, spy, TouchedTable{Name: "things"}, readBoundOptions(CensusTableLimit, row.readTimeout), lockBound{setting: LockTimeoutSetting}, &MigrationCensus{}, &writeReading{})
 			if len(spy.savepoints) == 0 || !spy.savepoints[0].planted {
 				t.Fatalf("the plant did not run where the reads' savepoint ends (%d savepoints)", len(spy.savepoints))
 			}

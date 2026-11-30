@@ -131,12 +131,12 @@ func requireMarkedByItsSettlement(t *testing.T, database *store.Store, issueKey,
 	}
 }
 
-// requireTwinNamesGap fails unless the coverage read over the tuples of issueKey, which the
-// coverage route answers through (issueCoverageOverTuples), read on its own, names line among its
+// requireTwinNamesGap fails unless the coverage read of issueKey, which the coverage route answers
+// through (issueCoverage), read on its own, names line among its
 // gaps.
 func requireTwinNamesGap(t *testing.T, deps Deps, database *store.Store, issueKey, line string) {
 	t.Helper()
-	coverage, err := directServer(deps).issueCoverageOverTuples(context.Background(), database.Pool, model.Actor{Kind: "user", ID: "alice"}, issueKey, nil)
+	coverage, _, err := directServer(deps).issueCoverage(context.Background(), database.Pool, model.Actor{Kind: "user", ID: "alice"}, issueKey, nil)
 	if err != nil {
 		t.Fatalf("read the coverage of %s over the tuples: %v", issueKey, err)
 	}

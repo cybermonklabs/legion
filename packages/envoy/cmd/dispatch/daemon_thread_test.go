@@ -198,7 +198,7 @@ func readDaemonThreadWritten(t *testing.T, database *store.Store, spec string) d
 // daemonThreadApprovalStatement is the newest review of the document $1 names, with what the gate
 // compares of it (docs.ReviewStandJoin, docs.ReviewStandColumns): the row the approval read's
 // latest-review statement reads for one document (api/reviews.go).
-const daemonThreadApprovalStatement = `
+var daemonThreadApprovalStatement = `
 	select ` + docs.ReviewReadColumns + `, ` + docs.ReviewStandColumns + `
 	from artifact_reviews` + docs.ReviewStandJoin + `
 	where artifact_reviews.artifact_id = $1::uuid

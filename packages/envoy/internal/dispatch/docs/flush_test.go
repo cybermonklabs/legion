@@ -48,7 +48,7 @@ func TestAFlushStoresTheRoomsHeldUpdateOnceWithItsCredit(t *testing.T) {
 	var point roomPoint
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
-		if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		if err := lockDocumentRoom(ctx, tx, roomID(artifactID)); err != nil {
 			return err
 		}
 		var err error

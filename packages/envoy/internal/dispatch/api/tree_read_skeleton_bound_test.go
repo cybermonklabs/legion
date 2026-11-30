@@ -1460,11 +1460,22 @@ func requireSkeletonShape(t *testing.T, s *readCostServer, issues []*skeletonIss
 // issue of the largest spec, as many as the issue of the most comments holds.
 const skeletonSpecComments = 9_252
 
+// skeletonSpecStatements is the most statements per reading the spec view beside
+// skeletonSpecComments comments may send: the delta of pg_stat_statements' calls over every
+// top-level statement of the run's database and role, divided by the readings, the count its line
+// prints. The read answers its page of skeletonCommentPage comments in about 30 statements, however
+// many comments the spec's blocks hold. A read that sent a statement for each comment of its page
+// would send about 200 more, and its p90 rises above skeletonBoundMS only on a slow machine, so the
+// p90 alone does not catch it. Twice the count is a bound that does not grow with the comments and
+// that no machine's speed moves.
+const skeletonSpecStatements = 60.0
+
 // requireCommentedSpec writes, through this head's route, skeletonSpecComments comments on the
 // spec's blocks of issue, each a person's, anchored in the paragraph of one requirement by its
 // block (AnchorInput's block_id), and reads the spec view once the block index and the window arm
-// owe nothing: its p90 is at most skeletonBoundMS, and across its node pages it answers the 200
-// newest of those comments, with a comments_before naming the oldest of them.
+// owe nothing: its p90 is at most skeletonBoundMS, its statements per reading at most
+// skeletonSpecStatements, and across its node pages it answers the 200 newest of those comments,
+// with a comments_before naming the oldest of them.
 func requireCommentedSpec(t *testing.T, statements *skeletonStatements, s *readCostServer, conn *pgx.Conn, issue *skeletonIssue) {
 	t.Helper()
 	started := time.Now()
@@ -1483,8 +1494,13 @@ func requireCommentedSpec(t *testing.T, statements *skeletonStatements, s *readC
 	skeletonAnalyze(t, conn, side)
 	path := "/api/v1/issues/" + issue.key + "/tree?view=" + graphstore.QuerySpec
 	label := fmt.Sprintf("%s (%s), the spec view beside %d comments on its blocks", issue.key, issue.label, skeletonSpecComments)
-	if p90 := msOf(measureSkeletonRead(t, statements, s, label, path).p90); p90 > skeletonBoundMS {
+	reading := measureSkeletonRead(t, statements, s, label, path)
+	if p90 := msOf(reading.p90); p90 > skeletonBoundMS {
 		t.Errorf("%s has p90 %.1f ms, above %.0f", label, p90, skeletonBoundMS)
+	}
+	if calls := reading.database.calls; calls > skeletonSpecStatements {
+		t.Errorf("c-tree-read-bound: %s sends %.1f statements per reading, above %.0f: a read's statements must not grow with the comments it answers",
+			label, calls, skeletonSpecStatements)
 	}
 	pages := walkSkeletonPages(t, label, skeletonServerFetch(s), path, issueTreePageSize)
 	type listedComment struct {
@@ -1750,9 +1766,10 @@ func requireSkeletonUnpaged(t *testing.T, label string, fetch skeletonFetch, tar
 // (tree-read-db-medians.sh): each value the delta of pg_stat_statements' total_exec_time over every
 // statement of the run's database and role, divided by the readings (skeletonDatabaseTimeOf). Beside
 // it, a line of its own prints the narrower measure those medians were taken with, which nothing
-// judges. It fails where a read's p90 is above skeletonBoundMS, and where a statement of a loader
-// the read with no view sends runs more than once per reading of it or is not in
-// pg_stat_statements, and it records each count, page and bound it reads otherwise and goes on.
+// judges. It fails where a read's p90 is above skeletonBoundMS, where the spec view beside the
+// comments on its blocks sends more than skeletonSpecStatements statements per reading, and where a
+// statement of a loader the read with no view sends runs more than once per reading of it or is not
+// in pg_stat_statements, and it records each count, page and bound it reads otherwise and goes on.
 func TestTheTreeReadAnswersTheSkeletonWithinItsBounds(t *testing.T) {
 	began := time.Now()
 	t.Cleanup(func() {

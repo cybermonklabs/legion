@@ -109,7 +109,7 @@ func TestTheConversionPassesOverAnIssuePastTheRoomsBound(t *testing.T) {
 	logged := new(logtest.Buffer)
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	defer service.Shutdown(context.Background())
-	if err := docs.NewIssueRoomStep(service, database, slog.New(slog.NewTextHandler(logged, nil))).Tick(ctx); err != nil {
+	if err := docs.NewIssueRoomStep(service, database, slog.New(slog.NewTextHandler(logged, nil)), nil).Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
 	line := logged.Lines("passed over an issue")

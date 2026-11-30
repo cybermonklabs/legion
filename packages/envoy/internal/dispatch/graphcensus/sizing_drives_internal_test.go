@@ -412,9 +412,9 @@ func passDrives(t *testing.T) []StoreDrive {
 		Counts: map[StoredKind][]string{{graphstore.KindIssue, graphstore.TupleAffects}: {"component_relation"}},
 	}, {
 		// A retarget of a lens's has_kind from trade-off to inversion, two kinds the catalogue's
-		// seed holds, as the pointer route makes one (api's writeReasoningPointer, through
-		// graphstore.Retarget): the retraction of trade-off and the assertion of inversion, which
-		// the term pointer_retarget counts.
+		// seed holds, through graphstore.Retarget, which writes the move graphstore.PlanRetarget
+		// answers, as the pointer route (api's writeReasoningPointer) does: the retraction of
+		// trade-off and the assertion of inversion, which the term pointer_retarget counts.
 		Name: retargetDrive, Database: database,
 		Sites: []string{retargetDrive, "graphstore/write.go#Write"},
 		Ready: func(t *testing.T) {

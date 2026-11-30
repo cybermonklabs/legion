@@ -41,9 +41,10 @@ type objectKind struct {
 	// An issue's and a document's row also names its node (node_kind and node_address, migration
 	// 20261116092210), and such a row is read while it names none, so a row whose node an earlier
 	// build wrote with no part_of and named nowhere is walked too; an issue's row is read as well
-	// while it names a parent its node does not hang under, which the release before's PATCH leaves
-	// (issueRowUnmarked). named is whether the row is read for its name alone: it names no node,
-	// and its node marker is set (not unmarked, not unmarkedDocument) or it is a retired
+	// while it names a parent its node does not hang under, or names none while its node still
+	// hangs under one, each of which the release before's PATCH leaves (issueRowUnmarked). named
+	// is whether the row is read for its name alone: it names no node, and its node marker is set
+	// (not unmarked, not unmarkedDocument) or it is a retired
 	// document's, so its batch names it and writes no node for it (writeObjectBatch); it is false
 	// for an ask and a message. A row that would be read for its name alone is not read where the
 	// store holds its node in another project (nodeInAnotherProject): no pass can name it, since
@@ -175,11 +176,29 @@ var documentObjectKind = objectKind{kind: graphstore.KindArtifact, read: `
 	owners: `select coalesce(issue_key, ''), id::text from artifacts where ref_key = any($1::text[])`}
 
 // issueRowUnmarked is the test that the issues row aliased i is one its row marker does not mark:
-// it names no node, or it names a parent its node's child_of does not name, which only the release
-// before's issue PATCH leaves, setting parent_key in place on a marked row (store.IssueParentMoved).
-// graph_edges' old child_of arm answers such a row, and the object pass states the child_of that
-// names its parent, after which the store answers it.
-const issueRowUnmarked = `(i.node_kind is null or (i.parent_key is not null and ` + store.IssueParentMoved + `))`
+// it names no node, or it names a parent its node's child_of does not name
+// (store.IssueParentMoved), or it names no parent while its node's child_of names one
+// (issueParentLeft). Only the release before's issue PATCH leaves either of the last two, setting
+// or clearing parent_key in place on a marked row and appending no tuple. graph_edges' old
+// child_of arm answers a moved parent, and no arm answers a cleared one, since the tuple arm
+// answers a child_of only while the row names that parent; the object pass states the child_of
+// claim of the parent the row names, or of none, which retracts every other parent the node holds,
+// after which the tuples answer what the row says.
+var issueRowUnmarked = `(i.node_kind is null or (i.parent_key is not null and ` + store.IssueParentMoved + `)
+	or (i.parent_key is null and ` + issueParentLeft + `))`
+
+// issueParentLeft is the test that the node the issues row aliased i names states a child_of now:
+// the newest tuple of some far end of its child_of asserts it (graphstore.CurrentTupleRead), read
+// through graph_tuples_current, whose predicate the kind and the to_kind it states prove. It
+// stands under an OR and ends in `offset 0`, as store.IssueParentMoved does and for the same
+// reason.
+var issueParentLeft = `exists (
+      select 1 from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.asserted`,
+	`t.from_kind = i.node_kind and t.from_id = i.node_address and t.kind = '`+graphstore.TupleChildOf+`'
+		  and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+      ) held
+      where held.asserted
+      offset 0)`
 
 // ObjectRowStands answers whether a row of kind stands at id, for a kind the backfill writes a
 // node for from its rows (objectKinds), and false for any other kind. The sweep of an orphaned
@@ -645,7 +664,8 @@ func derefText(value *string) string {
 // (nameArtifactNodes); an issue's child_of to the parent its row names, as a claim
 // (issueParentClaims), so graph_edges answers that parent from the store once the row names its
 // node, and a parent the release before moved in place on a marked row replaces the one the node
-// held. Then it names each node on its issue's or document's row (node_kind and node_address),
+// held, and one it cleared in place is retracted. Then it names each node on its issue's or
+// document's row (node_kind and node_address),
 // after the node rows, as the lock order on api/inbox_read.go's markInboxReadThreads has a
 // projection row follow its node, and last it writes the head rows of every node it named, once
 // (graphstore.WriteHeads), the last rows a write takes. A document retired since the batch was read is owed no live

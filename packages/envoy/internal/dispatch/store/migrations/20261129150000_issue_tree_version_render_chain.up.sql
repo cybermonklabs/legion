@@ -1,0 +1,36 @@
+-- 20261129150000_issue_tree_version_render_chain.up.sql — the issues above a version's issue, as
+-- the version's record read them at its cut.
+--
+-- A version's record (docs.IssueTree.QueryRecord) is built from the walk of its issue's tree at
+-- the cut its version_renders row records, and two parts of that walk are no facts of the tuple
+-- log: whether the issue is a view, and of which issue (docs.ViewOf, R23), which decides what the
+-- spec query takes, and the issues above it, whose nodes the walk's second part reads. Both are
+-- judged from the issues' rows, their rows of issue_views and their requirement nodes (docs'
+-- viewChainStatement), which hold no history: once an ancestor closes, a read of the version would
+-- judge another chain and answer another record than the one its digest was taken of. The row
+-- records the chain beside the cut:
+--
+--   view_chain  the chain from the version's issue up, as the version's record read it: one object
+--               per issue, the issue first, with its key, whether it was done, whether its row of
+--               issue_views let it be a view and whether it held a requirement node. The writer
+--               that gives the row its cut writes it in the same statement (docs.QueueVersionRender
+--               from the record's walk, docs' versionRenderCutStatement in SQL), and a walk at the
+--               row's cut judges the view and the issues above from it (docs' readChainAt): the
+--               tree read of a version, a version's record read again, and the fill of an owed
+--               digest. Null on a row that holds no cut, and on a row of a version no query's
+--               record covers, which owes no digest and at whose cut no walk reads.
+--
+-- The partial index version_renders_cut serves the walk's read of a recorded chain (docs'
+-- recordedChainStatement): the row of a document of the issue that recorded a chain with the cut
+-- whose seq and time the walk reads at. Without it that read takes every version_renders row of
+-- every document of the issue, at every digest fill, every tree read at a version and every walk
+-- of the tree; with it, the rows of that one cut. Only a row that records a chain is in it.
+--
+-- Rolling deploy. The column is additive and nullable with no default, so the ALTER is a catalog
+-- change that rewrites no row. version_renders is created by a migration of this same release
+-- (20261120220000), and the release before names it nowhere, so no row holds a cut taken without
+-- this column, and the index is built over a table no release before this one writes. Rolling back
+-- past this migration is an image rollback alone; the column and the index left behind are read by
+-- nothing that release runs.
+alter table version_renders add column view_chain jsonb;
+create index version_renders_cut on version_renders (read_seq, at) where view_chain is not null;

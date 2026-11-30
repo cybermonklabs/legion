@@ -99,31 +99,28 @@ import { type ApiRequest, type ApiRequests, expectLoadSettled, watchApiRequests 
  * 3. `c-views`: "each filter draws its view read's rows", on `seedWholeIssue` and
  *    `seedSpineCases`, in `e2e/issue-page-t-reads.e2e.ts` too.
  * 4. `c-fresh`: "a write is drawn without a reload": a status picked in the page's header sends
- *    one or two tree reads (its own refresh, and its event's), and a reply sent from the row's
- *    Reply on the open question becomes a row under it and sends one or two. It is in
+ *    one or two tree reads (its own refresh, and its event's). It is in
  *    `e2e/issue-page-t-write.e2e.ts`.
  *
- * Rows 5 to 14 are the root spec's checks of the new page, each in a file of its topic:
+ * Rows 5 to 10, 12 and 14 are the root spec's checks of the new page, each in a file of its topic:
  * `c-conversation-read` (row 5, `e2e/issue-page-t-conversation.e2e.ts`), `c-graph-view` (row 6,
- * `e2e/issue-page-t-graph.e2e.ts`), `c-row-controls` (row 7) and `c-dashboard-reads` (row 11, in
- * `e2e/issue-page-t-views.e2e.ts`), `c-contents-beside` (row 8,
- * `e2e/issue-page-t-contents.e2e.ts`), `c-children-section` (row 9,
+ * `e2e/issue-page-t-graph.e2e.ts`), `c-row-controls` (row 7, `e2e/issue-page-t-views.e2e.ts`),
+ * `c-contents-beside` (row 8, `e2e/issue-page-t-contents.e2e.ts`), `c-children-section` (row 9,
  * `e2e/issue-page-t-children.e2e.ts`), `c-pages` (row 10, `e2e/issue-page-t-pages.e2e.ts`), and
- * `c-row-link` (row 12), `c-ask-body` (row 13) and `c-row-face` (row 14, in
- * `e2e/issue-page-t-face.e2e.ts`). Each reads an outline as it opens (`openOutline`) against the
- * answer it was drawn from: its rows are the answer's nodes but those no row draws
- * (`nodesNoRowDraws`, `answerRowIds`), each in its place (`firstRowOutOfPlace`,
- * `servingOutOfPlace`), none folded (`foldedRowIds`) and each whole (`rowsNotWhole`). Rows 11 and
- * 13 wait on Dashboard's part and on T's R16 and R17 built on it (`dashboardPartGate`).
+ * `c-row-link` (row 12) and `c-row-face` (row 14, in `e2e/issue-page-t-face.e2e.ts`). Each reads
+ * an outline as it opens (`openOutline`) against the answer it was drawn from: its rows are the
+ * answer's nodes but those no row draws (`nodesNoRowDraws`, `answerRowIds`), each in its place
+ * (`firstRowOutOfPlace`, `servingOutOfPlace`), none folded (`foldedRowIds`) and each whole
+ * (`rowsNotWhole`). Each waits on the model's tree read (`treeReadGate`), and rows 6 and 14 on
+ * issues born converted too (`convertedGate`).
  *
  * Each row checks its gates first, each with one `owedUnless` call, and skips where a gate is not
  * on this branch's base, with an `owed` annotation naming the gate; it never passes then, since a
  * row cannot pass on code the base does not hold yet. Rows 1 to 4 wait on the model's tree read,
  * which `treeReadGate` reads as the route's 404; row 1 on issues born converted too
- * (`convertedGate`), the answer's `converted: true`; row 4's reply waits on the line at the foot
- * of the outline, which is not on this branch's base (`footLineGate`). These rows carry no
- * `@owed`: each runs for real once its gates are on the base. Each clause a later gate holds is a
- * row of its own, titled its row's title and the clause and tagged `@owed`, which checks that gate
+ * (`convertedGate`), the answer's `converted: true`. These rows carry no `@owed`: each runs for
+ * real once its gates are on the base. Each clause a later gate holds is a row of its own, titled
+ * its row's title and the clause and tagged `@owed`, which checks that gate
  * the same way and asserts the clause once it is met: row 1's decision clauses, for each seed that
  * holds a decision (`partUGate`); row 2's Decisions (`decisionsViewGate`); row 3's Decisions
  * (`decisionsViewGate` and `partUGate`) and its decision lines (`partUGate`); row 4's Keep
@@ -204,9 +201,6 @@ export const SAME_ROWS_MS = 480_000;
 
 /** How long each other row may take. */
 export const ROW_MS = 240_000;
-
-/** The words row 4 replies with. */
-export const REPLY_WORDS = "The tree read draws this reply with no reload.";
 
 /** A decision row's state word once alice kept it. */
 export const KEPT_BY_ALICE = new RegExp(`^${NODE_STATE_WORDS.decision.kept}\\b.*\\balice\\b`, "i");

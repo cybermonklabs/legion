@@ -219,7 +219,7 @@ func (s *DaemonThreadStep) replaceBatch(ctx context.Context, read []refs.DaemonT
 		return nil, err
 	}
 	for _, room := range rooms {
-		if err := lockDocumentRoom(ctx, tx, room); err != nil {
+		if err := lockDocumentRoom(ctx, tx, roomID(room)); err != nil {
 			return nil, err
 		}
 	}

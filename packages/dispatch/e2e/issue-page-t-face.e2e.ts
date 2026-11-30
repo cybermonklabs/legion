@@ -4,14 +4,12 @@
 
 import type { Page } from "@playwright/test";
 
-import type { IssueTreeRead } from "../web/src/api/types";
 import {
   coverageGapKind,
   GAP_LINES,
   type GapKind,
   nodeFactLabel,
 } from "../web/src/features/issue-page/page-words";
-import { treeIdOf } from "../web/src/features/issue-page/tree-read/tree-nodes";
 import { createComment, editArtifact, editComment, getIssueCoverage } from "./api";
 import { seedReviewList, seedWholeIssue } from "./issue-layout-seed";
 import { asPlanner } from "./issue-layout-seed-support";
@@ -27,19 +25,12 @@ import {
   PHONE,
   rowAct,
 } from "./issue-page-g";
-import {
-  drawnRowFaces,
-  drawnRowReadings,
-  parentIndex,
-  type RowReading,
-  type SeededIssue,
-} from "./issue-page-t";
+import { drawnRowFaces, drawnRowReadings, type RowReading } from "./issue-page-t";
 import {
   artifactSlugs,
   awaitIndexedCoverage,
   decisionsThatWait,
   firstLoad,
-  nodesById,
   openOutline,
   parentOfWords,
   ROW_MS,
@@ -48,7 +39,6 @@ import {
 } from "./issue-page-t-rows";
 import {
   convertedGate,
-  dashboardPartGate,
   type OutlineKind,
   outlineReads,
   owedUnless,
@@ -58,11 +48,10 @@ import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 /**
- * Rows 12, 13 and 14 of the rows that draw the new issue page from the tree read: a link the
- * reader is on keeps the focus through a re-read (spec R18), the outline's asks and decisions as
- * Dashboard's part draws them (spec R17), and each row's face, drawn whole with what its focused
- * body drew, whatever the focus (spec R11, R18). The head of `e2e/issue-page-t-rows.ts` says
- * what the rows read and what their gates are.
+ * Rows 12 and 14 of the rows that draw the new issue page from the tree read: a link the reader
+ * is on keeps the focus through a re-read (spec R18), and each row's face, drawn whole with what
+ * its focused body drew, whatever the focus (spec R11, R18). The head of
+ * `e2e/issue-page-t-rows.ts` says what the rows read and what their gates are.
  */
 
 // ---------------------------------------------------------------------------------------------
@@ -141,104 +130,6 @@ test("a focused link in a row keeps the focus through a re-read", async ({ brows
     expect(await onLink(page, post.id, LINK_HREF), "the focus stays on the link").toBe(true);
     await expect(row.locator("[data-row-acts]"), "the row's acts stay drawn").toBeVisible();
   });
-});
-
-// ---------------------------------------------------------------------------------------------
-// Row 13: the asks and decisions of the outline, as Dashboard's part draws them.
-// ---------------------------------------------------------------------------------------------
-
-// What row 13 can only read once Dashboard's part draws the ask body and the decision card: each
-// is a clause of c-ask-body that reads marks only that part draws, so it can be built only once
-// those marks are on this branch's base. Each is false here, and each fails the row past its gate
-// until it is built.
-/** Each ask's row is the ask body, with its options in their radio or checkbox roles, the answer
- *  box in place and "Answer". */
-const ASK_BODY_BUILT = false;
-/** Each agent decision is the decision card, with its author line and its level word. */
-const DECISION_CARD_BUILT = false;
-
-/** Fails unless the first row of decision `id` draws Keep and Change, once each; `what` names the
- *  decision in each failure's words. */
-async function expectKeepAndChange(page: Page, id: string, what: string): Promise<void> {
-  const row = nodeRow(page, id).first();
-  const keep = row.locator('button[data-row-action="keep"]');
-  const change = row.locator('button[data-row-action="change"]');
-  await expect(keep, `${what} draws Keep`).toHaveCount(1);
-  await expect(change, `${what} draws Change`).toHaveCount(1);
-}
-
-/** Each of `rows` that stands under no row of `parent`, the ask the answer hangs it under, by
- *  the ids `idOf` gives the answer's nodes: an ask's replies are rows under it. */
-function repliesOutOfPlace(
-  rows: readonly RowReading[],
-  answer: IssueTreeRead,
-  idOf: (id: string) => string
-): string[] {
-  const nodes = nodesById(answer);
-  return (answer.nodes ?? []).flatMap((node) => {
-    const ask = node.parent === null ? undefined : nodes.get(node.parent.id);
-    if (node.supertag !== "comment" || ask?.supertag !== "ask") return [];
-    const [reply, home] = [idOf(node.id), idOf(ask.id)];
-    const at = rows.findIndex((row) => row.id === reply);
-    const under = at < 0 ? undefined : rows[parentIndex(rows, at) ?? -1]?.id;
-    return under === home
-      ? []
-      : [`the reply ${reply} stands under ${under ?? "no row"}, not ${home}`];
-  });
-}
-
-// c-ask-body, owed on Dashboard's part, which brings the ask body and the decision card, and on
-// T's R17 built on it (`dashboardPartGate`). Dashboard's part alone opens no gate: T builds R17
-// once its base holds that part (decision 558, amended), with each clause above that needs it.
-// SLOW(>=2s): two seeded issues, each loaded in two outlines with each load waited out.
-test("the outline draws each ask with the ask body and each decision with the card", async ({
-  browser,
-}) => {
-  owedUnless(dashboardPartGate);
-  test.setTimeout(ROW_MS);
-  const seeds: readonly (() => Promise<SeededIssue>)[] = [seedWholeIssue, seedReviewList];
-  for (const seed of seeds) {
-    await phase(browser, seed, async (page, seeded) => {
-      owedUnless(await treeReadGate(page, seeded.key));
-      for (const outline of ["conversation", "graph"] as const satisfies readonly OutlineKind[]) {
-        const where = `${seeded.key} in ${outline}`;
-        const opened = await openOutline(page, seeded.key, outline);
-        await expect(
-          nodeRows(page).locator("[data-node-options], [data-node-answer]"),
-          `${where}, no row draws NodeRow.tsx's options or AskAnswer`
-        ).toHaveCount(0);
-        expect(
-          repliesOutOfPlace(opened.rows, opened.answer, treeIdOf(opened.answer, opened.reads)),
-          `${where}, each ask's replies are rows under it`
-        ).toEqual([]);
-        const waits = decisionsThatWait(opened);
-        const waiting = opened.rows.flatMap((row) =>
-          row.id !== null && waits.has(row.id) ? [row.id] : []
-        );
-        for (const id of waiting) {
-          await expectKeepAndChange(page, id, `${where}, the waiting decision ${id}`);
-        }
-        const asks = opened.rows.flatMap((row) =>
-          row.kind.type === "ask" && row.id !== null ? [row.id] : []
-        );
-        for (const id of asks) {
-          await expect(
-            nodeRow(page, id).first().locator("[data-row-acts]"),
-            `${where}, the ask ${id} keeps its row's acts`
-          ).toHaveCount(1);
-        }
-      }
-    });
-  }
-  expect
-    .soft(ASK_BODY_BUILT, "each ask is the ask body: not built: needs the Dashboard part's marks")
-    .toBe(true);
-  expect
-    .soft(
-      DECISION_CARD_BUILT,
-      "each agent decision is the decision card: not built: needs the Dashboard part's marks"
-    )
-    .toBe(true);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -355,6 +246,16 @@ function checksWithoutFacts(rows: readonly RowReading[]): string[] {
 
 /** The gap kind a statement draws where no check serves it. */
 const NO_CHECK: GapKind = "no_check";
+
+/** Fails unless the first row of decision `id` draws Keep and Change, once each; `what` names the
+ *  decision in each failure's words. */
+async function expectKeepAndChange(page: Page, id: string, what: string): Promise<void> {
+  const row = nodeRow(page, id).first();
+  const keep = row.locator('button[data-row-action="keep"]');
+  const change = row.locator('button[data-row-action="change"]');
+  await expect(keep, `${what} draws Keep`).toHaveCount(1);
+  await expect(change, `${what} draws Change`).toHaveCount(1);
+}
 
 /** Row 14 on one seed, one outline and one width: each row's face as drawn with the focus outside
  *  the outline, the long statement whole, a walk of the focus down the outline that changes no

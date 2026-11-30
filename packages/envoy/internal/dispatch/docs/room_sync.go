@@ -619,7 +619,7 @@ func (s *Service) documentRoomsMoved(ctx context.Context, payload string) {
 		return
 	}
 	for _, document := range moved.Documents {
-		s.closeMovedRoom(ctx, document)
+		s.closeMovedRoom(ctx, roomID(document))
 	}
 	s.closeStaleIssueRoom(ctx, moved.Room)
 }
@@ -644,18 +644,18 @@ func (s *Service) closeStaleIssueRoom(ctx context.Context, room string) {
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("dispatch: read the documents of an issue room a move named; closing the room", "room", room, "error", err)
 	}
-	s.closeMovedRoom(ctx, room)
+	s.closeMovedRoom(ctx, roomID(room))
 }
 
 // closeMovedRoom closes this process's room of room, if it holds one, through the eviction a
 // removed document's room takes (documentRemoved): every socket of it ends, and connects again.
-func (s *Service) closeMovedRoom(ctx context.Context, room string) {
-	if err := s.evictResident(ctx, room); err != nil {
+func (s *Service) closeMovedRoom(ctx context.Context, room roomID) {
+	if err := s.evictResident(ctx, string(room)); err != nil {
 		// The room stays open until its next close: a moved document's appends meet the gate's
 		// refusal (ErrRoomMoved), which fails it, an issue room's settlement finds its layout
 		// stale and closes it (errRoomLayoutMoved), and the lane's pass after the next LISTEN
 		// reads it again (recheckMovedRooms).
-		slog.Error("dispatch: close the room of a document moved into its issue's room", "room", room, "error", err)
+		slog.Error("dispatch: close the room of a document moved into its issue's room", "room", string(room), "error", err)
 	}
 }
 
@@ -721,6 +721,6 @@ func (s *Service) recheckMovedRooms(ctx context.Context) {
 				continue
 			}
 		}
-		s.closeMovedRoom(ctx, held.room)
+		s.closeMovedRoom(ctx, roomID(held.room))
 	}
 }

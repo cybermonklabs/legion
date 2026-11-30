@@ -222,8 +222,7 @@ export const issueStepsQuery = (key: string) =>
  *  issue's other reads, and not beside the
  *  tree (`issue-page/useIssueTree.ts`), because a document's ask blocks read it on today's pages
  *  too (`doc/ProofDocument.tsx`, which the Inbox's reading pane loads), and those pages load
- *  nothing of the issue page's model or its words (INFRA-1196 decisions 31 and 512;
- *  `__tests__/entry-closure.test.ts`). */
+ *  nothing of the issue page's model or its words (`__tests__/entry-closure.test.ts`). */
 export const issueAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key],

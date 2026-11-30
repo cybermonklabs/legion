@@ -192,15 +192,32 @@ func CodeRanges(body string) []CodeRange {
 // order: the reference whose first character it is was written in a code context.
 func inCode(ranges []codeRange, offset int) bool {
 	_, found := slices.BinarySearchFunc(ranges, offset, func(candidate codeRange, offset int) int {
-		switch {
-		case candidate.end <= offset:
-			return -1
-		case candidate.start > offset:
-			return 1
-		}
-		return 0
+		return offsetAgainst(candidate.start, candidate.end, offset)
 	})
 	return found
+}
+
+// InCode is inCode over ranges as CodeRanges answers them: whether the byte at offset is inside
+// one of them, so a reader outside this package places a byte in code where this package places a
+// reference that starts there.
+func InCode(ranges []CodeRange, offset int) bool {
+	_, found := slices.BinarySearchFunc(ranges, offset, func(candidate CodeRange, offset int) int {
+		return offsetAgainst(candidate.Start, candidate.End, offset)
+	})
+	return found
+}
+
+// offsetAgainst is where the range [start, end) stands against offset, as the binary search of
+// ranges in order reads it (inCode, InCode): -1 where it ends at or before offset, 1 where it
+// starts after it, and 0 where it holds it.
+func offsetAgainst(start, end, offset int) int {
+	switch {
+	case end <= offset:
+		return -1
+	case start > offset:
+		return 1
+	}
+	return 0
 }
 
 // codeBlocks is the fenced and indented code blocks of body, in order, each from the first byte

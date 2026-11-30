@@ -14,6 +14,16 @@ import { actorText } from "../actor-text";
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
 
+/** Escapes every control character (`\p{Cc}`: C0, DEL and C1) and Unicode line/paragraph
+ *  separator of one printed line, `\n` as `\n` and others as `\uXXXX`. `formatCheckResults` runs it
+ *  over each line it assembles and the issue key it names, and the fixed wording holds no such
+ *  character, so no stored field can start a line or emit terminal escapes. */
+function escapeLineText(text: string): string {
+  return text.replace(/[\p{Cc}\u2028\u2029]/gu, (character) =>
+    character === "\n" ? "\\n" : `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
+}
+
 /** The reasons a check compared its results with nothing or a result's commit cannot be placed,
  *  in words a reader acts on. The check's set types this map and answers both. Each takes the
  *  repository the answer is about where the server names one (`repo`): a result whose commit is
@@ -82,7 +92,7 @@ function basisText(basis: CheckBasis): string {
   if (basis.kind === "branch") {
     if (basis.merge_commit === undefined) return `branch ${branchName(basis)}${learned}`;
     const repository = basis.repo === undefined ? "" : `in ${basis.repo} `;
-    const merged = basis.merge_commit === undefined ? "" : `, merged at ${basis.merge_commit}`;
+    const merged = `, merged at ${basis.merge_commit}`;
     return `${repository}branch ${basis.branch ?? "unnamed"}${merged}${learned}`;
   }
   return `the commit you named, ${basis.commit ?? ""}${learned}`;
@@ -252,17 +262,14 @@ function resultLines(check: CheckBlock, result: CheckResult, brief: boolean): st
 function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] {
   const passStandsLine = `  ${passStandsText(check.pass_stands)}.`;
   const pullRequestLine = `  Pull request line: ${ci.line}`;
+  const head = `- ${check.block_id} (${check.when}):`;
   const derived = check.results?.[0];
   if (derived === undefined) {
-    return [
-      `- ${check.block_id} (${check.when}): no result: ${ci.detail} ${check.text}`,
-      passStandsLine,
-      pullRequestLine,
-    ];
+    return [`${head} no result: ${ci.detail} ${check.text}`, passStandsLine, pullRequestLine];
   }
   const stands = commitStandsText(derived.commit_stands);
   return [
-    `- ${check.block_id} (${check.when}): ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (CI run ${ci.run}, ${ci.case}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
+    `${head} ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (CI run ${ci.run}, ${ci.case}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
     passStandsLine,
     pullRequestLine,
     ...readingLines(derived, brief, "  "),
@@ -307,11 +314,12 @@ export function formatCheckResults(
   repositories?: Readonly<Record<string, string>>
 ): string {
   const checks = results.checks ?? [];
+  const issue = escapeLineText(results.issue);
   if (checks.length === 0) {
-    return `${results.issue}'s Verification document holds no check blocks.`;
+    return `${issue}'s Verification document holds no check blocks.`;
   }
   const blocks = checks.map((check) =>
-    checkLines(check, brief, repositories?.[check.issue_key]).join("\n")
+    checkLines(check, brief, repositories?.[check.issue_key]).map(escapeLineText).join("\n")
   );
-  return [`Checks of ${results.issue}:`, ...blocks].join("\n\n");
+  return [`Checks of ${issue}:`, ...blocks].join("\n\n");
 }

@@ -91,7 +91,7 @@ const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+body,\s*ed
 // request reads artifacts by issue: the batch after it reads versions, reviews and asks by id.
 const issueArtifactsListRead = `\bfrom\s+artifacts\s+where\s+issue_key\s*=\s*\$1\s+and\s+artifacts\.retired_at\s+is\s+null\s+and\s+artifacts\.kind\s*<>\s*'tree'` +
 	`\s+and\s+not\s*\(\s*artifacts\.kind\s*=\s*'doc'\s+and\s+not\s+exists\s*\(\s*select\s+1\s+from\s+document_rooms\s+moved\s+where\s+moved\.artifact_id\s*=\s*artifacts\.id\b[^)]*\)` +
-	`\s+and\s+exists\s*\(\s*select\s+1\s+from\s+graph_nodes\s+node\s+where\s[^)]*\bnode\.attributes->>'query'\s*=\s*'decisions'\s*\)\s*\)\s+order\s+by\s+created_at,\s*id\b`
+	`\s+and\s+exists\s*\(\s*select\s+1\s+from\s+graph_nodes\s+node\s+where\s+\(\s*node\.kind\s*=\s*'artifact'\s+and\s+node\.id\s*=\s*artifacts\.ref_key\s+and\s+node\.supertag\s*=\s*'query'\s*\)\s+and\s+node\.attributes->>'query'\s*=\s*'decisions'\s*\)\s*\)\s+order\s+by\s+created_at,\s*id\b`
 
 // versionRenderRead is the renderer's read of one version of a document (docs.RenderVersion),
 // which the change set sends for each of the two versions it compares: version $2 of document $1

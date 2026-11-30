@@ -197,7 +197,7 @@ func TestDeleteAndRebuildTakeTheDocumentOffTheSweepsList(t *testing.T) {
 	defer tx.Rollback(ctx)
 	// RebuildTx replaces the history only while the head still is the one its caller read, so the
 	// head is read under the document's lock the rebuild takes again.
-	if err := lockDocumentRoom(ctx, tx, rebuilt); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(rebuilt)); err != nil {
 		t.Fatalf("lock the document: %v", err)
 	}
 	head, err := roomHead(ctx, tx, rebuilt)

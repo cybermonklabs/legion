@@ -53,7 +53,7 @@ var issueQueryRoles = map[string]string{
 // Decisions, answers its query node alone.
 func issueQueryDocumentSQL(issue, query string) string {
 	node := `(select a.id::text from artifacts a
-		join graph_nodes n on n.kind = '` + graphstore.KindArtifact + `' and n.id = a.ref_key and n.supertag = '` + graphstore.SupertagQuery + `'
+		join graph_nodes n on ` + graphstore.QueryNodeSQL("n", "a") + `
 		where a.issue_key = ` + issue + ` and a.retired_at is null and n.attributes->>'` + graphstore.AttributeQuery + `' = '` + query + `'
 		order by a.created_at, a.id limit 1)`
 	role, played := issueQueryRoles[query]
@@ -77,7 +77,7 @@ var issueQueriesStatement = func() string {
 		select held.query, held.id, node.attributes->'` + graphstore.AttributeTakes + `', node.attributes->>'` + graphstore.AttributeSubtree + `'
 		from (` + strings.Join(arms, "\n\t\tunion all ") + `) held
 		left join artifacts a on a.id = held.id::uuid
-		left join graph_nodes node on node.kind = '` + graphstore.KindArtifact + `' and node.id = a.ref_key and node.supertag = '` + graphstore.SupertagQuery + `'
+		left join graph_nodes node on ` + graphstore.QueryNodeSQL("node", "a") + `
 		where held.id is not null
 		order by held.position`
 }()

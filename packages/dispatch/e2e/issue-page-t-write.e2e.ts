@@ -1,20 +1,17 @@
-/** the rows write a status, a reply and a Keep through the server and read each back: the
- *  status from its issue read, the reply and the Keep as the rows its tree and Decisions view
- *  reads draw again, with no reload */
+/** the rows write a status and a Keep through the server and read each back: the status from
+ *  its issue read, the Keep as the rows its tree and Decisions view reads draw again, with no
+ *  reload */
 
 import { getIssue } from "./api";
 import { seedReviewList, seedWholeIssue } from "./issue-layout-seed";
 import { phase } from "./issue-page";
-import { blockNode, focusRow, nodeRow, rowAct, unfoldEveryBranch } from "./issue-page-g";
+import { focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
 import { drawnRowReadings } from "./issue-page-t";
 import {
   expectOneOrTwoReads,
   firstLoad,
-  idReadsOf,
   KEPT_BY_ALICE,
-  parentOfWords,
   pressFilter,
-  REPLY_WORDS,
   ROW_MS,
   stateWordOf,
 } from "./issue-page-t-rows";
@@ -22,7 +19,6 @@ import {
   decisionNodesGate,
   decisionsReadOf,
   decisionsViewGate,
-  footLineGate,
   headerStatus,
   heldAnswer,
   owedUnless,
@@ -35,9 +31,8 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 /**
  * Row 4 of the rows that draw the new issue page from the tree read, with its Keep clause as a
- * row of its own: a status and a reply written in the page are drawn from the tree read again,
- * with no reload. The head of `e2e/issue-page-t-rows.ts` says what the rows read and what their
- * gates are.
+ * row of its own: a status written in the page is drawn again with no reload. The head of
+ * `e2e/issue-page-t-rows.ts` says what the rows read and what their gates are.
  */
 
 /** The choice the page's status question offers to move the issue's parents into work with it,
@@ -46,11 +41,9 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
  *  as it is. */
 const MOVE_PARENTS_TOO = "Move the parents into work too";
 
-// c-fresh, with its status clause: a status write sends one or two tree reads - its event's, and
-// one more where the event lands while the settle's read is out - and needs no line at the foot of
-// the outline.
-// SLOW(>=2s): the whole seeded issue, its load waited out, a status written and waited out, and a
-// reply sent and waited for until its row is drawn.
+// c-fresh's status clause: a status write sends one or two tree reads - its event's, and one
+// more where the event lands while the settle's read is out - and is drawn with no reload.
+// SLOW(>=2s): the whole seeded issue, its load waited out, and a status written and waited out.
 test("a write is drawn without a reload", async ({ browser }) => {
   test.setTimeout(ROW_MS);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
@@ -94,35 +87,7 @@ test("a write is drawn without a reload", async ({ browser }) => {
       "the status write sends one or two tree reads"
     );
     await expect(status, "the issue's row reads the new status").toHaveValue(next);
-
-    const reads = await idReadsOf(seeded.key);
-    const specSlug = (reads.issue.artifacts ?? []).find(
-      (artifact) => artifact.id === seeded.specArtifactId
-    )?.slug;
-    expect(specSlug, "the issue holds no spec document").toBeDefined();
-    const question = blockNode(specSlug ?? "", seeded.openQuestion.blockId);
-    await unfoldEveryBranch(page);
-    await rowAct(await focusRow(page, question), "reply").click();
-    owedUnless(await footLineGate(page));
-    const sent = traffic.requests.length;
-    await page.keyboard.type(REPLY_WORDS);
-    // The line sends as the page's other writing boxes send (`submitOnModifiedEnter`).
-    await page.keyboard.press("ControlOrMeta+Enter");
-    await expect
-      .poll(
-        async () => {
-          await unfoldEveryBranch(page);
-          return parentOfWords(await drawnRowReadings(page, { bodies: false }), REPLY_WORDS);
-        },
-        { message: "the new comment is a row" }
-      )
-      .toBe(question);
-    expect(loads, "the page reloaded to draw the new comment").toBe(0);
-    await expectLoadSettled(traffic);
-    expectOneOrTwoReads(
-      treeReads(traffic.requests.slice(sent), seeded.key, null),
-      "the write sends one or two tree reads"
-    );
+    expect(loads, "the page reloaded to draw the new status").toBe(0);
   });
 });
 

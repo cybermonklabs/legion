@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -376,5 +377,133 @@ func requireNoMigrationRunsOnArtifactReviews(t *testing.T) {
 		if !named[name] {
 			t.Errorf("the release before's migration %s stands under %s with no statement naming artifact_reviews, so the scan finds none it should", name, directory)
 		}
+	}
+}
+
+// queryRecordSnapshot holds, for every node of one or more query records, its identity, type,
+// parent, rank, current values (its words in text and every other value attribute), and sorted
+// outgoing relations, captured straight from the store so a before/after comparison can assert
+// field by field that nothing moved except the allowed relation.
+type queryRecordSnapshot struct {
+	nodes     []string
+	types     map[string]string
+	parents   map[string]string
+	ranks     map[string]string
+	values    map[string]map[string]string
+	relations map[string][]refs.TreeRelation
+}
+
+// snapshotQueryRecords reads the store state of every node across records at each record's cut.
+func snapshotQueryRecords(t *testing.T, database *store.Store, records ...docs.QueryRecord) queryRecordSnapshot {
+	t.Helper()
+	snap := queryRecordSnapshot{
+		types:     map[string]string{},
+		parents:   map[string]string{},
+		ranks:     map[string]string{},
+		values:    map[string]map[string]string{},
+		relations: map[string][]refs.TreeRelation{},
+	}
+	seen := map[string]bool{}
+	withText := 0
+	for _, record := range records {
+		var targets []refs.Target
+		for _, node := range record.Nodes {
+			address := node.Address()
+			snap.nodes = append(snap.nodes, address)
+			if seen[address] {
+				continue
+			}
+			seen[address] = true
+			snap.types[address] = node.Type
+			snap.parents[address] = node.Parent.Kind + ":" + node.Parent.ID
+			snap.ranks[address] = node.Rank
+			targets = append(targets, refs.Target{Kind: node.Kind, ID: node.ID})
+		}
+		if len(targets) == 0 {
+			continue
+		}
+		facts, err := refs.TreeFactsOf(context.Background(), database.Pool, targets, record.Cut)
+		if err != nil {
+			t.Fatalf("snapshotQueryRecords: read facts of %d nodes of %s %s: %v", len(targets), record.Query, record.Cut, err)
+		}
+		for _, target := range targets {
+			address := target.Kind + ":" + target.ID
+			held := facts[target]
+			copied := maps.Clone(held.Values)
+			if copied[graphstore.AttributeText] != "" {
+				withText++
+			}
+			snap.values[address] = copied
+			snap.relations[address] = slices.Clone(held.Relations)
+		}
+	}
+	if len(snap.values) == 0 {
+		t.Fatalf("snapshotQueryRecords: records hold no nodes: this case proves nothing")
+	}
+	if withText == 0 {
+		t.Fatalf("snapshotQueryRecords: none of the %d nodes holds text: this case proves nothing", len(snap.values))
+	}
+	return snap
+}
+
+// relationList formats the outgoing relations of a node whose kind keep accepts, each as
+// <kind>-><kind>:<id>, in byte order.
+func relationList(relations []refs.TreeRelation, keep func(kind string) bool) []string {
+	var out []string
+	for _, rel := range relations {
+		if keep(rel.Kind) {
+			out = append(out, rel.Kind+"->"+rel.To.Kind+":"+rel.To.ID)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// requireRetargetUnchanged fails, naming what, the node, the field, before and after, if any node
+// across before and after changed its identity, type, parent, rank, words (text), any value
+// attribute, or any outgoing relation other than allowedRelation on movedNode.
+func requireRetargetUnchanged(t *testing.T, what string, before, after queryRecordSnapshot, movedNode, allowedRelation string) {
+	t.Helper()
+	if !slices.Equal(before.nodes, after.nodes) {
+		t.Errorf("%s: node identities changed from %v to %v, want every node identity and order unchanged", what, before.nodes, after.nodes)
+	}
+	// Each node both snapshots hold, once, in the order the records walk it.
+	var common []string
+	seen := map[string]bool{}
+	for _, address := range before.nodes {
+		if _, held := after.types[address]; held && !seen[address] {
+			seen[address] = true
+			common = append(common, address)
+		}
+	}
+	for _, address := range common {
+		for _, field := range []struct {
+			name, was, now string
+		}{
+			{"type", before.types[address], after.types[address]},
+			{"parent", before.parents[address], after.parents[address]},
+			{"rank", before.ranks[address], after.ranks[address]},
+		} {
+			if field.was != field.now {
+				t.Errorf("%s: node %s field %s changed from %q to %q, want unchanged", what, address, field.name, field.was, field.now)
+			}
+		}
+	}
+	for _, change := range valueChanges(before.values, after.values) {
+		t.Errorf("%s: unexpected field change %s, want no word or value of any node changed", what, change)
+	}
+	for _, address := range common {
+		keep := func(kind string) bool { return address != movedNode || kind != allowedRelation }
+		wasRel := relationList(before.relations[address], keep)
+		nowRel := relationList(after.relations[address], keep)
+		if !slices.Equal(wasRel, nowRel) {
+			t.Errorf("%s: node %s field relations changed from %v to %v, want only %s on %s changed", what, address, wasRel, nowRel, allowedRelation, movedNode)
+		}
+	}
+	moved := func(kind string) bool { return kind == allowedRelation }
+	wasMoved := relationList(before.relations[movedNode], moved)
+	nowMoved := relationList(after.relations[movedNode], moved)
+	if slices.Equal(wasMoved, nowMoved) {
+		t.Errorf("%s: node %s field %s stayed %v, want it moved", what, movedNode, allowedRelation, wasMoved)
 	}
 }

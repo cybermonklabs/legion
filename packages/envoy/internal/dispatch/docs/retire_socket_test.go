@@ -185,7 +185,7 @@ func TestASocketToARetiredDocumentOfAnIssueRoomIsRefusedAndTheSpecsConnects(t *t
 			return
 		}
 		service.documentRemoved(ctx, room.verification)
-		service.closeMovedRoom(ctx, room.tree)
+		service.closeMovedRoom(ctx, roomID(room.tree))
 	}
 
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + room.verification

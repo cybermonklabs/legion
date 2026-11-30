@@ -1192,6 +1192,78 @@ func TestACommentOnANodesTextHangsUnderThatNode(t *testing.T) {
 	requireOrphanedIn(unreadable, retry, "")
 	requireContainer(unreadable, burst.name, burst.id, burst.container)
 
+	// A stale lens and the findings under it answer state gone on every node-anchored read
+	// (GET /api/v1/comments/{id}?node_anchor=true, GET /api/v1/issues/{key}/comments?node_anchor=true,
+	// its ETag hash issueAnchoredNodesSQL, and the tree read's anchor.node.state) while their own
+	// graph_nodes rows still read live.
+	staleDoc := emptyDocument(t, handler, key, "Stale lens document.md")
+	staleDocAddress := "dispatch://" + key + "/artifact/" + staleDoc.Slug
+	staleLens := rig.invoke(staleDocAddress, "trade-off", "alice", map[string]any{
+		"verdict":  "This lens stands bound on a removable document.",
+		"findings": []string{"This finding stands bound under the lens."},
+	})
+	staleFinding := staleLens.Findings[0]
+	onStale := []nodeAnchored{
+		{name: "the comment on the stale lens", kind: graphstore.KindLens, node: staleLens.ID},
+		{name: "the comment on the stale finding", kind: refs.BlockNodeKind, node: staleFinding.ID},
+	}
+	onStale[0].id = person("Will this lens go stale?", map[string]any{"node": "lens/" + staleLens.ID, "quote": "bound"})
+	onStale[1].id = person("Will this finding go stale?", map[string]any{"node": staleFinding.ID, "quote": "bound"})
+	var anchoredHashBefore string
+	if err := database.Pool.QueryRow(ctx, `select `+issueAnchoredNodesSQL, key).Scan(&anchoredHashBefore); err != nil {
+		t.Fatalf("read issueAnchoredNodesSQL before removing %s: %v", staleDocAddress, err)
+	}
+	removeAsTheReleaseBefore(t, database, staleDoc)
+	for _, address := range []string{staleLens.Address, staleFinding.Address} {
+		if state := storedNodeOf(t, database, address).State; state != graphstore.StateLive {
+			t.Fatalf("after removeAsTheReleaseBefore of %s, %s reads %s in graph_nodes, want live so staleness alone decides",
+				staleDocAddress, address, state)
+		}
+	}
+	var anchoredHashAfter string
+	if err := database.Pool.QueryRow(ctx, `select `+issueAnchoredNodesSQL, key).Scan(&anchoredHashAfter); err != nil {
+		t.Fatalf("read issueAnchoredNodesSQL after removing %s: %v", staleDocAddress, err)
+	}
+	if anchoredHashAfter == anchoredHashBefore {
+		t.Errorf("issueAnchoredNodesSQL for %s stayed %q after %s went stale, want it moved so the ETag moves",
+			key, anchoredHashBefore, staleLens.Address)
+	}
+	staleList := byID(decodeBody[[]json.RawMessage](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/comments?node_anchor=true", nil, "alice")))
+	staleTree := nodeAnchorTree(t, handler, key)
+	for _, comment := range onStale {
+		single := dispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.id+"?node_anchor=true", nil, "alice")
+		if single.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/comments/%s?node_anchor=true: status=%d body=%s", comment.id, single.Code, single.Body.String())
+		}
+		singleComment := members(members(single.Body.Bytes())["comment"])
+		for _, answer := range []struct {
+			what    string
+			comment map[string]json.RawMessage
+		}{
+			{"GET /api/v1/comments/" + comment.id + "?node_anchor=true", singleComment},
+			{"GET /api/v1/issues/" + key + "/comments?node_anchor=true", staleList[comment.id]},
+		} {
+			var got *model.CommentNodeAnchor
+			if raw, carried := answer.comment["node_anchor"]; !carried || json.Unmarshal(raw, &got) != nil || got == nil {
+				t.Errorf("%s answered %s %s with no node_anchor: %s", answer.what, comment.name, comment.id, raw)
+				continue
+			}
+			if got.Node.State != graphstore.StateGone {
+				t.Errorf("%s answers %s %s with stale node %s:%s in state %q, want %q",
+					answer.what, comment.name, comment.id, got.Node.Kind, got.Node.ID, got.Node.State, graphstore.StateGone)
+			}
+		}
+		node, drawn := staleTree[graphstore.KindComment+":"+comment.id]
+		if !drawn || node.Anchor == nil || node.Anchor.Node == nil {
+			t.Errorf("the tree read of %s answers %s %s as %+v, want its node anchor", key, comment.name, comment.id, node)
+			continue
+		}
+		if node.Anchor.Node.State != graphstore.StateGone {
+			t.Errorf("the tree read of %s answers %s %s with stale node %s:%s in state %q, want %q",
+				key, comment.name, comment.id, node.Anchor.Node.Kind, node.Anchor.Node.ID, node.Anchor.Node.State, graphstore.StateGone)
+		}
+	}
+
 	if path := os.Getenv(nodeAnchorWireVariable); path != "" {
 		var lines strings.Builder
 		for _, line := range wire {

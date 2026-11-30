@@ -352,9 +352,9 @@ func keyEnds(body string, end int) bool {
 		return false
 	case '.', ',', ':', ';', '_', '*', '~':
 		after, _ := utf8.DecodeRuneInString(body[end+size:])
-		return end+size == len(body) || !isLetterOrDigit(after)
+		return end+size == len(body) || !IsLetterOrDigit(after)
 	}
-	return !isLetterOrDigit(next)
+	return !IsLetterOrDigit(next)
 }
 
 // mentionStart reports whether a bare key or `#id` may start at offset: the start of the text,
@@ -407,7 +407,10 @@ func isReferenceSpace(r rune) bool {
 	return r == '\t' || r == '\n' || r == '\f' || r == '\r' || unicode.Is(unicode.Z, r)
 }
 
-func isLetterOrDigit(r rune) bool {
+// IsLetterOrDigit reports whether r is a letter or a digit, as Unicode classes them: what a key
+// must not run into on its right (keyEnds), and what a label must not follow to begin a word
+// (refs' requirementFromLine).
+func IsLetterOrDigit(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 

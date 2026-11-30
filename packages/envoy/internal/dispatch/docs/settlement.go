@@ -209,9 +209,9 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	// its issue's room settles as that room, whose settlement this one arms - outside a shutdown,
 	// which has stopped every timer and arms none (Shutdown) - and its own room's rows stay as they
 	// stood (R5 of the issue-tree spec).
-	if resolved, err := roomOf(parent, s.store.Pool, room); err == nil && resolved != room {
+	if resolved, err := roomOf(parent, s.store.Pool, room); err == nil && resolved != roomID(room) {
 		if !s.shuttingDown(room) {
-			s.scheduleSettle(resolved)
+			s.scheduleSettle(string(resolved))
 		}
 		return settleOutcome{}
 	}

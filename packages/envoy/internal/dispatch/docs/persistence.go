@@ -255,6 +255,23 @@ func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, artifactID 
 	return p.appendUpdateTxClass(ctx, tx, artifactID, update, contentChanged, appendDerived)
 }
 
+// roomID is the id of a room: the artifact whose stored history (doc_updates, doc_checkpoints,
+// doc_snapshots) a room's writes append to, prune, rebuild and delete, and whose advisory lock they
+// hold (lockDocumentRoom) - a document that is its own room, or an issue's tree artifact. A
+// document's id is one only where the document is its own room, which a resolution says (roomOf,
+// lockArtifactRoom, roomBound). The functions that lock a room (lockDocumentRoom,
+// headUnderDocumentLock), read, recover or rebuild its history (headAfterPrune, recoverPruneTx,
+// recordPendingRoom, rebuildRemoves, readAppendGate), enter an append to it (appendUpdatesTx), and
+// wait on or close its open instance (awaitRoomLoad, awaitReservedClose, closeMovedRoom) take this
+// type, so a document's id reaches none of them unresolved. The steps of an append past its entry
+// (refuseMovedRoom, appendingThrough, gateAppend, appendWrites, markRunReplaced) and the ledger's
+// record of a room's queued history (pendingRoomOf) take the name as text, which appendUpdatesTx
+// hands them from the room it was given and a room instance's own append (appendRoomTx) from the
+// instance's name. A caller handed a room's own name - ygo's persistence calls, the store's room
+// entry points (VersionedStore), a room instance - converts it where it calls in, and a statement
+// binds it as the text it is.
+type roomID string
+
 // lockDocumentRoom serializes every durable mutation of one document, which holds because one
 // document is one room: the lock is taken on the room's name, and a socket's admission refuses
 // a room named by anything but the document's canonical uuid (ServeHTTP), so no second spelling
@@ -308,15 +325,15 @@ func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, artifactID 
 // against a settlement if it takes them the other way round: two exclusive holds of one owner's
 // advisory lock conflict with each other.
 //
-// Room. It locks the room its caller names, and resolves nothing: every caller here works on one
-// room whose name it holds - a room instance's appends, its compaction, a prune, a rebuild, a
+// Room. It locks the room its caller names (roomID), and resolves nothing: every caller here works
+// on one room whose name it holds - a room instance's appends, its compaction, a prune, a rebuild, a
 // deletion - and a room a document's conversion left behind (document_rooms) is still that room,
 // whose rows stay where they are. Resolving here would take such a caller's work to the issue's
 // room: a deletion or a prune of the old room would delete the issue room's history. The append
 // gate refuses what such a room would store (ErrRoomMoved). An entry point that takes a document's
 // id from outside resolves it first instead (lockArtifactRoom, roomOf).
-func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
+func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room roomID) error {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, string(room)); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	return nil
@@ -332,12 +349,12 @@ var lockArtifactRoomStatement = `
 // lockArtifactRoom is lockDocumentRoom for an entry point that takes a document's id: it locks the
 // room the document is edited in, its document_rooms row's room or the document itself, and
 // answers that room, in one round trip.
-func lockArtifactRoom(ctx context.Context, tx pgx.Tx, artifactID string) (string, error) {
+func lockArtifactRoom(ctx context.Context, tx pgx.Tx, artifactID string) (roomID, error) {
 	var room string
 	if err := tx.QueryRow(ctx, lockArtifactRoomStatement, artifactID).Scan(&room); err != nil {
 		return "", fmt.Errorf("lock document room: %w", err)
 	}
-	return room, nil
+	return roomID(room), nil
 }
 
 // LockDocumentRoom takes the lock of the room the document artifactID is edited in inside tx
@@ -361,14 +378,14 @@ func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 // lock waited for. A transaction that has queued an append of the document holds the lock from
 // that append's own read and knows the head its queue leaves, so it reads nothing here
 // (transactionHead).
-func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (int64, error) {
-	if pending := pendingRoomOf(ctx, tx, room); pending != nil {
+func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room roomID) (int64, error) {
+	if pending := pendingRoomOf(ctx, tx, string(room)); pending != nil {
 		return pending.head, nil
 	}
 	if err := lockDocumentRoom(ctx, tx, room); err != nil {
 		return 0, err
 	}
-	return currentUpdateCursor(ctx, tx, room)
+	return currentUpdateCursor(ctx, tx, string(room))
 }
 
 // headAfterPrune finishes an interrupted prune of room (recoverPruneTx) and reads, under the
@@ -379,8 +396,8 @@ func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (int64, 
 // history already knows the head its queued writes leave, so it reads nothing again. An append
 // reads the same head through the gate, which answers the room's verdict with it in one read
 // (appendUpdateTxClass, readAppendGate).
-func (p *PgVersioned) headAfterPrune(ctx context.Context, tx pgx.Tx, room string) (int64, *pendingRoom, error) {
-	if pending := pendingRoomOf(ctx, tx, room); pending != nil {
+func (p *PgVersioned) headAfterPrune(ctx context.Context, tx pgx.Tx, room roomID) (int64, *pendingRoom, error) {
+	if pending := pendingRoomOf(ctx, tx, string(room)); pending != nil {
 		return pending.head, pending, nil
 	}
 	ceiling, recovering, err := p.recoverPruneTx(ctx, tx, room)
@@ -392,7 +409,7 @@ func (p *PgVersioned) headAfterPrune(ctx context.Context, tx pgx.Tx, room string
 	if err := tx.QueryRow(ctx, `
 		select coalesce(max(version), 0) from doc_updates
 		where artifact_id = $1 and ($2::bigint is null or version <= $2)
-	`, room, recovered).Scan(&latest); err != nil {
+	`, string(room), recovered).Scan(&latest); err != nil {
 		return 0, nil, fmt.Errorf("read latest document update: %w", err)
 	}
 	return latest, recordPendingRoom(ctx, tx, room, latest, recovered), nil
@@ -404,7 +421,7 @@ func (p *PgVersioned) headAfterPrune(ctx context.Context, tx pgx.Tx, room string
 // caller reads the ledger's entry for room first (pendingRoomOf) and records only where there is
 // none, so a room is recorded once. Nil for a transaction whose writes are not queued, which has
 // nothing pending.
-func recordPendingRoom(ctx context.Context, tx pgx.Tx, room string, head int64, recovered *int64) *pendingRoom {
+func recordPendingRoom(ctx context.Context, tx pgx.Tx, room roomID, head int64, recovered *int64) *pendingRoom {
 	ledger := queueFor(ctx, tx)
 	if ledger == nil {
 		return nil
@@ -413,7 +430,7 @@ func recordPendingRoom(ctx context.Context, tx pgx.Tx, room string, head int64, 
 	if ledger.rooms == nil {
 		ledger.rooms = make(map[string]*pendingRoom)
 	}
-	ledger.rooms[room] = pending
+	ledger.rooms[string(room)] = pending
 	return pending
 }
 
@@ -576,10 +593,10 @@ func (p *PgVersioned) CaptureSnapshot(ctx context.Context, room, name string, st
 			return fmt.Errorf("begin capture document snapshot: %w", err)
 		}
 		defer tx.Rollback(ctx)
-		if err := lockDocumentRoom(ctx, tx, room); err != nil {
+		if err := lockDocumentRoom(ctx, tx, roomID(room)); err != nil {
 			return err
 		}
-		if _, _, err := p.recoverPruneTx(ctx, tx, room); err != nil {
+		if _, _, err := p.recoverPruneTx(ctx, tx, roomID(room)); err != nil {
 			return err
 		}
 		version, err = roomHead(ctx, tx, room)
@@ -633,7 +650,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 			return fmt.Errorf("begin checkpoint document prune: %w", err)
 		}
 		defer tx.Rollback(ctx)
-		if err := lockDocumentRoom(ctx, tx, room); err != nil {
+		if err := lockDocumentRoom(ctx, tx, roomID(room)); err != nil {
 			return err
 		}
 		var exists bool
@@ -693,7 +710,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	if err := validateUpdate(seed, p.maxPendingItems); err != nil {
 		return RebuildReport{}, wrapUnlessTooLarge(itemCapError(seed, p.maxPendingItems, err), "validate rebuilt document seed")
 	}
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(room)); err != nil {
 		return RebuildReport{}, err
 	}
 	// The head as Load reads it, a pending prune's ceiling included, before the prune's recovery
@@ -706,11 +723,11 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 		cause := fmt.Sprintf("changed while it was being rebuilt (its head moved from %d to %d), by another rebuild or an edit", loaded, current)
 		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, cause, readAgainFirst)
 	}
-	head, pending, err := p.headAfterPrune(ctx, tx, room)
+	head, pending, err := p.headAfterPrune(ctx, tx, roomID(room))
 	if err != nil {
 		return RebuildReport{}, err
 	}
-	report, err := rebuildRemoves(ctx, tx, room, pending)
+	report, err := rebuildRemoves(ctx, tx, roomID(room), pending)
 	if err != nil {
 		return RebuildReport{}, err
 	}
@@ -744,7 +761,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 // the transaction's queued writes leave them (pending), and its snapshots. Its checkpoint, if one
 // stood, is an interrupted prune's, whose recovery (headAfterPrune) deletes it before the
 // rebuild's own delete reaches it, so the rebuild removes none.
-func rebuildRemoves(ctx context.Context, tx pgx.Tx, room string, pending *pendingRoom) (RebuildReport, error) {
+func rebuildRemoves(ctx context.Context, tx pgx.Tx, room roomID, pending *pendingRoom) (RebuildReport, error) {
 	var report RebuildReport
 	var ceiling *int64
 	if pending != nil {
@@ -754,7 +771,7 @@ func rebuildRemoves(ctx context.Context, tx pgx.Tx, room string, pending *pendin
 		select
 			(select count(*) from doc_updates where artifact_id = $1 and ($2::bigint is null or version <= $2)),
 			(select count(*) from doc_snapshots where artifact_id = $1)
-	`, room, ceiling).Scan(&report.RemovedUpdates, &report.RemovedSnapshots); err != nil {
+	`, string(room), ceiling).Scan(&report.RemovedUpdates, &report.RemovedSnapshots); err != nil {
 		return RebuildReport{}, fmt.Errorf("count rebuilt document data: %w", err)
 	}
 	if pending != nil {
@@ -775,7 +792,7 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 			return fmt.Errorf("begin delete document: %w", err)
 		}
 		defer tx.Rollback(ctx)
-		if err := lockDocumentRoom(ctx, tx, room); err != nil {
+		if err := lockDocumentRoom(ctx, tx, roomID(room)); err != nil {
 			return err
 		}
 		for _, query := range []string{
@@ -892,17 +909,17 @@ func (c *pruneCheckpoint) scan(row pgx.Row) error {
 // reads the history past the rows they delete (headAfterPrune). A compaction's write runs its
 // deletes at once on its own connection and needs no ceiling, so it reads the flag alone
 // (compactRoom).
-func (p *PgVersioned) recoverPruneTx(ctx context.Context, tx pgx.Tx, room string) (int64, bool, error) {
+func (p *PgVersioned) recoverPruneTx(ctx context.Context, tx pgx.Tx, room roomID) (int64, bool, error) {
 	var checkpoint pruneCheckpoint
-	if err := checkpoint.scan(tx.QueryRow(ctx, readPruneCheckpointStatement, room)); err != nil {
+	if err := checkpoint.scan(tx.QueryRow(ctx, readPruneCheckpointStatement, string(room))); err != nil {
 		return 0, false, err
 	}
 	if !checkpoint.found {
 		return 0, false, nil
 	}
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue(finishPruneWhat, finishPruneStatement, room, checkpoint.ceiling)
-		b.Queue(clearPruneCheckpointWhat, clearPruneCheckpointStatement, room)
+		b.Queue(finishPruneWhat, finishPruneStatement, string(room), checkpoint.ceiling)
+		b.Queue(clearPruneCheckpointWhat, clearPruneCheckpointStatement, string(room))
 		return nil
 	}); err != nil {
 		return 0, false, err

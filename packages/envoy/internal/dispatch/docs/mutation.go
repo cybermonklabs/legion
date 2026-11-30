@@ -1630,7 +1630,7 @@ func (s *Service) readDocument(ctx context.Context, artifactID string) (*documen
 func (s *Service) documentReadRoom(ctx context.Context, artifactID string) (room string, stamp *DocumentStamp, err error) {
 	if ledgerFrom(ctx).inTransaction() || s.roomFailed(artifactID) || s.srv.GetDoc(artifactID) != nil {
 		room, err := roomOf(ctx, s.queryFrom(ctx), artifactID)
-		return room, nil, err
+		return string(room), nil, err
 	}
 	room, read, err := s.persistence.DocumentStamp(ctx, artifactID)
 	if err != nil {
@@ -1743,7 +1743,7 @@ func (s *Service) documentTree(ctx context.Context, artifactID string) (*pmdoc.N
 	if err != nil {
 		return nil, err
 	}
-	tree, _, err := s.loadTree(ctx, room, []string{fragmentOf(room, artifactID)})
+	tree, _, err := s.loadTree(ctx, string(room), []string{fragmentOf(string(room), artifactID)})
 	return tree, err
 }
 
@@ -1837,18 +1837,25 @@ func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 
 // VersionBlocks is the typed blocks of a stored document version, read from that version's own
 // markdown rather than the live tree: the version parsed as a rendering (pmdoc.ParseRendering),
-// then rendered once into its markdown and its blocks (documentBlocks). The markdown it answers
-// is that rendering, which the blocks' byte ranges index; it is stored unless a renderer before
-// this build's wrote the version otherwise. Only typed blocks are listed, because only a typed
-// block's opening line writes its id into the stored text, so only a typed block has the same id
-// in every read of the version and in every later version that keeps it: the parse mints a new id
-// for each other block each time. A version holding an element this build does not know is a
-// NewerContentError, any other refusal an OutsideSchemaError (documentSchemaError).
+// then its typed blocks (TypedBlocksOf). The markdown it answers is that rendering, which the
+// blocks' byte ranges index; it is stored unless a renderer before this build's wrote the version
+// otherwise. A version holding an element this build does not know is a NewerContentError, any
+// other refusal an OutsideSchemaError (documentSchemaError).
 func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
 	tree, err := pmdoc.ParseRendering(stored)
 	if err != nil {
 		return "", nil, documentSchemaError(err)
 	}
+	return TypedBlocksOf(tree)
+}
+
+// TypedBlocksOf is tree rendered once into its markdown and its blocks (documentBlocks), of which
+// it lists the typed blocks alone, beside that markdown, which their byte ranges index. Only a
+// typed block's opening line writes its id into the stored text, so only a typed block has the
+// same id in every parse of the text and in every later version that keeps it: a parse mints a new
+// id for each other block each time. It reads tree and changes nothing of it (pmdoc.ValidDocument),
+// so a caller that holds a document's text parsed already reads its blocks with no second parse.
+func TypedBlocksOf(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 	markdown, blocks, err := documentBlocks(tree)
 	if err != nil {
 		return "", nil, err
@@ -2365,7 +2372,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), target); err != nil {
 		return EditOutcome{}, err
 	}
-	if err := lockDocumentRoom(ctx, tx, target.room); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(target.room)); err != nil {
 		return EditOutcome{}, err
 	}
 	if len(ops) == 0 {
@@ -2904,7 +2911,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, artifactID stri
 	// The head under the document's advisory lock, which this transaction holds from here to its
 	// end: every append, this process's own included, waits for it, so no room's cursor moves and
 	// the head stays where it is read until this transaction's own appends move it.
-	head, err := headUnderDocumentLock(ctx, tx, room)
+	head, err := headUnderDocumentLock(ctx, tx, roomID(room))
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}

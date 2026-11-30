@@ -16,8 +16,8 @@ var TypeMigrations = []string{
 	"20261115130000_graph_supertags_element_versions.up.sql",
 	// The interaction type's `source` attribute node, as literal rows.
 	"20261122230406_interaction_source.up.sql",
-	// plan_task's `steps` at block schema version 5 (#4611), as literal rows written after the
-	// store's backfill.
+	// plan_task's `steps` at block schema version 5, as literal rows written after the store's
+	// backfill.
 	"20261123080000_graph_supertags_plan_task_steps.up.sql",
 	// The lens_kind supertag and the attribute nodes of the types that declare no block type, as
 	// literal rows, each held to its migration by cmd/dispatch's

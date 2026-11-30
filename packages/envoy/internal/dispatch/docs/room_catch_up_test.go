@@ -154,7 +154,7 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 	defer tx.Rollback(ctx)
 	// The head is read under the document's lock, which RebuildTx takes again, so no append lands
 	// between the read and the replacement.
-	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(artifactID)); err != nil {
 		t.Fatalf("lock the document: %v", err)
 	}
 	persist := NewPgVersioned(database)

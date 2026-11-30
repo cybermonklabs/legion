@@ -25,7 +25,7 @@ A release refused with a code below writes nothing: release the rest again witho
 
 ## Creating children
 
-1. Write each child's spec as `skill://dispatch-writing-specs` says, scaled to the child, each requirement a `requirement` block, with its `verification.md`: its workers read only these.
+1. Write each child's spec as `skill://dispatch-writing-specs` says, scaled to the child, each requirement a `requirement` block unless the child is a view on its ancestor's spec — a view holds no `requirement` block of its own (writing one is refused `REQUIREMENT_BELONGS_TO_ANCESTOR`), and each of its checks `serves` that ancestor's spec instead (`skill://legion-architect/references/design-gate.md`, "The armed gate") — with its `verification.md`: its workers read only these.
    Cite no item number of another document and copy no text that does not apply to the child.
    Weigh each separate pull request against combining its work: each round tests a large pull request whole again, and each small one costs a workspace, an admission wait, review, CI, a queue wait and a deploy.
    A repeated change is one child, and deleting what this tree replaced is this tree's work.

@@ -397,7 +397,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	c1, c2, c3, c4, x1 := verification.address("c1"), verification.address("c2"), verification.address("c3"), verification.address("c4"), verification.address("x1")
 	move(alice, key, c2, r2)
 	move(alice, key, x1, r1)
-	tree := readDecisionDocument(t, database, key, issueTreeName)
+	tree := readDecisionDocument(t, database, key, docs.IssueTreeName)
 	if edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+tree.id+"/edits", map[string]any{"ops": []map[string]any{{
 		"op": "insert", "after": "end", "markdown": deletePWords + "\n",
 	}}}, "alice"); edited.Code != http.StatusOK {
@@ -965,6 +965,42 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	}
 	requireUnchanged(t, database, "the deletes under the issue the first agent may not see", before)
 	reserveIssue(graphstore.VisibilityProject)
+
+	// A DELETE whose {id} names an `:::ask` block node (R7's first refusal, then NODE_NOT_DELETABLE):
+	// an agent targeting the block of an answered ask (a5) gets 409 ANSWERED_ASK_KEPT quoting its
+	// question, ahead of 400 NODE_NOT_DELETABLE; a person targeting that same block, and an agent or
+	// person targeting an open ask's block (a4), get 400 NODE_NOT_DELETABLE.
+	openAskBlock, answeredAskBlock := spec.address("a4"), spec.address("a5")
+	before = readDeleteCounts(t, database)
+	for index, response := range pair("the agent's deletes of "+answeredAskBlock, first, answeredAskBlock, 1, nodeTagOf(t, database, answeredAskBlock)) {
+		what := "agent " + runs[index] + answeredAskBlock
+		if message := refusedWith(t, what, response, http.StatusConflict, codeAnsweredAskKept); !strings.Contains(message, "Which store holds the ledger?") || !strings.Contains(message, "a5") {
+			t.Errorf("the refusal of %s does not quote and name the answered ask block: %s", what, message)
+		}
+	}
+	for _, tc := range []struct {
+		label   string
+		caller  nodeCaller
+		address string
+		blockID string
+	}{
+		{"alice's ", alice, answeredAskBlock, "a5"},
+		{"agent ", first, openAskBlock, "a4"},
+		{"alice's ", alice, openAskBlock, "a4"},
+	} {
+		for index, response := range pair(tc.label+"deletes of "+tc.address, tc.caller, tc.address, 1, nodeTagOf(t, database, tc.address)) {
+			what := tc.label + runs[index] + tc.address
+			if message := refusedWith(t, what, response, http.StatusBadRequest, codeNodeNotDeletable); !strings.Contains(message, "#b-"+tc.blockID) || !strings.Contains(message, graphstore.SupertagAsk) {
+				t.Errorf("the refusal of %s does not name the ask block and its kind: %s", what, message)
+			}
+		}
+	}
+	requireUnchanged(t, database, "the refused deletes of :::ask block nodes", before)
+	for name, block := range map[string]string{"a4": openAskBlock, "a5": answeredAskBlock} {
+		if state := nodeStateOf(t, database, "block", block); state != graphstore.StateLive {
+			t.Errorf("the ask block %s (%s) reads %s after the refused deletes, want live", name, block, state)
+		}
+	}
 
 	t.Run("writer", func(t *testing.T) {
 		t.Parallel()

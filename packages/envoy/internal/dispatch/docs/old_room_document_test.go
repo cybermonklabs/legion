@@ -50,7 +50,7 @@ func TestAReconnectionThatKeptADocumentsOwnRoomWritesNothingIntoItsIssuesRoom(t 
 	tree, _ := treeOfIssue(t, database, issue.key)
 	// The conversion's notice closes the old room on each process that hears it
 	// (documentRoomsMoved); this process closes its own as that handler does.
-	service.closeMovedRoom(ctx, issue.spec)
+	service.closeMovedRoom(ctx, roomID(issue.spec))
 	select {
 	case <-held.Ended:
 	case <-time.After(roomWait(t)):

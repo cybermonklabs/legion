@@ -314,7 +314,7 @@ func TestThePatchRefusesAParentTheWalkDoesNotReach(t *testing.T) {
 		response := patchNode(t, handler, key, decision, tag, map[string]any{"parent": parent.address}, "alice")
 		refusal := decodeBody[refusalAnswer](t, response)
 		if response.Code != http.StatusConflict || refusal.Code != codeParentNotReached {
-			t.Errorf("the move of %s under %s answered %d %s, want 409 PARENT_NOT_REACHED", decision, parent.address, response.Code, refusal.Code)
+			t.Errorf("the move of %s under %s answered %s, want 409 PARENT_NOT_REACHED", decision, parent.address, strings.TrimSpace(strconv.Itoa(response.Code)+" "+refusal.Code))
 		} else if !strings.Contains(refusal.Error, parent.names) || !strings.Contains(refusal.Error, parent.why) {
 			t.Errorf("the refusal of the move of %s under %s does not name the parent and its reason: %s", decision, parent.address, response.Body.String())
 		}

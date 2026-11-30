@@ -310,8 +310,8 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		// (SetAfterCommitLockWaitForTest), so the digest stays owed and the request open; the drive
 		// is the drain a request runs once its write has committed (DrainOwedQueries), whose fill
 		// comes first. Its drain finds no query the upload moved past the version the upload wrote.
-		Name: "docs/version_render.go#closeSatisfiedApprovalRequests", Database: r.database,
-		Sites: []string{"docs/version_render.go#closeSatisfiedApprovalRequests", "asks/settle.go#Queue", "docs/query_marks.go#drainMark"},
+		Name: "docs/digest_fill.go#closeSatisfiedApprovalRequests", Database: r.database,
+		Sites: []string{"docs/digest_fill.go#closeSatisfiedApprovalRequests", "asks/settle.go#Queue", "docs/query_marks.go#drainMark"},
 		Ready: func(t *testing.T) {
 			const requirement = "An urgent ask comes first."
 			created := decoded[struct {

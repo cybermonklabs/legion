@@ -1104,8 +1104,8 @@ p3_parent="$(jq -r --arg n "$p3" '.nodes[] | select(.id == $n) | .parent.id // "
 [[ -n "$p3_parent" ]] || fail "$section" "P3 stands in the tree read after P2's removal" "P3 is missing from the tree read after P2's deletion"
 tree_node_value "$section" "$p3" placement
 [[ "$answer" == text ]] || fail "$section" "P3 takes the placement text" "it holds '$answer' under $p3_parent"
-# P3 stands where the room's text places it: under the block whose text holds it, the block its
-# document_blocks row names as its parent_block_id, else under the issue.
+# P3 stands where the room's text places it: the block index's own row of P3 names that place as its
+# parent_block_id, the read answers it there, and the text P2's deletion wrote holds it there.
 with_vars "$section" "read where the room's text places P3" \
   "select coalesce((select case when d.parent_block_id is null then 'issue/' || :'key' else 'block/' || coalesce(p.node_id, d.parent_block_id) end
      from document_blocks d left join document_blocks p on p.artifact_id = d.artifact_id and p.block_id = d.parent_block_id
@@ -1117,7 +1117,53 @@ p3_got="$(jq -r --arg n "$p3" '.nodes[] | select(.id == $n) | "\(.parent.kind)/\
 [[ -n "$p3_want" && "$p3_got" == "$p3_want" ]] ||
   fail "$section" "P3 stands under the block whose text holds it, or under the issue" \
     "P3 stands under $p3_got after P2's deletion, want ${p3_want:-the node of a document_blocks row of the room, which holds none of it}"
-pass "$section" "P3 stands under $p3_parent with the placement text"
+# rp_text_holder FILE WORDS: what holds the first line of FILE that holds WORDS, on stdout: `issue`
+# where no block's text holds it - a paragraph of its own at the top level, outside every container
+# fence, not indented, not a list item and not right below a line of text -, `container <opener>`
+# where a container holds it, the innermost one's opening line after its fence of colons
+# (`callout{#tx}`), and `other <line>` where it continues another block; nothing where no line
+# holds WORDS.
+rp_text_holder() {
+  awk -v words="$2" '
+    {
+      line = $0
+      sub(/^ +/, "", line)
+      if (match(line, /^:+/) && RLENGTH >= 3) {
+        fence = substr(line, 1, RLENGTH)
+        rest = substr(line, RLENGTH + 1)
+        sub(/ +$/, "", rest)
+        if (rest == "" && depth > 0 && fences[depth] == fence) { depth--; previous = ""; next }
+        if (rest != "") { depth++; fences[depth] = fence; openers[depth] = rest; previous = ""; next }
+      }
+      if (index($0, words)) {
+        if (depth > 0) print "container " openers[depth]
+        else if (line != $0 || previous != "" || line ~ /^([-*+]|[0-9]+[.)])( |$)/) print "other " $0
+        else print "issue"
+        exit
+      }
+      previous = $0
+      sub(/^ +$/, "", previous)
+    }
+  ' "$1"
+}
+# The driver reads that place from the room's text itself, the newest version of the room's own
+# fragment after P2's deletion: a container whose text holds P3 is its parent, else the issue.
+with_vars "$section" "read the room's own fragment after P2's deletion" \
+  "select coalesce((select markdown from artifact_versions where artifact_id = :'doc'::uuid order by number desc limit 1), '')" doc="$tree_doc"
+printf '%s\n' "$answer" >"$work/room.md"
+p3_holder="$(rp_text_holder "$work/room.md" "The third prose block of the room, P3.")"
+case "$p3_holder" in
+  issue) p3_text_want="issue/$key" p3_text_where="as a paragraph of its own at the top level" ;;
+  "container "*"{#"*)
+    p3_text_want="${p3_holder#*\{#}"
+    p3_text_want="block/$(rp_block "$key" "${p3_text_want%%[ \}]*}")" p3_text_where="in ${p3_holder#container }"
+    ;;
+  *) fail "$section" "the room's text holds P3" "the newest version of $tree_doc holds P3 ${p3_holder:-nowhere}, where this driver names no parent: $(head -c 300 "$work/room.md")" ;;
+esac
+[[ "$p3_got" == "$p3_text_want" ]] ||
+  fail "$section" "P3 stands under the block whose text holds it, or under the issue" \
+    "P3 stands under $p3_got after P2's deletion, want $p3_text_want: the room's text holds it $p3_text_where"
+pass "$section" "P3 stands under $p3_parent with the placement text, where the room's text holds it $p3_text_where"
 
 # --- own-text: a typed block's own text is no node of the read and no node a delete counts ----------
 

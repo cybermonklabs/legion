@@ -59,7 +59,7 @@ func TestTheCoverageReadOverTheTuplesHoldsTheFourStatesApart(t *testing.T) {
 
 	read := func(what string) model.IssueCoverage {
 		t.Helper()
-		coverage, err := directServer(deps).issueCoverageOverTuples(ctx, database.Pool, alice, issue.Key, nil)
+		coverage, _, err := directServer(deps).issueCoverage(ctx, database.Pool, alice, issue.Key, nil)
 		if err != nil {
 			t.Fatalf("%s: read the coverage of %s over the tuples: %v", what, issue.Key, err)
 		}

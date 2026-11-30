@@ -415,7 +415,7 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
 		t.Fatalf("lock the document's owner: %v", err)
 	}
-	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(artifactID)); err != nil {
 		t.Fatalf("lock the document: %v", err)
 	}
 

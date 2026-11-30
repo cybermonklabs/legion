@@ -462,10 +462,11 @@ func main() {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)
 	}
-	// Whether this boot creates the database from empty, read before the migrations make it: R26's
-	// step (graphcensus.RunTypedBlockSupertagsStep) restates the reads of a block's type on such a
+	// Whether this boot creates the database from empty, read before the migrations make it from
+	// the versions schema_migrations records alone: R26's step
+	// (graphcensus.RunTypedBlockSupertagsStep) restates the reads of a block's type on such a
 	// database with no fleet to wait for, since every block it will hold is written by this build.
-	migrated, err := store.Census(ctx, boot.DatabaseURL)
+	fresh, err := database.RecordsNoMigration(ctx)
 	if err != nil {
 		slog.Error("dispatch: read whether the database is empty before its migrations", "error", err)
 		os.Exit(1)
@@ -1165,8 +1166,9 @@ func main() {
 	// oldest writer, skips the run and goes on, as it does where the record fails. The passes then
 	// run on a goroutine of their own, as the embedding fill's do, so no pod's readiness waits for
 	// them (startBootBackfill, runBootBackfill). Two processes that boot together each run it, which
-	// the backfill allows.
-	startBootBackfill(ctx, database, boot, migrated.Fresh)
+	// the backfill allows. The issue room step takes this run as its own first backfill
+	// (bootBackfilled, docs.NewIssueRoomStep), so a boot runs it once.
+	bootBackfilled := startBootBackfill(ctx, database, boot, fresh)
 	// The block index: each document version no block-aware write indexed - every document at
 	// migration 0121, each version a build without the block index writes during a roll, and each
 	// rebuild-refs marks - and each comment, ask and issue message citing a block (`#b-`) that such
@@ -1500,7 +1502,7 @@ func main() {
 	// their rooms while every live process announces the issue room, on a tick of its own for as
 	// long as the process runs.
 	if !boot.HoldIssueRoomStep {
-		go docs.NewIssueRoomStep(documentService, database, nil).Run(ctx)
+		go docs.NewIssueRoomStep(documentService, database, nil, bootBackfilled).Run(ctx)
 	}
 	// The registry admitted this process, so it serves: the keyword fill starts (above).
 	close(serving)
@@ -2890,7 +2892,11 @@ func bootBackfillHorizonBound(boot bootConfig) time.Duration {
 // runs the step that deletes the four old arms of graph_edges (graphcensus.RunViewArmsStep) and then
 // R26's step (graphcensus.RunTypedBlockSupertagsStep), neither of which a run that logged no done
 // line ever reaches; fresh says this boot created the database from empty.
-func startBootBackfill(ctx context.Context, database *store.Store, boot bootConfig, fresh bool) {
+//
+// It answers what the issue room step reads of the run (docs.NewIssueRoomStep): true, sent as the
+// run logs its done line and before the two steps, or false, sent once the run has ended without
+// one. The channel holds that one value, so a process that never starts the step leaks nothing.
+func startBootBackfill(ctx context.Context, database *store.Store, boot bootConfig, fresh bool) <-chan bool {
 	var run graphcensus.BackfillRun
 	record := func(ctx context.Context) error {
 		var err error
@@ -2898,8 +2904,10 @@ func startBootBackfill(ctx context.Context, database *store.Store, boot bootConf
 		return err
 	}
 	recorded, ended := make(chan struct{}), make(chan struct{})
+	backfilled := make(chan bool, 1)
 	go func() {
 		defer close(ended)
+		done := false
 		runBootBackfill(ctx, slog.Default(), record, func(ctx context.Context) error {
 			close(recorded)
 			if boot.HoldBootBackfill {
@@ -2909,6 +2917,8 @@ func startBootBackfill(ctx context.Context, database *store.Store, boot bootConf
 			_, err := run.Passes(ctx, io.Discard)
 			return err
 		}, func(ctx context.Context) {
+			done = true
+			backfilled <- true
 			gone, err := graphcensus.RunViewArmsStep(ctx, database, buildCommit, fresh, slog.Default())
 			if err != nil {
 				slog.Error(graphcensus.ViewArmsStepLine+" failed", "error", err)
@@ -2920,11 +2930,15 @@ func startBootBackfill(ctx context.Context, database *store.Store, boot bootConf
 				slog.Error("dispatch: the typed block supertags step failed", "error", err)
 			}
 		})
+		if !done {
+			backfilled <- false
+		}
 	}()
 	select {
 	case <-recorded:
 	case <-ended:
 	}
+	return backfilled
 }
 
 // runBootBackfill is the boot's run of the graph store's backfill: record, which records the run's

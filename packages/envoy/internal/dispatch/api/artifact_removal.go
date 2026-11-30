@@ -161,7 +161,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	// (removedDocumentNodes,
 	// appendCausingEvent). What that node write reads, and whether a lens stands on the document's
 	// node, is read first, under the locks and before the transaction's first write, so no read of
-	// it runs while the transaction holds an id (#2468's write phase): the owner's lock and the
+	// it runs while the transaction holds an id (the write phase): the owner's lock and the
 	// room's are held already, and every writer of the node, and of a lens, a finding or a risk
 	// under the issue (lockIssueOwner), takes the owner's lock first, so neither the node, nor its
 	// marks, nor what stands on it move before the node is stated gone.
@@ -288,7 +288,7 @@ const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 //
 // Everything it reads - whether the store holds the node, the time, the changed_by_run tuples,
 // the versions' nodes and the part_of tuples into the document's node - it reads before its first
-// write, so no read of it runs while the transaction holds an id (#2468's write phase). It is
+// write, so no read of it runs while the transaction holds an id (the write phase). It is
 // written after the owner's lock and the room lock this removal already holds and before any row
 // of the document is deleted, the order the backfill writes the node of an issue's document in
 // (graphcensus' writeObjectBatch). A removed document holds no block, so there is no block node to
@@ -399,7 +399,7 @@ type removedNodes struct {
 // join the room (documentJoinsIssueRoom), and the role test already refuses each of them; this
 // test keeps every document of the room out of the removal whatever its role reads. Every writer
 // of a document_rooms
-// row takes the issue's owner lock first (createConvertedIssueRoom, queueIssueRoomJoin), so the row read here
+// row takes the issue's owner lock first (bornRoom.queue, queueIssueRoomJoin), so the row read here
 // stands until the removal commits.
 func artifactRowIsUntouched(artifact model.Artifact) error {
 	switch {
@@ -573,8 +573,7 @@ type artifactClear struct {
 // (refs.ForgetDocument). document_search_backfill's one row is not cleared, though it carries an
 // artifact_id: that id is the keyset cursor of the search fill a process of the release before
 // runs at each boot, a position in the fill and not a row of the document, and deleting it when
-// the cursor named the removed document left no such process able to start
-// (#4224).
+// the cursor named the removed document left no such process able to start.
 //
 // The one statement that names document_search runs its delete only where the table stands
 // (documentSearchClear): this build reads no row of it and writes none but this delete, and the
@@ -594,7 +593,7 @@ type artifactClear struct {
 // and it would make "nothing deletes an ask" false where two `for no key update` levels rest on
 // it (lockAskForTransition, docs' loadAskBlocks). document_rooms.artifact_id carries no cascade
 // either, and no row of it can be there: a document it names is refused before the room's lock
-// (artifactRowIsUntouched), and its writers take the issue's owner lock first (createConvertedIssueRoom,
+// (artifactRowIsUntouched), and its writers take the issue's owner lock first (bornRoom.queue,
 // queueIssueRoomJoin).
 func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 	id := []any{artifact.ID}

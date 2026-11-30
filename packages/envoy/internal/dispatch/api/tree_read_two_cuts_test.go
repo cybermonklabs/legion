@@ -205,8 +205,8 @@ func twoCutsSameCursor(route, uncut []byte, requested string, from, to time.Time
 	asked, _ := parseTreeCursor(requested)
 	for _, answered := range []treePosition{routeAt, uncutAt} {
 		if asked.cut.ReadSeq != 0 && !answered.cut.At.Equal(asked.cut.At) || asked.cut.ReadSeq == 0 && (answered.cut.At.Before(from) || answered.cut.At.After(to)) {
-			return uncut, fmt.Sprintf("the route answers the cursor %q and the un-cut walk the cursor %q, one of whose times is neither the requested cursor's nor one between %s and %s",
-				*routeRead.Cursor, *uncutRead.Cursor, from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano))
+			return uncut, fmt.Sprintf("the route answers the cursor %q and the un-cut walk the cursor %q, whose time %s is neither the requested cursor's nor one between %s and %s",
+				*routeRead.Cursor, *uncutRead.Cursor, answered.cut.At.Format(time.RFC3339Nano), from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano))
 		}
 	}
 	return sameCursorAs(route, uncut), ""

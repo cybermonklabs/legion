@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // ViewArmsStepLine opens every line the boot's step over graph_edges' four old arms logs
@@ -89,7 +90,9 @@ var viewArmsJoin = regexp.MustCompile(`FROM (document_blocks|block_refs|comments
 // reads no difference in either direction (viewArmsCensusKinds), and only then states the view again
 // from store.GraphEdgesView of the newest arm set, store.GraphEdgesFourArmsDeleted, and commits.
 // A failed proof leaves the arms in place, logs each difference the census read, and the server
-// serves on; a later boot tries again. Its error is a statement's that failed, which the caller
+// serves on; a later boot tries again. So does a restatement whose wait for graph_edges' lock
+// outlasts pgmigrate.LockTimeout, which a transaction that read the view and stays open makes: the
+// step rolls back and logs it. Its error is a statement's that failed, which the caller
 // logs. The proof holds of the rows at the moment the step commits: a row written after it that
 // names no node, which only an address past the store's bound makes, has no edge from then on
 // (viewArmsUnmarked).
@@ -174,7 +177,20 @@ func RunViewArmsStep(ctx context.Context, database *store.Store, commit string, 
 	if differing {
 		return false, nil
 	}
+	// The restatement takes ACCESS EXCLUSIVE on graph_edges, which waits behind every open
+	// transaction that read the view, and every later reader of graph_edges queues behind that
+	// wait. So the wait is bounded as every migration's is (pgmigrate.LockTimeout), from this
+	// statement on: the lock above and the census before it wait as they always have. A wait past
+	// the bound rolls the step back, leaves the arms, and leaves them to a later boot.
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, pgmigrate.LockTimeoutSetting); err != nil {
+		return false, fmt.Errorf("bound the wait for graph_edges' lock: %w", err)
+	}
 	if _, err := tx.Exec(ctx, store.GraphEdgesView(store.GraphEdgesFourArmsDeleted)); err != nil {
+		if pgmigrate.IsLockNotAvailable(err) {
+			logger.Warn(ViewArmsKeptLine+": a transaction held graph_edges past the bound of the wait for its lock, so a later boot tries again",
+				"standing", standing, "lock_timeout", pgmigrate.LockTimeout)
+			return false, nil
+		}
 		return false, fmt.Errorf("state graph_edges without the four old arms: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

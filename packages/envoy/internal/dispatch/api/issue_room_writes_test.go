@@ -216,7 +216,7 @@ func TestAnIssueIsBornConvertedOnlyWhileEveryLiveProcessListsTheIssueRoom(t *tes
 	var decisionsRole *string
 	if err := database.Pool.QueryRow(ctx, `
 		select a.id::text, a.role, v.markdown from artifacts a join artifact_versions v on v.artifact_id = a.id and v.number = 1
-		where a.issue_key = $1 and a.slug = $2`, converted.Key, issueDecisionsName).Scan(&decisions, &decisionsRole, &decisionsMarkdown); err != nil {
+		where a.issue_key = $1 and a.slug = $2`, converted.Key, docs.DecisionsQueryName).Scan(&decisions, &decisionsRole, &decisionsMarkdown); err != nil {
 		t.Fatalf("read the decisions query node: %v", err)
 	}
 	if decisionsRole != nil || decisionsMarkdown != "" {
@@ -574,7 +574,7 @@ func TestTheDecisionsQueryTakesNoUploadNoEditAndNoSocket(t *testing.T) {
 	}
 	var id, slug string
 	if err := database.Pool.QueryRow(ctx, `select id::text, slug from artifacts where issue_key = $1 and name = $2`,
-		issue.Key, issueDecisionsName).Scan(&id, &slug); err != nil {
+		issue.Key, docs.DecisionsQueryName).Scan(&id, &slug); err != nil {
 		t.Fatalf("read the decisions query of %s: %v", issue.Key, err)
 	}
 	// Its empty version 1 is indexed in the create's own transaction, so no reconciliation owes it.
@@ -588,7 +588,7 @@ func TestTheDecisionsQueryTakesNoUploadNoEditAndNoSocket(t *testing.T) {
 		}
 	}
 	refused("an upload under its name", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
-		map[string]any{"name": issueDecisionsName, "content": "Text written into the query.\n"}, "alice"))
+		map[string]any{"name": docs.DecisionsQueryName, "content": "Text written into the query.\n"}, "alice"))
 	ops := map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "More."}}, "summary": "edit"}
 	refused("an edit by its slug", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+slug+"/edits", ops, "alice"))
 	refused("an edit by its id", dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/edits", ops, "alice"))

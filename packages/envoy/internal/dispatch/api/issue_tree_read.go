@@ -3,9 +3,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,10 +36,9 @@ import (
 // query carries.
 
 // issueTreePageSize is the most nodes one page of the tree read answers where Deps.IssueTreePageSize
-// is zero, as it is in every deployment. It stands above the largest issue the implementer
-// measured through Dispatch's own API (the pull request body's R8 table: 10,910 blocks, comments,
-// asks and messages), so one request answers that issue whole; a larger tree answers a cursor at
-// the next node of the walk.
+// is zero, as it is in every deployment. It stands above the nodes - blocks, comments, asks and
+// messages - of the largest issue read through Dispatch's own API, so one request answers that
+// issue whole; a larger tree answers a cursor at the next node of the walk.
 const issueTreePageSize = 12000
 
 // issueTreeCommentPageSize is the most comments a page of the tree read answers, the newest of
@@ -99,30 +95,43 @@ func (s *server) getIssueTree(w http.ResponseWriter, r *http.Request) {
 // issueTreeReader is what answers the tree read once its query is read (readIssueTree): the
 // route's own reader, and in a test the read with R8's two cuts undone that a test holds the
 // route's answers to.
-type issueTreeReader func(ctx context.Context, who model.Actor, key, view string, kinds []string, version int, cursor string,
-	before *refs.CommentPosition, trees *displayTreeReader) (model.IssueTreeRead, treePagePlan, error)
+type issueTreeReader func(ctx context.Context, who model.Actor, query treeReadQuery, trees *displayTreeReader) (model.IssueTreeRead, treePagePlan, error)
 
-// serveIssueTree reads GET /api/v1/issues/{key}/tree's query, refusing one it does not take, and
-// answers the tree read through read.
+// treeReadQuery is what one tree read reads, as serveIssueTree reads it off the request: the issue
+// key; the view, "" for the whole tree; the kinds of node the read with no view takes
+// (parseTreeKinds), nil for every other read; the version of the view's query node, 0 for the
+// head; what the cursor of a page past the first names (parseTreeCursor), nil for a first page; and
+// before, the position a comments_before read's page of comments starts after, nil for every other
+// read.
+type treeReadQuery struct {
+	key, view string
+	kinds     []string
+	version   int
+	cursor    *treePosition
+	before    *refs.CommentPosition
+}
+
+// serveIssueTree reads GET /api/v1/issues/{key}/tree's query, refusing one it does not take - a
+// cursor that does not parse among them, before the read opens its transaction - and answers the
+// tree read through read.
 func (s *server) serveIssueTree(w http.ResponseWriter, r *http.Request, read issueTreeReader) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
 	query := r.URL.Query()
-	view := query.Get("view")
-	if query.Has("view") && !slices.Contains(issueTreeViews, view) {
+	asked := treeReadQuery{key: r.PathValue("key"), view: query.Get("view")}
+	if query.Has("view") && !slices.Contains(issueTreeViews, asked.view) {
 		writeError(w, "INVALID_QUERY", http.StatusBadRequest, "view must be one of spec, verification, plan and decisions, or absent for the whole tree")
 		return
 	}
-	kinds, err := parseTreeKinds(query)
-	if err != nil {
+	var err error
+	if asked.kinds, err = parseTreeKinds(query); err != nil {
 		s.writeHandlerError(w, err)
 		return
 	}
-	version := 0
 	if query.Has("v") {
-		if view == "" {
+		if asked.view == "" {
 			writeError(w, "INVALID_QUERY", http.StatusBadRequest, "v names a version of a view's query node: give view beside it")
 			return
 		}
@@ -131,10 +140,8 @@ func (s *server) serveIssueTree(w http.ResponseWriter, r *http.Request, read iss
 			writeError(w, "INVALID_QUERY", http.StatusBadRequest, fmt.Sprintf("v must be a version number, from 1 to %d", maxIntegerColumn))
 			return
 		}
-		version = number
+		asked.version = number
 	}
-	key := r.PathValue("key")
-	var before *refs.CommentPosition
 	if query.Has("comments_before") {
 		if query.Has("cursor") {
 			writeError(w, "INVALID_QUERY", http.StatusBadRequest, fmt.Sprintf("comments_before, %s, pages the comments of the answer that named it, beside its view or its kinds: give it with no cursor",
@@ -143,17 +150,25 @@ func (s *server) serveIssueTree(w http.ResponseWriter, r *http.Request, read iss
 		}
 		position, ok := refs.ParseCommentPosition(query.Get("comments_before"))
 		if !ok {
-			writeError(w, "INVALID_QUERY", http.StatusBadRequest, commentsBeforeRefusal(key))
+			writeError(w, "INVALID_QUERY", http.StatusBadRequest, commentsBeforeRefusal(asked.key))
 			return
 		}
-		before = &position
+		asked.before = &position
 	}
-	if err := s.requireIssueExists(r.Context(), key); err != nil {
+	if cursor := query.Get("cursor"); cursor != "" {
+		position, parsed := parseTreeCursor(cursor)
+		if !parsed {
+			s.writeHandlerError(w, malformedTreeCursor(asked.key))
+			return
+		}
+		asked.cursor = &position
+	}
+	if err := s.requireIssueExists(r.Context(), asked.key); err != nil {
 		s.writeHandlerError(w, err)
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	answer, plan, err := read(r.Context(), who, key, view, kinds, version, query.Get("cursor"), before, trees)
+	answer, plan, err := read(r.Context(), who, asked, trees)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return
@@ -169,44 +184,43 @@ func commentsBeforeRefusal(key string) string {
 		"of %s that older comments follow, as the read that named it answers it", refs.CommentPositionShape, key)
 }
 
-// readIssueTree is the tree read of the issue key for who: the view's query and its context, or
-// the skeleton of the whole tree where view is "", filtered to the kinds of node kinds names where
-// it names any, at version of the view's query node or at the head where it is 0 - at the cut of
-// the store the read's first page read where cursor names one (issueTreeReadCut) - from cursor on,
-// its comments the page before names where it is set, with the plan its page is cut by where its
-// JSON holds more than issueTreePageBytes (treePagePlan). Every read of the store is made in one
-// read-only transaction at repeatable read, with JIT off (refs.TurnJITOff), so the answer is one
-// state of the store; the documents' block lists and the occurrences of the comments' document
-// anchors in their blocks, which the live rooms answer, are read after it
+// readIssueTree is the tree read query asks for who: the view's query and its context, or the
+// skeleton of the whole tree where its view is "", filtered to the kinds of node it names where it
+// names any, at its version of the view's query node or at the head where that is 0 - at the cut of
+// the store the read's first page read where its cursor names one (issueTreeReadCut) - from its
+// cursor on, its comments the page before names where before is set, with the plan its page is cut
+// by where its JSON holds more than issueTreePageBytes (treePagePlan). Every read of the store is
+// made in one read-only transaction at repeatable read, with JIT off (refs.TurnJITOff), so the
+// answer is one state of the store; the documents' block lists and the occurrences of the comments'
+// document anchors in their blocks, which the live rooms answer, are read after it
 // (issueTreeBuilder.documentPositions, issueTreeBuilder.countDocuments,
 // issueTreeBuilder.anchorOccurrences). trees is the request's reader of the display trees, nil for
 // a caller that asked for none. A page holds at most Deps.IssueTreePageSize nodes,
 // issueTreePageSize where it is zero.
-func (s *server) readIssueTree(ctx context.Context, who model.Actor, key, view string, kinds []string, version int, cursor string, before *refs.CommentPosition,
-	trees *displayTreeReader) (model.IssueTreeRead, treePagePlan, error) {
+func (s *server) readIssueTree(ctx context.Context, who model.Actor, query treeReadQuery, trees *displayTreeReader) (model.IssueTreeRead, treePagePlan, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return model.IssueTreeRead{}, treePagePlan{}, fmt.Errorf("open the tree read of %s: %w", key, err)
+		return model.IssueTreeRead{}, treePagePlan{}, fmt.Errorf("open the tree read of %s: %w", query.key, err)
 	}
 	defer tx.Rollback(ctx)
 	if err := refs.TurnJITOff(ctx, tx); err != nil {
 		return model.IssueTreeRead{}, treePagePlan{}, err
 	}
 	newBuilder := func(everyText bool) *issueTreeBuilder {
-		return &issueTreeBuilder{ctx: ctx, q: tx, who: who, key: key, view: view, kinds: kinds, before: before,
+		return &issueTreeBuilder{ctx: ctx, q: tx, who: who, treeReadQuery: query,
 			pageSize: cmp.Or(s.deps.IssueTreePageSize, issueTreePageSize), serverURL: s.deps.ServerURL, everyText: everyText}
 	}
 	builder := newBuilder(false)
-	err = builder.build(version, cursor)
+	err = builder.build()
 	if errors.Is(err, errViewTextShort) {
 		builder = newBuilder(true)
-		err = builder.build(version, cursor)
+		err = builder.build()
 	}
 	if err != nil {
 		return model.IssueTreeRead{}, treePagePlan{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return model.IssueTreeRead{}, treePagePlan{}, fmt.Errorf("close the tree read of %s: %w", key, err)
+		return model.IssueTreeRead{}, treePagePlan{}, fmt.Errorf("close the tree read of %s: %w", query.key, err)
 	}
 	if err := builder.documentPositions(s); err != nil {
 		return model.IssueTreeRead{}, treePagePlan{}, err
@@ -217,7 +231,7 @@ func (s *server) readIssueTree(ctx context.Context, who model.Actor, key, view s
 	if err := builder.anchorOccurrences(s); err != nil {
 		return model.IssueTreeRead{}, treePagePlan{}, err
 	}
-	answer, plan := builder.answer(version, trees)
+	answer, plan := builder.answer(trees)
 	return answer, plan, nil
 }
 
@@ -246,18 +260,15 @@ type treeEntry struct {
 	served refs.Target
 }
 
-// issueTreeBuilder builds one tree read.
+// issueTreeBuilder builds one tree read, of the query it embeds.
 type issueTreeBuilder struct {
-	ctx  context.Context
-	q    pgx.Tx
-	who  model.Actor
-	key  string
-	view string
-	// kinds is the kinds of node the read with kind takes (parseTreeKinds), nil for every other
-	// read; kindContext is each context node a tuple of a node of its answer names (kindOrder);
-	// untied is each node of the walk the read with kind or a view answers as context that such a
-	// tuple names, which contextOrder answers beside the context (untie).
-	kinds       []string
+	ctx context.Context
+	q   pgx.Tx
+	who model.Actor
+	treeReadQuery
+	// kindContext is each context node a tuple of a node of the read with kind's answer names
+	// (kindOrder); untied is each node of the walk the read with kind or a view answers as context
+	// that such a tuple names, which contextOrder answers beside the context (untie).
 	kindContext map[refs.Target]bool
 	untied      []refs.Target
 	// pageSize is the most nodes one page answers (window).
@@ -376,13 +387,11 @@ type issueTreeBuilder struct {
 	placed   []int
 	inAnswer map[refs.Target]bool
 
-	// before is the position a comments_before read's page of comments starts after, nil for every
-	// other read; skeleton is what the read with no view walks (readSkeleton), nil for a view, and
-	// documents the digest of the documents whose blocks it opens (treeDocumentsDigest), which its
-	// cursor names; listed is each document of kind doc the issue read lists, which the read with no
-	// view answers as its document_nodes, each with its count of blocks (countDocuments); and
-	// counted is the count of blocks of each document documentPositions read the blocks of.
-	before    *refs.CommentPosition
+	// skeleton is what the read with no view walks (readSkeleton), nil for a view, and documents
+	// the digest of the documents whose blocks it opens (treeDocumentsDigest), which its cursor
+	// names; listed is each document of kind doc the issue read lists, which the read with no view
+	// answers as its document_nodes, each with its count of blocks (countDocuments); and counted is
+	// the count of blocks of each document documentPositions read the blocks of.
 	skeleton  *docs.Skeleton
 	documents string
 	listed    []model.IssueTreeDocumentNode
@@ -423,7 +432,7 @@ func (b *issueTreeBuilder) root() refs.Target {
 
 // build reads everything of the answer the store holds, in the read's transaction: what places
 // each node of the whole answer and says whether the reader may see it, then the page of the
-// answer from cursor on (window), then the members of the page's nodes alone (readMembers). The
+// answer from its cursor on (window), then the members of the page's nodes alone (readMembers). The
 // read with no view, and the read with kind, walks the skeleton of the tree (readSkeleton,
 // docs.WalkIssueSkeleton), and a view the nodes it may answer and those above them. A read of the
 // head (version 0) of an issue the head projection holds whole (issue_head_marks) reads the
@@ -434,8 +443,8 @@ func (b *issueTreeBuilder) root() refs.Target {
 // reads the comments of the issue's threads on text (queueTextComments), and adds to the walk's
 // those no person wrote in (placeTextComments). A view's read of its rows that chose too few of the
 // comments on text for its comment page is errViewTextShort (viewTextHolds).
-func (b *issueTreeBuilder) build(version int, cursor string) error {
-	cut, past, err := issueTreeReadCut(b.ctx, b.q, b.key, b.view, version, cursor)
+func (b *issueTreeBuilder) build() error {
+	cut, past, err := issueTreeReadCut(b.ctx, b.q, b.treeReadQuery)
 	if err != nil {
 		return err
 	}
@@ -492,7 +501,7 @@ func (b *issueTreeBuilder) build(version int, cursor string) error {
 	if err := b.readContext(); err != nil {
 		return err
 	}
-	if err := b.window(cursor); err != nil {
+	if err := b.window(); err != nil {
 		return err
 	}
 	if !b.viewTextHolds() {
@@ -574,8 +583,7 @@ const placementCutSQL = `t.seq <= $3 and ($4::timestamptz is null or t.at <= $4)
 // (refs.StoredKindSQL), a finding of a lens as the store's block. The inner select ends in `offset
 // 0`, which Postgres does not flatten into the outer one: flattened, the test that seq is not null
 // and the answer's seq were two copies of the coalesce, each of its sub-plans run once for the test
-// and again for the answer: in EXPLAIN ANALYZE of the plan view of an issue of the largest plan,
-// two copies of the part_of read of 1,393 loops each, 19.96 ms in all.
+// and again for the answer.
 var placementSeqsStatement = `
 	select placed.kind, placed.id, placed.seq from (
 		select p.kind, p.id, coalesce((
@@ -735,26 +743,31 @@ func issueTreeCut(ctx context.Context, q pgx.Tx, key, view string, version int) 
 	return cut, nil
 }
 
-// issueTreeReadCut is the cut a page of the tree read reads the store at, and whether it is older
-// than the head (past). A read at a version reads the version's cut (issueTreeCut). A read of the
-// head reads the head's cut on its first page, and each of its later pages reads again the cut the
-// first page read, which the cursor of each page names (treePosition): its seq and its time. So
-// every page of one read cuts one walk, a node a write moves between two pages stands on one of
-// them at its place in that walk, a comment, an ask or a message written after the first page
-// stands on none, and remaining counts the nodes after a page in it (R8). A page whose cursor's
-// seq the head has moved past reads the tuples at that seq through refs.TreeCut's ReadSeq, as a
-// read at a version does, the head projection holding the head alone; a page whose cursor's seq
-// the head still stands at reads the head's rows; and either takes the conversation's rows, which
-// a cut takes by their times, as of the cursor's time. A cursor that names no cut, as one a server
-// of the release before wrote, reads the head's cut.
-func issueTreeReadCut(ctx context.Context, q pgx.Tx, key, view string, version int, cursor string) (refs.TreeCut, bool, error) {
-	cut, err := issueTreeCut(ctx, q, key, view, version)
-	if err != nil || version != 0 {
-		return cut, version != 0, err
+// issueTreeReadCut is the cut a page of the tree read of query reads the store at, and whether it
+// is older than the head (past). A read at a version reads the version's cut (issueTreeCut). A read
+// of the head reads the head's cut on its first page, and each of its later pages reads again the
+// cut the first page read, which the cursor of each page names (treePosition): its seq and its
+// time. So every page of one read cuts one walk, a node a write moves between two pages stands on
+// one of them at its place in that walk, a comment, an ask or a message written after the first
+// page stands on none, and remaining counts the nodes after a page in it (R8). A page whose
+// cursor's seq the head has moved past reads the tuples at that seq through refs.TreeCut's
+// ReadSeq, as a read at a version does, the head projection holding the head alone; a page whose
+// cursor's seq the head still stands at reads the head's rows; and either takes the conversation's
+// rows, which a cut takes by their times, as of the cursor's time. A cursor whose seq is past the
+// head's names a cut no page read, and is refused 400 INVALID_QUERY before the walk
+// (cursorPastHead). A cursor that names no cut, as one a server of the release before wrote, reads
+// the head's cut.
+func issueTreeReadCut(ctx context.Context, q pgx.Tx, query treeReadQuery) (refs.TreeCut, bool, error) {
+	cut, err := issueTreeCut(ctx, q, query.key, query.view, query.version)
+	if err != nil || query.version != 0 {
+		return cut, query.version != 0, err
 	}
-	first, _ := parseTreeCursor(cursor)
-	if first.cut.ReadSeq == 0 {
+	first := query.cursor
+	if first == nil || first.cut.ReadSeq == 0 {
 		return cut, false, nil
+	}
+	if first.cut.ReadSeq > cut.ReadSeq {
+		return refs.TreeCut{}, false, cursorPastHead(query.key, first.cut.ReadSeq, cut.ReadSeq)
 	}
 	cut.At = first.cut.At
 	if first.cut.ReadSeq < cut.ReadSeq {
@@ -1265,8 +1278,7 @@ func (b *issueTreeBuilder) headRow(target refs.Target) (*refs.HeadRow, bool) {
 // unloaded is whether target is a node of the walk or of the others that no tree read answers and
 // that is no parent the answer names by its loaded node: a document or a version (excluded), which
 // keep never keeps and keep's effective parents pass over, and which parentOf names from its entry.
-// Its loader's answer would be read for nothing: for an issue of the most comments, the one
-// statement of its documents, 0.07 ms of the read's 5.35.
+// Its loader's answer would be read for nothing.
 func (b *issueTreeBuilder) unloaded(target refs.Target) bool {
 	entry, held := b.entries[target]
 	return held && entry.role != treeRoleContext &&
@@ -1913,7 +1925,7 @@ func (b *issueTreeBuilder) readMembers() error {
 			return rows.Err()
 		})
 	}
-	queueOwedDocuments(batch, b.key, &b.owed)
+	queueOwedDocuments(batch, b.key, func(document model.OwedDocument, _ string) { b.owed = append(b.owed, document) })
 	var paged, requirements, sessions []string
 	for _, target := range b.page {
 		switch {
@@ -1949,13 +1961,11 @@ func (b *issueTreeBuilder) readMembers() error {
 }
 
 // requirementChecksStatement is, for each requirement block $1 names, how many checks serve it at
-// the cut whose seq bound $2 is, as the coverage read counts them (readServingChecks): each node
-// whose current serves names it - of each relation the newest tuple at or below the bound, read
-// into the requirement through graph_tuples_as_of_in, kept while it asserts - that is a block node
-// of one of the issues $4, whose document_blocks row types it a check, at any state of its own but
-// gone, proposed and overtaken, whatever state a node above it holds, that the reader whose
-// credential $3 binds may see (the block loader's predicate). It is built at each read, as the
-// block loader's is: the registry the predicate reads is filled by refs' init.
+// the cut whose seq bound $2 is, by the rule the coverage read reads what serves by
+// (servingNodeSQL): each node whose current serves names it - of each relation the newest tuple at
+// or below the bound, read into the requirement through graph_tuples_as_of_in, kept while it
+// asserts - that serves for the issues $4 and the reader whose credential $3 binds, and whose
+// document_blocks row types it a check. It is built at each read, as servingNodeSQL is.
 func requirementChecksStatement() string {
 	return `
 	select served.to_id, count(*)
@@ -1966,9 +1976,7 @@ func requirementChecksStatement() string {
 		order by t.to_id, t.from_kind, t.from_id, t.seq desc
 	) served
 	join graph_nodes g on g.kind = served.from_kind and g.id = served.from_id
-	where served.asserted and served.from_kind = '` + refs.BlockNodeKind + `' and split_part(served.from_id, '/', 1) = any($4::text[])
-	  and g.state not in ('` + graphstore.StateGone + `', '` + graphstore.StateProposed + `', '` + graphstore.StateOvertaken + `')
-	  and ` + refs.VisibleKindRow(refs.BlockNodeKind, "g", "$3") + `
+	where served.asserted and ` + servingNodeSQL("g", "$4", "$3") + `
 	  and exists (select 1 from document_blocks d where d.node_id = served.from_id and d.type = '` + graphstore.BlockTypeCheck + `')
 	group by served.to_id`
 }
@@ -2002,8 +2010,7 @@ func (b *issueTreeBuilder) queueRequirementChecks(batch *pgx.Batch, requirements
 // state of the requirement or of a block above it. The count is a fact, so a closed requirement,
 // one that is overtaken itself or stands under an overtaken block, answers it too. Closed means
 // that no gap is listed, which the coverage read's gaps say (coverTreeRequirements), and not that
-// nothing serves it (INFRA-1253's architect,
-// dispatch://INFRA-1253/comment/cb7311d9-ca4b-4c63-b083-d8f49a9a7efa).
+// nothing serves it.
 func (b *issueTreeBuilder) requirementChecks(target refs.Target) *int {
 	served := b.checks[target.ID]
 	return &served
@@ -2171,280 +2178,6 @@ func (b *issueTreeBuilder) verificationRequirements() map[refs.Target]bool {
 	return carried
 }
 
-// The classes of leadClass, in the order they stand.
-const (
-	leadItemBlock = iota
-	leadMemo
-	leadNone
-)
-
-// leadClass is where a child stands among its siblings ahead of the tree's order of siblings
-// (refs.CompareSiblings), as the walk orders them: a conversation item's own blocks first, then the
-// issue's memo (docs' treeWalk.memoFirst), and every other child after them.
-func (b *issueTreeBuilder) leadClass(target refs.Target) int {
-	switch {
-	case isItemBlockKind(target.Kind):
-		return leadItemBlock
-	case b.isMemo(target):
-		return leadMemo
-	}
-	return leadNone
-}
-
-// isMemo reports whether target is the issue's memo: the walk's memo, its first child where that
-// child is a callout (docs' IssueTree.Memo).
-func (b *issueTreeBuilder) isMemo(target refs.Target) bool {
-	return b.tree.Memo >= 0 && b.entries[target].walk == b.tree.Memo
-}
-
-// compareSiblings orders two children of one parent as the walk does (docs' treeWalk.ordered): a
-// conversation item's own blocks and the issue's memo first, in the order the walk gave them
-// (leadClass), then the rest in the tree's order of siblings (refs.CompareSiblings): the
-// conversation nodes by when each was made, the ranked ones by rank, the others by when each was
-// made, each tie by the lower address, every comparison byte for byte.
-func (b *issueTreeBuilder) compareSiblings(left, right refs.Target) int {
-	leftLead, rightLead := b.leadClass(left), b.leadClass(right)
-	if leftLead != rightLead {
-		return leftLead - rightLead
-	}
-	l, r := b.entries[left], b.entries[right]
-	if leftLead != leadNone {
-		return l.walk - r.walk
-	}
-	return refs.CompareSiblings(
-		refs.TreeChild{Node: left, Rank: l.rank, Ranked: l.ranked, MadeAt: l.madeAt},
-		refs.TreeChild{Node: right, Rank: r.rank, Ranked: r.ranked, MadeAt: r.madeAt})
-}
-
-// arrange is the nodes members holds but the context in the tree's order: the issue's node, each
-// node before its children, a node's own children in the walk's order and after them each node
-// lifted to it from under a node the answer leaves out, in the tree's order of siblings
-// (compareSiblings); then each node whose parent is a node members does not hold - the walk's
-// second part, under a node of an issue above, and a node reached through serves whose issue's
-// node the answer does not hold - each with its subtree, in the walk's order and then the order
-// the others were read in. Where members holds no issue's node, as a comments_before read, each
-// node whose parent it does not hold stands at the top, by when each was made and then by its
-// address, each with its subtree.
-func (b *issueTreeBuilder) arrange(members map[refs.Target]bool) []refs.Target {
-	direct := map[refs.Target][]refs.Target{}
-	lifted := map[refs.Target][]refs.Target{}
-	var outside []refs.Target
-	for _, target := range b.candidates() {
-		if !members[target] || target == b.root() || b.inContext[target] {
-			continue
-		}
-		parent := b.effective[target]
-		switch {
-		case !members[parent]:
-			outside = append(outside, target)
-		case parent == b.entries[target].parent:
-			direct[parent] = append(direct[parent], target)
-		default:
-			lifted[parent] = append(lifted[parent], target)
-		}
-	}
-	for parent := range direct {
-		slices.SortStableFunc(direct[parent], func(left, right refs.Target) int {
-			l, r := b.entries[left], b.entries[right]
-			if l.walk >= 0 && r.walk >= 0 {
-				return l.walk - r.walk
-			}
-			return b.compareSiblings(left, right)
-		})
-	}
-	for parent := range lifted {
-		slices.SortStableFunc(lifted[parent], b.compareSiblings)
-	}
-	var order []refs.Target
-	taken := map[refs.Target]bool{}
-	var take func(target refs.Target)
-	take = func(target refs.Target) {
-		if taken[target] {
-			return
-		}
-		taken[target] = true
-		order = append(order, target)
-		for _, child := range direct[target] {
-			take(child)
-		}
-		for _, child := range lifted[target] {
-			take(child)
-		}
-	}
-	if members[b.root()] {
-		take(b.root())
-	} else {
-		slices.SortStableFunc(outside, func(left, right refs.Target) int {
-			return cmp.Or(b.entries[left].madeAt.Compare(b.entries[right].madeAt), refs.CompareAddresses(left, right))
-		})
-	}
-	for _, target := range outside {
-		take(target)
-	}
-	return order
-}
-
-// ordered is the answer's nodes but the context in its order (arrange): of the read with no view,
-// the skeleton's; of the read with kind, the nodes of the skeleton it takes (kindOrder); of a view,
-// the nodes it answers (viewOrder). A comments_before read with a view or kinds then holds the
-// comments of its page and the nodes under them alone (underPage), which a read with neither has
-// kept alone already (keepCommentsAlone), arranged as such a read stands them.
-func (b *issueTreeBuilder) ordered() []refs.Target {
-	order := b.arrange(b.kept)
-	switch {
-	case b.view == "" && len(b.kinds) == 0:
-		return order
-	case b.view == "":
-		order = b.kindOrder(order)
-	default:
-		order = b.viewOrder(order)
-	}
-	if b.before != nil {
-		return b.arrange(b.underPage(order))
-	}
-	return order
-}
-
-// viewOrder is the view's answer out of order, the whole tree's in its order: each node the view
-// answers (inView), in its role, and each comment of a thread on the text of a node it answers
-// (carriedText), with its blocks, as context, of the view's comment page alone (pageViewComments).
-// The plan view orders them by their positions in the one order of the whole tree, the issue's
-// node first where that order holds it. Each node it answers as context that a has_kind,
-// constrained_by, changed_by_run or decided_by tuple names, such as a constraint of the issue a
-// tie brings in (readTies), it takes out of that order (untie).
-func (b *issueTreeBuilder) viewOrder(order []refs.Target) []refs.Target {
-	in := make(map[refs.Target]bool, len(order))
-	var viewed []refs.Target
-	for _, target := range order {
-		role, answered := b.inView(target)
-		if !answered {
-			if _, carried := b.carriedText(target, in); carried {
-				role, answered = treeRoleContext, true
-			}
-		}
-		if answered {
-			b.entries[target].role = role
-			in[target] = true
-			viewed = append(viewed, target)
-		}
-	}
-	viewed = b.pageViewComments(viewed)
-	if b.view == graphstore.QueryPlan {
-		if _, held := b.plans[b.root()]; held {
-			b.entries[b.root()].role = treeRoleContext
-			viewed = append([]refs.Target{b.root()}, slices.DeleteFunc(viewed, func(target refs.Target) bool { return target == b.root() })...)
-		}
-		slices.SortStableFunc(viewed, func(left, right refs.Target) int {
-			return cmp.Compare(b.planPosition(left), b.planPosition(right))
-		})
-	}
-	return b.untie(viewed, b.inContext)
-}
-
-// planPosition is where a node of the plan view stands in the one order of the whole tree: its
-// position, an issue's its start half's, and past every placed node for one the order gives none.
-func (b *issueTreeBuilder) planPosition(target refs.Target) int {
-	plan := b.plans[target]
-	switch {
-	case plan == nil:
-	case plan.Position != nil:
-		return *plan.Position
-	case plan.Start != nil && plan.Start.Position != nil:
-		return *plan.Start.Position
-	}
-	return 1 << 30
-}
-
-// contextOrder is the context nodes in kind order and then id order, each once, byte for byte: of
-// the read with kind, those a tuple of a node of its answer names (kindContext) alone; of a view,
-// its fixed context and the person or session a decided_by of a node it answers names, and no
-// decider of a decision the view does not answer (R8: a view's context is a fixed set); and of
-// either, each node of the walk it took out of the walk's order (untie).
-func (b *issueTreeBuilder) contextOrder() []refs.Target {
-	var deciders map[refs.Target]bool
-	if b.view != "" {
-		deciders = map[refs.Target]bool{}
-		for _, target := range b.order {
-			for _, relation := range b.facts[target].Relations {
-				if relation.Kind == graphstore.TupleDecidedBy {
-					deciders[relation.To] = true
-				}
-			}
-		}
-	}
-	// ordered is b.order as a set, built the first time a context node of the answer is tested
-	// against it, so a read whose context holds none builds none.
-	var ordered map[refs.Target]bool
-	var context []refs.Target
-	for _, target := range b.context {
-		if len(b.kinds) > 0 && !b.kindContext[target] {
-			continue
-		}
-		if deciders != nil && (target.Kind == graphstore.KindPerson || target.Kind == graphstore.KindSession) && !deciders[target] {
-			continue
-		}
-		if !b.kept[target] || b.entries[target].role != treeRoleContext {
-			continue
-		}
-		if ordered == nil {
-			ordered = make(map[refs.Target]bool, len(b.order))
-			for _, held := range b.order {
-				ordered[held] = true
-			}
-		}
-		if !ordered[target] {
-			context = append(context, target)
-		}
-	}
-	context = append(context, b.untied...)
-	slices.SortFunc(context, func(left, right refs.Target) int {
-		return cmp.Or(strings.Compare(left.Kind, right.Kind), strings.Compare(left.ID, right.ID))
-	})
-	return context
-}
-
-// contextTie reports whether a tuple of kind places a context node in the paged answer: a
-// has_kind, constrained_by, changed_by_run or decided_by (R8).
-func contextTie(kind string) bool {
-	switch kind {
-	case graphstore.TupleHasKind, graphstore.TupleConstrainedBy, graphstore.TupleChangedByRun, graphstore.TupleDecidedBy:
-		return true
-	}
-	return false
-}
-
-// untie is order, the nodes of the walk the read with kind or a view answers, without each node
-// it marks as context that a tie (contextTie) of a node of order or of context names, which it
-// keeps in untied for contextOrder to answer beside the context, so window places it on the first
-// page that holds such a tie naming it and not at its place in the walk (R8). A node the read
-// answers as a node of the tree or of the view's query keeps its place, whatever tie names it.
-func (b *issueTreeBuilder) untie(order []refs.Target, context map[refs.Target]bool) []refs.Target {
-	if b.before != nil {
-		return order
-	}
-	named := map[refs.Target]bool{}
-	name := func(target refs.Target) {
-		for _, relation := range b.facts[target].Relations {
-			if contextTie(relation.Kind) {
-				named[relation.To] = true
-			}
-		}
-	}
-	for _, target := range order {
-		name(target)
-	}
-	for target := range context {
-		name(target)
-	}
-	return slices.DeleteFunc(order, func(target refs.Target) bool {
-		if !named[target] || b.entries[target].role != treeRoleContext {
-			return false
-		}
-		b.untied = append(b.untied, target)
-		return true
-	})
-}
-
 // documentPositions reads, for each typed block of a role document the page holds (window), its
 // position in its document as GET /api/v1/issues/{key}/artifacts/{slug}/blocks lists it
 // (docs.Service.Blocks), off one read of each document, and keeps how many blocks each such
@@ -2504,9 +2237,9 @@ func (b *issueTreeBuilder) roleBlock(target refs.Target) (refs.BlockRow, bool) {
 	return refs.BlockRow{}, false
 }
 
-// window cuts the page of the answer that starts at cursor (page, next, after) out of the whole
-// answer's order, and holds every node of that answer (inAnswer). The page is a slice of the
-// walk's order from the cursor on with each context node a node of that slice places
+// window cuts the page of the answer that starts at the read's cursor (page, next, after) out of
+// the whole answer's order, and holds every node of that answer (inAnswer). The page is a slice of
+// the walk's order from the cursor on with each context node a node of that slice places
 // (contextPlacement), at most pageSize nodes in all and one node of the walk at least; the last
 // page holds too each context node no node of the walk places, which its bound counts with the
 // walk's last node. So each context node stands on the first page that holds a has_kind,
@@ -2515,18 +2248,16 @@ func (b *issueTreeBuilder) roleBlock(target refs.Target) (refs.BlockRow, bool) {
 // with kind that names a digest of the documents other than this read's, whose skeleton then
 // opens other blocks than its first page's did, is 409 TREE_CURSOR_STALE (codeTreeCursorStale):
 // either way the reader reads the first page again.
-func (b *issueTreeBuilder) window(cursor string) error {
+func (b *issueTreeBuilder) window() error {
 	order := b.answered()
 	context := order[len(b.order):]
 	walk := order[:len(b.order)]
 	start := 0
-	if cursor != "" {
-		position, parsed := parseTreeCursor(cursor)
-		if parsed && b.skeleton != nil && position.documents != "" && position.documents != b.documents {
+	if position := b.cursor; position != nil {
+		if b.skeleton != nil && position.documents != "" && position.documents != b.documents {
 			return errorf(http.StatusConflict, codeTreeCursorStale, "cursor names a read of the tree of %s whose documents changed since its first page: read the first page again", b.key)
 		}
-		start = slices.Index(walk, position.node)
-		if !parsed || start < 0 {
+		if start = slices.Index(walk, position.node); start < 0 {
 			return errorf(http.StatusBadRequest, "INVALID_QUERY", "cursor names no node of the tree of %s: read the first page again", b.key)
 		}
 	}
@@ -2612,112 +2343,20 @@ func (b *issueTreeBuilder) contextPlacement(walk, context []refs.Target) []int {
 	return placement
 }
 
-// treeCursor is the cursor of a page that starts at the node of kind and id and names no cut of the
-// store: its address, `<kind>:<id>`, in URL base64 with no padding. A server of the release before
-// wrote every cursor so, and a page read through one reads the head (issueTreeReadCut).
-func treeCursor(kind, id string) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(kind + ":" + id))
-}
-
-// treePosition is what a cursor names (parseTreeCursor): node, the node its page starts at; cut,
-// the cut of the store the read's first page read, the zero cut where it names none; and
-// documents, the digest of the documents whose blocks that page's skeleton opened
-// (treeDocumentsDigest), "" for a read with a view and where it names no cut.
-type treePosition struct {
-	node      refs.Target
-	cut       refs.TreeCut
-	documents string
-}
-
-// cursor is the cursor that names position: treeCursor's, then cutPart's. A page read through it
-// reads the store at that cut again (issueTreeReadCut).
-func (position treePosition) cursor() string {
-	return treeCursor(position.node.Kind, position.node.ID) + position.cutPart()
-}
-
-// cutPart is what the cursor that names position writes after treeCursor's, whatever node it
-// starts at: the cut's seq and its time in microseconds since the Unix epoch, the precision
-// Postgres keeps, each in decimal, and the documents' digest where the read has one, each after a
-// dot, which URL base64 never holds. A cut of seq 0, the head of a store whose tuple log is empty,
-// writes "", so its cursor is treeCursor's alone.
-func (position treePosition) cutPart() string {
-	if position.cut.ReadSeq == 0 {
-		return ""
-	}
-	part := "." + strconv.FormatInt(position.cut.ReadSeq, 10) + "." + strconv.FormatInt(position.cut.At.UnixMicro(), 10)
-	if position.documents != "" {
-		part += "." + position.documents
-	}
-	return part
-}
-
-// startingAt is position with the node of kind and id as the node its page starts at.
-func (position treePosition) startingAt(kind, id string) treePosition {
-	position.node = refs.Target{Kind: kind, ID: id}
-	return position
-}
-
-// parseTreeCursor reads a cursor treePosition.cursor or treeCursor wrote, and false for a cursor
-// of another shape, one whose digest is not treeDocumentsDigest's lowercase hex among them.
-func parseTreeCursor(cursor string) (treePosition, bool) {
-	parts := strings.Split(cursor, ".")
-	var position treePosition
-	switch len(parts) {
-	case 1:
-	case 3, 4:
-		seq, seqErr := strconv.ParseInt(parts[1], 10, 64)
-		micros, atErr := strconv.ParseInt(parts[2], 10, 64)
-		if seqErr != nil || atErr != nil || seq <= 0 {
-			return treePosition{}, false
-		}
-		position.cut = refs.TreeCut{ReadSeq: seq, At: time.UnixMicro(micros).UTC()}
-		if len(parts) == 4 {
-			notLowerHex := func(r rune) bool { return (r < '0' || r > '9') && (r < 'a' || r > 'f') }
-			if len(parts[3]) != treeDocumentsDigestSize*2 || strings.ContainsFunc(parts[3], notLowerHex) {
-				return treePosition{}, false
-			}
-			position.documents = parts[3]
-		}
-	default:
-		return treePosition{}, false
-	}
-	address, err := base64.RawURLEncoding.DecodeString(parts[0])
-	kind, id, named := strings.Cut(string(address), ":")
-	if err != nil || !named {
-		return treePosition{}, false
-	}
-	position.node = refs.Target{Kind: kind, ID: id}
-	return position, true
-}
-
-// treeDocumentsDigestSize is how many bytes of SHA-256 a cursor's digest of the documents keeps.
-const treeDocumentsDigestSize = 8
-
-// treeDocumentsDigest is the digest of the documents whose blocks the skeleton opens
-// (docs.Skeleton's Documents, readSkeleton), which a cursor carries: the first
-// treeDocumentsDigestSize bytes of the SHA-256 of their ref_keys in byte order, each ended by a
-// newline, in hex.
-func treeDocumentsDigest(documents map[string]bool) string {
-	digest := sha256.New()
-	for _, document := range slices.Sorted(maps.Keys(documents)) {
-		digest.Write([]byte(document + "\n"))
-	}
-	return hex.EncodeToString(digest.Sum(nil)[:treeDocumentsDigestSize])
-}
-
 // answer is the read's answer: the page window cut, and the tuples whose near end the page holds
 // and whose far end the whole answer does, each node's beside it; and the plan the page is cut by
 // where its JSON holds more than issueTreePageBytes (treePagePlan). A page that answers a cursor
 // answers remaining, the nodes after it, and its cursor names the cut of the store the read reads
 // and the digest of its documents (treePosition); the read with no view, the read with kind and a
 // view answer comments_before.
-func (b *issueTreeBuilder) answer(version int, trees *displayTreeReader) (model.IssueTreeRead, treePagePlan) {
+func (b *issueTreeBuilder) answer(trees *displayTreeReader) (model.IssueTreeRead, treePagePlan) {
 	issue := b.issues[b.key]
 	read := model.IssueTreeRead{
 		Issue: b.key, View: b.view, Converted: issue.Converted, Tree: issue.Tree, ViewOf: issue.ViewOf, Documents: issue.Documents,
 		Tuples: []model.IssueTreeTuple{}, OwedDocuments: b.owed,
 	}
-	if version > 0 {
+	if b.version > 0 {
+		version := b.version
 		read.Version = &version
 	}
 	named := treePosition{cut: b.cut, documents: b.documents}

@@ -339,7 +339,7 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHist
 		t.Fatalf("begin the transaction that holds the document's lock: %v", err)
 	}
 	defer holder.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
+	if err := lockDocumentRoom(ctx, holder, roomID(artifactID)); err != nil {
 		t.Fatalf("hold the document's lock: %v", err)
 	}
 	typeOver(t, alice, "before", "typed before the close")
@@ -593,7 +593,7 @@ func TestAJoinedFlushTheCloseCutsFailsAndMarksNothing(t *testing.T) {
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	if err := lockDocumentRoom(joined, tx, artifactID); err != nil {
+	if err := lockDocumentRoom(joined, tx, roomID(artifactID)); err != nil {
 		t.Fatalf("lock the document: %v", err)
 	}
 	if err := ledger.flushThrough(joined, tx, artifactID, roomPoint{cursor: queued[1].cursor, seq: queued[1].seq}); !errors.Is(err, ErrIssueClosed) {
@@ -1952,7 +1952,7 @@ func recordRowEditSource(t *testing.T, service *Service, artifactID string, acto
 		t.Fatalf("begin naming %s on the row: %v", actor.ID, err)
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(artifactID)); err != nil {
 		t.Fatalf("lock the document to name %s on the row: %v", actor.ID, err)
 	}
 	if err := recordLatestEditSource(ctx, tx, artifactID, &actor); err != nil {
@@ -1989,7 +1989,7 @@ func clearPendingSettlementRow(t *testing.T, service *Service, artifactID string
 		t.Fatalf("begin clearing the pending settlement of %s: %v", artifactID, err)
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(artifactID)); err != nil {
 		t.Fatalf("lock the document to clear the pending settlement of %s: %v", artifactID, err)
 	}
 	if err := clearSettlementPending(ctx, tx, artifactID, nil); err != nil {

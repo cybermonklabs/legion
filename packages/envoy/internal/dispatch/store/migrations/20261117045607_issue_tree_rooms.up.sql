@@ -1,6 +1,6 @@
 -- 20261117045607_issue_tree_rooms.up.sql
 --
--- One room per issue (dispatch://INFRA-1253, R5). An issue's tree node is an artifacts row of a new
+-- One room per issue (R5). An issue's tree node is an artifacts row of a new
 -- kind, tree, one per issue, and its Yjs document is the issue's room: the tree artifact's own
 -- fragment, prosemirror, holds the nodes written into the issue rather than into a document, and
 -- each converted document of the issue holds a fragment of its own there, named by its artifact

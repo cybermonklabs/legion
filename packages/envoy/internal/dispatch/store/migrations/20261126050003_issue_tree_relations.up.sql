@@ -1,7 +1,7 @@
 -- 20261126050003_issue_tree_relations.up.sql
 --
--- Every relation between issues is a tuple of the store from this release (dispatch://INFRA-1253
--- R9, R10): an issue's child_of and its needs, which issues.parent_key and issue_links project,
+-- Every relation between issues is a tuple of the store from this release
+-- (R9, R10): an issue's child_of and its needs, which issues.parent_key and issue_links project,
 -- written by the transaction that appends each tuple, and its duplicate_of and filed_from, which
 -- no row projects. A document's part_of its issue is a tuple too, which artifacts.issue_key
 -- projects (R16). This re-states graph_edges so the arms over those three tables answer only the

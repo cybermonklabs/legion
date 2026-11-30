@@ -1244,6 +1244,118 @@ func TestIssueQueryMarksDrainAfterCommit(t *testing.T) {
 			t.Errorf("a result on %s, which has not converted, leaves its documents at the versions %v, want %v", unconverted.Key, after, versions)
 		}
 	})
+
+	t.Run("a node DELETE that writes no document version", func(t *testing.T) {
+		removed := createDigestIssue(t, handler, database, "QMD", "A versionless delete its request drains", moveDrainSpec, false)
+		key := removed.Key
+		lens := moveDrainLens(t, handler, key)
+		_, lensID, _ := decodeNodeAddress(lens)
+		requireNoQueryMark(t, database, "before the versionless DELETE", key)
+		alice := personCaller(t, handler, "alice")
+		count := deletedCount(t, "the dry run of "+lens, deleteNodeAs(alice, key, lens, true, -1, ""))
+		if count != 1 {
+			t.Fatalf("the dry run of %s answered count %d, want 1", lens, count)
+		}
+		_, tag := placementOf(t, database, graphstore.KindLens, lensID)
+		versions := issueVersionCounts(t, database.Pool, key)
+		publishedSince(published)
+		from := len(sent.Statements())
+		preceding := newestTupleSeq(t, database)
+		var committed, drained bool
+		probe.before = func(drainedKey string) {
+			if drainedKey != key {
+				return
+			}
+			committed = true
+			if state := nodeStateOf(t, database, graphstore.KindLens, lensID); state != graphstore.StateGone {
+				t.Errorf("once the versionless DELETE committed %s reads %s, want %s", lens, state, graphstore.StateGone)
+			}
+			if now := issueVersionCounts(t, database.Pool, key); !maps.Equal(now, versions) {
+				t.Errorf("the versionless DELETE of %s wrote document versions: got %v, want %v unchanged", lens, now, versions)
+			}
+			mark, marked := readQueryMarkRow(t, database, key)
+			newest := newestTupleSeq(t, database)
+			switch {
+			case !marked:
+				t.Errorf("the versionless DELETE of %s committed and left no issue_query_marks row of %s", lens, key)
+			case mark.event != nil:
+				t.Errorf("the versionless DELETE's mark of %s holds greatest_event %d, want null: it writes no document version and writes its tuples at graphstore.NoEvent", key, *mark.event)
+			case mark.seq != newest:
+				t.Errorf("versionless DELETE mark cause sequence %d, want %d, the newest tuple sequence once the DELETE committed", mark.seq, newest)
+			case mark.writer.ID != "alice":
+				t.Errorf("the tuple at the versionless DELETE's mark's greatest_seq %d was written by %+v, want alice", mark.seq, mark.writer)
+			}
+			rows, err := database.Pool.Query(ctx, `
+				select seq, kind, source_event from graph_tuples
+				where from_kind = $1 and from_id = $2 and seq > $3 order by seq`, graphstore.KindLens, lensID, preceding)
+			if err != nil {
+				t.Fatalf("read the tuples the versionless DELETE wrote out of %s: %v", lens, err)
+			}
+			unevented := 0
+			for rows.Next() {
+				var seq, cause int64
+				var kind string
+				if err := rows.Scan(&seq, &kind, &cause); err != nil {
+					rows.Close()
+					t.Fatalf("read a tuple the versionless DELETE wrote out of %s: %v", lens, err)
+				}
+				if cause != graphstore.NoEvent {
+					t.Errorf("the versionless DELETE wrote the %s tuple %d out of %s under event %d, want graphstore.NoEvent", kind, seq, lens, cause)
+				} else {
+					unevented++
+				}
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read the tuples the versionless DELETE wrote out of %s: %v", lens, err)
+			}
+			if unevented == 0 {
+				t.Errorf("the versionless DELETE wrote no tuple out of %s at graphstore.NoEvent", lens)
+			}
+			var nodeCause int64
+			if err := database.Pool.QueryRow(ctx, `select source_event from graph_nodes where kind = $1 and id = $2`, graphstore.KindLens, lensID).Scan(&nodeCause); err != nil {
+				t.Fatalf("read the node of %s: %v", lens, err)
+			}
+			if nodeCause != graphstore.NoEvent {
+				t.Errorf("the versionless DELETE stated %s gone under event %d, want graphstore.NoEvent", lens, nodeCause)
+			}
+		}
+		probe.after = func(drainedKey string, _ []model.Event) {
+			if drainedKey != key {
+				return
+			}
+			drained = true
+			requireNoQueryMark(t, database, "at the publish of the versionless DELETE", drainedKey)
+			if now := issueVersionCounts(t, database.Pool, key); !maps.Equal(now, versions) {
+				t.Errorf("at the publish of the versionless DELETE of %s, documents stand at %v, want %v unchanged", lens, now, versions)
+			}
+		}
+		t.Cleanup(func() { probe.before, probe.after = nil, nil })
+		response := deleteNodeAs(alice, key, lens, false, count, tag)
+		probe.before, probe.after = nil, nil
+		if response.Code != http.StatusOK {
+			t.Fatalf("the versionless DELETE of %s answered %d %s, want 200", lens, response.Code, response.Body.String())
+		}
+		if !committed || !drained {
+			t.Fatalf("the versionless DELETE ran no drain of %s once it committed (before %t, after %t)", key, committed, drained)
+		}
+		requireNoQueryMark(t, database, "once the versionless DELETE answered", key)
+		if now := issueVersionCounts(t, database.Pool, key); !maps.Equal(now, versions) {
+			t.Errorf("the versionless DELETE of %s left the documents at %v, want %v unchanged", lens, now, versions)
+		}
+		if blind := sent.Blind(); len(blind) > 0 {
+			t.Fatalf("the statement recorder could not read %q", blind)
+		}
+		trace := newDrainTrace(sent.Statements()[from:])
+		markAt := trace.at(0, trace.containing(markUpsertHead))
+		if markAt < 0 {
+			t.Errorf("the versionless DELETE of %s: the write's batch upserts no issue_query_marks row", lens)
+		} else if commitAt := trace.at(markAt, trace.commit); commitAt < 0 {
+			t.Errorf("the versionless DELETE of %s: no COMMIT follows the mark's upsert", lens)
+		} else if insertAt := trace.at(0, trace.containing(versionInsertTag)); insertAt >= 0 {
+			t.Errorf("the versionless DELETE of %s inserted an artifact version at statement %d, want none", lens, insertAt)
+		}
+	})
 }
 
 // drainDeleteSpec is the spec of the DELETE's case: a requirement, then a decision with a reading

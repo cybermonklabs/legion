@@ -1673,8 +1673,7 @@ func anchorVersion(alias string) string {
 // of the graph reaches its asks here, the walk of an issue's tree and its conversation among them
 // (ConversationNodes), which leaves out with the ask every item that stands under it
 // (leftOutThreads), so one row written by hand drops that ask from each of those reads and fails
-// none of them, as the Decisions read drops an ask whose stored value does not decode
-// (dispatch://INFRA-1150's R4).
+// none of them, as the Decisions read drops an ask whose stored value does not decode.
 //
 // The edit lookup repeats events_ask_payload_id's type list (migration 0030), so the planner can
 // prove the partial index serves it.

@@ -199,9 +199,9 @@ func (r *Runner) PairWithin(t *testing.T, name string, before, after []Statement
 }
 
 // PairMovedRead measures a statement's before text against its after text under the root spec's
-// R22 rule for a read that moves (dispatch://INFRA-1098/spec#b-r-no-regression): the after median
-// is at most 2 times the before median, or, where the after median is under 2 ms, at most 1 ms
-// more than the before median. It logs both medians and their ratio on one line of its own.
+// R22 rule for a read that moves: the after median is at most 2 times the before median, or,
+// where the after median is under 2 ms, at most 1 ms more than the before median. It logs both
+// medians and their ratio on one line of its own.
 func (r *Runner) PairMovedRead(t *testing.T, name string, before, after Statement) {
 	t.Helper()
 	r.pair(t, name, []Statement{before}, []Statement{after}, requireMovedRead)

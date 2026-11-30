@@ -1348,25 +1348,29 @@ func (l *Ledger) takeFills() []string {
 // a room still loading as absent (Server.GetDoc), so the look below would close nothing and the
 // load would then publish an instance without the document. So the look waits first until that
 // load has published its room or ended without one (awaitRoomLoad, which says how it tells that
-// load from one that begins after the commit and reads the new layout). The wait is bounded by
-// ctx, as the wait for a reserved close is, and by catchUpLoadingTimeout, the time a catch-up
-// gives ygo to publish a room still loading.
+// load from one that begins after the commit and reads the new layout). The commit is durable, so
+// each close is owed whether the caller still waits or not: the waits run on ctx without its
+// cancellation, so a client that leaves right after the commit closes the room all the same, and
+// they are bounded without it, the wait for the load by catchUpLoadingTimeout, the time a catch-up
+// gives ygo to publish a room still loading, and the wait for a reserved close by that close's own
+// end.
 //
 // A load that begins after that look reads the layout after the commit, unless it takes the
 // layout a socket's admission read before the commit (admittedIssueRead). So before the look the
 // join is recorded (noteLayoutMoved), and no load that asks for an admission's read from then on
 // takes one that began before it: a load that asks after the look asks after the record.
 func (l *Ledger) closeJoinedRooms(ctx context.Context) {
+	ctx = context.WithoutCancel(ctx)
 	for document, seed := range l.seeds {
 		if seed.room == document {
 			continue
 		}
 		l.service.noteLayoutMoved()
-		l.service.awaitRoomLoad(ctx, seed.room)
+		l.service.awaitRoomLoad(ctx, roomID(seed.room))
 		if live := l.service.srv.GetDoc(seed.room); live != nil && !slices.Contains(l.service.layoutOf(live), document) {
-			l.service.closeMovedRoom(context.WithoutCancel(ctx), seed.room)
+			l.service.closeMovedRoom(ctx, roomID(seed.room))
 		}
-		l.service.awaitReservedClose(ctx, seed.room)
+		l.service.awaitReservedClose(ctx, roomID(seed.room))
 	}
 }
 

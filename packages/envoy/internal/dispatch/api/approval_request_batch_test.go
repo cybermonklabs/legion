@@ -134,8 +134,8 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //  2. a batch of 3: that artifact's versions, its latest review and its open approval request
 //     (loadArtifactRow, queueArtifactDetails);
 //  3. a batch of 2: the issue's spec and whether it has a plan, and the documents that owe their
-//     block index with their gap lines (issueCoverageOverTuplesAndOwedGaps,
-//     queueOwedDocumentGaps);
+//     block index with their gap lines (issueCoverage,
+//     queueOwedDocuments);
 //  4. the head cut of the tuple log (docs.WalkIssueTree's refs.HeadCut);
 //  5. the issue's conversation items, of which there are none (refs.ConversationNodes);
 //  6. the recursive subtree walk under the issue (refs.TreeSubtrees);

@@ -327,22 +327,15 @@ issue_tree_graph_write_half() {
   pass "$section" "wrote the $half half: $shapes (with its four documents, an image, comments, messages, asks and results), its child $child, and $blocked, which $shapes blocks"
 }
 
-# The text of each requirement block of a text read with ?blocks=true, by block id: the slice of
-# that read's markdown its byte range (from, to) names, its whole block from its opening line, which
-# the census's From: arm reads (census_program's from_conversation). jq slices a string by code
-# point, so each byte offset is taken to the code point it falls after.
-readonly census_texts_program='
-  def byte_slice($from; $to):
-    . as $text
-    | [foreach explode[] as $c (0; . + (if $c < 128 then 1 elif $c < 2048 then 2 elif $c < 65536 then 3 else 4 end))] as $ends
-    | $text[([$ends[] | select(. <= $from)] | length):([$ends[] | select(. <= $to)] | length)];
-  .markdown as $markdown
-  | [.blocks[] | select(.type == "requirement") | .from as $from | .to as $to | {(.id): ($markdown | byte_slice($from; $to))}]
-  | add // {}'
+# The reader of each requirement block of a text read with ?blocks=true (requirement-from-lines.ts),
+# which prints, by block id, the slice of that read's markdown its byte range (from, to) names, its
+# whole block from its opening line, and the block's From: line as refs' requirementFromLine reads
+# it, which the census's From: arm reads (census_program's from_conversation).
+readonly census_from_lines="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/requirement-from-lines.ts"
 
 # issue_tree_graph_document SECTION HALF ID REF SLUG PRIMARY KIND ISSUE: gathers, into
 # $work/HALF/ID.json, what the census reads of one document: its blocks as the blocks read answers
-# them, each requirement with its text as the text read gives it (census_texts_program), each
+# them, each requirement with its text and its From: line (census_from_lines), each
 # block's rendering parent as its path names it (the nearest block above it that holds an id, none
 # at the top), each block node the store holds of it (its current in_document names the document)
 # and each document_blocks row that projects one (a row whose document it is, as refs'
@@ -392,9 +385,9 @@ issue_tree_graph_document() {
     tree_send GET "/api/v1/artifacts/$id/text?blocks=true"
     tree_want 200 "$section" "read the text of $ref with its blocks"
   fi
-  jq -c "$census_texts_program" "$work/body" >"$dir/$id.texts" ||
+  bun "$census_from_lines" <"$work/body" >"$dir/$id.texts" ||
     fail "$section" "read the text of each requirement of $ref" "no markdown and blocks in: $(body)"
-  jq -e 'to_entries | all(.value | startswith(":::requirement"))' "$dir/$id.texts" >/dev/null ||
+  jq -e 'to_entries | all(.value.text | startswith(":::requirement"))' "$dir/$id.texts" >/dev/null ||
     fail "$section" "read the text of each requirement of $ref off its byte range, from its opening line" "$(<"$dir/$id.texts")"
   query "$section" "read the block nodes of $ref" "
     select split_part(c.from_id, '#', 2) || '|' || c.from_id
@@ -418,7 +411,7 @@ issue_tree_graph_document() {
     --rawfile nodes "$dir/$id.nodes" --rawfile rows "$dir/$id.rows" '
     def lines($text): $text | split("\n") | map(select(. != ""));
     {id: $id, ref: $ref, address: $address, issue: $issue, top: $top,
-     blocks: ($blocks[0] | map(. + {text: ($texts[0][.id] // null)})),
+     blocks: ($blocks[0] | map(. + {from_line: ($texts[0][.id].from // null)})),
      parents: (lines($parents) | map(split("\t") | {(.[0]): (.[1] // "")}) | add // {}),
      nodes: (lines($nodes) | map(split("|") | {(.[0]): .[1]}) | add // {}),
      rows: (lines($rows) | map(split("|") | {(.[0]): {node: .[1], parent: .[2], artifact: .[3]}}) | add // {})}' \
@@ -479,10 +472,11 @@ issue_tree_graph_links() {
 #
 # A requirement with no parent attribute and no serves target of its own issue hangs under the
 # conversation node of its own issue that its From: line names first (from_conversation), as refs'
-# fromLine and authoredPlaces.candidates read the line: the last `From:` that begins a word outside
-# a code span, to the end of its line, and of the references to an ask, a comment or a message it
-# holds, in the order it writes them, the first of the requirement's own issue that is a
-# conversation node (the corpus's own, `conversation`); else under its issue.
+# requirementFromLine and authoredPlaces.candidates read the line: the last `From:` after no `_`,
+# letter or digit, outside every code context (text.CodeRanges: a code span, which its paragraph
+# ends, or a fenced or indented block), to its line's end, which requirement-from-lines.ts reads
+# (census_from_lines); then the first reference to an ask, a comment or a message it holds, code or
+# not, in order, that is a conversation node of its own issue; else its issue.
 readonly census_program='
   . as $h
   | ($h.docs | map({key: .address, value: .}) | from_entries) as $by
@@ -492,11 +486,10 @@ readonly census_program='
     def issue_of($address): $address | ltrimstr("dispatch://") | split("/")[0];
     def authored: . as $t | ["criterion", "requirement", "check", "plan_task"] | index($t) != null;
     def from_conversation($d; $b):
-      (($b.text // "") | gsub("`[^`\n]*`"; "")) as $text
-      | ([$text | match("(^|[^A-Za-z0-9_])From:"; "g")] | last) as $label
-      | if $label == null then null
+      $b.from_line as $line
+      | if $line == null then null
         else
-          [ $text[($label.offset + $label.length):] | split("\n")[0]
+          [ $line
             | match("dispatch://([A-Za-z][A-Za-z0-9]*-[0-9]+)/(ask|comment|message)/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(#[A-Za-z0-9_-]+)?"; "g")
             | select(.captures[3].string == null and .captures[0].string == $d.issue)
             | (.captures[1].string + ":" + .captures[2].string) as $address
@@ -842,7 +835,7 @@ LC_ALL=C comm -13 "$work/blocks.before" "$work/blocks.after.other" >"$work/block
 # one recorded; and the empty paragraph of a list's empty last item, which the earlier release
 # records at the top of its document, since it holds no bytes, hangs under that item, a row this
 # head indexes beside the earlier release's, whose own parent is a list the earlier release
-# indexed, which is where the rendering draws it. The driver prints each block of the second, and
+# indexed, which is where the rendering draws it. The driver prints each block of either, and
 # fails on any other move.
 query "$section" "read the parents of the blocks the earlier release created, after the upgrade" "
     select a.ref_key || '#' || d.block_id || ' parent=' || coalesce(d.parent_block_id, '') || ' type=' || d.type
@@ -865,11 +858,12 @@ parents_compared="$(jq -rn --rawfile before "$work/capture/blocks" --rawfile aft
   | ($item != null and $item.type == "list_item" and $was[$document + "#" + $held] == null) as $new_item
   | "\($id), a \($now[$id].type // "block"): the earlier release recorded the parent \($parent | if . == "" then "none" else . end), and after the upgrade its row holds \($held // "" | if . == "" then "none" else . + ", a " + ($item.type // "block") end)" as $line
   | if $held == null or $held == $parent then "stands"
-    elif $new_item and $item.parent == $parent then "lifted"
+    elif $new_item and $item.parent == $parent then "lifted\t\($line), whose own parent is \($item.parent | if . == "" then "none" else . end)"
     elif $new_item and $parent == "" and $now[$id].type == "paragraph" and $now[$id].empty == "true"
       and $was[$document + "#" + $item.parent] != null and $now[$document + "#" + $item.parent].type == "bullet_list" then "corrected\t\($line), the empty last item of the list \($item.parent)"
     else "moved\t\($line)" end')" ||
   fail "$section" "compare the parents the earlier release recorded with the rows after the upgrade" "jq could not read them"
+grep '^lifted' <<<"$parents_compared" | cut -f2- | sed 's/^/lifted parent: /' || true
 grep '^corrected' <<<"$parents_compared" | cut -f2- | sed 's/^/corrected parent: /' || true
 parents_moved="$(grep '^moved' <<<"$parents_compared" | cut -f2-)" || true
 if [[ -n "$parents_moved" ]]; then

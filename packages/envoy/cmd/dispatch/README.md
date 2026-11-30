@@ -3846,13 +3846,14 @@ It refuses:
     An index adds no key, rule, row-level security, child table or trigger, a column with nothing on it is in no key and no foreign key references it, an update may not set a primary-key column anyway, and the triggers Postgres makes for a foreign key are internal ones, which the census leaves out of the table's triggers.
     A column with a default still counts, since an insert that leaves the column out runs its default for each row, and so does a key to a column outside the primary key, since an update may set such a column.
     The census reads the primary key in the catalog, so a migration that has no catalog reads still counts for every table its keys reference.
-    An enabled trigger of the table, and the default of a column an insert leaves out, run for each row written, and the census reads neither, as it reads no function's body.
-    A column default does not refuse, but an enabled trigger can read any table, so the admission is refused while the table has one that is not on the census's reviewed list (`reviewedTriggers`), whose entry says why its body is bounded and states the columns an update fires it for and its when clause, as its create trigger writes them; an admitted table's report prints the number of statements, the bound and the table's enabled triggers.
-    The census reads neither the columns nor the when clause, so the store's migration size test holds each create trigger statement of the head projection's migration (`20261127120803`) to its entry (`pgmigrate.ReviewedTriggerFiring`).
-    The list holds `graph_nodes`' two triggers, `graph_nodes_block_schema_written` and `graph_nodes_block_schema_removed` (migration `20261109051232`): each runs `block_schema_changed`, which reads no table and sends one `dispatch_block_schema` notification, one per transaction however many rows it writes.
-    It also holds the seven triggers of the head projection (migration `20261127120803`), on `graph_tuples`, `graph_nodes`, `document_blocks`, `comments` (two), `comment_blocks` and `comment_block_texts`: for each row, each one finds the issues the row names by key (a probe of `issue_head_nodes_node`, or of `comments` by its primary key for a comment's block or text), takes each issue's head fill advisory lock in share mode and deletes its row of `issue_head_marks` by its primary key, and it skips a statement whose transaction sets `dispatch.head_rows` to `kept`.
-    An enabled event trigger does not take the admission away either, since an `insert` and an `update` fire none.
     A migration that writes rows of such a table any other way is refused with what is not bounded (`…, and lock table is not one`, `…, and an insert of 1,001 rows, above the 1,000 a bounded write may hold, is not one`), and one that writes none of its rows and is not exempt above is refused on the size alone;
+
+    - An enabled trigger of the table, and the default of a column an insert leaves out, run for each row written, and the census reads neither, as it reads no function's body.
+      A column default does not refuse, but an enabled trigger can read any table, so the admission is refused while the table has one that is not on the census's reviewed list (`reviewedTriggers`), whose entry says why its body is bounded and states the columns an update fires it for and its when clause, as its create trigger writes them; an admitted table's report prints the number of statements, the bound and the table's enabled triggers.
+      The census reads neither the columns nor the when clause, so the store's migration size test holds each create trigger statement of the head projection's migration (`20261127120803`) to its entry (`pgmigrate.ReviewedTriggerFiring`).
+      The list holds `graph_nodes`' two triggers, `graph_nodes_block_schema_written` and `graph_nodes_block_schema_removed` (migration `20261109051232`): each runs `block_schema_changed`, which reads no table and sends one `dispatch_block_schema` notification, one per transaction however many rows it writes.
+      It also holds the seven triggers of the head projection (migration `20261127120803`), on `graph_tuples`, `graph_nodes`, `document_blocks`, `comments` (two), `comment_blocks` and `comment_block_texts`: for each row, each one finds the issues the row names by key (a probe of `issue_head_nodes_node`, or of `comments` by its primary key for a comment's block or text), takes each issue's head fill advisory lock in share mode and deletes its row of `issue_head_marks` by its primary key, and it skips a statement whose transaction sets `dispatch.head_rows` to `kept`.
+      An enabled event trigger does not take the admission away either, since an `insert` and an `update` fire none.
 
 - a session holding a lock on a touched table whose transaction has been open at least a minute (`pgmigrate.CensusLongTransaction`):
   the migration would give up on that lock during the rollout;
@@ -4320,8 +4321,10 @@ A run whose passes all succeed logs `dispatch: boot backfill done`, the line `li
 A run that leaves only rows whose node the store holds in another project (`graphstore.ErrProjectMoved`, read by `graphcensus.OnlyProjectMoved`), which no later run writes, logs the same line at `WARN` with their count beside it as a finding, `project_moved=<n>`.
 Any other error, one beside such rows included, is logged as `dispatch: boot backfill failed` with the error and no done line, and the process serves on.
 Two processes that boot together each run it, which the backfill allows.
+The issue room step (`docs.IssueRoomStep`) takes that run as its own first backfill: its first tick waits for the run to end, converts nothing meanwhile, and after a run that logged its done line runs no backfill of its own, logging `dispatch: the issue room step takes this boot's run of the backfill as its first`, so a boot runs the backfill once.
+After a run that logged no done line, and after a tick held back by a live process of an older build, the step runs one of its own, logging `dispatch: the issue room step runs the backfill`.
 `backfill-graph-store` keeps its unbounded wait: its record waits on the writers of the event log for as long as they stay open.
-`DISPATCH_TEST_HOLD_BOOT_BACKFILL=1`, under `DISPATCH_TEST_HOOKS=1`, holds the boot's passes once the horizon is recorded, until the process stops, so a test can read the process while they wait and a test driver can read the rows an earlier release wrote before its own `backfill-graph-store`.
+`DISPATCH_TEST_HOLD_BOOT_BACKFILL=1`, under `DISPATCH_TEST_HOOKS=1`, holds the boot's passes once the horizon is recorded, until the process stops, so a test can read the process while they wait and a test driver can read the rows an earlier release wrote before its own `backfill-graph-store`; it holds the issue room step's conversions with them.
 `DISPATCH_TEST_BOOT_BACKFILL_HORIZON_WAIT`, a positive Go duration under the same flag, replaces the 30 s bound, so a test can hold a writer of the event log open past it inside its own wait; a deployment sets neither.
 
 ### Adding a lens kind
@@ -4375,7 +4378,8 @@ The join is what keeps a rollback whole, since a build of the previous release r
 The arm also answers no row for a node whose current `state` is `gone`, the test the backfill's pointer guard takes too, and a pointer a version dropped is retracted in the same statement that deletes its `block_refs` row.
 `refs.BacklinkCounts` moves the same four arms the same way, each reading its own table for the rows that name no node and the tuples, through the same join, for the rest, so while the arms stand a count and the list behind it cannot disagree.
 A step of every boot deletes the four arms and the tuple arm's joins to their three tables (`graphcensus.RunViewArmsStep`, which states `store.GraphEdgesFourArmsDeleted`), on the backfill's goroutine once the backfill has logged `dispatch: boot backfill done`.
-It deletes them only where the newest announcement of another build lists `in_document`, `mentions`, `anchored_to` and `owned_by`, or where the boot created the database from empty, and only where every row of `document_blocks`, `block_refs` and `comments` names its node and the store census of their kinds reads no difference; otherwise it leaves them and logs why, and a later boot tries again.
+It deletes them only where the newest announcement of another build lists `in_document`, `mentions`, `anchored_to` and `owned_by`, or where the boot created the database from empty (its `schema_migrations` recorded no version before the boot's migrations ran), and only where every row of `document_blocks`, `block_refs` and `comments` names its node and the store census of their kinds reads no difference; otherwise it leaves them and logs why, and a later boot tries again.
+Its restatement of the view waits for `graph_edges`' lock at most `pgmigrate.LockTimeout` (5 s), as a migration's statements do: a transaction that read the view and stays open past that bound would otherwise hold the step, and every later reader of `graph_edges` queued behind it, for as long as it lives, so the step rolls back, logs that it leaves the four arms, and a later boot tries again.
 It logs one line opening `dispatch: the graph_edges arms step` whichever way it ends.
 After it the tuple arm answers those kinds from the tuples alone, a block's link while its kind is one a `block_refs` row projects (`store.BlockLinkKindsSQL`).
 A row written after it that names no node, which only an address past the store's bound (`graphstore.MaxAddressBytes`) still makes — a block of a document whose ref key leaves no room for the block id, a link to a far end past the bound, a comment on such a document — has no edge in `graph_edges` and no count in `refs.BacklinkCounts`; `envoy-dispatch census --store` counts such rows on each kind's line as `addresses_past_bound`.
@@ -4392,6 +4396,14 @@ A build of the release before reads both rows as documents of the issue.
 So after a rollback, that build lists the tree artifact and the decisions artifact of each converted issue in the project's document list (`GET /api/v1/projects/{key}/artifacts`), and this release leaves both out.
 Every other read that `TestTheStoreCensusReadsZeroDifferences` (build tag `basebuild`) compares between the two builds answers the same, and that test names the two artifacts.
 No issue is born converted while a process of the release before is live (`fleetServesIssueRoom`), so a rolling update lists no such artifact: only a rollback after an issue was born converted does.
+
+The issues created before this release are converted too, and that conversion is automatic.
+The issue room step (`docs.IssueRoomStep`) runs on every server, and converts every issue that is not done and holds no tree into its room as soon as every live process announces the issue room: as soon as the fleet runs this build only, with no operator step.
+From the first conversion on, a rollback costs edits, which the step logs beside each issue it converts (`rollback=`, `docs.ConversionRollbackCost`): a rollback to a build before the issue room reads each converted document as it stood before its conversion, and loses every edit written into its issue's room since.
+It costs edits in the other direction too.
+The release before writes its edits of a converted document into the document's old room, not into its issue's room; once this build serves again, the document is edited in its issue's room, which holds none of those edits, and an append addressed to the old room is refused (`docs.ErrRoomMoved`).
+Nothing is deleted either way: each document's versions from before its conversion, and each version the release before writes during a rollback, stay in `artifact_versions`, and the old rooms keep their `doc_updates`, `doc_snapshots` and `doc_checkpoints` rows.
+An operator recovers a lost edit from those versions: read the version that holds it (`GET /api/v1/artifacts/{id}/versions/{n}`) and write its text again through the build that serves.
 
 ## Stored-order check
 
@@ -6588,7 +6600,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/results/dry-run` (POST; cookie, trusted header, or bearer)
 
-  The dry run of a result's record, which `dispatch result --dry-run` sends: it takes the record's body and refuses it as the record does before it writes anything (`400 RESULT_INPUT`, `400 RESULT_CONTRADICTS`, `400 UNKNOWN_CHECK`, `409 CHECK_AMBIGUOUS`, `409 CHECK_PROVED_BY_CI`, `400 RESULT_COMMIT_UNKNOWN`, `502 GITHUB_UNREADABLE`).
+  The dry run of a result's record, which `dispatch result --dry-run` sends: it takes the record's body and refuses it as the record does before it writes anything (`400 RESULT_INPUT`, `400 RESULT_CONTRADICTS`, `400 UNKNOWN_CHECK`, `409 CHECK_AMBIGUOUS`, `409 CHECK_PROVED_BY_CI`, `400 RESULT_COMMIT_UNKNOWN`, `502 GITHUB_UNREADABLE`, `400 NEGATIVE_CONTROL_REQUIRED`).
   Otherwise it answers `200 {line}`, the line the record would answer, and records nothing: no row and no event.
   A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone, since the record judges them under its locks.
   The dry run is a path of its own, not a flag on the record: a release that does not serve it answers `404`, where it would drop a flag it did not know and record the result.
@@ -6833,6 +6845,7 @@ Each item below names a path with its method and identity, then its purpose.
   A new version that is not a person's own and changes a person's decision - leaves out, retypes or rewords the block of an answered ask, or a decision a person decided - is `409 ANSWERED_ASK_KEPT` (Document errors below).
   A check block that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
   On an issue Legion runs, an upload of its spec or Verification document, a file under the name `verification.md` among them, from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
+  So is such a writer's new document or new version of any other document of the issue, its plan among them, that creates, changes, retypes, removes or moves a requirement, criterion or check block, naming the first such block, as `/api/v1/artifacts/{id}/edits` answers an edit.
   A markdown document over 1 MiB, or any file over 25 MiB, is `413 CAP_EXCEEDED`, and so is a document whose markdown makes more than 65,536 elements (weighed as Element weights below lists), naming the line that passes the limit;
   a document or version whose markdown as stored (what `.../text` answers) would be longer than 1 MiB and longer than the document's was, or make more than 65,536 elements and more than the document's did, or that would leave a live state ygo could not decode as one update;
   or whose formatting is more items than one document update can store (1,048,576), naming the count.
@@ -6913,8 +6926,8 @@ Each item below names a path with its method and identity, then its purpose.
   A batch that is not a person's own whose result changes a person's decision - drops, retypes or rewords the block of an answered ask, or a decision a person decided - is `409 ANSWERED_ASK_KEPT` (Document errors below).
   A check block it adds or changes that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
   On an issue Legion runs, an edit of its spec or Verification document from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
-  So is such a writer's edit of the issue's tree artifact whose batch creates, changes, removes or moves a requirement, criterion or check block, naming the first such block (`refuseSpecWriterOfTreeEdit`): the route reads the artifact's blocks before and after the batch, inside the transaction's own write of the artifact, and refuses before any version, so nothing is stored.
-  An edit of the tree artifact that touches no such block, a paragraph or a plan node among them, is taken.
+  So is such a writer's edit of any other document of the issue, its tree artifact and its plan among them, whose batch creates, changes, retypes, removes or moves a requirement, criterion or check block, naming the first such block (`refuseSpecWriterOfBlocks`): the route reads the document's blocks before and after the batch, inside the transaction's own write of the document, and refuses before any version, so nothing is stored.
+  An edit of such a document that touches no such block, a paragraph or a plan node among them, is taken.
   A change a concurrent browser deletion removes before the version is rendered is `409 EDIT_LOST_TO_CONCURRENT_CHANGE` and writes nothing;
   one removed after it answers `200` with `lost_ops`.
   A batch whose markdown (its inserts and replaces together) makes more than 65,536 elements, or that would leave the document's markdown (what `.../text` answers) longer than 1 MiB and longer than it was, or making more than 65,536 elements and more than it did, or a live state ygo could not decode as one update, is `413 CAP_EXCEEDED` with the refusal itself as the error, and writes nothing.
@@ -7005,7 +7018,7 @@ Each item below names a path with its method and identity, then its purpose.
   Apply issue-document edit operations.
   A batch that is not a person's own whose result changes a person's decision - drops, retypes or rewords the block of an answered ask, or a decision a person decided - is `409 ANSWERED_ASK_KEPT` (Document errors below).
   On an issue Legion runs, an edit of its spec or Verification document from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
-  So is such a writer's edit of the issue's tree artifact whose batch creates, changes, removes or moves a requirement, criterion or check block, as `/api/v1/artifacts/{id}/edits` answers it.
+  So is such a writer's edit of any other document of the issue, its tree artifact and its plan among them, whose batch creates, changes, retypes, removes or moves a requirement, criterion or check block, as `/api/v1/artifacts/{id}/edits` answers it.
   A change a concurrent browser deletion removes before the version is rendered is `409 EDIT_LOST_TO_CONCURRENT_CHANGE` and writes nothing;
   one removed after it answers `200` with `lost_ops`.
 
@@ -7363,7 +7376,7 @@ Each item below names a status and code, then its meaning.
   The check holds the issues of a project only once Dispatch has taken a role-holder publication for an issue of that project, which marks it (`project_role_holder_marks`), so nothing changes for a project until its daemon publishes its first role holders.
   A create under no parent is not checked, nor is an anchored comment, ask or suggestion: such a write adds only its writer's mark around words others wrote, and a comment or a suggestion is how a worker proposes a change to the architect.
 
-  - The same check holds every write of a requirement, criterion or check node of such an issue, or of a value or a relation out of one (`refuseSpecWriterOfNode`): its state and its settle (`POST /api/v1/issues/{key}/nodes/{id}/state`, `.../settle`), a pointer out of it, a requirement's `constrained_by` (`.../pointers`), and an edit of the issue's tree artifact that creates, changes, removes or moves one (`refuseSpecWriterOfTreeEdit`).
+  - The same check holds every write of a requirement, criterion or check node of such an issue, or of a value or a relation out of one (`refuseSpecWriterOfNode`): its state and its settle (`POST /api/v1/issues/{key}/nodes/{id}/state`, `.../settle`), a pointer out of it, a requirement's `constrained_by` (`.../pointers`), and an upload, an edit or an accepted suggestion of any document of the issue, its tree artifact and its plan among them, that creates, changes, retypes, removes or moves one (`refuseSpecWriterOfBlocks`).
     Its message then names the node by its type and its `dispatch://` address, and its log line carries the node.
     A plan node, a result, a lens, a finding, a risk and a constraint are no such nodes, and a relation out of one of them into such a node, a risk's `prevented_by` among them, is a relation out of it, so a worker still writes each.
     The pre-mortem conversion's `moved_to` runs out of the document it retires, so the conversion is not checked.

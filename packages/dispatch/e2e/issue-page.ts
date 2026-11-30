@@ -1,5 +1,6 @@
 import {
   type Browser,
+  type BrowserContext,
   expect,
   type Locator,
   type Page,
@@ -81,8 +82,20 @@ export async function phase<T>(
     await page.setViewportSize(DESKTOP);
     await body(page, seeded);
   } finally {
+    await endRoutes(context);
     await context.close();
   }
+}
+
+/** Ends every route of `context` and of each of its pages, for a row to call just before it closes
+ *  the context: a read the page still has in flight when the row ends would otherwise reach a
+ *  handler whose context is closing, and that handler's throw would fail the row, or the run once
+ *  the row has ended. A handler that throws while the row's body still runs still fails the row. */
+export async function endRoutes(context: BrowserContext): Promise<void> {
+  await Promise.all([
+    context.unrouteAll({ behavior: "ignoreErrors" }),
+    ...context.pages().map((page) => page.unrouteAll({ behavior: "ignoreErrors" })),
+  ]);
 }
 
 /** Opens `path` and waits for the new page's root, so a row's first failure is an assertion of

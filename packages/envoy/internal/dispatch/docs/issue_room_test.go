@@ -43,8 +43,8 @@ type issueRoom struct {
 // version and no stored room history of its own; its tree artifact, of kind tree, with an empty
 // first version as every document is created with; its issue_trees row; a document_rooms row from
 // each document to the tree; and the room's first stored update, as a conversion's seed writes
-// it, holding planSeed in the plan's fragment. api's createIssueTree writes the tree artifact with
-// its node, which no test of this package can call (api imports docs), and no read here reads the
+// it, holding planSeed in the plan's fragment. The tree artifact's node, which the create and the
+// conversion write as PlanIssueTree plans it, is not written here, and no read here reads the
 // tree's node.
 func createIssueRoom(t *testing.T, database *store.Store, number int) issueRoom {
 	t.Helper()

@@ -596,6 +596,54 @@ view_arms_once_by_row() {
   esac
 }
 
+# view_arms_once_by_parent SECTION STAGE EDGE ISSUE [WHAT]: graph_edges answers EDGE, the child_of of
+# the issue ISSUE whose marked row a build of the release before moved in place to a new parent,
+# once, through the arm the store's state at that read names: the old arm while the newest child_of
+# tuple of ISSUE's node that names the row's parent does not assert it (store.IssueParentMoved),
+# the store's once it does, the other arm nowhere. The state and the three counts are read in one
+# snapshot (repeatable read), so no tick of this head's commits between them. The object pass of
+# this head's block-index tick that gives a row naming no node its node (view_arms_once_by_row)
+# also states the parent such a row names, whenever the tick owes the pass, so either state can
+# stand when the read runs.
+view_arms_once_by_parent() {
+  local section="$1" stage="$2" edge="$3" issue="$4" what="${5:+ ($5)}" state rows old store old_arm store_arm
+  with_vars "$section" "read whether $issue's node states the parent its row names, and $edge, in one snapshot" "
+    begin isolation level repeatable read;
+    select coalesce((
+      select case when exists (
+          select 1 from (
+            select t.asserted from graph_tuples t
+            where t.from_kind = i.node_kind and t.from_id = i.node_address and t.kind = 'child_of'
+              and t.to_kind = 'issue' and t.to_id = i.parent_key
+            order by t.seq desc limit 1) newest
+          where newest.asserted) then 'stated' else 'moved' end
+      from issues i where i.key = :'i'), '(no row)');
+    $(view_arms_counts_sql "$edge")
+    commit;" "i=$issue"
+  state="${answer%%$'\n'*}"
+  IFS='|' read -r _ rows old store <<<"${answer#*$'\n'}"
+  view_arms_old_arm "$edge"
+  old_arm="$arm_name"
+  view_arms_store_arm "$edge"
+  store_arm="$arm_name"
+  [[ "$rows" == 1 ]] || fail "$section" "$stage graph_edges answers $edge once$what" "it answers it $rows times"
+  case "$state" in
+    moved)
+      [[ "$old" == 1 ]] || fail "$section" "$stage the $old_arm arm answers $edge once$what" "it answers it $old times"
+      [[ "$store" == 0 ]] ||
+        fail "$section" "$stage the $store_arm arm answers $edge nowhere$what: the $old_arm arm answers it" "it answers it $store times"
+      pass "$section" "$stage graph_edges answers $edge once, through the $old_arm arm alone$what"
+      ;;
+    stated)
+      [[ "$store" == 1 && "$old" == 0 ]] ||
+        fail "$section" "$stage the $store_arm arm alone answers $edge once$what, $issue's node stating the parent its row names since this head's object pass stated it" \
+          "the $store_arm arm answers it $store times and the $old_arm arm $old times"
+      pass "$section" "$stage graph_edges answers $edge once, through the $store_arm arm alone$what: this head's object pass has stated $issue's parent since"
+      ;;
+    *) fail "$section" "$stage $issue's row stands" "it reads '$state'" ;;
+  esac
+}
+
 # view_arms_nowhere SECTION STAGE EDGE WHY: graph_edges answers EDGE nowhere, nor does its old arm or
 # the store's on its own.
 view_arms_nowhere() {
@@ -1002,12 +1050,16 @@ rollback_store=(
   "artifact $doc_id mentions issue $target"
 )
 # C's parent, which the release before writes on a row naming no node: after the rollback it is
-# read by the state its row holds (view_arms_once_by_row).
+# read by the state its row holds (view_arms_once_by_row). X's parent, which it moves in place on a
+# row that names its node, is read by whether X's node states that parent yet
+# (view_arms_once_by_parent): the same object pass of this head's block-index tick gives C's row its
+# node and states X's new parent, and it may run between the commit and the read.
 readonly child_edge="issue $child child_of issue $parent"
+readonly moved_edge="issue $moved child_of issue $moved_to"
 rollback_old=(
   "issue $waiter blocked_by issue $target|a link the release before writes with no node"
   "$child_edge|a parent the release before writes on a row naming no node"
-  "issue $moved child_of issue $moved_to|$moved's parent, which the release before moved in place to $moved_to"
+  "$moved_edge|$moved's parent, which the release before moved in place to $moved_to"
   "component $project/relay part_of component $project/legion|a component's parent the release before writes with no node"
   "component $project/listener part_of component $project/daemon|$project/listener's parent, moved in place to $project/daemon"
   "component $project/daemon depends_on component $project/listener|a component dependency the release before writes with no node"
@@ -1117,14 +1169,15 @@ view_arms_once "$section" "after the rollback:" store "$cited_edge" \
 for edge in "${rollback_store[@]}"; do
   view_arms_once "$section" "after the rollback:" store "$edge" "a stamped row the release before left alone"
 done
-# After the commit the rows stand as that release left them, but for the issue's row, which this
-# head's object pass may have given its node since: it is read by the state its row holds.
+# After the commit the rows stand as that release left them, but for the issues' rows, which this
+# head's object pass may have read since: C's is read by the state its row holds, and X's by
+# whether its node states the parent the row names.
 for entry in "${rollback_old[@]}"; do
-  if [[ "${entry%%|*}" == "$child_edge" ]]; then
-    view_arms_once_by_row "$section" "after the rollback:" "${entry%%|*}" "$child" "${entry#*|}"
-  else
-    view_arms_once "$section" "after the rollback:" old "${entry%%|*}" "${entry#*|}"
-  fi
+  case "${entry%%|*}" in
+    "$child_edge") view_arms_once_by_row "$section" "after the rollback:" "${entry%%|*}" "$child" "${entry#*|}" ;;
+    "$moved_edge") view_arms_once_by_parent "$section" "after the rollback:" "${entry%%|*}" "$moved" "${entry#*|}" ;;
+    *) view_arms_once "$section" "after the rollback:" old "${entry%%|*}" "${entry#*|}" ;;
+  esac
 done
 for entry in "${rollback_deleted[@]}"; do
   view_arms_nowhere "$section" "after the rollback:" "${entry%%|*}" "${entry#*|}"

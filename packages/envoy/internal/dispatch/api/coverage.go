@@ -7,15 +7,18 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // coverage.go answers what each requirement of an issue's spec lacks. The requirements are the
-// `requirement` nodes of the issue's tree in the tree's own order (issueCoverageOverTuples). A
+// `requirement` nodes of the issue's tree in the tree's own order (issueCoverage). A
 // requirement has a check when a `check` node of that issue or of any descendant issue, at any
 // status, names it in `serves`, and a plan task when a `plan_task` node of that set does; the
 // descendants are read with refs.IssueDescendants, the server's one recursive `child_of` subtree
@@ -27,11 +30,10 @@ import (
 // either. A check or a plan task counts where it is live: one whose node is proposed is a question
 // still open and one at overtaken is closed, so neither serves anything and its requirement is
 // counted without it, while a live one counts whatever state a node above it holds
-// (readServingChecks; INFRA-1253's architect,
-// dispatch://INFRA-1253/comment/c797249f-ab6c-4b52-a848-724932e12668). An issue that is a
-// view on its ancestor's spec (docs.ViewOf) holds no requirement of its own: its coverage lists the
-// requirements of that ancestor's tree that a check of the view, or of an issue under it, serves,
-// each counted over what the view and the issues under it hold. A requirement node of the view's
+// (servingNodeSQL). An issue that is a view on its ancestor's spec (docs.ViewOf) holds no
+// requirement of its own: its coverage lists the requirements of that ancestor's tree that a check
+// of the view, or of an issue under it, serves, each counted over what the view and the issues
+// under it hold. A requirement node of the view's
 // own tree - one that reached it through its room, as a block a person pasted in the browser,
 // since every write route refuses one - is listed as no requirement of the view and raises no
 // missing check or plan task: it is named in the gaps alone, as a requirement on a view, so it is
@@ -70,13 +72,117 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	coverage, err := s.issueCoverageOverTuples(r.Context(), s.deps.Store.Pool, who, issueKey, trees)
+	coverage, _, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, who, issueKey, trees)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return
 	}
 	trees.resolve()
 	WriteJSON(w, http.StatusOK, coverage)
+}
+
+// issueCoverage answers what each requirement node of the issue's tree lacks, read over the
+// tuples, and the gap line of each document of the issue that owes its block index (owedGap), which
+// the answer's gaps hold wherever it covers a requirement and an approval request's answer carries
+// in place of the missing checks (approvalCoverage). The requirements are the requirement nodes of
+// the issue's tree in the tree's own order, each the reader may see. What serves each is read by
+// walking serves inbound from the requirement (servesInto, over graph_tuples_as_of_in), so a check
+// serving three requirements is listed once under each of them; a node of the issue or of an issue
+// under it serves where it is live, whatever state a node above it holds, and a proposed or an
+// overtaken one serves nothing (servingNodeSQL). A requirement no live check serves is a gap; one no
+// check of which holds a passing result against the words the check holds now is unproven - a check
+// holding no result, holding only a fail, or holding a pass recorded against a text sum it no
+// longer holds - and a retracted result counts as none; one a check proves is proved. A requirement
+// whose node or a node above it in the walk is overtaken, whatever that node's kind - a block, an
+// ask, a comment, a message, a lens, the issue's own node, a question by its ask node's state, its
+// `:::ask` block's included (readTreeRequirements) - is closed with its subtree: it lists no gap
+// and no proof row, and it still counts the checks and the plan tasks that serve it, since the
+// count is a fact and closed means only that no gap is listed. A proposed requirement is a question
+// still open and raises no gap.
+//
+// On an issue that is a view (docs.ViewOf, read with the walk: IssueTree.ViewOf) the read lists
+// the requirement nodes of the ancestor's tree, in that tree's order, that a check of the view or
+// of an issue under it serves, each read over what the view and the issues under it hold; and it
+// names each requirement node of the view's own tree, unless it is closed, in the one line
+// `<block id> is a requirement on a view` of the gaps, with no entry among the requirements. A
+// block the block index has not reached has no node, so the read answers it once that index runs.
+// While a document of the issue owes its block index, the read names it among OwedDocuments and
+// raises no missing check or plan task, and its gaps hold that document's line in their place
+// (owedGap). Every caller reads on the pool, outside any transaction, so it sends no
+// `set local jit = off` (refs.TurnJITOff), which would change nothing there.
+func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, trees *displayTreeReader) (model.IssueCoverage, []string, error) {
+	coverage := model.IssueCoverage{Issue: issueKey, Requirements: []model.RequirementCoverage{}, Gaps: []string{}}
+	// The issue's spec, whether it has a plan and the documents that owe their block index, with
+	// their gap lines (queueOwedDocuments), in one batch.
+	var owedGaps []string
+	batch := &pgx.Batch{}
+	batch.Queue(`
+		select coalesce((select a.id::text from artifacts a where a.issue_key = $1 and a.is_primary), ''),
+		       (`+issueQueryDocumentSQL("$1", graphstore.QueryPlan)+`) is not null
+	`, issueKey).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&coverage.SpecArtifactID, &coverage.HasPlan); err != nil {
+			return fmt.Errorf("read the documents of %s: %w", issueKey, err)
+		}
+		return nil
+	})
+	queueOwedDocuments(batch, issueKey, func(document model.OwedDocument, name string) {
+		coverage.OwedDocuments = append(coverage.OwedDocuments, document)
+		owedGaps = append(owedGaps, owedGap(name, document.Version))
+	})
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+		return model.IssueCoverage{}, nil, err
+	}
+	owed := len(owedGaps) > 0
+	tree, err := docs.WalkIssueTree(ctx, q, issueKey, refs.TreeCut{})
+	if err != nil {
+		return model.IssueCoverage{}, nil, err
+	}
+	own, err := readTreeRequirements(ctx, q, who, tree)
+	if err != nil {
+		return model.IssueCoverage{}, nil, err
+	}
+	if tree.ViewOf == "" && len(own.visible) == 0 {
+		coverage.Gaps = []string{noRequirementsGap}
+		return coverage, owedGaps, nil
+	}
+	issues, err := coverageIssues(ctx, q, who, issueKey)
+	if err != nil {
+		return model.IssueCoverage{}, nil, err
+	}
+	if tree.ViewOf == "" {
+		requirements, wholes, err := coverTreeRequirements(ctx, q, who, issueKey, own, issues, coverage.HasPlan, false, owed)
+		if err != nil {
+			return model.IssueCoverage{}, nil, err
+		}
+		coverage.Requirements, coverage.Gaps = requirements, append(requirementGaps(requirements), owedGaps...)
+		registerTreeTexts(trees, coverage.Requirements, wholes)
+		return coverage, owedGaps, nil
+	}
+	above, err := docs.WalkIssueTree(ctx, q, tree.ViewOf, refs.TreeCut{})
+	if err != nil {
+		return model.IssueCoverage{}, nil, err
+	}
+	ancestor, err := readTreeRequirements(ctx, q, who, above)
+	if err != nil {
+		return model.IssueCoverage{}, nil, err
+	}
+	requirements, wholes, err := coverTreeRequirements(ctx, q, who, tree.ViewOf, ancestor, issues, coverage.HasPlan, true, owed)
+	if err != nil {
+		return model.IssueCoverage{}, nil, err
+	}
+	coverage.Requirements = append(coverage.Requirements, requirements...)
+	coverage.Gaps = append(requirementGaps(coverage.Requirements), owedGaps...)
+	for _, target := range own.visible {
+		if !own.closed(target) {
+			_, blockID, _ := strings.Cut(target.ID, "#")
+			coverage.Gaps = append(coverage.Gaps, blockID+" "+viewRequirementReason)
+		}
+	}
+	if len(coverage.Requirements) == 0 && len(own.visible) == 0 {
+		coverage.Gaps = []string{noRequirementsGap}
+	}
+	registerTreeTexts(trees, coverage.Requirements, wholes)
+	return coverage, owedGaps, nil
 }
 
 // owedDocumentsStatement reads each document of the issue $1 - each artifact it holds, its tree
@@ -92,33 +198,19 @@ const owedDocumentsStatement = `
 	order by a.created_at, a.id`
 
 // queueOwedDocuments queues, in b, the read of the documents of the issue issueKey that owe their
-// block index (owedDocumentsStatement), and fills owed with them once the batch is read, nil where
-// none owes one, so the answer carries no member (model.OwedDocument). The tree read takes it, and
-// the coverage read takes it with each document's gap line (queueOwedDocumentGaps), each in a
-// batch of reads it makes anyway, so the member costs neither a round trip.
-func queueOwedDocuments(b *pgx.Batch, issueKey string, owed *[]model.OwedDocument) {
-	queueOwedDocumentGaps(b, issueKey, owed, nil)
-}
-
-// queueOwedDocumentGaps is queueOwedDocuments that fills gaps too, where it is not nil, with the
-// gap line of each document it fills owed with, at the same index (owedGap). Where gaps is nil the
-// document's name is not scanned at all.
-func queueOwedDocumentGaps(b *pgx.Batch, issueKey string, owed *[]model.OwedDocument, gaps *[]string) {
+// block index (owedDocumentsStatement), and once the batch is read hands owe each of them in the
+// order the documents were made, with its name, which the coverage read writes its gap line with
+// (owedGap). The tree read, the decisions read and the coverage read each queue it in a batch of
+// reads they make anyway, so it costs none of them a round trip.
+func queueOwedDocuments(b *pgx.Batch, issueKey string, owe func(document model.OwedDocument, name string)) {
 	b.Queue(owedDocumentsStatement, issueKey).Query(func(rows pgx.Rows) error {
-		var name string
-		var named any // nil: pgx skips the column
-		if gaps != nil {
-			named = &name
-		}
 		for rows.Next() {
 			var document model.OwedDocument
-			if err := rows.Scan(&document.ArtifactID, &document.Version, named); err != nil {
+			var name string
+			if err := rows.Scan(&document.ArtifactID, &document.Version, &name); err != nil {
 				return fmt.Errorf("read the documents of %s that owe their block index: %w", issueKey, err)
 			}
-			*owed = append(*owed, document)
-			if gaps != nil {
-				*gaps = append(*gaps, owedGap(name, document.Version))
-			}
+			owe(document, name)
 		}
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("read the documents of %s that owe their block index: %w", issueKey, err)
@@ -208,7 +300,7 @@ func (s *server) approvalCoverage(ctx context.Context, q queryer, who model.Acto
 	if !isSpecDocument(artifact) {
 		return []string{}, false, nil
 	}
-	coverage, owedGaps, err := s.issueCoverageOverTuplesAndOwedGaps(ctx, q, who, *artifact.IssueKey, nil)
+	coverage, owedGaps, err := s.issueCoverage(ctx, q, who, *artifact.IssueKey, nil)
 	if err != nil {
 		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", err)
 		return []string{}, true, nil
