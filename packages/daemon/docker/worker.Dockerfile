@@ -21,8 +21,8 @@
 # installed from the committed lockfile at packages/daemon/docker/codegraph) at
 # /opt/codegraph/bin; @sjawhar/claude-envoy built from this checkout's packages/claude-envoy at
 # /opt/legion/claude-envoy, the plugin root a phase worker on the `claude` backend loads (its
-# dist/envoy-channel.js is that worker's one MCP server, its legion/ the generated Legion plugin
-# Claude Code loads beside it), which the plugin stage builds from source; the pin of Claude Code
+# dist/envoy-channel.js is that worker's one MCP server, its legion/ the generated plugins of each
+# role that Claude Code loads beside it), which the plugin stage builds from source; the pin of Claude Code
 # and nothing else of it — packages/daemon/docker/claude-code's
 # package.json and package-lock.json, which pin @anthropic-ai/claude-code exactly with the npm
 # integrity of every tarball, at /opt/legion/claude-code. The image carries no Claude Code: its
@@ -77,7 +77,7 @@
 # probe, the contract probe and the plugin load probe (the two the daemon's boot run also makes),
 # the session-storage probe and the Claude lane. With them it holds the Legion plugin to the daemon
 # API contract and proves it loads with the Envoy plugin, holds the claude-envoy root the same way
-# — its built channel server, its generated Legion plugin and the daemon API contract its manifest
+# — its built channel server, each role's generated plugins and the daemon API contract its manifest
 # declares — and holds Claude Code's pin to one a pod can install and verify. It then checks every
 # image-site capability against this image and prints the results before the OK line the daemon's
 # probe Sandbox reads.
@@ -451,7 +451,9 @@ RUN set -eu; \
     chmod -R go-w /out/claude-envoy; \
     test -f /out/claude-envoy/dist/envoy-channel.js; \
     for role in architect planner implementer tester reviewer merger; do \
-      test -f "/out/claude-envoy/legion/roles/$role/.claude-plugin/plugin.json"; \
+      for plugin in legion superpowers compound-engineering; do \
+        test -f "/out/claude-envoy/legion/roles/$role/$plugin/.claude-plugin/plugin.json"; \
+      done; \
     done
 
 # ------------------------------------------------------------------------------------------------
@@ -1647,7 +1649,7 @@ COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
 # claude-envoy, the plugin root a phase worker on the `claude` backend loads: its package root
 # beside the two Oh My Pi roots (names.go's claudePluginDir), holding the build of this checkout
 # the plugin stage made — `dist/envoy-channel.js`, the worker's one MCP server, and `legion/`, the
-# generated Legion plugin Claude Code loads as a second --plugin-dir (claudelaunch).
+# generated plugins of each role, which Claude Code loads as further --plugin-dirs (claudelaunch).
 # Every Claude role of an issue pod loads this one copy, so it is root's too.
 COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
 # `legion` goes in after the probe layer and the toolchain: its binary differs on every commit (it
@@ -1768,8 +1770,8 @@ ARG GH_STACK_TOOL
 # (--skip-agent-models): the build has none of the operator's model configuration, which the pod
 # brings. --claude-root and --claude-code-pin name the Claude lane's two paths — the image's own,
 # which they default to, named here so this line says what it checks: the claude-envoy root's
-# built channel server (dist/envoy-channel.js) and each role's generated Legion plugin
-# (legion/roles/<role>/.claude-plugin/plugin.json), each a regular file, and that root's manifest held to the
+# built channel server (dist/envoy-channel.js) and each role's generated plugins, Legion's and each
+# community package's (legion/roles/<role>/<plugin>/.claude-plugin/plugin.json), each a regular file, and that root's manifest held to the
 # same daemon API contract the Legion plugin is; and Claude Code's pin at /opt/legion/claude-code,
 # which must pin one exact version and lock it and its linux-x64 package with the sha512 integrity
 # `npm ci` holds each tarball to — so an image whose Claude worker could not start fails here

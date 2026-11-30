@@ -1700,20 +1700,40 @@ pb="$work/built"
 tars="$pb/trees"
 mkdir -p "$tars"
 # plugin_tree <dir> <marker>: the files a build of the plugin holds, under <dir>/dist and
-# <dir>/legion, each naming itself and <marker>. Each role has a generated Legion plugin of its
-# own under legion/roles/<role>.
+# <dir>/legion, each naming itself and <marker>. Each row of the role skill table has its generated
+# plugins under legion/roles/<role>: Legion's own, with its agents and hooks, and superpowers' and
+# compound-engineering's, each with its LICENSE. The implementer's superpowers plugin holds
+# executing-plans and subagent-driven-development, whose scripts a skill runs by their path, so
+# those alone are executable.
 plugin_tree() {
-  local dir=$1 marker=$2 file role
+  local dir=$1 marker=$2 file role plugin
+  local helpers=legion/roles/implementer/superpowers/skills
   local files=(dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js
     dist/THIRD_PARTY_NOTICES)
-  for role in architect planner implementer tester reviewer merger; do
-    files+=("legion/roles/$role/.claude-plugin/plugin.json" "legion/roles/$role/skills/legion-worker/SKILL.md"
-      "legion/roles/$role/agents/oracle.md" "legion/roles/$role/agents/deep-worker.md")
+  for role in architect planner implementer tester reviewer merger controller; do
+    for plugin in legion superpowers compound-engineering; do
+      files+=("legion/roles/$role/$plugin/.claude-plugin/plugin.json")
+    done
+    files+=("legion/roles/$role/superpowers/LICENSE" "legion/roles/$role/compound-engineering/LICENSE"
+      "legion/roles/$role/legion/hooks/hooks.json" "legion/roles/$role/legion/skills/legion-merge-forward/SKILL.md"
+      "legion/roles/$role/legion/agents/oracle.md" "legion/roles/$role/legion/agents/deep-worker.md"
+      "legion/roles/$role/superpowers/skills/systematic-debugging/find-polluter.sh")
   done
+  files+=("$helpers/executing-plans/SKILL.md" "$helpers/executing-plans/scripts/task-done"
+    "$helpers/executing-plans/scripts/task-start" "$helpers/subagent-driven-development/SKILL.md"
+    "$helpers/subagent-driven-development/scripts/review-package"
+    "$helpers/subagent-driven-development/scripts/sdd-repo"
+    "$helpers/subagent-driven-development/scripts/sdd-workspace"
+    "$helpers/subagent-driven-development/scripts/task-brief")
   for file in "${files[@]}"; do
     mkdir -p "$dir/$(dirname "$file")"
     printf '%s %s\n' "$file" "$marker" > "$dir/$file"
+    chmod 644 "$dir/$file"
   done
+  chmod 755 "$dir/$helpers/executing-plans/scripts/task-done" "$dir/$helpers/executing-plans/scripts/task-start" \
+    "$dir/$helpers/subagent-driven-development/scripts/review-package" \
+    "$dir/$helpers/subagent-driven-development/scripts/sdd-workspace" \
+    "$dir/$helpers/subagent-driven-development/scripts/task-brief"
 }
 # built_tar <name> <marker> [<mutation> [<tar argument>...]]: $tars/<name>.tar, from a tree
 # plugin_tree fills with <marker>, the shell text <mutation> then run in it, packed with the tar
@@ -1782,21 +1802,37 @@ check_refused "a member whose name holds another character, a space" 'member .\{
 built_tar executable rebuilt 'chmod +x dist/envoy-channel.js'
 check_built "$tars/executable.tar"
 check_refused "an executable member" "member dist/envoy-channel\.js of .*executable\.tar has the mode -rwx[-rwx]*, with an execute"
-built_tar skill-script rebuilt 'mkdir legion/roles/tester/skills/legion-worker/scripts && printf "x\n" > legion/roles/tester/skills/legion-worker/scripts/x.sh && chmod 755 legion/roles/tester/skills/legion-worker/scripts/x.sh'
+# A script a skill runs through its interpreter keeps no execute bit, though its package ships one.
+built_tar skill-script rebuilt 'chmod 755 legion/roles/tester/superpowers/skills/systematic-debugging/find-polluter.sh'
 check_built "$tars/skill-script.tar"
-check_refused "an executable skill script" "member legion/roles/tester/skills/legion-worker/scripts/x\.sh of .* has the mode -rwxr-xr-x, with an execute"
+check_refused "an executable skill script no skill runs by its path" "member legion/roles/tester/superpowers/skills/systematic-debugging/find-polluter\.sh of .* has the mode -rwxr-xr-x, with an execute"
+built_tar helper-group-write rebuilt 'chmod 775 legion/roles/implementer/superpowers/skills/executing-plans/scripts/task-start'
+check_built "$tars/helper-group-write.tar"
+check_refused "a script a skill runs by its path, writable by its group" "member legion/roles/implementer/superpowers/skills/executing-plans/scripts/task-start of .* has the mode -rwxrwxr-x, with an execute"
+built_tar helper-not-executable rebuilt 'chmod 644 legion/roles/implementer/superpowers/skills/subagent-driven-development/scripts/task-brief'
+check_built "$tars/helper-not-executable.tar"
+check_refused "a script a skill runs by its path, not executable" ".*helper-not-executable\.tar lacks legion/roles/implementer/superpowers/skills/subagent-driven-development/scripts/task-brief as a file every user may execute (-rwxr-xr-x)"
+built_tar helper-no-sibling rebuilt 'rm -r legion/roles/implementer/superpowers/skills/subagent-driven-development'
+check_built "$tars/helper-no-sibling.tar"
+check_refused "executing-plans without the skill whose scripts it runs" ".*helper-no-sibling\.tar gives the implementer the superpowers skill executing-plans without subagent-driven-development"
+built_tar community-hooks rebuilt 'mkdir legion/roles/tester/superpowers/hooks && printf "{}\n" > legion/roles/tester/superpowers/hooks/hooks.json'
+check_built "$tars/community-hooks.tar"
+check_refused "a hook in a community plugin" "member legion/roles/tester/superpowers/hooks/ of .* is no part of a role's generated plugins"
+built_tar stray-plugin rebuilt 'mkdir -p legion/roles/tester/other/.claude-plugin && printf "{}\n" > legion/roles/tester/other/.claude-plugin/plugin.json'
+check_built "$tars/stray-plugin.tar"
+check_refused "a plugin no role loads" "member legion/roles/tester/other/ of .* is no part of a role's generated plugins"
 built_tar no-channel rebuilt 'rm dist/envoy-channel.js'
 check_built "$tars/no-channel.tar"
 check_refused "a tar missing dist/envoy-channel.js" ".*no-channel\.tar lacks dist/envoy-channel\.js, a file every build of the plugin holds"
 built_tar no-dispatch rebuilt 'rm dist/dispatch.js'
 check_built "$tars/no-dispatch.tar"
 check_refused "a tar missing dist/dispatch.js" ".*no-dispatch\.tar lacks dist/dispatch\.js, a file every build of the plugin holds"
-built_tar no-manifest rebuilt 'rm legion/roles/merger/.claude-plugin/plugin.json'
+built_tar no-manifest rebuilt 'rm legion/roles/merger/superpowers/.claude-plugin/plugin.json'
 check_built "$tars/no-manifest.tar"
-check_refused "a tar missing a role's plugin manifest" ".*no-manifest\.tar lacks legion/roles/merger/\.claude-plugin/plugin\.json"
-built_tar no-agents rebuilt 'rm -r legion/roles/planner/agents'
+check_refused "a tar missing a role's plugin manifest" ".*no-manifest\.tar lacks legion/roles/merger/superpowers/\.claude-plugin/plugin\.json"
+built_tar no-agents rebuilt 'rm -r legion/roles/planner/legion/agents'
 check_built "$tars/no-agents.tar"
-check_refused "a tar with no file under a role's agents/" ".*no-agents\.tar holds no file under legion/roles/planner/agents/"
+check_refused "a tar with no file under a role's agents/" ".*no-agents\.tar holds no file under legion/roles/planner/legion/agents/"
 check_built "$tars/no-such.tar"
 check_refused "a tar that does not exist" "listing .*no-such\.tar failed"
 check_built "$tars/good.tar" extra
@@ -1819,7 +1855,7 @@ git -C "$xa" commit -q -m "seed"
 xbase=$(git -C "$xa" rev-parse HEAD)
 plugin_tree "$xa/packages/claude-envoy" seed
 printf 'stale\n' > "$xa/packages/claude-envoy/dist/stale.js"
-built_tar land rebuilt 'rm legion/roles/tester/agents/deep-worker.md && mkdir legion/roles/tester/skills/new-skill && printf "new\n" > legion/roles/tester/skills/new-skill/SKILL.md'
+built_tar land rebuilt 'rm legion/roles/tester/legion/agents/deep-worker.md && mkdir legion/roles/tester/legion/skills/new-skill && printf "new\n" > legion/roles/tester/legion/skills/new-skill/SKILL.md'
 # extract_built <tar> [<arg>...]: runs `release-push.sh extract-built <tar> [<arg>...]` from
 # $xa/packages; leaves its exit code in rc and its combined output in out.
 extract_built() {

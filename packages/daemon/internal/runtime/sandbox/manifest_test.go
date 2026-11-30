@@ -3537,7 +3537,7 @@ var claudeSessionForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3
 // Claude Code this generation's start script installed under the role's state home on the issue's
 // volume (the image carries none, only the pin it is installed from), the image's claude-envoy
 // root, every permission granted, only the MCP document this generation's launcher writes into its
-// private directory, the claude-envoy plugin and the generated Legion plugin, a fresh session, and
+// private directory, the claude-envoy plugin and the role's generated plugins, a fresh session, and
 // `--append-system-prompt-file` naming the system prompt file the same launcher writes beside the
 // MCP document, whose text is the Oh My Pi launch's, since a pod cannot read the daemon's prompt
 // files whichever harness it runs. A launch with no recorded session starts a session of its own,
@@ -3579,7 +3579,9 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 		"--permission-mode", "bypassPermissions",
 		"--strict-mcp-config", "--mcp-config", generationDir(spec.Generation) + "/claude-mcp.json",
 		"--plugin-dir", "/opt/legion/claude-envoy",
-		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/" + string(spec.Role),
+		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/" + string(spec.Role) + "/legion",
+		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/" + string(spec.Role) + "/superpowers",
+		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/" + string(spec.Role) + "/compound-engineering",
 		"--session-id", session,
 		"--append-system-prompt-file", generationDir(spec.Generation) + "/system-prompt.md",
 	}

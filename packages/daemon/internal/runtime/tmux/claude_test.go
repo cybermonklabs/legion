@@ -20,7 +20,7 @@ var testClaude = ClaudeLaunch{Binary: "/opt/claude/bin/claude", PluginDir: "/opt
 // The inner command of a Claude Code role: the bridge around `claude -p` in stream-json both ways
 // (--verbose, which stream-json output requires) re-emitting each user message it takes, its
 // thinking summarized so the pane is shown it, every permission granted, only the configured MCP
-// server, the claude-envoy plugin and the role's own generated Legion plugin, the session, and
+// server, the claude-envoy plugin and the role's own generated plugins, the session, and
 // last `--append-system-prompt-file` on the claim's prompt file, a path, never the prompt's text.
 func TestClaudeInnerCommand(t *testing.T) {
 	const promptFile = "/state/secrets/c-system-prompt.md"
@@ -29,7 +29,9 @@ func TestClaudeInnerCommand(t *testing.T) {
 		" --replay-user-messages" +
 		" --thinking-display summarized" +
 		" --permission-mode bypassPermissions --strict-mcp-config --mcp-config /state/claude/c/mcp.json" +
-		" --plugin-dir /opt/legion/claude-envoy --plugin-dir /opt/legion/claude-envoy/legion/roles/implementer" +
+		" --plugin-dir /opt/legion/claude-envoy --plugin-dir /opt/legion/claude-envoy/legion/roles/implementer/legion" +
+		" --plugin-dir /opt/legion/claude-envoy/legion/roles/implementer/superpowers" +
+		" --plugin-dir /opt/legion/claude-envoy/legion/roles/implementer/compound-engineering" +
 		" --session-id 11111111-2222-4333-8444-555555555555" +
 		" --append-system-prompt-file /state/secrets/c-system-prompt.md"
 	if got != want {

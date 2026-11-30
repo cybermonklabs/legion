@@ -177,14 +177,21 @@
 #            link, nothing else); every name dist or legion, then path
 #            components of letters, digits, '.', '_' and '-' only, so no
 #            absolute path, no member outside the two directories, and no '..'
-#            component; no regular member with an execute, setuid, setgid or
-#            sticky bit; and the files every build holds present:
-#            dist/envoy-channel.js, dist/session-hook.js,
-#            dist/session-title-hook.js, dist/dispatch.js,
-#            dist/THIRD_PARTY_NOTICES, and, for each role,
-#            legion/roles/<role>/.claude-plugin/plugin.json and a file under
-#            each of its skills/ and agents/. Each refusal
-#            is an ::error:: naming the member, and exit 1.
+#            component; every member under legion/ a part of a role's
+#            generated plugins, legion/roles/<role>/<plugin> for a row of the
+#            role skill table and a plugin of legion, superpowers and
+#            compound-engineering: its .claude-plugin/plugin.json and
+#            skills/, and also agents/ and hooks/hooks.json for legion and
+#            LICENSE for the other two; no regular member with an execute,
+#            setuid, setgid or sticky bit but a script a skill runs by its
+#            path (skill_scripts below), which must be -rwxr-xr-x wherever its
+#            skill is, beside each sibling skill whose scripts it runs; and
+#            the files every build holds present: dist/envoy-channel.js,
+#            dist/session-hook.js, dist/session-title-hook.js,
+#            dist/dispatch.js, dist/THIRD_PARTY_NOTICES, and, for each role,
+#            each plugin's manifest, a community plugin's LICENSE, and
+#            legion's hooks/hooks.json and a file under its agents/. Each
+#            refusal is an ::error:: naming the member, and exit 1.
 # extract-built: put <tar>, a build of the Claude Envoy plugin, into this
 #            checkout, holding no credential. The tar is checked as
 #            check-built checks it, each refusal an ::error:: naming the
@@ -596,14 +603,32 @@ pushed_tag() {
   done
 }
 
+# The rows of the role skill table (packages/pi-shared/src/role-skills.json), for each of which a
+# build of the plugin holds the generated plugins, and those plugins: Legion's own and one for
+# each community package Legion pins, each a directory legion/roles/<role>/<plugin> that a role's
+# launch loads (claudelaunch.RolePluginDirs).
+built_roles=(architect planner implementer tester reviewer merger controller)
+built_plugins='legion|superpowers|compound-engineering'
+# skill_scripts: the scripts of a superpowers skill that a skill runs by their path, by skill; and
+# skill_siblings: the sibling skills whose scripts that skill runs in turn (SKILL_EXECUTABLES in
+# packages/claude-envoy/scripts/build.ts, which keeps their execute bits). They are the only
+# executable files a build holds.
+declare -A skill_scripts=(
+  [executing-plans]='task-done task-start'
+  [subagent-driven-development]='review-package sdd-workspace task-brief'
+)
+declare -A skill_siblings=([executing-plans]='subagent-driven-development')
+
 # check_built <tar>: refuse <tar> unless it is a build the plugin's release
 # accepts (the header's check-built paragraph), reading only its listing;
 # every refusal is an
 # ::error:: naming the member, and exit 1.
 check_built() {
-  local tar_file=$1 shown_tar names listing i member mode shown need dir found
+  local tar_file=$1 shown_tar names listing i member mode shown need found role skill sibling script roles root
   local -a members modes
-  local -A regular=()
+  local -A regular=() executable=()
+  roles=$(IFS='|' && printf '%s' "${built_roles[*]}")
+  root="legion/roles/($roles)"
   shown_tar=$(quote_all "$tar_file")
   # Every member's name from -t, one per line (GNU tar escapes a newline in a
   # name), and its type and mode from the first field of the same line of -tv.
@@ -633,10 +658,23 @@ check_built() {
     if ! [[ $member =~ ^(dist|legion)(/[A-Za-z0-9._-]+)*/?$ ]]; then
       fail_error "$shown is not dist, legion or a path under them in letters, digits, '.', '_' and '-'"
     fi
+    if [[ $member == legion/* ]] && ! {
+      [[ $member =~ ^legion/(roles/(($roles)/)?)?$ ]] ||
+        [[ $member =~ ^$root/($built_plugins)/(\.claude-plugin/(plugin\.json)?|skills/.*)?$ ]] ||
+        [[ $member =~ ^$root/legion/(agents/.*|hooks/(hooks\.json)?)$ ]] ||
+        [[ $member =~ ^$root/(superpowers|compound-engineering)/LICENSE$ ]]
+    }; then
+      fail_error "$shown is no part of a role's generated plugins, legion/roles/<role>/<plugin>: each plugin's .claude-plugin/plugin.json and skills/, legion's agents/ and hooks/hooks.json, and another plugin's LICENSE"
+    fi
     if [[ $mode == -* ]]; then
       # The owner's, the group's and the others' execute places of the mode.
       if [ "${mode:3:1}${mode:6:1}${mode:9:1}" != --- ]; then
-        fail_error "$shown has the mode $mode, with an execute, setuid, setgid or sticky bit; no file of the plugin is executable"
+        if [ "$mode" != -rwxr-xr-x ] ||
+          ! [[ $member =~ ^$root/superpowers/skills/([a-z-]+)/scripts/([a-z-]+)$ ]] ||
+          [[ " ${skill_scripts[${BASH_REMATCH[2]}]:-} " != *" ${BASH_REMATCH[3]} "* ]]; then
+          fail_error "$shown has the mode $mode, with an execute, setuid, setgid or sticky bit; no file of the plugin is executable but a script a skill runs by its path, which is -rwxr-xr-x"
+        fi
+        executable[$member]=1
       fi
       regular[$member]=1
     fi
@@ -647,20 +685,37 @@ check_built() {
       fail_error "$shown_tar lacks $need, a file every build of the plugin holds"
     fi
   done
-  # One generated Legion plugin per role (legion/roles/<role>), each with its manifest, its own
-  # row's skills and the task agents: a role whose plugin the build left out could not start.
-  for role in architect planner implementer tester reviewer merger; do
-    if [ -z "${regular[legion/roles/$role/.claude-plugin/plugin.json]:-}" ]; then
-      fail_error "$shown_tar lacks legion/roles/$role/.claude-plugin/plugin.json, a file every build of the plugin holds"
-    fi
-    for dir in "legion/roles/$role/skills" "legion/roles/$role/agents"; do
-      found=false
-      for member in "${!regular[@]}"; do
-        if [[ $member == "$dir"/* ]]; then found=true; break; fi
-      done
-      if ! "$found"; then
-        fail_error "$shown_tar holds no file under $dir/, which every build of the plugin fills"
+  # Each row's generated plugins, which a role's launch loads all of, and the agents and hooks of
+  # its Legion plugin: a role whose plugin the build left out could not start.
+  for role in "${built_roles[@]}"; do
+    for need in "legion/roles/$role/"{legion,superpowers,compound-engineering}/.claude-plugin/plugin.json \
+      "legion/roles/$role/"{superpowers,compound-engineering}/LICENSE "legion/roles/$role/legion/hooks/hooks.json"; do
+      if [ -z "${regular[$need]:-}" ]; then
+        fail_error "$shown_tar lacks $need, a file every build of the plugin holds"
       fi
+    done
+    found=false
+    for member in "${!regular[@]}"; do
+      if [[ $member == "legion/roles/$role/legion/agents"/* ]]; then found=true; break; fi
+    done
+    if ! "$found"; then
+      fail_error "$shown_tar holds no file under legion/roles/$role/legion/agents/, which every build of the plugin fills"
+    fi
+    # The scripts a skill of the row runs by their path: executable wherever that skill is, and
+    # beside each sibling skill whose scripts it runs.
+    for skill in "${!skill_scripts[@]}"; do
+      [ -n "${regular[legion/roles/$role/superpowers/skills/$skill/SKILL.md]:-}" ] || continue
+      for sibling in ${skill_siblings[$skill]:-}; do
+        if [ -z "${regular[legion/roles/$role/superpowers/skills/$sibling/SKILL.md]:-}" ]; then
+          fail_error "$shown_tar gives the $role the superpowers skill $skill without $sibling, whose scripts it runs by their path"
+        fi
+      done
+      for script in ${skill_scripts[$skill]}; do
+        need=legion/roles/$role/superpowers/skills/$skill/scripts/$script
+        if [ -z "${executable[$need]:-}" ]; then
+          fail_error "$shown_tar lacks $need as a file every user may execute (-rwxr-xr-x), which the $skill skill of the $role's row runs by its path"
+        fi
+      done
     done
   done
 }

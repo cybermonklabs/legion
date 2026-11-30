@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
-import { type RoleSkillRow as Role, roleSkills } from "@legion/pi-shared/role-skills"
+import { type RoleSkillRow as Role, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -134,14 +134,16 @@ function serveStandin(answer: (url: URL, body: Record<string, unknown>) => Respo
 }
 
 // The phase reminder's Claude Code half on the real Claude Code binary (src/legion-phase-hook.ts,
-// legion/roles/<role>/hooks/hooks.json): only the real binary shows that Claude Code arms the
+// legion/roles/<role>/legion/hooks/hooks.json): only the real binary shows that Claude Code arms the
 // generated plugin's `mcp_tool` hook entries at all under Legion's own invocation shape
 // (`packages/daemon/internal/claudelaunch`), that such a hook reaches the pane's own MCP server
 // under the bare name `--mcp-config` registers it as, that a `Stop` answered
 // `{"decision":"block","reason":…}` turns into one more turn of the same session, and which of the
 // model's calls `PostToolUse` fires for. Every other test of this path drives the endpoint
-// directly and would pass just as well if Claude Code armed nothing. The last case reads what
-// each role's own generated plugin gives that role: the skills of its row, and no question tool.
+// directly and would pass just as well if Claude Code armed nothing. The last cases read what
+// each role's own generated plugins give that role: the skills of its row under each plugin's own
+// name, which a skill loads its siblings by, scripts a skill runs by their path that run, and no
+// question tool.
 //
 // LEGION_TEST_CLAUDE names the binary: the one the worker image installs from this branch's
 // `packages/daemon/docker/claude-code/package-lock.json`
@@ -314,9 +316,9 @@ interface WorkerRun {
  * Runs one Legion phase worker on the real Claude Code binary until its last prompt's run ends:
  * Legion's own agent command (`claudelaunch.Argv`, less the `legion claude-bridge` wrapper, which
  * is transport and launches this same command), the fresh build's `dist/envoy-channel.js` as the
- * one `--mcp-config` server under the name every generated hook entry names, and both plugin
- * directories a worker loads: the claude-envoy root and the generated Legion plugin of `role`
- * (`claudelaunch.RolePluginDir`, the implementer's unless a case names another).
+ * one `--mcp-config` server under the name every generated hook entry names, and every plugin
+ * directory a worker loads: the claude-envoy root and the generated plugins of `role`
+ * (`claudelaunch.RolePluginDirs`, the implementer's unless a case names another).
  *
  * The prompts arrive on stdin as the bridge's do. The first is the seeding turn (the bridge's
  * `/rename`): Claude Code writes the session transcript only for a turn, and the transcript is
@@ -334,8 +336,10 @@ async function runWorker(options: {
    * session — asks for more, so stdin stays open until that run has ended too.
    */
   readonly runs?: number
-  /** The role whose generated Legion plugin the worker loads; the claim stays the implementer's. */
+  /** The role whose generated plugins the worker loads; the claim stays the implementer's. */
   readonly role?: Role
+  /** Run in the worker's empty workspace before Claude Code starts in it. */
+  readonly prepare?: (workspace: string) => Promise<void>
 }): Promise<WorkerRun> {
   const plugin = await builtPlugin()
   const root = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
@@ -344,6 +348,7 @@ async function runWorker(options: {
   const workspace = join(root, "work")
   await mkdir(configDir, { recursive: true })
   await mkdir(workspace, { recursive: true })
+  await options.prepare?.(workspace)
   const tokenFile = join(root, "boot-token")
   await writeFile(tokenFile, `${BOOT_TOKEN}\n`)
 
@@ -448,8 +453,11 @@ async function runWorker(options: {
       mcpConfig,
       "--plugin-dir",
       plugin,
-      "--plugin-dir",
-      join(plugin, "legion", "roles", options.role ?? "implementer"),
+      // claudelaunch.RolePluginDirs: the role's Legion plugin, then one per community package.
+      ...SKILL_SOURCES.flatMap((source) => [
+        "--plugin-dir",
+        join(plugin, "legion", "roles", options.role ?? "implementer", source),
+      ]),
       "--session-id",
       SESSION,
       // Not Legion's: the log this file reads its hook observations out of.
@@ -601,7 +609,7 @@ test.skipIf(claude === undefined)(
 
     // 1. Claude Code armed the generated plugin's hook entries, from the tree that ships.
     expect(run.debug).toContain(
-      `Read hooks.json for plugin legion (enabled=true): ${join(await builtPlugin(), "legion", "roles", "implementer", "hooks", "hooks.json")}`,
+      `Read hooks.json for plugin legion (enabled=true): ${join(await builtPlugin(), "legion", "roles", "implementer", "legion", "hooks", "hooks.json")}`,
     )
     expect(run.hooks.map(({ event }) => event)).toEqual([
       "UserPromptSubmit",
@@ -761,19 +769,24 @@ test.skipIf(claude === undefined)(
   180_000,
 )
 
-// What each role's own generated Legion plugin gives that role on the real binary, read as Claude
-// Code states it in the run's `init` event and in the first model request: the skills of its row
-// (Claude Code names a plugin's skill `<plugin>:<skill>`, and every role's plugin is named
-// `legion`), every other source's skills unchanged, and no `AskUserQuestion`. The skills read has
-// its control in the same runs: the architect lists brainstorming and the tester does not. Claude
-// Code offers no question tool to a `-p` session (measured on 2.1.310 with this launch and no
-// flag against it), and every role runs `-p`, so a role reaches its person through Dispatch alone.
-// No `-p` launch can offer the tool, so that absence has no control here: the row reads it again
-// at each Claude Code pin.
+// What each role's own generated plugins give that role on the real binary, read as Claude Code
+// states it in the run's `init` event and in the first model request: the skills of its row, each
+// under the name of the plugin of its source (Claude Code names a plugin's skill
+// `<plugin>:<skill>`, and a community skill calls its siblings by its package's own plugin name,
+// as brainstorming hands off to `superpowers:writing-plans`), every other source's skills
+// unchanged, and no `AskUserQuestion`. The skills read has its control in the same runs: the
+// architect lists superpowers:brainstorming and the tester does not. The planner's Legion and
+// compound-engineering plugins hold no skill, so its run shows Claude Code starts on a plugin
+// that holds none. Claude Code offers no
+// question tool to a `-p` session (measured on 2.1.310 with this launch and no flag against it),
+// and every role runs `-p`, so a role reaches its person through Dispatch alone. No `-p` launch can
+// offer the tool, so that absence has no control here: the row reads it again at each Claude Code
+// pin.
 test.skipIf(claude === undefined)(
-  "each role loads its own generated plugin: the skills of its row, and no question tool",
+  "each role loads its own generated plugins: the skills of its row under each source's own plugin name, and no question tool",
   async () => {
     if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset")
+    const prefixes = SKILL_SOURCES.map((source) => `${source}:`)
     const offered = async (role: Role) => {
       const run = await runWorker({
         binary: claude,
@@ -788,9 +801,10 @@ test.skipIf(claude === undefined)(
       }
       const tools = Array.isArray(first.body["tools"]) ? first.body["tools"] : []
       const skills = (Array.isArray(init["skills"]) ? init["skills"] : []).map(String)
+      const row = skills.filter((name) => prefixes.some((prefix) => name.startsWith(prefix)))
       return {
-        legion: skills.filter((name) => name.startsWith("legion:")).sort(),
-        others: skills.filter((name) => !name.startsWith("legion:")).sort(),
+        row: row.sort(),
+        others: skills.filter((name) => !row.includes(name)).sort(),
         initTools: (Array.isArray(init["tools"]) ? init["tools"] : []).map(String),
         requestTools: tools.map((tool: unknown) =>
           typeof tool === "object" && tool !== null && "name" in tool ? String(tool.name) : "",
@@ -801,24 +815,110 @@ test.skipIf(claude === undefined)(
 
     const architect = await offered("architect")
     const tester = await offered("tester")
+    const planner = await offered("planner")
     for (const [role, seen] of [
       ["architect", architect],
       ["tester", tester],
+      ["planner", planner],
     ] as const) {
-      expect(seen.legion, role).toEqual(
-        Object.values(roleSkills(role))
-          .flat()
-          .map((name) => `legion:${name}`)
-          .sort(),
+      const expected = SKILL_SOURCES.flatMap((source) =>
+        roleSkills(role)[source].map((name) => `${source}:${name}`),
       )
+      expect(seen.row, role).toEqual(expected.sort())
       expect(seen.initTools, role).not.toContain("AskUserQuestion")
       expect(seen.requestTools, role).not.toContain("AskUserQuestion")
     }
-    expect(architect.request).toContain("legion:brainstorming")
-    expect(tester.request).not.toContain("legion:brainstorming")
+    expect(architect.row).toContain("superpowers:writing-plans")
+    expect(architect.request).toContain("superpowers:brainstorming")
+    expect(tester.request).not.toContain("superpowers:brainstorming")
     // Every other source's skills stay: claude-envoy's own, and Claude Code's built-in ones.
     expect(tester.others).toEqual(architect.others)
+    expect(planner.others).toEqual(architect.others)
     expect(tester.others).toContain("claude-envoy:dispatch-first")
+  },
+  180_000,
+)
+
+// A community skill on the real binary, used as its own text says: loaded by the name its
+// package's plugin gives it, which is the name its siblings call it by, and a script it runs by
+// its path running a sibling skill's script by that one's path. The implementer loads
+// superpowers:test-driven-development, which executing-plans names as its REQUIRED SUB-SKILL; the
+// control in the same run is superpowers:brainstorming, which the implementer's row does not hold,
+// so Claude Code loads nothing of it. Then the implementer runs executing-plans' scripts/task-start
+// by its absolute path, as that skill says, and task-start runs subagent-driven-development's
+// scripts/task-brief by its path: a build that left either without its execute bit answers
+// "Permission denied" and prints no brief and no base.
+test.skipIf(claude === undefined)(
+  "a role loads a community skill by its package's plugin name, and a skill's script runs its sibling skill's script by its path",
+  async () => {
+    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset")
+    const plugin = await builtPlugin()
+    const own = join(plugin, "legion", "roles", "implementer", "superpowers", "skills")
+    const architects = join(plugin, "legion", "roles", "architect", "superpowers", "skills")
+    const tddText = await readFile(join(own, "test-driven-development", "SKILL.md"), "utf8")
+    const brainstormingText = await readFile(join(architects, "brainstorming", "SKILL.md"), "utf8")
+    const tdd = /^# .+$/m.exec(tddText)?.[0]
+    const brainstorming = /^# .+$/m.exec(brainstormingText)?.[0]
+    if (tdd === undefined || brainstorming === undefined) {
+      throw new Error("a SKILL.md of the build has no `# ` heading")
+    }
+    const taskStart = join(own, "executing-plans", "scripts", "task-start")
+    let head = ""
+    const run = await runWorker({
+      binary: claude,
+      prompts: ["Seed the session."],
+      // A repository with one commit and a plan of one task, which task-start briefs.
+      prepare: async (workspace) => {
+        const env = { PATH: process.env["PATH"] ?? "", HOME: workspace, GIT_CONFIG_NOSYSTEM: "1" }
+        const git = (...args: string[]) => {
+          const identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+          const ran = Bun.spawnSync(["git", ...identity, ...args], { cwd: workspace, env })
+          if (ran.exitCode !== 0) {
+            throw new Error(
+              `git ${args.join(" ")} exited ${ran.exitCode}: ${ran.stderr.toString()}`,
+            )
+          }
+          return ran.stdout.toString().trim()
+        }
+        await writeFile(
+          join(workspace, "plan.md"),
+          "# Plan\n\n### Task 1: Say hello\n\nRun `true`.\n",
+        )
+        git("init", "-q")
+        git("add", "plan.md")
+        git("commit", "-q", "-m", "plan")
+        head = git("rev-parse", "HEAD")
+      },
+      replies: [
+        [
+          {
+            type: "tool_use",
+            name: "Skill",
+            input: { skill: "superpowers:test-driven-development" },
+          },
+        ],
+        [{ type: "tool_use", name: "Skill", input: { skill: "superpowers:brainstorming" } }],
+        [{ type: "tool_use", name: "Bash", input: { command: `${taskStart} plan.md 1` } }],
+        [{ type: "text", text: "WAITING on the daemon's assignment." }],
+      ],
+    })
+
+    expect(run.turns).toHaveLength(4)
+    const [, loaded = "", refused = "", ran = ""] = run.turns.map(userText)
+    // 1. The skill loaded under the name its sibling calls it by, from the implementer's own plugin.
+    expect(loaded).toContain("Base directory for this skill: ")
+    expect(loaded).toContain(
+      join("implementer", "superpowers", "skills", "test-driven-development"),
+    )
+    expect(loaded).toContain(tdd)
+    // 2. The control: a skill of another row's plugin loads nothing.
+    expect(refused).not.toContain(brainstorming)
+    expect(refused).not.toContain(join("superpowers", "skills", "brainstorming"))
+    // 3. task-start ran, and so did the task-brief it runs by its path: the brief it wrote and the
+    // base it read.
+    expect(ran).toContain("brief: ")
+    expect(ran).toContain(`base: ${head}`)
+    expect(ran).not.toContain("Permission denied")
   },
   180_000,
 )

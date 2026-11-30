@@ -885,8 +885,9 @@ makes the same refusals:
 - `LEGION_CLAUDE_PATH`, the `claude` executable, else the first `claude` on `PATH`;
 - `LEGION_BUN_PATH`, the `bun` the MCP server runs on, else the first `bun` on `PATH`;
 - `LEGION_CLAUDE_PLUGIN_DIR`, the absolute path of a built `packages/claude-envoy`: it must hold
-  `dist/envoy-channel.js` and each role's generated Legion plugin,
-  `legion/roles/<role>/.claude-plugin/plugin.json`, of which a role loads its own.
+  `dist/envoy-channel.js` and each role's generated plugins, Legion's and one for each community
+  package Legion pins, `legion/roles/<role>/<plugin>/.claude-plugin/plugin.json` for `<plugin>`
+  `legion`, `superpowers` and `compound-engineering`, of which a role loads its own three.
   No checkout holds either: nothing commits them. An operator gets a copy two ways. Unpack the
   published package — `npm pack @sjawhar/claude-envoy` and `tar xzf` it, whose `package/`
   directory is the plugin, built from the commit that release was cut at — or, to run a tree that

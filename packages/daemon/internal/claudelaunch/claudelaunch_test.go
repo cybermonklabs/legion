@@ -17,8 +17,9 @@ var testPaths = Paths{Legion: "/opt/legion/bin/legion", Claude: "/usr/local/bin/
 // requires) re-emitting each user message it takes (--replay-user-messages), its thinking
 // summarized so the pane and the Agents page are shown it (--thinking-display summarized), every
 // permission granted, only the configured MCP server, the claude-envoy plugin and the role's own
-// generated Legion plugin, which carries the skills of its row, the session, and the system prompt
-// as the path of the file the runtime wrote it to, never its text.
+// generated plugins — Legion's and each community package's under its own plugin name, each
+// carrying the skills of the role's row — the session, and the system prompt as the path of the
+// file the runtime wrote it to, never its text.
 func TestArgv(t *testing.T) {
 	session := "11111111-2222-4333-8444-555555555555"
 	got := Argv(testPaths, claim.RoleTester, "/state/claude-mcp.json", session, false, "/state/system-prompt.md")
@@ -30,7 +31,9 @@ func TestArgv(t *testing.T) {
 		"--permission-mode", "bypassPermissions",
 		"--strict-mcp-config", "--mcp-config", "/state/claude-mcp.json",
 		"--plugin-dir", "/opt/legion/claude-envoy",
-		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/tester",
+		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/tester/legion",
+		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/tester/superpowers",
+		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/tester/compound-engineering",
 		"--session-id", session,
 		"--append-system-prompt-file", "/state/system-prompt.md",
 	}

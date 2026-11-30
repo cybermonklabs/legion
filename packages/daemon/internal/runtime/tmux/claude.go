@@ -13,9 +13,9 @@ import (
 
 // ClaudeLaunch is how a pane runs Claude Code for a role `worker_backends` puts on claude, each an
 // absolute path boot resolved: the `claude` executable (LEGION_CLAUDE_PATH, else PATH's), the
-// claude-envoy plugin's package root (LEGION_CLAUDE_PLUGIN_DIR), whose `legion/` directory is the
-// generated Legion plugin and whose `dist/envoy-channel.js` is the MCP server every Claude pane runs,
-// and the `bun` that server runs on.
+// claude-envoy plugin's package root (LEGION_CLAUDE_PLUGIN_DIR), whose `legion/` directory holds
+// each role's generated plugins and whose `dist/envoy-channel.js` is the MCP server every Claude
+// pane runs, and the `bun` that server runs on.
 type ClaudeLaunch struct {
 	Binary, PluginDir, Bun string
 }
@@ -64,7 +64,7 @@ func writeClaudeMCPConfig(configDir string, launch ClaudeLaunch) (string, error)
 
 // claudeInnerCommand is the command the shim runs for a Claude Code role: the agent command
 // claudelaunch.Argv builds from the pane's boot-resolved paths and the role, whose own generated
-// Legion plugin it loads (claudelaunch.RolePluginDir), ending in `--append-system-prompt-file` on
+// plugins it loads (claudelaunch.RolePluginDirs), ending in `--append-system-prompt-file` on
 // promptFile, every word quoted for the pane's shell.
 func claudeInnerCommand(legion string, launch ClaudeLaunch, role claim.Role, mcpConfig, session string, resume bool, promptFile string) string {
 	paths := claudelaunch.Paths{Legion: legion, Claude: launch.Binary, PluginDir: launch.PluginDir}

@@ -795,7 +795,7 @@ pass
 # The endless phase reminder on the Claude Code backend (INFRA-220). The implementer holds its phase
 # and has not completed it, so a turn of its that ends settles the pane's `Stop` hook: the `legion`
 # MCP server answers `{"decision":"block","reason":<the reminder>}` (legion_phase_hook, whose hook
-# entries are legion/roles/implementer/hooks/hooks.json in the run's own build of the plugin,
+# entries are legion/roles/implementer/legion/hooks/hooks.json in the run's own build of the plugin,
 # $work/claude-envoy), and
 # Claude Code carries that reason into the session as `Stop hook feedback` and one more turn of the
 # same session. The instruction is

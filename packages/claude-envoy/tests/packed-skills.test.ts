@@ -275,7 +275,11 @@ async function releaseCheck(
 
 const generated = [
   "package/dist/envoy-channel.js",
-  ...ROLES.map((role) => `package/legion/roles/${role}/.claude-plugin/plugin.json`),
+  ...ROLES.flatMap((role) =>
+    ["legion", "superpowers", "compound-engineering"].map(
+      (plugin) => `package/legion/roles/${role}/${plugin}/.claude-plugin/plugin.json`,
+    ),
+  ),
 ]
 
 test("the release's check of the packed tarball passes a listing longer than a pipe holds", async () => {
@@ -287,8 +291,8 @@ test("the release's check of the packed tarball passes a listing longer than a p
   })
 }, 60_000)
 
-test("the release's check refuses a tarball missing one role's Legion plugin, naming it", async () => {
-  const missing = "package/legion/roles/merger/.claude-plugin/plugin.json"
+test("the release's check refuses a tarball missing one role's generated plugin, naming it", async () => {
+  const missing = "package/legion/roles/merger/superpowers/.claude-plugin/plugin.json"
   const result = await releaseCheck(
     "release-no-merger",
     generated.filter((member) => member !== missing),

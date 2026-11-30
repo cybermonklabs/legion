@@ -105,8 +105,8 @@ const ClaudeCodeLock = `{
 
 // ClaudeRoot writes the claude-envoy root the worker image carries under a fresh directory and
 // returns it: its manifest declaring contract (a daemon API version, as the manifest writes it),
-// the built channel server a worker runs as its MCP server, and the generated Legion plugin's
-// manifest for each role, since each role loads its own (claudelaunch.RolePluginDir).
+// the built channel server a worker runs as its MCP server, and the manifest of each generated
+// plugin of each role, since each role loads its own (claudelaunch.RolePluginDirs).
 func ClaudeRoot(t testing.TB, contract string) string {
 	t.Helper()
 	files := map[string]string{
@@ -114,7 +114,9 @@ func ClaudeRoot(t testing.TB, contract string) string {
 		"dist/envoy-channel.js": "// the channel server\n",
 	}
 	for _, role := range claim.Roles {
-		files[filepath.Join(claudelaunch.RolePluginDir("", role), ".claude-plugin", "plugin.json")] = `{"name":"legion"}`
+		for _, dir := range claudelaunch.RolePluginDirs("", role) {
+			files[filepath.Join(dir, ".claude-plugin", "plugin.json")] = `{"name":"` + filepath.Base(dir) + `"}`
+		}
 	}
 	return writeTree(t, files)
 }

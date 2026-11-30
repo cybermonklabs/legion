@@ -152,7 +152,7 @@ func TestCheckImageRendersEveryRowWhenEveryImageRowIsPresent(t *testing.T) {
 		LSP:        s.onPATH("gopls", "typescript-language-server", "pyright-langserver"),
 		CodeGraph:  filepath.Join(s.bin, "codegraph") + " on PATH; @bopstack/pi-codegraph enabled in " + s.lock(),
 		Toolchain:  s.onPATH("go", "gcc", "curl", "wget", "python3", "node", "bun", "uv", "kubectl", "jq", "ssh-keygen", "flock", "psql", "redis-cli", "sqlite3", "nc", "dig") + "; go version go1.27.3 linux/amd64",
-		ClaudeCode: s.claude + " holds dist/envoy-channel.js and legion/roles/<role>/.claude-plugin/plugin.json for each role; " +
+		ClaudeCode: s.claude + " holds dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for each role and each of its plugins, legion, superpowers and compound-engineering; " +
 			s.pin + " pins @anthropic-ai/claude-code " + capabilitiestest.ClaudeCodeVersion + " with the sha512 integrity of @anthropic-ai/claude-code-linux-x64; " +
 			s.onPATH("npm", "node"),
 		RepositoryExtensions: "a claimed session reports it while it runs, so the probe cannot check it; `legion state` renders it: loads the Oh My Pi extensions the repository it works carries",
@@ -409,10 +409,10 @@ func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T)
 			os.Remove(filepath.Join(s.pin, "package-lock.json"))
 		}, "the Claude Code pin cannot be read: open "},
 		"all three at once": {func(s *stubs) {
-			os.Remove(filepath.Join(s.claude, "legion", "roles", "architect", ".claude-plugin", "plugin.json"))
+			os.Remove(filepath.Join(s.claude, "legion", "roles", "architect", "superpowers", ".claude-plugin", "plugin.json"))
 			os.Remove(filepath.Join(s.pin, "package.json"))
 			s.remove("node")
-		}, "holds no legion/roles/architect/.claude-plugin/plugin.json"},
+		}, "holds no legion/roles/architect/superpowers/.claude-plugin/plugin.json"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newStubs(t)

@@ -90,7 +90,7 @@ The Claude Code plugin, @sjawhar/claude-envoy. Its build runs from
 packages/claude-envoy/scripts/build-inputs.txt, the one statement of what can change this
 plugin's bundles and its generated legion/ plugin, so the paths of `CLAUDE_ENVOY_VERSION_ARGS` are that list's, in this
 order: this package, the workspace packages its bundles inline, pi-legion's agents and all of
-skills/ (scripts/build.ts copies each role's Legion skills into legion/roles/<role>/skills, and
+skills/ (scripts/build.ts copies each role's Legion skills into legion/roles/<role>/legion/skills, and
 this package's skills/ links into skills/), the notices generator and patches/ (the bundles
 inline nats.js with patches/nats@2.29.3.patch applied). The community
 skills each role's plugin copies come from the releases this package's manifest pins. Everything

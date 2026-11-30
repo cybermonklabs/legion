@@ -36,12 +36,14 @@ afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 }, 120_000)
 
-test("--out copies the skills as files, not links, and generates the Legion plugin", async () => {
+test("--out copies the skills as files, not links, and generates each role's plugins", async () => {
   expect((await lstat(join(out, "skills", "dispatch-first", "SKILL.md"))).isFile()).toBe(true)
   expect((await lstat(join(out, "skills", "dispatch-first"))).isDirectory()).toBe(true)
-  expect(existsSync(join(out, "legion", "roles", "tester", ".claude-plugin", "plugin.json"))).toBe(
-    true,
-  )
+  for (const plugin of ["legion", "superpowers", "compound-engineering"]) {
+    expect(
+      existsSync(join(out, "legion", "roles", "tester", plugin, ".claude-plugin", "plugin.json")),
+    ).toBe(true)
+  }
 })
 
 test("--out keeps bin/dispatch executable, and it runs the built CLI", async () => {

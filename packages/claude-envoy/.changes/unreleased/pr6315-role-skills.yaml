@@ -1,7 +1,10 @@
 kind: Changed
 body: |-
-    Legion loads a separate Claude Code plugin view for each worker role. Each view contains the
-    role's selected skills and does not run the community plugins' startup hooks.
+    Legion loads, for each worker role, its own Legion plugin and one plugin for each community
+    package that Legion pins, under that package's own plugin name, so a community skill that names
+    another as `superpowers:<skill>` finds it. Each plugin holds only the role's selected skills,
+    runs none of the community plugins' startup hooks, and keeps executable only the scripts that a
+    selected skill runs by their path.
 time: 2026-11-30T04:30:59Z
 custom:
     Issue: pr6315

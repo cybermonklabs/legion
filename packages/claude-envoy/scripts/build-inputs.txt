@@ -67,13 +67,14 @@ packages/cipher-client
 :(exclude,glob)packages/**/__tests__/**
 :(exclude,glob)packages/**/*.test.ts
 
-# build.ts buildLegionPlugins converts these into each role's legion/roles/<role>/agents.
+# build.ts buildLegionPlugins converts these into each role's legion/roles/<role>/legion/agents.
 packages/pi-legion/agents
 
 # build.ts buildLegionPlugins copies each role's Legion skills from skills/ into
-# legion/roles/<role>/skills, and its community skills from the releases this package pins, which
-# bun.lock and this package's manifest above decide. All of skills/ rather than one role's share,
-# since the role skill table (packages/pi-shared) names them and every role's row is generated.
+# legion/roles/<role>/legion/skills, and its community skills, with each package's plugin manifest
+# version and LICENSE, from the releases this package pins, which bun.lock and this package's
+# manifest above decide. All of skills/ rather than one role's share, since the role skill table
+# (packages/pi-shared) names them and every role's row is generated.
 skills
 
 # build.ts imports this: the notices of the inlined packages.

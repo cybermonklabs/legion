@@ -1138,7 +1138,7 @@ func TestProbeImageRefusesWithoutAnOmpOrAContract(t *testing.T) {
 }
 
 // The Claude lane runs on every probe, on the claude-envoy root and the Claude Code pin it is given:
-// the root's built channel server and generated Legion plugin, its manifest held to the same
+// the root's built channel server and each role's generated plugins, its manifest held to the same
 // contract the Legion plugin is, and a pin a pod can install and verify. The image carries no
 // `claude` — the stubbed bin holds none — and the lane passes without one, the claude-code row
 // saying the same two facts with the npm and node a pod's install runs, and the OK line following.
@@ -1157,7 +1157,7 @@ func TestProbeImageRunsTheClaudeLaneOnThePluginAndThePin(t *testing.T) {
 		t.Fatalf("probe-image = %d %q %q, want exit 0 and the OK line %q", code, stdout, stderr, okLine)
 	}
 	row := "probe-image: capability claude-code: " + capabilities.StatusPresent + " (" +
-		img.claude + " holds dist/envoy-channel.js and legion/roles/<role>/.claude-plugin/plugin.json for each role; " +
+		img.claude + " holds dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for each role and each of its plugins, legion, superpowers and compound-engineering; " +
 		img.pin + " pins @anthropic-ai/claude-code " + capabilitiestest.ClaudeCodeVersion + " with the sha512 integrity of @anthropic-ai/claude-code-linux-x64; " +
 		"on PATH: " + filepath.Join(img.bin, "npm") + ", " + filepath.Join(img.bin, "node") + ")"
 	if !slices.Contains(tableLines(stdout), row) {
@@ -1185,14 +1185,17 @@ func TestProbeImageRefusesABrokenClaudeRootOrPin(t *testing.T) {
 			remove(t, filepath.Join(img.claude, "dist", "envoy-channel.js"))
 		}, "the claude-envoy root {{root}} holds no dist/envoy-channel.js (stat {{root}}/dist/envoy-channel.js: no such file or directory): a worker on the `claude` backend loads it as Claude Code's plugin directory; build the worker image from this daemon's commit"},
 		"no generated Legion plugin for a role": {func(t *testing.T, img image) {
-			remove(t, filepath.Join(img.claude, "legion", "roles", "tester", ".claude-plugin", "plugin.json"))
-		}, "holds no legion/roles/tester/.claude-plugin/plugin.json"},
+			remove(t, filepath.Join(img.claude, "legion", "roles", "tester", "legion", ".claude-plugin", "plugin.json"))
+		}, "holds no legion/roles/tester/legion/.claude-plugin/plugin.json"},
+		"no generated community plugin for a role": {func(t *testing.T, img image) {
+			remove(t, filepath.Join(img.claude, "legion", "roles", "implementer", "compound-engineering", ".claude-plugin", "plugin.json"))
+		}, "holds no legion/roles/implementer/compound-engineering/.claude-plugin/plugin.json"},
 		"a directory for the built channel server": {func(t *testing.T, img image) {
 			directoryFor(t, filepath.Join(img.claude, "dist", "envoy-channel.js"))
 		}, "holds no dist/envoy-channel.js ({{root}}/dist/envoy-channel.js is not a regular file (mode d"},
-		"a directory for a role's generated Legion plugin": {func(t *testing.T, img image) {
-			directoryFor(t, filepath.Join(img.claude, "legion", "roles", "merger", ".claude-plugin", "plugin.json"))
-		}, "holds no legion/roles/merger/.claude-plugin/plugin.json ({{root}}/legion/roles/merger/.claude-plugin/plugin.json is not a regular file (mode d"},
+		"a directory for a role's generated plugin manifest": {func(t *testing.T, img image) {
+			directoryFor(t, filepath.Join(img.claude, "legion", "roles", "merger", "superpowers", ".claude-plugin", "plugin.json"))
+		}, "holds no legion/roles/merger/superpowers/.claude-plugin/plugin.json ({{root}}/legion/roles/merger/superpowers/.claude-plugin/plugin.json is not a regular file (mode d"},
 		"another daemon API contract": {func(t *testing.T, img image) {
 			rewrite(t, filepath.Join(img.claude, "package.json"), `"daemonApiVersion":`+thisBinarysContract, `"daemonApiVersion":2`)
 		}, "claude-envoy at {{root}}/package.json (package 1.0.0) speaks daemon API contract 2; this daemon requires " + thisBinarysContract + ". Build the worker image from this daemon's commit."},

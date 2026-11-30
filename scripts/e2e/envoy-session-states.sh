@@ -1055,7 +1055,7 @@ shows_state() {
 # ---- Claude Code ----------------------------------------------------------------------------------------
 # Headless in stream-json both ways, the shape a Legion worker's bridge runs it in
 # (claudelaunch.Argv), with this checkout's claude-envoy as its one MCP server, the implementer's
-# own generated Legion plugin (claudelaunch.RolePluginDir), and that server told the plugin data
+# own generated plugins (claudelaunch.RolePluginDirs), and that server told the plugin data
 # directory Claude Code gives this plugin's hooks (see the build above).
 claude_start() { # claude_start SESSION [--resume]
   local session=$1 flag=--session-id
@@ -1073,7 +1073,9 @@ claude_start() { # claude_start SESSION [--resume]
     ENVOY_MACHINE_ID="envoy-session-states-$$" \
     "$claude_bin" -p --input-format stream-json --output-format stream-json --verbose \
     --permission-mode bypassPermissions --strict-mcp-config --mcp-config "$work/claude-mcp.json" \
-    --plugin-dir "$work/claude-envoy" --plugin-dir "$work/claude-envoy/legion/roles/implementer" "$flag" "$session" \
+    --plugin-dir "$work/claude-envoy" --plugin-dir "$work/claude-envoy/legion/roles/implementer/legion" \
+    --plugin-dir "$work/claude-envoy/legion/roles/implementer/superpowers" \
+    --plugin-dir "$work/claude-envoy/legion/roles/implementer/compound-engineering" "$flag" "$session" \
     <"$work/claude.in" >>"$work/claude.out" 2>>"$evidence/logs/claude.stderr.log" &
   exec {claude_fd}<>"$work/claude.in"
   agent_pid "$work/claude.pid" claude_pid
