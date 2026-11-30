@@ -2,8 +2,8 @@
 # The live proof that when an issue Legion started closes and its last run had no retro, Legion
 # runs that retro after the close, in the way it runs a production check after a merge, and that
 # the retro of an open issue whose pull request merged sends its findings to the root architect
-# the same way (INFRA-5602, A1 and A2), with the owner's case of INFRA-4382 (R7): a retro its
-# owner does is told the owner as an owner-step.
+# the same way, including the owner's case: a retro its owner does is told the owner as an
+# owner-step.
 #
 # The proof runs twenty-two steps against one booted Go daemon (`legion start`'s `run`) over a real
 # PostgreSQL and a native `nats-server`, with `liveDispatch` (the whole-daemon proofs' Dispatch
@@ -11,8 +11,9 @@
 # (`cmd/listener`) running beside it on the proof's broker. The daemon boots with four roots: T,
 # whose children the steps close, and R2, R3 and R4, which steps 12, 13 and 23 close. The steps
 # run in this order, each with its number (the plan has no steps 15 and 16; steps 19 to 23 are the
-# tester's live probes of the fixes of review rounds 1 to 4; step 24 is INFRA-4382's owner's case,
-# whose retro a failure of it leaves open, so step 21 then fails behind it):
+# tester's live probes of the fixes of review rounds 1 to 4; step 24 proves that a retro its owner
+# does is told to the owner as an owner-step and reported with complete_step, whose failure leaves
+# its retro open so step 21 then fails behind it):
 #   1. grandchild-closed: C's architect closes started grandchild G -> one retro task to G's
 #      retro agent holding every R2 clause and naming T's architect (not C's), completed with a
 #      plan rating; G stays done.

@@ -1413,8 +1413,10 @@ That is why the daemon clears a worker's report when it launches the worker agai
 ## An acceptance waits and its architect says nothing
 
 The issue stands in `accepting`, and its architect writes nothing on it.
-The acceptance is the step of the issue's own architect, never of an architect above it: the record of the step names that architect, and the notice `owner-step` goes to it alone.
-The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
+This section applies to an owner's acceptance: a plan step `acceptance:owner`, or the default steps (an issue with no plan rows).
+There, the acceptance is the step of the issue's own architect, never of an architect above it: the record of the step names that architect, and the notice `owner-step` goes to it alone.
+A plan step `acceptance` with no key (or any key other than `owner`) is a worker's step instead: no `owner-step` is sent for it, and you follow it up as a silent worker is ("A worker that stopped taking turns", above).
+For an owner's acceptance, the move into `accepting` tells the architect the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
 
 One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died, or reach a pod the idle release then took.
 So the daemon tells the step again, with one more `owner-step`, while the run of the acceptance is open and no `owner-step` of that run waits to go:
@@ -1429,8 +1431,8 @@ An architect whose last report says it waits until a later moment — a `WAITING
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
-To stop it, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above moves the child to `backlog` instead.
-A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; the controller stops it by moving the root to `backlog`.
+To stop one that fails at each start, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above moves the child to `backlog` instead.
+A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; the controller stops one that fails at each start by moving the root to `backlog` (or asking whether to park it).
 
 ## Which role made a commit
 

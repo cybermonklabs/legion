@@ -136,7 +136,7 @@ admission to close. The architect:
 6. accepts the issue where its plan has the step `acceptance:owner`, once the steps before it have passed (in the default steps, up to the reviewer's approval), reading the evidence of the steps that ran, or sends it back; the issue then goes on to its next step, or to its retro where the acceptance is its last. A step `acceptance` with no key is a fresh agent's reading of the work instead, and an issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on without one;
 7. does each step of the issue's plan whose key is `owner` itself, of any role and at any place, and the retro of a task whose last step of the type implementation is its own or that has none, each told and reported as [the plan of an issue](#the-plan-of-an-issue) says.
 
-The architect writes code only in a step of its plan that it does itself, such as `implementer:owner`.
+The architect writes code only in a step of its plan that it does itself, such as `implementer:owner`, or when the daemon asks it as the agent of the task's implementation step to merge the base forward onto a conflicting head during another agent's step.
 A child issue runs the steps its own plan names, or the default steps, as its root does, with a
 pull request of its own where those steps open one, inside the same tree.
 An issue closes at its merge where it has a pull request, and at the end of its retro where it has none.
@@ -264,8 +264,8 @@ A key keeps its name even when a plan version omits it. A new agent that would h
 Legion tells the architect each step of its own with an `owner-step` notice, once its slot holds
 the App of the step's role, and only while the step runs.
 While it runs and no such notice of it is queued, Legion tells it again, with the same task, at a launch of the architect in a session that has not had it, such as a fresh session after a lost one, and when the architect is idle past the silence bound.
-It starts no other agent for the step, and takes its report with the `legion` tool's `complete_step`: the issue, the step's place (1 for the first, 0 for the retro), a summary, and the verdict `pass` or `fail` where the step reports one.
-The tool adds the commit and the handoff record itself, as `handoff_complete` does, but at a review step of the architect's own, its reviewer step or its acceptance, whose report names the commit the architect reviewed.
+It starts no other agent for the step, and takes its report with the `legion` tool's `complete_step`: the issue, the step's place (1 for the first, 0 for the retro), a summary, `task` and `run` (read by the tool from the newest `owner-step` notice's `ownerStep.task` and `ownerStep.starts` when left out), the verdict `pass` or `fail` where the step reports one, `return_to` with a fail, `plan_rating` and `plan_reason` at the retro (`PLAN_RATING_REQUIRED`), and `commit` (40 lower-case hex characters; any other value is refused `400 INVALID_COMMIT`) at `reviewer:owner` or `acceptance:owner`, where the tool refuses without it.
+At a `step` phase (a deployment or plan role), the tool sends `commit` when given and reads the workspace's `@-` only when none is given; on any other step it adds the commit and the handoff record itself, as `handoff_complete` does.
 While the architect does the step, it acts on GitHub as the App of the step's role, and as its own again at the step's end.
 The retro is done by the agent of the task's last step of the type implementation, as that step's role, and by the architect where that step is its own or the task has none.
 

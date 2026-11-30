@@ -46,7 +46,7 @@ A criterion proven on a deployed system is proven after that child's deploy, as 
 A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
 Nothing builds on the parent's close, which comes last.
 Until those children close, leave the issue in `accepting`.
-Then start the last round: `request_backward_move` to `testing`, or, where no tester step comes before your acceptance, to the step that opened the pull request, its reason naming the children that closed and the checks of the parent that need their code.
+Then start the last round: `request_backward_move` to `testing`, or, with no tester step before acceptance, `to: implementing` with `return_to` naming the step that opened the pull request, its reason naming the closed children and the parent's checks that need their code.
 The tester sizes that round like any other; with no tester step before your acceptance, the implementation step's evidence for those checks at its head is the round.
 The last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementation step's agent merges the base on that trigger.
 

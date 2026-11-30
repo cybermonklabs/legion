@@ -167,7 +167,7 @@ A role a plan defines works as the implement App where its type is `implementati
 While the architect does a step of its own plan (a step whose key is `owner`), its slot works as the App of that step's role, the implement App at an implementer step.
 The retro of a task whose last implementation step is the architect's own acts as that step's role, so as the App that step did: the implement App after `implementer:owner`, and the App its `github_app` names after a role of the deployment.
 Before `merging`, if the task's implementation step is the architect's (a step of the type implementation whose key is `owner`, such as `implementer:owner`), the daemon asks it to merge the base forward and its slot works as the implement App until that ask ends; in `merging`, the merger is asked instead.
-The architect's ask ends when its merge lands, when a move into the implementation step, a new generation of the issue (a child set back to `todo`, or an adoption into a tree) or the issue's leave of the workflow clears it, when the pull request closes or merges, when the issue is held or its task stopped, and when a newer ask reaches another agent.
+The architect's ask ends when its merge lands, when a move into the implementation step, a new generation of the issue (a child set back to `todo`, or an adoption into a tree) or the issue's leave of the workflow clears it, when the pull request closes or merges, when the issue is held or its task stopped, when a newer ask reaches another agent, and when the daemon's rename pass deletes the pull request record on a rename collision.
 Everywhere else, and always while the issue is held, the architect's slot works as its own App, the review App.
 Where the App of the architect's act is not its own (the implement App, say), the daemon writes the slot, judging its App as it writes, so an act that has ended by then leaves the architect's own App there; a step of the review App, the architect's own (its acceptance, a tester or reviewer step, the retro of a task with no implementation step), needs no write.
 Either way the daemon tells the architect a step, or a merge-forward message that asks it an act, only once the slot's gh files hold that act's App: the pane's files under tmux, and under Kubernetes the pod's, so it waits for the pod to carry a write back as well.
@@ -175,7 +175,7 @@ Where the pod's launcher cannot say what its gh files hold (an image from before
 While the slot works as the implement App for a merge forward, the daemon tells the architect no step or retro of another App: its review step and its acceptance wait until the ask ends.
 So does the review a landed merge forward asks of a `reviewer:owner`, until the slot holds the review App again, since GitHub refuses an approval from the pull request's author.
 The end of each of these acts writes the architect's own App back into the slot, unless its next act of another App already runs, and the next notice to the architect waits for that write.
-The linger of the issue's tree writes nothing: the architect's next launch writes its own App.
+The linger of the issue's tree and a rename collision that deletes the pull request record write nothing: the architect's next launch writes its own App.
 
 The implement App cannot create a check run, and a review never comes from the App that wrote the
 change. `gh api /apps/<app slug> --jq .permissions` shows what an App asks accounts for, and
@@ -1533,10 +1533,10 @@ Closing the terminal leaves the project without one, and the daemon logs
    daemon's boot alike, so the daemon does not come up on it: delete the key before or with the
    image pin (an empty list is refused too).
    A review bot's red is now CI like any other, and it moves no phase.
-   The daemon names it to the agent of the implementer's step, to the worker of the issue's phase
+   The daemon names it to the agent of the task's implementation step, to the worker of the issue's phase
    and to the architect that owns the issue.
    Each decides whether to re-run it, wait for it or fix the code.
-   The agent of the implementer's step answers and resolves the bot's threads and pushes, and the
+   The agent of the task's implementation step answers and resolves the bot's threads and pushes, and the
    bot runs again.
    Where the task has a review step, the reviewer also answers each bot thread, and a finding it
    cannot accept becomes its own.

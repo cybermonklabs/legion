@@ -33,7 +33,7 @@ End each turn of that hold with a WAITING line naming the defect and the answer 
 
 1. **Read the evidence**: the issue, `dispatch results --issue <issue> --at <head>`, the pull request where the issue has one, the thread of each plan task in `plan.md`, and each handoff: `dispatch handoff-read --issue <issue> --phase implement|test|review` reads the last, `--version <n>` an earlier one; your `Handoff:` line names the last worker step's.
    `<head>` is the last worker step's head: the commit your `Handoff commit:` line names, else the pull request's head.
-   Where the task has a reviewer step, read its GitHub review of `<head>`, or, with no pull request, its verdict and `review` handoff.
+   Where the task has a reviewer step, read its GitHub review of `<head>`, or, with no pull request or at `reviewer:owner`, its verdict and its `review` handoff.
    Deployment roles write none; see `dispatch steps --issue <issue>`.
    A pass must stand at `<head>` for every `before_merge` check, and the PR body's `Checks` block, where there is one, carries each.
 

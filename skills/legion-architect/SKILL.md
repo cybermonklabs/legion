@@ -100,7 +100,7 @@ Wait for a `ci_check` run still going; a name no run answers is yours to correct
 ## 7. Close
 
 The issue closes once its pull request has merged, it is in `merging` and every issue beneath it has left the workflow, or at its retro's end where it has no pull request.
-Nothing after that close is yours (`skill://legion-architect/references/acceptance.md`, "The close").
+Nothing after that close is yours except a retro after the close that is your own (no implementation step, or yours last), told by `owner-step` and reported with `complete_step` (`step: 0`) on the `done` issue (`skill://legion-architect/references/acceptance.md`, "The close").
 
 ## Escalation judgment
 

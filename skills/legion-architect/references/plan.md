@@ -50,8 +50,8 @@ Retro's first step sends back a check with no pass at the head, with two excepti
 Do not send back a `ci_check` whose run has not concluded or cannot be read, whose derived result is a fail, or whose name no run answers (`absent`).
 Send a whole-suite `run` to the architect as a finding, not a move back, since the implementer runs no whole suite.
 Send an `absent` name as a finding too, unless GitHub holds the job back until its label is on.
-A `ci_check` reads `no_head` on an issue with no pull request, so it can never pass there: rewrite such a check.
 On a task with no reviewer or acceptance step, such a check holds the merge only where the base branch requires it.
+A `ci_check` reads `no_head` on an issue with no pull request, so it can never pass there: rewrite such a check.
 A step of a role of this deployment runs and holds the checks only as its prompt file asks.
 
 ## What Legion refuses
