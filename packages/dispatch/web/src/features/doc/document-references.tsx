@@ -87,7 +87,7 @@ function ReferenceTitle({
   reference: string;
   route: DispatchReferenceRoute;
 }): null {
-  const target = useReferenceTarget(route, { text: false });
+  const target = useReferenceTarget(route, { ask: "name", text: false });
   const { known } = target;
   // The editor titles a reference standing as its own address alone, which reads by the naming
   // rule (`useReferenceLabel`).

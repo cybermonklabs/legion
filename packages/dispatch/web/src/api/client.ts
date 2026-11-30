@@ -1983,9 +1983,15 @@ export class DispatchApiClient {
    *  all their names through this, in as few requests as both bounds allow
    *  (`referenceTargetsQuery`), rather than one `getReferences` per reference, so a page's first
    *  load makes no request for each reference. At most `REFERENCE_TARGETS_MAX` references:
-   *  past that the server answers `400 CAP_EXCEEDED`. */
-  getReferenceTargets(refs: readonly string[]) {
-    return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
+   *  past that the server answers `400 CAP_EXCEEDED`. With `askLeadingBlocks`, each member naming
+   *  an ask also carries the leading blocks of its question's tree as `text_tree`, which a label
+   *  titles the ask from (`referenceNameQuery`). */
+  getReferenceTargets(refs: readonly string[], options: { askLeadingBlocks?: boolean } = {}) {
+    return this.read(
+      "/api/v1/reference-targets",
+      {},
+      { ask_leading_blocks: options.askLeadingBlocks === true ? true : undefined, ref: [...refs] }
+    );
   }
 
   /** The edges at a node; `kind` keeps those of one kind - `part_of` lists a document's blocks,

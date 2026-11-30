@@ -90,6 +90,7 @@ interface ReferenceCards {
  *  under it; it never falls back to the words the body wrote, which would read as the post's. */
 function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
   const { title, deleted, description, descriptionTree, edited } = useReferenceTarget(card.route, {
+    ask: "whole",
     text: true,
   });
   const href = useReferenceHref(card.route);

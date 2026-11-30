@@ -336,6 +336,11 @@ type referenceTargetsQuery struct {
 	// resolved in the scope the reference names, and a prefix two or more items carry
 	// answers that member gone with ambiguous: true, and every other member is answered.
 	Ref []string `query:"ref"`
+	// AskLeadingBlocks, `true`, gives each member naming an ask, for a caller that sent
+	// Dispatch-Trees: 1, the leading blocks of its question's tree as text_tree: the blocks of
+	// the question_tree GET /api/v1/asks/{id} answers, whole, up to the first at which their
+	// text reaches 240 runes. Any other value gives an ask's member no tree.
+	AskLeadingBlocks bool `query:"ask_leading_blocks"`
 }
 
 // referencesQuery is GET /api/v1/references's query: the edges of one node.

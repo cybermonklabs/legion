@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI document declares `ask_leading_blocks` on `GET /api/v1/reference-targets`,
+  which gives each ask's member the leading blocks of its question as `text_tree`.
+time: 2026-11-30T06:00:00Z
+custom:
+    Issue: INFRA-6706

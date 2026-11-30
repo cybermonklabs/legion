@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `GET /api/v1/reference-targets` takes `ask_leading_blocks=true`: for a caller that sent
+  `Dispatch-Trees: 1`, each member naming an ask carries the leading blocks of its question's
+  tree as `text_tree` (the blocks of the ask read's `question_tree`, whole, up to the first at
+  which their text reaches 240 runes). The dashboard's reference labels name asks from this one
+  batched read and no longer read each ask whole. A request without the option is answered as
+  before.
+time: 2026-11-30T06:00:00Z
+custom:
+    Issue: INFRA-6706

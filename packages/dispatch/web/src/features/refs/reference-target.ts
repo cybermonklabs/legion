@@ -15,7 +15,12 @@ import { useContext } from "react";
 
 import { ApiError, api, artifactVersionPath } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
-import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
+import {
+  issueCollaboratorsQuery,
+  issueQuery,
+  referenceNameQuery,
+  usersQuery,
+} from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   Artifact,
@@ -29,6 +34,7 @@ import type {
   IssueReferenceSummaryDocument,
   MessageRead,
   ReferenceQuestions,
+  ReferenceTarget as ReferenceTargetMember,
 } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
@@ -473,7 +479,13 @@ export interface ReferenceData {
   readonly markdown: string | undefined;
   /** The reading Go made of `markdown`, which a card draws. */
   readonly markdownTree: DisplayTree | undefined;
+  /** The ask an ask reference names, whole - its question, options, answer and thread - read
+   *  only for a card (`ReferenceReadOptions.ask` "whole"). */
   readonly ask: AskRead | undefined;
+  /** What the page's names read answers for an ask reference a label draws
+   *  (`ReferenceReadOptions.ask` "name"): its question as stored, cut to the head a name is cut
+   *  from (`ReferenceTargetMember.name`), and whether it is gone. */
+  readonly askName: ReferenceTargetMember | undefined;
   readonly comment: CommentRead | undefined;
   readonly message: MessageRead | undefined;
   readonly block: GraphReferences | undefined;
@@ -517,6 +529,12 @@ export interface ReferenceReadOptions {
   /** Whether to read the named document's text into `markdown`. The Unfurl card and the hover
    *  card show it; an inline link shows only a title and reads none. */
   readonly text: boolean;
+  /** What an ask reference reads (INFRA-6706 R2 and R3). A label - a link, a line of plain
+   *  text, the editor's title - draws the ask's name alone, which the page's names read answers
+   *  in one request with every other label's (`referenceNameQuery`): "name". A card - the hover
+   *  card, an Unfurl card - shows the ask itself, its question whole, and reads it whole
+   *  (`askQuery`, `GET /api/v1/asks/{id}`) at the act that opens it: "whole". */
+  readonly ask: "name" | "whole";
 }
 
 /** Warms every query the hover card will read for route, so a card mounted after the hover
@@ -772,7 +790,17 @@ export function useReferenceData(
   const text = useReferenceQuery(
     options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
   );
-  const ask = useReferenceQuery(askId === undefined ? undefined : askQuery(askId));
+  // A label names an ask from the page's one names read, which gathers every label's reference
+  // into one request; a card reads the ask whole, at the act that opens it (INFRA-6706).
+  const askName = useReferenceQuery(
+    askId === undefined || record === undefined || options.ask === "whole"
+      ? undefined
+      : { ...referenceNameQuery(buildDispatchReference(record)), ...EVENT_FRESH }
+  );
+  const ask = useReferenceQuery(
+    askId === undefined || options.ask === "name" ? undefined : askQuery(askId)
+  );
+  const askMember = askName?.data?.targets[0];
   const comment = useReferenceQuery(commentId === undefined ? undefined : commentQuery(commentId));
   // TanStack keeps a query's last data through a failed refetch, so a link or card open when an
   // edit deletes its block would go on showing text its document or item no longer holds. The
@@ -869,6 +897,7 @@ export function useReferenceData(
     markdownTree:
       textRead !== undefined && "markdown_tree" in textRead ? textRead.markdown_tree : undefined,
     ask: ask?.data,
+    askName: askMember,
     comment: comment?.data,
     message: messageQueryResult?.data,
     component,
@@ -880,6 +909,7 @@ export function useReferenceData(
       (unlisted && recorded?.data?.known === false) ||
       roleUnknown ||
       blockMissing ||
+      askMember?.gone === true ||
       [
         issue,
         messageQueryResult,
@@ -977,6 +1007,7 @@ export function useReferenceTarget(
   const {
     artifact,
     ask,
+    askName,
     block,
     blockDeletion,
     comment,
@@ -996,8 +1027,11 @@ export function useReferenceTarget(
   let authoredTree: DisplayTree | undefined;
   switch (kind) {
     case "ask":
-      authored = ask?.ask.question;
-      authoredTree = ask?.ask.question_tree;
+      // A card's ask is read whole; a label's is named by the names read, whose leading blocks
+      // of the question hold every word the title draws and whether more follow
+      // (`referenceNameQuery`).
+      authored = ask?.ask.question ?? askName?.name;
+      authoredTree = ask === undefined ? askName?.text_tree : ask.ask.question_tree;
       break;
     case "comment":
       authored = comment?.comment.body;
@@ -1054,10 +1088,13 @@ export function useReferenceTarget(
       picture: undefined,
     };
   } else if (kind === "ask" || kind === "comment" || kind === "block") {
+    // An ask named by the names read holds the head of its question alone, which no card
+    // draws: only an ask read whole describes itself.
+    const whole = kind !== "ask" || ask !== undefined;
     shown = {
       title: headline?.text,
-      description: headline?.cut === true ? authored : undefined,
-      descriptionTree: headline?.cut === true ? authoredTree : undefined,
+      description: whole && headline?.cut === true ? authored : undefined,
+      descriptionTree: whole && headline?.cut === true ? authoredTree : undefined,
       picture: undefined,
     };
   } else if (route?.kind === "role") {

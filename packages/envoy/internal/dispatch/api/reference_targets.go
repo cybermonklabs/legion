@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -81,23 +83,100 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // A caller that sent `Dispatch-Trees: 1` is given each block's whole text as its text_tree
 // (blockTrees). The trees are resolved before the ETag is made, because the ETag hashes them: a
 // block's name stops at its stored excerpt, so a change past it moves the tree and not the name.
+//
+// A caller that sent `Dispatch-Trees: 1` and `ask_leading_blocks=true` is also given, on each
+// member naming an ask, the leading blocks of the ask's question as its text_tree
+// (registerAskTrees, leadingBlocks): the blocks of the tree GET /api/v1/asks/{id} answers as the
+// ask's question_tree, whole and in order, up to and including the first at which their text
+// reaches askLeadRunes. A link titles an ask by the head of its question's words, cut to 60
+// characters with an ellipsis where more follow (the dashboard's useReferenceTarget), so those
+// blocks draw the title the whole tree draws, and a page names every ask it draws from this one
+// read and reads no ask whole for a name (INFRA-6706). A request without
+// `ask_leading_blocks=true` is answered as before the option existed, with no tree on an ask's
+// member.
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), who, r.URL.Query()["ref"], trees)
+	askLeads := r.URL.Query().Get("ask_leading_blocks") == "true"
+	targets, err := s.referenceTargets(r.Context(), who, r.URL.Query()["ref"], trees, askLeads)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees.resolve()
+	if askLeads {
+		for index := range targets {
+			if targets[index].Kind == "ask" && len(targets[index].TextTree) > 0 {
+				targets[index].TextTree = leadingBlocks(targets[index].TextTree)
+			}
+		}
+	}
 	etag := referenceTargetsETag(targets)
 	if answerNotModified(w, r, etag) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, model.ReferenceTargets{Targets: targets})
+}
+
+// askLeadRunes is how much of an ask's question, in runes of its text, the leading blocks
+// GET /api/v1/reference-targets answers for it reach at least (leadingBlocks): the length of the
+// excerpt its name is (refs' excerptRunes), which holds the 60 characters a link titles an ask by
+// and the words after them that decide its ellipsis.
+const askLeadRunes = 240
+
+// leadingBlocks is tree, a question's display tree, cut to its leading blocks: its top-level
+// blocks, whole and in order, up to and including the first at which the runes of their text
+// reach askLeadRunes. A tree whose blocks never reach it is answered whole, and so is one this
+// cannot read as a document of blocks, so the cut never answers less than a reader could draw.
+func leadingBlocks(tree model.DisplayTree) model.DisplayTree {
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(tree, &document); err != nil {
+		return tree
+	}
+	var blocks []json.RawMessage
+	if err := json.Unmarshal(document["content"], &blocks); err != nil {
+		return tree
+	}
+	runes := 0
+	for at, block := range blocks {
+		runes += textRunes(block)
+		if runes < askLeadRunes {
+			continue
+		}
+		if at == len(blocks)-1 {
+			return tree
+		}
+		lead, err := json.Marshal(blocks[:at+1])
+		if err != nil {
+			return tree
+		}
+		document["content"] = lead
+		cut, err := json.Marshal(document)
+		if err != nil {
+			return tree
+		}
+		return model.DisplayTree(cut)
+	}
+	return tree
+}
+
+// textRunes is the count of runes of every text node in node and under it.
+func textRunes(node json.RawMessage) int {
+	var read struct {
+		Text    string            `json:"text"`
+		Content []json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(node, &read) != nil {
+		return 0
+	}
+	count := utf8.RuneCountInString(read.Text)
+	for _, child := range read.Content {
+		count += textRunes(child)
+	}
+	return count
 }
 
 // referenceTargets reads every reference raw holds - the ?ref= values of the request, in its
@@ -118,8 +197,11 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 //
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under. trees is the request's own reader, nil for a caller that asked for no
-// tree, which then reads no block's text at all.
-func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]model.ReferenceTarget, error) {
+// tree, which then reads no block's text at all. askTrees is whether the caller asked for each
+// ask's question as its tree too (registerAskTrees), of which a nil trees reads none either: the
+// v1 read's `ask_leading_blocks=true`, which it cuts to the question's leading blocks once the
+// trees are resolved (leadingBlocks).
+func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader, askTrees bool) ([]model.ReferenceTarget, error) {
 	if len(raw) == 0 {
 		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
 	}
@@ -165,7 +247,28 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	if err := s.blockTrees(ctx, answers, named, trees); err != nil {
 		return nil, err
 	}
+	if askTrees {
+		registerAskTrees(answers, named, names, trees)
+	}
 	return answers, nil
+}
+
+// registerAskTrees registers, for each member that names an ask something answers to, the
+// ask's whole question with trees as the member's text_tree: the stored text GET
+// /api/v1/asks/{id} answers the tree of as question_tree, so the tree is that one, read from the
+// table of stored trees as every read of the question reads it. The question is the text
+// refs.TargetNames read the member's name from (refs.TargetName.Text), so this reads nothing
+// more, and a member TargetNames left out - gone, or an ask the reader may not see - gets no
+// tree. answers must have stopped growing: what is registered is a pointer into each member.
+func registerAskTrees(answers []model.ReferenceTarget, named []refs.Target, names map[refs.Target]refs.TargetName, trees *displayTreeReader) {
+	for index, target := range named {
+		if answers[index].Kind != "ask" || answers[index].Gone {
+			continue
+		}
+		if name, found := names[target]; found {
+			trees.text(&answers[index].TextTree, name.Text)
+		}
+	}
 }
 
 // wholeReferences writes, in place, the whole id into each of references whose item id or block

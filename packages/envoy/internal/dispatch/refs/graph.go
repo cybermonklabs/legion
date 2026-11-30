@@ -565,9 +565,13 @@ func Node(ctx context.Context, q Queryer, who model.Actor, kind, id string, byRe
 // block of it carries as the post's graph node does (model.GraphNode): EditedAt, the time of its
 // author's last edit, and DeletedAt and DeletedBy, the mark of its author's delete. All three are
 // nil on a post that stands as first written and on a target of any other kind. Gone is true on
-// the one entry for a target nothing addresses now: a block of a deleted post.
+// the one entry for a target nothing addresses now: a block of a deleted post. Text is the text
+// Name is cut from, whole: an ask's question, a comment's or a message's body, an issue's or a
+// component's title, a document's name and a block's stored excerpt; "" for a person, a session
+// and a role, whose node holds no text.
 type TargetName struct {
 	Name      string
+	Text      string
 	Gone      bool
 	EditedAt  *time.Time
 	DeletedAt *time.Time
@@ -609,7 +613,7 @@ func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 	names := make(map[Target]TargetName, len(nodes))
 	for key, node := range nodes {
 		names[Target{Kind: key[0], ID: key[1]}] = TargetName{
-			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
+			Name: node.name(origins), Text: node.text, EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 		}
 	}
 	if err := deletedPostBlocks(ctx, q, who, targets, names); err != nil {

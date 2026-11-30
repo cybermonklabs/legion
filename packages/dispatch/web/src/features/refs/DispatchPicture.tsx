@@ -116,7 +116,7 @@ export function DispatchPicture({
   const pinned = named?.version;
   const latest = useReferenceTarget(
     named !== undefined && pinned === undefined ? route : undefined,
-    { text: false }
+    { ask: "name", text: false }
   ).picture;
   const src =
     named === undefined

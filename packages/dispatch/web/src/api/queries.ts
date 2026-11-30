@@ -231,6 +231,74 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
   });
 };
 
+/** How long a names read waits, from the first reference asked of it, for the references a page
+ *  draws after it (`referenceNameQuery`): one frame, so the labels a page mounts over the commits
+ *  of one draw are named by one request. */
+const NAME_GATHER_MS = 16;
+
+/** The references asked of the next names read, each with the queries waiting on it; undefined
+ *  while no read is gathering. */
+let gatheringNames: Map<string, PromiseWithResolvers<ReferenceTargetsAnswer>[]> | undefined;
+
+/** Sends one names read for every reference gathered, in as few requests as both bounds of one
+ *  request allow (`referenceTargetBatches`), and answers each waiting query the member naming its
+ *  own reference. A request that fails fails every query waiting on a reference it named. */
+function readGatheredNames(): void {
+  const waiting = gatheringNames;
+  gatheringNames = undefined;
+  if (waiting === undefined) return;
+  for (const batch of referenceTargetBatches([...waiting.keys()].sort())) {
+    api.getReferenceTargets(batch, { askLeadingBlocks: true }).then(
+      (answer) => {
+        const members = new Map((answer.targets ?? []).map((member) => [member.ref, member]));
+        for (const reference of batch) {
+          const member = members.get(reference);
+          for (const wait of waiting.get(reference) ?? []) {
+            if (member === undefined) {
+              wait.reject(new Error(`the names read answered no member for ${reference}`));
+            } else {
+              wait.resolve({ targets: [member] });
+            }
+          }
+        }
+      },
+      (error: unknown) => {
+        for (const reference of batch) {
+          for (const wait of waiting.get(reference) ?? []) wait.reject(error);
+        }
+      }
+    );
+  }
+}
+
+/** The name of one `dispatch://` reference a label draws, read with every other reference asked
+ *  within `NAME_GATHER_MS` of the first in one `GET /api/v1/reference-targets` (INFRA-6706 R2):
+ *  a page that draws a hundred labels sends one names read for them, not one read of each
+ *  target. The read asks for each ask's leading blocks (`ask_leading_blocks`), the tree a label
+ *  titles the ask from. Its key is a names read of that one reference (`referenceTargetsQuery`)
+ *  with the option written after the addresses, so the event refresh rules that keep every names
+ *  read fresh keep it fresh too (`api/event-refresh.ts`'s `referenceNameTargets`, which read the
+ *  addresses alone), a refresh of many of them at once is gathered into one request again, and
+ *  no read of the same address without the option shares its answer. */
+export const referenceNameQuery = (reference: string) =>
+  queryOptions({
+    queryKey: ["reference-targets", [reference], "ask-leading-blocks"],
+    queryFn: (): Promise<ReferenceTargetsAnswer> => {
+      if (gatheringNames === undefined) {
+        gatheringNames = new Map();
+        setTimeout(readGatheredNames, NAME_GATHER_MS);
+      }
+      const wait = Promise.withResolvers<ReferenceTargetsAnswer>();
+      const waits = gatheringNames.get(reference);
+      if (waits === undefined) {
+        gatheringNames.set(reference, [wait]);
+      } else {
+        waits.push(wait);
+      }
+      return wait.promise;
+    },
+  });
+
 /** The viewer's per-agent conversation state: each session's Clear, read mark, count of unread
  *  replies to the viewer's direct messages, and `pinned_at` where the viewer pinned it
  *  (`features/agents/pins.ts`). The navigation, the Agents page, and the live view all read this
