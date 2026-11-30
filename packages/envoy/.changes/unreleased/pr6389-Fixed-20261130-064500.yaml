@@ -13,4 +13,4 @@ body: |-
   for no reader.
 time: 2026-11-30T06:45:00Z
 custom:
-    Issue: backlink-count-reads-each-link-once
+    Issue: pr6389
