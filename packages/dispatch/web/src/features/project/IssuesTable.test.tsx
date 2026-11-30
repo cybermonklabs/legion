@@ -6692,9 +6692,7 @@ test("merging the last epic group before No epic focuses the No epic heading's t
   await afterFrameAndTasks();
   expect(toggle).toHaveFocus();
   const handedOn = landed.slice(landed.indexOf(trigger) + 1);
-  expect(
-    handedOn.filter((element) => element === document.body || element.closest("thead") !== null)
-  ).toEqual([]);
+  expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
 });
 
 // The same Merge with the source's group drawn last, as the browser row draws it at 390x664

@@ -14,7 +14,7 @@ import { disarm } from "../__tests__/armed-press";
 import { SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { FootFloat } from "../__tests__/foot-float";
 import { nextFrame } from "../__tests__/frames";
-import { drawOver, layRowsOut, watchMoves } from "../__tests__/laid-out-rows";
+import { drawOver, layRowsOut, layRowsOutWithScroll, watchMoves } from "../__tests__/laid-out-rows";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../hooks/useFootInset";
 import type { ControlSize } from "./control-names";
 import { ARM_ON_PRESS, holdHandOff, pressIsArmedOwn, useFocusPlace } from "./focus-place";
@@ -880,7 +880,8 @@ const EPIC_KEYS = ["CORE-1", "CORE-2", "CORE-3", "CORE-4"];
  *  marker, its mark and its Start next, and each focusable by a script and a pointer but not by
  *  Tab, as the List's rows are (`IssueRow`), then the bar with Take out of epic, drawn while
  *  `count` is above zero. While `held`, Take out of epic's writes are out, and they hold it and
- *  every row's Start next (`aria-disabled`), as the List's run of an action does (`perform`). */
+ *  every row's Start next (`aria-disabled`), as the List's run of an action does (`perform`).
+ *  The row `noStartNext` names draws no Start next. */
 function EpicList({
   count,
   held,
@@ -1195,6 +1196,7 @@ test("a marked row drawn out of sight without scrolling takes focus on its check
   }
 
   for (const redrawn of [false, true]) {
+    const { scrollX, scrollY } = window;
     const user = userEvent.setup();
     const view = render(<List />);
     asked = 0;
@@ -1229,6 +1231,7 @@ test("a marked row drawn out of sight without scrolling takes focus on its check
     } finally {
       view.unmount();
       disarm();
+      window.scrollTo(scrollX, scrollY);
     }
   }
 });
@@ -3079,16 +3082,10 @@ test("a landing while the bar stays under the header below sm shows a checkbox u
    *  `width` px wide, with the bar `height` px tall where its placement utilities stand it with
    *  `css` in the document, and every scroll of the window. happy-dom applies the utilities and
    *  lays nothing out, so the bar is given that box, and the window's scroll moves the rows,
-   *  100 px each, by as much (`layRowsOut`). */
+   *  100 px each, by as much (`layRowsOutWithScroll`). */
   const landAt = async (width: number, css: string, height: number) => {
     const restoreWidth = windowWidth(width);
-    let first = 9;
-    let laidOut = layRowsOut("[data-row]", first);
-    const scroll = spyOn(window, "scrollBy").mockImplementation((options?: ScrollToOptions) => {
-      first += (options?.top ?? 0) / 100;
-      laidOut();
-      laidOut = layRowsOut("[data-row]", first);
-    });
+    const scroll = layRowsOutWithScroll("[data-row]", 9);
     const view = render(<PlacedList count={1} last="CORE-11" listed={PLACED_KEYS} selectAll />);
     const moves = watchMoves();
     try {
@@ -3117,13 +3114,12 @@ test("a landing while the bar stays under the header below sm shows a checkbox u
         bar: [stands.top, stands.bottom],
         mark: [landed.top, landed.bottom],
         // Each call's arguments as the spy received them: one `ScrollToOptions`.
-        scrolls: scroll.mock.calls.map((call): unknown[] => [...call]),
+        scrolls: scroll.scrolls(),
       };
     } finally {
       moves.restore();
       view.unmount();
-      scroll.mockRestore();
-      laidOut();
+      scroll.restore();
       restoreWidth();
     }
   };
@@ -3152,13 +3148,7 @@ test("a landing while a bar at the foot stays shows a checkbox the bar cuts whol
    *  foot or not (`foot`), one line of 60 px at the foot, and every scroll of the window. */
   const landAt = async (width: number, foot: boolean) => {
     const restoreWidth = windowWidth(width);
-    let first = 4;
-    let laidOut = layRowsOut("[data-row]", first);
-    const scroll = spyOn(window, "scrollBy").mockImplementation((options?: ScrollToOptions) => {
-      first += (options?.top ?? 0) / 100;
-      laidOut();
-      laidOut = layRowsOut("[data-row]", first);
-    });
+    const scroll = layRowsOutWithScroll("[data-row]", 4);
     const view = render(
       <PlacedList count={1} foot={foot} last="CORE-11" listed={PLACED_KEYS} selectAll />
     );
@@ -3179,13 +3169,12 @@ test("a landing while a bar at the foot stays shows a checkbox the bar cuts whol
       const landed = mark.getBoundingClientRect();
       return {
         mark: [landed.top, landed.bottom],
-        scrolls: scroll.mock.calls.map((call): unknown[] => [...call]),
+        scrolls: scroll.scrolls(),
       };
     } finally {
       moves.restore();
       view.unmount();
-      scroll.mockRestore();
-      laidOut();
+      scroll.restore();
       restoreWidth();
     }
   };
@@ -3196,16 +3185,10 @@ test("a landing while a bar at the foot stays shows a checkbox the bar cuts whol
   }).toEqual({ "at 390 with foot": wholeAbove, "at 640 without": wholeAbove });
 });
 
-// Only the bar that stands over a list covers it for a landing (the architect's rule,
-// dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a, and O1 of
-// dispatch://INFRA-3135/comment/7a4bcdf4-2b2a-4f94-930f-b074948b4693). With rows of the project
-// List marked, the document draws the List's bar first and the Inbox drawer's after it, both at
-// the foot. A landing read the first bar in the document as its cover, so the drawer bar's Clear
-// selection, landing on a mark 30 px above the drawer's bottom edge, scrolled the drawer's list
-// 36 px onto the List bar's top edge, against 0 px with no List row marked (the last row of
-// `e2e/table-controls.e2e.ts`, c244bf8f, Chromium at 1440x900 and 1280x800). So a landing reads
-// its host's own bar alone (`MarkedList`'s `bar`): its top edge where it stays under the mark, and
-// nothing where it stands beside the mark or has gone, whatever the List's bar covers there.
+// A landing reads only the host's own bar (`MarkedList`'s `bar`): its top edge where it stays
+// under the mark, and nothing where it stands beside the mark or has gone (the architect's rule,
+// dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a). The fixture draws the other
+// list's bar first in the document to check that it does not count as this list's cover.
 test("a landing of one host's bar reads that bar's top edge alone as the cover at the foot, and none of another host's bar drawn first in the document over the same place", async () => {
   /** Where the landing on the checkbox of CORE-11, the row marked last and laid out from 600 to
    *  700 px (`layRowsOut`), leaves it on a window 640 px wide, and every scroll of the window. The
@@ -3214,13 +3197,7 @@ test("a landing of one host's bar reads that bar's top edge alone as the cover a
    *  Select all, or goes, after its Dismiss, where `own` is null. happy-dom lays nothing out. */
   const landAt = async (own: DOMRect | null) => {
     const restoreWidth = windowWidth(640);
-    let first = 4;
-    let laidOut = layRowsOut("[data-row]", first);
-    const scroll = spyOn(window, "scrollBy").mockImplementation((options?: ScrollToOptions) => {
-      first += (options?.top ?? 0) / 100;
-      laidOut();
-      laidOut = layRowsOut("[data-row]", first);
-    });
+    const scroll = layRowsOutWithScroll("[data-row]", 4);
     const page = (count: number, selectAll: boolean) => (
       <>
         <SelectionBar count={2} label="List rows" marked={tickedRows} size="compact">
@@ -3252,13 +3229,12 @@ test("a landing of one host's bar reads that bar's top edge alone as the cover a
       const landed = mark.getBoundingClientRect();
       return {
         mark: [landed.top, landed.bottom],
-        scrolls: scroll.mock.calls.map((call): unknown[] => [...call]),
+        scrolls: scroll.scrolls(),
       };
     } finally {
       moves.restore();
       view.unmount();
-      scroll.mockRestore();
-      laidOut();
+      scroll.restore();
       restoreWidth();
     }
   };

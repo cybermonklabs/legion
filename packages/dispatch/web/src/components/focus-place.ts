@@ -467,7 +467,7 @@ function markedListAround(bar: Element, marked: readonly Element[]): Element | n
 }
 
 /** The selection bar, by the name its component draws on it (`SelectionBar`). */
-export const SELECTION_BAR = `[data-control="${CONTROL.selectionBar}"]`;
+const SELECTION_BAR = `[data-control="${CONTROL.selectionBar}"]`;
 
 /** The regions of their own a focus can sit in: a dialog or a panel (`DIALOG`), or the selection
  *  bar. A press that empties a selection could land in one and still be the reader's own, and a

@@ -113,7 +113,7 @@ export interface SelectionBarProps {
 }
 
 /** A list the selection bar stands over, as the bar's hand-off reads it (`useLastMarkedPlace`).
- *  Only the host's own bar covers its list (`bar`). */
+ *  Its `bar` is the host's own selection bar. */
 export interface MarkedList {
   /** The ids of the rows the list holds now, in its order. A table that draws only a window of
    *  its rows names the rows it has not drawn too. */
@@ -875,28 +875,23 @@ function refitAfterLand(live: MarkedList, mark: HTMLElement): void {
 }
 
 /** `bar`, the host's own selection bar (`MarkedList`'s `bar`), while it is drawn under the header,
- *  below `sm` (`SM_VIEWPORT_QUERY`), else null. Only the host's own bar covers its list: another
- *  page's bar the document draws beside it covers nothing of it. It is fixed over the top of the
- *  rows there and the list keeps no room for it, so a landing of the hand-off reads its bottom
- *  edge as it reads the sticky head's: a mark under the bar is not whole in sight, and the window
- *  scrolls the least that shows it whole below the bar (`scrollToNearest`'s `over`). From `sm`
- *  up, and at every width for a bar at the foot at every width (`foot`, `BAR_FOOT`), the bar
- *  stands at the foot instead, which is `barAtFoot`'s, and a bar that has gone covers nothing. */
+ *  below `sm` (`SM_VIEWPORT_QUERY`), else null. It is fixed over the top of the rows there and
+ *  the list keeps no room for it, so a landing of the hand-off reads its bottom edge as it reads
+ *  the sticky head's: a mark under the bar is not whole in sight, and the window scrolls the
+ *  least that shows it whole below the bar (`scrollToNearest`'s `over`). From `sm` up, and at
+ *  every width for a bar at the foot at every width (`foot`, `BAR_FOOT`), the bar stands at the
+ *  foot instead, which is `barAtFoot`'s, and a bar that has gone covers nothing. */
 function barOverRows(bar: Element | null): Element | null {
-  return bar === null || window.matchMedia(SM_VIEWPORT_QUERY).matches || bar.hasAttribute(BAR_FOOT)
-    ? null
-    : bar;
+  return barAtFoot(bar) === null ? bar : null;
 }
 
 /** `bar`, the host's own selection bar (`MarkedList`'s `bar`), while it is drawn at the foot -
  *  from `sm` up, and at every width for a bar at the foot at every width (`foot`, `BAR_FOOT`) -
- *  else null. Only the host's own bar covers its list: the project List's bar, which the document
- *  draws under the Inbox's drawer while List rows are marked, is no cover of the drawer's list,
- *  and a landing of the drawer's bar reads no edge of it. The bar is fixed over the bottom edge
- *  of the screen, so a landing of the hand-off reads its top edge as a cover there: in the
- *  window, and in each box whose scrollport it stands over, such as the Inbox's list column from
- *  1280 px, a mark under the bar is not whole in sight, and that scroller moves the least that
- *  shows it whole above the bar (`scrollToNearest`'s `foot`); a mark wholly under it is no mark
+ *  else null. The bar is fixed over the bottom edge of the screen, so a landing of the hand-off
+ *  reads its top edge as a cover there: in the window, and in each box whose scrollport it
+ *  stands over, such as the Inbox's list column from 1280 px, a mark under the bar is not whole
+ *  in sight, and that scroller moves the least that shows it whole above the bar
+ *  (`scrollToNearest`'s `foot`); a mark wholly under it is no mark
  *  the reader sees (`visibleMarkPoint`'s `foot`). The list the bar stands over keeps room at its
  *  end for the bar's band, by the property the bar publishes it under (`roomProperty`), which
  *  lets its last row scroll clear of it: the project List at the end of its box, which then ends
@@ -923,14 +918,14 @@ export function focusListStop(stop: HTMLElement | null): null {
 
 /** The row whose mark the focus takes after the row `last` left the list: the row now at its
  *  place in `kept`, the rows the list still holds, when the reader can see any part of its mark
- *  there below `head` and above `foot`, the host's own bar at the foot (`markShown`), else the
- *  nearest row before it whose mark they can see, else the nearest row after it whose mark they
- *  can see, else null. The place is the place of the first row after `last` in `before`, the
- *  order last read with it, that `kept` holds; past the last row where none is; none where
- *  `before` does not hold `last`. Each row is read as it stands: the landing is made once the
- *  rows the press took away have gone. A row after the place takes the focus where nothing at it
- *  or before it is in sight: the rows that went stood above the view, or the reader scrolled past
- *  the place before the press. */
+ *  there below `head` and above `foot` (the host's own bar at the foot, `MarkedList`'s `bar`; see
+ *  `markShown`), else the nearest row before it whose mark they can see, else the nearest row
+ *  after it whose mark they can see, else null. The place is the place of the first row after
+ *  `last` in `before`, the order last read with it, that `kept` holds; past the last row where
+ *  none is; none where `before` does not hold `last`. Each row is read as it stands: the landing
+ *  is made once the rows the press took away have gone. A row after the place takes the focus
+ *  where nothing at it or before it is in sight: the rows that went stood above the view, or the
+ *  reader scrolled past the place before the press. */
 function markAtPlace(
   kept: readonly string[],
   before: readonly string[],
@@ -983,8 +978,8 @@ function firstMarkShown(
 }
 
 /** Whether the reader can see the mark now. Hit-test the middle of its visible part, clipped to
- *  the window and scroll boxes, below the sticky head and above `foot`, the host's own bar at the
- *  foot (`barAtFoot`), the one bar that covers its list: the mark's own centre can be hidden even
+ *  the window and scroll boxes, below the sticky head and above `foot` (the host's own bar at
+ *  the foot, `MarkedList`'s `bar`; see `barAtFoot`): the mark's own centre can be hidden even
  *  when part of it is visible. The hit must be in the mark's row. When happy-dom reports no hit,
  *  use the geometry alone. */
 function markShown(
