@@ -880,7 +880,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}))
+	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -936,7 +936,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		t.Fatal("the shutdown did not end within stopGrace")
 	}
 
-	reader, err := pgx.Connect(context.Background(), database.Pool.Config().ConnString())
+	reader, err := pgx.ConnectConfig(context.Background(), database.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to read the delivery settings: %v", err)
 	}
@@ -997,7 +997,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}))
+	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1226,7 +1226,10 @@ func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 		}
 	})
 	relay := startDatabaseRelay(t, database.Pool.Config().ConnString())
-	config, err := testpool.ParseConfig(relay.url)
+	config, err := store.PoolConfig(relay.url)
+	if err == nil {
+		err = testpool.Size(config)
+	}
 	if err != nil {
 		t.Fatalf("parse the relay's URL: %v", err)
 	}
@@ -1396,7 +1399,8 @@ func startDatabaseRelay(t *testing.T, databaseURL string) *databaseRelay {
 	t.Helper()
 	target, err := url.Parse(databaseURL)
 	if err != nil {
-		t.Fatalf("parse the database URL: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the database URL does not parse")
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
