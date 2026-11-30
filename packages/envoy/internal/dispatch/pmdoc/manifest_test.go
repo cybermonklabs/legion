@@ -634,9 +634,9 @@ func TestTheAttributeMergesIsUnknownToABuildOneVersionBack(t *testing.T) {
 	}
 }
 
-// This build creates plan_task.merges, which #6114 declared read from version 11 and created from
-// version 12: a write that puts merges into a document that holds none is taken, and so is one
-// that writes a plan task carrying it into no document. The build at 11 refuses the first, as
+// This build creates plan_task.merges, read from version 11 and created from version 12: a write
+// that puts merges into a document that holds none is taken, and so is one that writes a plan task
+// carrying it into no document. The build at 11 refuses the first, as
 // TestTheAttributeMergesIsUnknownToABuildOneVersionBack shows. This case reads the shipped manifest
 // as it is, so it fails when blocks.json creates merges only from a version above its own.
 func TestThisBuildCreatesTheTaskMerges(t *testing.T) {

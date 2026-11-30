@@ -569,8 +569,8 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 	}
 	stated := make(map[string]string, len(copiedBlockIDs))
 	for index, blockID := range copiedBlockIDs {
-		if parsed, err := uuid.Parse(copiedAskIDs[index]); err == nil {
-			stated[blockID] = parsed.String()
+		if ask, ok := canonicalUUID(copiedAskIDs[index]); ok {
+			stated[blockID] = ask
 		}
 	}
 	copiedBy := map[string][]string{}
@@ -627,10 +627,13 @@ type BlockCopiedFrom struct {
 	Node, Ask string
 }
 
-// copiedFromTupleJoin is the lateral join over graph_tuples that reads the standing copied_from
-// ask of each block row aliased by alias (document_blocks): its newest copied_from tuple to an ask
-// node while asserted (graphstore.CurrentTupleRead). questionMap and DocumentCopiedFrom both read
-// a document's copied blocks through it.
+// copiedFromTupleJoin is the lateral join c over graph_tuples that answers, for each block row
+// aliased by alias (document_blocks), the newest copied_from tuple from its block node to each ask
+// node, as c.to_id, with that tuple's asserted column, c.asserted: whether it asserts or retracts
+// (graphstore.CurrentTupleRead). So it answers retracted copies too, and each of its two callers,
+// questionMap and DocumentCopiedFrom, keeps only the rows where c.asserted. The cut is not in
+// CurrentTupleRead's narrow predicate, which filters before distinct on picks the newest tuple:
+// there a retraction would bring back an older assertion.
 func copiedFromTupleJoin(alias string) string {
 	return `cross join lateral (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
 		`t.from_kind = `+alias+`.node_kind and t.from_id = `+alias+`.node_address and t.kind = '`+graphstore.TupleCopiedFrom+`'
@@ -663,8 +666,8 @@ func DocumentCopiedFrom(ctx context.Context, q Queryer, doc string) (map[string]
 		if err := rows.Scan(&block, &node, &ask); err != nil {
 			return nil, err
 		}
-		if parsed, err := uuid.Parse(ask); err == nil {
-			stated[block] = BlockCopiedFrom{Node: node, Ask: parsed.String()}
+		if id, ok := canonicalUUID(ask); ok {
+			stated[block] = BlockCopiedFrom{Node: node, Ask: id}
 		}
 	}
 	return stated, rows.Err()
