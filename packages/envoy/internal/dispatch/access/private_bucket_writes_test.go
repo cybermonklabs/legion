@@ -61,6 +61,7 @@ type bucketHub struct {
 	writer, refused, bySeed, observer *bus.Client
 }
 
+// bucketHubConfig is the bucket hub's configuration; each password user's password is its name.
 func bucketHubConfig(seedKey string, grant natsgrant.Permissions) string {
 	quoted := func(subjects []string) string {
 		out := make([]string, len(subjects))
@@ -81,6 +82,7 @@ authorization {
 `, bucketHubMaxPayload, quoted(grant.Publish), quoted(grant.Subscribe), seedKey)
 }
 
+// bucketHubUserURL is uri as the password user user, whose password is its name (bucketHubConfig).
 func bucketHubUserURL(t *testing.T, uri, user string) string {
 	t.Helper()
 	parsed, err := url.Parse(uri)
@@ -96,18 +98,21 @@ func startBucketHub(t *testing.T) *bucketHub {
 	seed, seedKey := testnats.User(t)
 	grant := natsgrant.Dispatch("example-dispatch")
 	server, uri := testnats.StartConfig(t, bucketHubConfig(seedKey, grant), []string{"-js"}, false)
-	connect := func(name, target, nkeySeed string) *bus.Client {
+	connect := func(name, target, nkeySeed string, options ...bus.ConnectOption) *bus.Client {
 		t.Helper()
-		client, err := bus.Connect([]string{target}, bus.WithName(name), bus.WithEnvironment(testnats.SeedOnly(nkeySeed)))
+		client, err := bus.Connect([]string{target}, append([]bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(testnats.SeedOnly(nkeySeed))}, options...)...)
 		if err != nil {
 			t.Fatalf("connect %s: %v", name, err)
 		}
 		t.Cleanup(client.Close)
 		return client
 	}
-	writer := connect("dispatch-bucket-writer", bucketHubUserURL(t, uri, "writer"), "")
+	writerURL := bucketHubUserURL(t, uri, "writer")
+	writer := connect("dispatch-bucket-writer", writerURL, "")
 	refused := connect("dispatch-bucket-refused", bucketHubUserURL(t, uri, "refused"), "")
-	bySeed := connect("dispatch-bucket-seed", uri, seed)
+	// bySeed's read of the deployed subjects, every 60 s, is held off, so it cannot land inside a
+	// row's count of what its connection sends (TestASeedClientAsksTheHubForNoBucket).
+	bySeed := connect("dispatch-bucket-seed", uri, seed, bus.WithStreamSubjectsRefresh(time.Hour))
 	if writer.ConnectsBySeed() || refused.ConnectsBySeed() {
 		t.Fatalf("writer (%t) or refused (%t) reads as connecting by a seed", writer.ConnectsBySeed(), refused.ConnectsBySeed())
 	}
@@ -119,7 +124,7 @@ func startBucketHub(t *testing.T) *bucketHub {
 		writer:   writer,
 		refused:  refused,
 		bySeed:   bySeed,
-		observer: connect("dispatch-bucket-observer", bucketHubUserURL(t, uri, "writer"), ""),
+		observer: connect("dispatch-bucket-observer", writerURL, ""),
 	}
 }
 
@@ -798,7 +803,7 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 
 		// Nothing closing, private or limited: the bucket's keys are stale, a project's and
 		// limited-members, and the reconcile deletes each one.
-		r.exec(`update projects set visibility = 'public', closing_since = null; update people set member_kind = 'full'`)
+		r.nothingPrivate()
 		r.reconcile()
 		r.requireValue("a stale project key with nothing closing or private", "PRIV", nil)
 		r.requireValue("a stale project key with nothing closing or private", "OTHER", nil)

@@ -12,7 +12,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,10 +45,11 @@ const allPublicMachineID = "example-dispatch"
 // intakes and the Legion state intake's public durable bind and read as they did, and the private
 // durable's refused take-over is logged once at WARN and tried again a minute later on the intake's
 // clock, while the public durable keeps reading and the intake logs no ERROR (D14); and the start's
-// reconcile of the bucket envoy_private_projects, which that grant refuses, with nothing closing,
-// private or limited to write, returns with no error, creates and writes nothing and logs no
-// refusal (D3) (dispatch://INFRA-6179). The rows run in order on one hub, one database and one set
-// of intakes, as one Dispatch process would start on them.
+// reconcile of the bucket envoy_private_projects, by a client of Dispatch's grant that connects by
+// no nkey seed, which the hub refuses the bucket, with nothing closing, private or limited to
+// write, returns with no error, creates and writes nothing and logs no refusal of its own (D3)
+// (dispatch://INFRA-6179). The rows run in order on one hub, one database and one set of intakes,
+// as one Dispatch process would start on them.
 func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 	hub := startAllPublicHub(t)
 
@@ -124,11 +127,17 @@ func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 
 	t.Run("reconcile_refused", func(t *testing.T) {
 		rig := hub.rigOf(t)
-		client, err := rig.connect(reconcileConnectionName)
+		// The client connects as reconcileUser, by no seed: a client that connects by an nkey seed
+		// asks the hub for no bucket (access.BusClient.ConnectsBySeed), so only this one's reconcile
+		// reaches the hub and is refused.
+		client, err := bus.Connect([]string{hub.reconcileURL}, bus.WithName(reconcileConnectionName), bus.WithEnvironment(testnats.SeedOnly("")))
 		if err != nil {
-			t.Fatalf("connect as Dispatch's user: %v", err)
+			t.Fatalf("connect as Dispatch's password user: %v", err)
 		}
 		t.Cleanup(client.Close)
+		if client.ConnectsBySeed() {
+			t.Fatal("the reconcile's client reads as connecting by a seed, want a client that asks the hub for the bucket")
+		}
 		bucket := access.NewBucket(func(context.Context) (access.BusClient, error) { return client, nil }, 1, rig.database.Pool)
 		logged := len(hub.records(t))
 		if err := access.ReconcilePrivateBucket(t.Context(), bucket); err != nil {
@@ -137,9 +146,21 @@ func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 		if _, err := rig.publisher.JS().StreamInfo("KV_" + privatebucket.Bucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
 			t.Fatalf("the hub's stream of the bucket after the reconcile: %v, want none: the reconcile creates nothing", err)
 		}
-		// The reconcile reads the bucket's keys, and the hub refuses the read: the bus reports that
-		// refusal on the connection, as it reports the private durable's ("envoy nats async error"),
-		// and the access package logs no line of its own.
+		// The reconcile asks the hub for the bucket, and the hub refuses it: the bus reports that
+		// refusal on the reconcile's connection, naming the bucket's stream, as it reports the private
+		// durable's ("envoy nats async error"), and the access package logs no line of its own.
+		refusedBucket := func() bool {
+			for _, record := range hub.records(t)[logged:] {
+				if record["msg"] == "envoy nats async error" && record["name"] == reconcileConnectionName &&
+					strings.Contains(fmt.Sprint(record["error"]), privatebucket.Bucket) {
+					return true
+				}
+			}
+			return false
+		}
+		rig.waitFor(10*time.Second, refusedBucket, func() string {
+			return fmt.Sprintf("the reconcile's connection %s logged no refusal of the bucket %s, want the hub's: the reconcile asks the hub for it", reconcileConnectionName, privatebucket.Bucket)
+		})
 		for _, record := range hub.records(t)[logged:] {
 			if record["msg"] != "envoy nats async error" && strings.Contains(fmt.Sprint(record), privatebucket.Bucket) {
 				t.Errorf("the reconcile logged %v, want no line of its own: it writes nothing and logs no refusal", record)
@@ -156,22 +177,30 @@ func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 // through, so its lines are told apart from the intakes'.
 const reconcileConnectionName = "dispatch-private-bucket"
 
+// reconcileUser is the name and the password of the all-public hub's password user, which holds
+// Dispatch's grant as Dispatch's nkey user does and connects by no seed, so a bucket written
+// through it asks the hub for the bucket (access.BusClient.ConnectsBySeed).
+const reconcileUser = "dispatch-reconcile"
+
 // allPublicHub is one Dispatch process's start on a hub whose Dispatch user holds the grant main
 // gives it: the hub, the database, the delivery intakes and the Legion state intake, the rig the
-// intake runs on, and the log every line of the process goes to, the default logger's.
+// intake runs on, the log every line of the process goes to, the default logger's, and the hub's
+// URL as reconcileUser.
 type allPublicHub struct {
-	rig  *intakeRig
-	logs *logtest.Buffer
+	rig          *intakeRig
+	logs         *logtest.Buffer
+	reconcileURL string
 }
 
-// startAllPublicHub starts a nats-server with JetStream whose users are Dispatch's, holding
-// mainsDispatchGrant, and an operator's with every subject, which publishes as the listeners do
-// and reads the hub's durables; seeds PUB, a public project whose Legion setting names a daemon at
-// state sequence 10; makes a logger over one buffer the default logger and the intake's, so the
-// lines of the delivery intakes and of the held durables, which take the default logger as they
-// are built, are read with the intake's own; and starts the delivery intakes and the Legion state
-// intake on clients of Dispatch's user, as cmd/dispatch starts them. It waits for the public
-// durable's bind alone: the grant refuses the private durable's.
+// startAllPublicHub starts a nats-server with JetStream whose users are Dispatch's nkey user and
+// reconcileUser, each holding mainsDispatchGrant, and an operator's with every subject, which
+// publishes as the listeners do and reads the hub's durables (allPublicHubConfig); seeds PUB, a
+// public project whose Legion setting names a daemon at state sequence 10; makes a logger over one
+// buffer the default logger and the intake's, so the lines of the delivery intakes and of the held
+// durables, which take the default logger as they are built, are read with the intake's own; and
+// starts the delivery intakes and the Legion state intake on clients of Dispatch's nkey user, as
+// cmd/dispatch starts them. It waits for the public durable's bind alone: the grant refuses the
+// private durable's.
 func startAllPublicHub(t *testing.T) *allPublicHub {
 	t.Helper()
 	logs := &logtest.Buffer{}
@@ -181,10 +210,12 @@ func startAllPublicHub(t *testing.T) *allPublicHub {
 	grant := mainsDispatchGrant(t, natsgrant.Dispatch(allPublicMachineID))
 	dispatchSeed, dispatchKey := testnats.User(t)
 	operatorSeed, operatorKey := testnats.User(t)
-	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
-		testnats.StaticUser{NKey: dispatchKey, Publish: grant.Publish, Subscribe: grant.Subscribe},
-		testnats.StaticUser{NKey: operatorKey, Publish: []string{">"}, Subscribe: []string{">"}},
-	), []string{"-js"}, false)
+	_, uri := testnats.StartConfig(t, allPublicHubConfig(dispatchKey, operatorKey, grant), []string{"-js"}, false)
+	reconcileURL, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("parse the hub URL %q: %v", uri, err)
+	}
+	reconcileURL.User = url.UserPassword(reconcileUser, reconcileUser)
 
 	database := storetest.Open(t)
 	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(operatorSeed)))
@@ -231,7 +262,31 @@ func startAllPublicHub(t *testing.T) *allPublicHub {
 	}
 	rig.intake, rig.stop = rig.launch(rig.clock.now)
 	rig.subject = rig.awaitBound(bus.DispatchLegionStateDurable, "")
-	return &allPublicHub{rig: rig, logs: logs}
+	return &allPublicHub{rig: rig, logs: logs, reconcileURL: reconcileURL.String()}
+}
+
+// allPublicHubConfig is the all-public hub's configuration: JetStream, and its users, each held to
+// its allow lists as testnats.GrantedUsersConfig holds one: Dispatch's nkey user and reconcileUser,
+// a password user whose password is its name, each holding grant, and the operator's nkey user,
+// holding every subject.
+func allPublicHubConfig(dispatchKey, operatorKey string, grant natsgrant.Permissions) string {
+	quoted := func(subjects []string) string {
+		out := make([]string, len(subjects))
+		for i, subject := range subjects {
+			out[i] = strconv.Quote(subject)
+		}
+		return strings.Join(out, ", ")
+	}
+	granted := fmt.Sprintf("permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } }", quoted(grant.Publish), quoted(grant.Subscribe))
+	return fmt.Sprintf(`jetstream {}
+authorization {
+  users = [
+    { nkey: %q, %s }
+    { user: %q, password: %q, %s }
+    { nkey: %q, permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } } }
+  ]
+}
+`, dispatchKey, granted, reconcileUser, reconcileUser, granted, operatorKey)
 }
 
 // rigOf is the hub's rig for row t, so a row's waits fail the row itself.

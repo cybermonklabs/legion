@@ -128,18 +128,18 @@ func (b *Bucket) writes() bool {
 // nothing is created (bus.OpenKeyValue) and a missing bucket is an error matching
 // nats.ErrBucketNotFound, and an open the hub refused is answered again, without a request, on the
 // same connection (refused). A client that connects by an nkey seed (BusClient.ConnectsBySeed)
-// asks the hub for nothing and answers ErrBucketUnavailable wrapping bus.ErrPublishDenied, as if
-// the hub refused the bucket. An open that finds or creates the bucket records that this process
-// has seen it (createsEmpty). A client that is not connected, and an open the hub refuses or does
-// not answer within privatebucket.WriteTimeout, are ErrBucketUnavailable.
+// asks the hub for nothing and answers ErrBucketUnavailable wrapping seedRefusal, which matches
+// bus.ErrPublishDenied, as if the hub refused the bucket. An open that finds or creates the bucket
+// records that this process has seen it (createsEmpty). A client that is not connected, and an
+// open the hub refuses or does not answer within privatebucket.WriteTimeout, are
+// ErrBucketUnavailable.
 func (b *Bucket) handle(ctx context.Context, create bool) (kv bus.KeyValue, cached bool, err error) {
 	client, err := b.connect(ctx)
 	if err != nil {
 		return bus.KeyValue{}, false, fmt.Errorf("%w: %w", ErrBucketUnavailable, err)
 	}
 	if client.ConnectsBySeed() {
-		return bus.KeyValue{}, false, fmt.Errorf("%w: this NATS client connects by an nkey seed, so the hub holds no private project: %w",
-			ErrBucketUnavailable, bus.ErrPublishDenied)
+		return bus.KeyValue{}, false, fmt.Errorf("%w: %w", ErrBucketUnavailable, seedRefusal{})
 	}
 	if !client.Connected() {
 		return bus.KeyValue{}, false, fmt.Errorf("%w: NATS is not connected", ErrBucketUnavailable)
@@ -178,6 +178,17 @@ func (b *Bucket) handle(ctx context.Context, create bool) (kv bus.KeyValue, cach
 	b.mu.Unlock()
 	return kv, false, nil
 }
+
+// seedRefusal is why a client that connects by an nkey seed (BusClient.ConnectsBySeed) is refused
+// the bucket without a request (handle). It matches bus.ErrPublishDenied, so every caller reads it
+// as the hub's refusal of the bucket, while its text names the seed, since no publish was sent.
+type seedRefusal struct{}
+
+func (seedRefusal) Error() string {
+	return "this NATS client connects by an nkey seed, so the hub holds no private project and Dispatch asks it for no bucket"
+}
+
+func (seedRefusal) Is(target error) bool { return target == bus.ErrPublishDenied }
 
 // createsEmpty reports whether a write that only deletes keys, and a reconcile whose tables hold
 // no closing or private project and no limited member, create the bucket when it does not exist:

@@ -87,14 +87,96 @@ func (c *countedBusClient) Connection() *natsgo.Conn {
 	return c.BusClient.Connection()
 }
 
+// TestASeedClientAsksTheHubForNoBucket: a Dispatch whose NATS client connects by an nkey seed
+// (BusClient.ConnectsBySeed) asks the hub for no bucket, since a hub that stores a client's seed
+// holds no private project: the start of a closing state, an access change of a private project, a
+// switch to public and a member-kind change fail as a refused bucket fails, change no table and
+// make no request; a reconcile while a project is closing or private reads the bucket as refused
+// and makes no request; and with nothing closing, private or limited the start's reconcile
+// succeeds, and neither it nor the periodic reconcile writes anything or makes a request
+// (dispatch://INFRA-6179).
+func TestASeedClientAsksTheHubForNoBucket(t *testing.T) {
+	hub := startBucketHub(t)
+	r := hub.rig(t)
+	r.closingSeed()
+	counted := &countedBusClient{BusClient: hub.bySeed}
+	bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) { return counted, nil })
+	outBefore := hub.bySeed.Connection().Stats().OutMsgs
+	requireNoHubRequest := func(what string) {
+		t.Helper()
+		if got := counted.requests.Load(); got != 0 {
+			t.Fatalf("%s: bucket asked the seed client for JS/Connection %d times, want 0", what, got)
+		}
+		if sent := hub.bySeed.Connection().Stats().OutMsgs - outBefore; sent != 0 {
+			t.Fatalf("%s: seed client sent %d NATS messages to the hub, want 0", what, sent)
+		}
+		if r.hub.exists(t) {
+			t.Fatalf("%s: the hub holds the bucket, want none", what)
+		}
+	}
+
+	// Start of a closing state fails with the refused-bucket error and writes nothing.
+	err := r.write(bucket, r.startClosing("CLOSE"))
+	if !errors.Is(err, ErrBucketUnavailable) || !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("the start under a seed client = %v, want an error matching ErrBucketUnavailable and bus.ErrPublishDenied", err)
+	}
+	if visibility, since := r.closingState("CLOSE"); visibility != model.ProjectPublic || since != nil {
+		t.Fatalf("CLOSE after the seed client's start: %s, closing since %v; want public and not closing", visibility, since)
+	}
+	r.requireValue("after the seed client's start", "CLOSE", nil)
+	requireNoHubRequest("after StartClosing")
+
+	// An access change of a private project, a switch to public (delete only), and a
+	// member-kind change fail the same way and make no request.
+	tables := r.tables()
+	for name, write := range map[string]func(pgx.Tx, *BucketWrite) error{
+		"private_project_access": func(tx pgx.Tx, w *BucketWrite) error {
+			_, _, err := AddPrincipal(r.ctx, tx, w, r.broker, "PRIV", PrincipalPerson, erin, r.by)
+			return err
+		},
+		"switch_to_public": func(tx pgx.Tx, w *BucketWrite) error {
+			_, _, err := SetVisibility(r.ctx, tx, w, r.broker, "PRIV", model.ProjectPublic, r.by)
+			return err
+		},
+		"member_kind": func(tx pgx.Tx, w *BucketWrite) error {
+			_, _, err := SetMemberKind(r.ctx, tx, w, carol, model.MemberRestricted)
+			return err
+		},
+	} {
+		if err := r.write(bucket, write); !errors.Is(err, ErrBucketUnavailable) || !errors.Is(err, bus.ErrPublishDenied) {
+			t.Fatalf("%s under a seed client = %v, want an error matching ErrBucketUnavailable and bus.ErrPublishDenied", name, err)
+		}
+	}
+	if got := r.tables(); got != tables {
+		t.Fatalf("writes under a seed client changed the tables:\nbefore %s\nafter  %s", tables, got)
+	}
+	requireNoHubRequest("after refused writes")
+
+	// Reconcile while closing/private rows exist reads the bucket as refused, making no request.
+	if err := ReconcilePrivateBucket(r.ctx, bucket); !errors.Is(err, ErrBucketUnavailable) || !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("reconcile with private rows under a seed client = %v, want an error matching ErrBucketUnavailable and bus.ErrPublishDenied", err)
+	}
+	requireNoHubRequest("after reconcile with private rows")
+
+	// With nothing closing, private or limited (the all-public state of a seed hub), the start's
+	// reconcile succeeds, and neither it nor the periodic reconcile writes anything or makes a
+	// request.
+	r.nothingPrivate()
+	if err := ReconcilePrivateBucket(r.ctx, bucket); err != nil {
+		t.Fatalf("reconcile with all-public tables under a seed client = %v, want nil", err)
+	}
+	runReconcile(t, bucket)
+	pool.awaitRunsAfter(t, pool.begins.Load(), 3)
+	requireNoHubRequest("after periodic reconciles")
+}
+
 // TestTheClosingStateWritesTheBucketKeyBeforeItCommits: StartClosing writes the project's key, its
 // Slack channels and its people, under the bucket's lock and before the statement that sets
 // closing_since, in its own transaction, so INFRA-6182's 60-second floor counts from after the
 // key's write; a bucket that refuses the write leaves the project out of the closing state; a
-// client that connects by an nkey seed asks the hub for no bucket, refuses writes that need it,
-// and makes no request during reconcile; a rolled-back start leaves no key; the owner's switch to
-// public deletes the key once it commits, and the completed switch to private keeps it; a Slack
-// channel another closing or private project names refuses the start (dispatch://INFRA-6179, D4, W14).
+// rolled-back start leaves no key; the owner's switch to public deletes the key once it commits,
+// and the completed switch to private keeps it; a Slack channel another closing or private project
+// names refuses the start (dispatch://INFRA-6179, D4, W14).
 func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 	hub := startBucketHub(t)
 	closing := wantProject(t, "CLOSE", []string{"C0CLOSE001"}, carol, olga)
@@ -157,79 +239,6 @@ func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 			t.Fatalf("CLOSE after the refused start: %s, closing since %v; want public and not closing", visibility, since)
 		}
 		r.requireValue("after the refused start", "CLOSE", nil)
-	})
-
-	t.Run("seed_client_asks_for_no_bucket", func(t *testing.T) {
-		r := hub.rig(t)
-		r.closingSeed()
-		counted := &countedBusClient{BusClient: hub.bySeed}
-		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) { return counted, nil })
-		outBefore := hub.bySeed.Connection().Stats().OutMsgs
-		requireNoHubRequest := func(what string) {
-			t.Helper()
-			if got := counted.requests.Load(); got != 0 {
-				t.Fatalf("%s: bucket asked the seed client for JS/Connection %d times, want 0", what, got)
-			}
-			if sent := hub.bySeed.Connection().Stats().OutMsgs - outBefore; sent != 0 {
-				t.Fatalf("%s: seed client sent %d NATS messages to the hub, want 0", what, sent)
-			}
-			if r.hub.exists(t) {
-				t.Fatalf("%s: the hub holds the bucket, want none", what)
-			}
-		}
-
-		// Start of a closing state fails with the refused-bucket error and writes nothing.
-		err := r.write(bucket, r.startClosing("CLOSE"))
-		if !errors.Is(err, ErrBucketUnavailable) || !errors.Is(err, bus.ErrPublishDenied) {
-			t.Fatalf("the start under a seed client = %v, want an error matching ErrBucketUnavailable and bus.ErrPublishDenied", err)
-		}
-		if visibility, since := r.closingState("CLOSE"); visibility != model.ProjectPublic || since != nil {
-			t.Fatalf("CLOSE after the seed client's start: %s, closing since %v; want public and not closing", visibility, since)
-		}
-		r.requireValue("after the seed client's start", "CLOSE", nil)
-		requireNoHubRequest("after StartClosing")
-
-		// An access change of a private project, a switch to public (delete only), and a
-		// member-kind change fail the same way and make no request.
-		tables := r.tables()
-		for name, write := range map[string]func(pgx.Tx, *BucketWrite) error{
-			"private_project_access": func(tx pgx.Tx, w *BucketWrite) error {
-				_, _, err := AddPrincipal(r.ctx, tx, w, r.broker, "PRIV", PrincipalPerson, erin, r.by)
-				return err
-			},
-			"switch_to_public": func(tx pgx.Tx, w *BucketWrite) error {
-				_, _, err := SetVisibility(r.ctx, tx, w, r.broker, "PRIV", model.ProjectPublic, r.by)
-				return err
-			},
-			"member_kind": func(tx pgx.Tx, w *BucketWrite) error {
-				_, _, err := SetMemberKind(r.ctx, tx, w, carol, model.MemberRestricted)
-				return err
-			},
-		} {
-			if err := r.write(bucket, write); !errors.Is(err, ErrBucketUnavailable) || !errors.Is(err, bus.ErrPublishDenied) {
-				t.Fatalf("%s under a seed client = %v, want an error matching ErrBucketUnavailable and bus.ErrPublishDenied", name, err)
-			}
-		}
-		if got := r.tables(); got != tables {
-			t.Fatalf("writes under a seed client changed the tables:\nbefore %s\nafter  %s", tables, got)
-		}
-		requireNoHubRequest("after refused writes")
-
-		// Reconcile while closing/private rows exist reads the bucket as refused, making no request.
-		if err := ReconcilePrivateBucket(r.ctx, bucket); !errors.Is(err, ErrBucketUnavailable) || !errors.Is(err, bus.ErrPublishDenied) {
-			t.Fatalf("reconcile with private rows under a seed client = %v, want an error matching ErrBucketUnavailable and bus.ErrPublishDenied", err)
-		}
-		requireNoHubRequest("after reconcile with private rows")
-
-		// With nothing closing, private or limited (the all-public state of a seed hub), the
-		// start's reconcile and the periodic reconcile succeed, write nothing and make no request.
-		r.exec(`update projects set visibility = 'public', closing_since = null; update people set member_kind = 'full'`)
-		if err := ReconcilePrivateBucket(r.ctx, bucket); err != nil {
-			t.Fatalf("reconcile with all-public tables under a seed client = %v, want nil", err)
-		}
-		runReconcile(t, bucket)
-		pool.awaitRunsAfter(t, pool.begins.Load(), 3)
-		requireNoHubRequest("after periodic reconciles")
 	})
 
 	t.Run("rollback_leaves_no_key", func(t *testing.T) {

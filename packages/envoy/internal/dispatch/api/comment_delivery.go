@@ -111,12 +111,15 @@ func (s *server) resolveMentionTarget(
 // sendOutcome is what one send of an already-resolved delivery did, as the attempt row and its
 // receipt record it: the envelope the listener minted, whether the stream already held the
 // message, whether the listener stored it for a stopped session rather than handing it to a
-// running one (queued), and the failure to record otherwise.
+// running one (queued), and the failure to record otherwise. roleNotKept says that failure is the
+// listener's refusal of a send marked with a role no session holds live, which kept nothing
+// (dispatchenvoy.ErrRoleNotKept). The sender can let the delivery sweep retry the same attempt.
 type sendOutcome struct {
-	envelopeID *string
-	duplicate  bool
-	queued     bool
-	failure    string
+	envelopeID  *string
+	duplicate   bool
+	queued      bool
+	failure     string
+	roleNotKept bool
 }
 
 // sendResolvedDelivery sends one already-resolved delivery and reports what the listener did.
@@ -181,7 +184,7 @@ func (s *server) sendResolvedDelivery(
 		return sendOutcome{failure: storeUnconfirmedText}
 	}
 	if err != nil {
-		return sendOutcome{failure: deliveryErrorText(err)}
+		return sendOutcome{failure: deliveryErrorText(err), roleNotKept: errors.Is(err, dispatchenvoy.ErrRoleNotKept)}
 	}
 	// The listener's own word for what it did with the message: handed to a running session, or
 	// stored for one it knows that is not running. A listener that predates the field answers
@@ -981,6 +984,12 @@ func (s *server) deliverResolvedCommentMention(
 	if heldBy != nil {
 		return recorded, &mentionHeldForOrder{comment: stored, target: target, claim: held, by: *heldBy}, nil
 	}
+	if outcome.roleNotKept {
+		waiting, released, err := s.awaitMentionRoleHolder(ctx, recorded, held)
+		if err != nil || released {
+			return waiting, nil, err
+		}
+	}
 	settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, outcome)
 	if err != nil {
 		return model.CommentDelivery{}, nil, err
@@ -994,6 +1003,34 @@ func (s *server) deliverResolvedCommentMention(
 			"comment", stored.ID, "target", settled.Target, "attempt", settled.Attempt, "error", err)
 	}
 	return settled, nil, nil
+}
+
+// awaitMentionRoleHolder gives back this sender's claim on a refused role mention. The sweep
+// retries the same attempt under the mention's original key, with no extra receipt or copy.
+func (s *server) awaitMentionRoleHolder(ctx context.Context, attempt model.CommentDelivery, claim attemptClaim) (model.CommentDelivery, bool, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return model.CommentDelivery{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	waiting, err := scanCommentDelivery(tx.QueryRow(ctx, `
+		update comment_deliveries set claimed_at = null
+		where comment_id = $1 and target = $2 and attempt = $3
+		  and state = 'pending' and claimed_at = $4
+		  and created_at > now() - make_interval(secs => $5)
+		returning `+commentDeliveryColumns,
+		attempt.CommentID, attempt.Target, claim.attempt, claim.claimedAt, roleHolderWait.Seconds(),
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.CommentDelivery{}, false, nil
+	}
+	if err != nil {
+		return model.CommentDelivery{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return model.CommentDelivery{}, false, err
+	}
+	return waiting, true, nil
 }
 
 // mentionWaitsFailure is what a try that waited for an earlier event answers the take-over loop:
