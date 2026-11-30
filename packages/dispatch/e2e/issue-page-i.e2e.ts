@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
+import { STAGED_DOCUMENT_LABEL } from "../web/src/components/scroller-labels";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
 import {
   FOOT_HEIGHT_PROPERTY,
@@ -5139,9 +5140,9 @@ test("a tall staged document box makes no unnamed Tab stop @firefox", async ({
     ).toHaveCount(0);
     // Read before the walk: Tab out of the box ends the editing, which takes the box off the page.
     await expect(box).toHaveRole("region");
-    await expect(box).toHaveAccessibleName(CONTROL_LABELS.staged_document);
+    await expect(box).toHaveAccessibleName(STAGED_DOCUMENT_LABEL);
     await expect(
-      page.getByRole("region", { exact: true, name: CONTROL_LABELS.staged_document }),
+      page.getByRole("region", { exact: true, name: STAGED_DOCUMENT_LABEL }),
       "the staged document's name stands on more than one region"
     ).toHaveCount(1);
 

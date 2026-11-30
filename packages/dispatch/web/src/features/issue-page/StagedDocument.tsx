@@ -3,13 +3,13 @@ import { type ReactNode, type Ref, useLayoutEffect, useRef, useState } from "rea
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
+import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
 import type { EditorHandle } from "../doc/editor";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { useReportAdmission } from "./document-admission";
 import { DocumentStage } from "./document-stage";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
-import { CONTROL_LABELS } from "./page-words";
 
 /**
  * One document's editor, on that document's own stage (`document-stage.tsx`).
@@ -180,7 +180,7 @@ export function StagedDocument({
  *   `contenteditable="false"` with no `tabindex` (`@legion/proof-editor`'s `editable`), it holds
  *   no caret, and a document that runs past the box and draws no link has no control to Tab to.
  *   The box is then the keyboard reader's only way to scroll it, so it keeps the stop the engine
- *   gives it, as a region named `CONTROL_LABELS.staged_document`. Before the editor is made,
+ *   gives it, as a region named `STAGED_DOCUMENT_LABEL`. Before the editor is made,
  *   nothing takes typing yet either, and the box holds no more than the line that says the
  *   document is loading or the article its room has not yet answered for: should that ever run
  *   past the box, it has a named stop, not one with no name or none at all.
@@ -217,7 +217,7 @@ const KEPT_OUT = { tabIndex: -1 } as const;
 
 /** What it says of itself otherwise: a region with a name, which keeps the stop the engine gives
  *  a box that scrolls. */
-const NAMED_REGION = { "aria-label": CONTROL_LABELS.staged_document, role: "region" } as const;
+const NAMED_REGION = { "aria-label": STAGED_DOCUMENT_LABEL, role: "region" } as const;
 
 /** `ProofDocument`'s mark on the article it draws the document in: whether the document takes
  *  typing, `"false"`, or is read-only, `"true"`. */

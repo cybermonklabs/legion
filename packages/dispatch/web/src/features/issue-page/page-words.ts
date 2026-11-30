@@ -36,8 +36,8 @@
  *   `isViewer`, whether an actor is the signed-in person;
  * - from `../refs/post-marks`, `POST_MARK_WORDS`, the words a deleted post's line and an edited
  *   post's mark say on every surface;
- * - from `../../components/scroller-labels`, `SCROLLER_LABELS`, the accessible names overflowing
- *   scroll boxes carry across the app and editor.
+ * - from `../../components/scroller-labels`, `SCROLLER_LABELS` and `HANDOFF_DATA_TEXT_LABEL`, the
+ *   accessible names overflowing scroll boxes carry across the app and editor.
  *
  * The last four are the module's links to files shared across the application.
  *
@@ -70,7 +70,7 @@ import {
 } from "@legion/contracts";
 
 import type { Actor } from "../../api/types";
-import { SCROLLER_LABELS } from "../../components/scroller-labels";
+import { HANDOFF_DATA_TEXT_LABEL, SCROLLER_LABELS } from "../../components/scroller-labels";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
@@ -1160,14 +1160,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** What a handoff's opened fields call the box a list or an object of the session's data is
    *  drawn in, and the box of its JSON text past the levels drawn as lists, while each runs past
    *  its 16 rem and scrolls, a Tab stop of its own (`HistoryHandoff.tsx`). The Conversation's
-   *  handoff card calls a field's JSON box by the second (`ConversationTab.tsx`). */
+   *  handoff card calls a field's JSON box by the second too, from its own import of
+   *  `HANDOFF_DATA_TEXT_LABEL`, which today's pages may hold and this list they may not
+   *  (`ConversationTab.tsx`). */
   handoff_data: "Handoff data",
-  handoff_data_text: "Handoff data as JSON",
-  /** What the box a row's editor scrolls in is named while the document in it takes no typing: a
-   *  closed issue's document, or one this build's schema is out of date for. Its editor holds no
-   *  caret, so the box is a region a keyboard reader lands on to scroll the document
-   *  (`StagedDocument.tsx`'s `EditorBox`). */
-  staged_document: "Staged document",
+  handoff_data_text: HANDOFF_DATA_TEXT_LABEL,
   /** What the claim says of the moment another agent may take an unresponsive holder's issue,
    *  which is its last heartbeat plus the grace the server refuses a take until (R11, row
    *  four). The moment itself follows this word, drawn as a date and a time and never as an

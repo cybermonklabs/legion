@@ -12,6 +12,7 @@ import {
   createQueryClient,
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
+import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
 import type { EditorHandle } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -21,7 +22,6 @@ import {
   useDocumentAdmissions,
 } from "./document-admission";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
-import { CONTROL_LABELS } from "./page-words";
 import { StagedDocument } from "./StagedDocument";
 
 // What the editor of the document a row is edited in tells the page of its room's admission
@@ -255,12 +255,12 @@ function editorBox(view: { container: HTMLElement }): HTMLElement {
   return box;
 }
 
-/** Fails unless `box` is a region named `CONTROL_LABELS.staged_document` that keeps the stop the
+/** Fails unless `box` is a region named `STAGED_DOCUMENT_LABEL` that keeps the stop the
  *  engine gives a box that scrolls: no `tabindex`. `when` says when, for the failure. */
 function expectNamedRegion(box: HTMLElement, when: string): void {
   expect(box.getAttribute("role"), `${when}: the box is no region`).toBe("region");
   expect(box.getAttribute("aria-label"), `${when}: the box is not named`).toBe(
-    CONTROL_LABELS.staged_document
+    STAGED_DOCUMENT_LABEL
   );
   expect(box.hasAttribute("tabindex"), `${when}: the box is kept out of the tab order`).toBe(false);
 }
@@ -298,9 +298,7 @@ test("the box of an open issue's editor is kept out of the tab order only while 
       expectNamedRegion(editorBox(staged.view), "once the room admitted read-only")
     );
     expect(
-      within(staged.view.container).getAllByRole("region", {
-        name: CONTROL_LABELS.staged_document,
-      }),
+      within(staged.view.container).getAllByRole("region", { name: STAGED_DOCUMENT_LABEL }),
       "the staged document's name stands on one region"
     ).toHaveLength(1);
 

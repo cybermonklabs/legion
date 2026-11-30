@@ -17,6 +17,7 @@ import type {
 } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { ScrollingText } from "../../components/ScrollingText";
+import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -43,7 +44,6 @@ import { deliveryAttempts } from "../agents/attempts";
 import { AskCard } from "../inbox/AskCard";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
-import { CONTROL_LABELS } from "../issue-page/page-words";
 import { ThreadCard } from "../margin/ThreadCard";
 import { type CommentActionFailure, useCommentActionQueue } from "../margin/useCommentActionQueue";
 import type { Thread as CommentThread } from "../margin/useMarginItems";
@@ -420,7 +420,7 @@ function MessageTurn({
 
 /** How a handoff shows JSON: an array or object field, in a box of its own that holds words and
  *  no control, named in the words the issue page calls its own box of a handoff's JSON text by
- *  (`CONTROL_LABELS.handoff_data_text`, `ScrollingText`). */
+ *  (`HANDOFF_DATA_TEXT_LABEL`, `ScrollingText`). */
 const handoffPre = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
 /** A handoff's body, fetched when the reader expands its card: each top-level field a labelled
@@ -483,7 +483,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
             ) : shape === "json" ? (
               // The session's data, as the JSON it is: the reading list's
               // `conversation-handoff-data`.
-              <ScrollingText className={handoffPre} name={CONTROL_LABELS.handoff_data_text}>
+              <ScrollingText className={handoffPre} name={HANDOFF_DATA_TEXT_LABEL}>
                 {text}
               </ScrollingText>
             ) : (
