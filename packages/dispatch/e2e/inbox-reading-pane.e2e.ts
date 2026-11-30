@@ -544,14 +544,19 @@ test("Open page opens the document of the question, at its section, for each kin
             pane.getByRole("region", { name: `Document version ${seed.approvalVersion}` })
           ).toContainText(OPEN_TALK_HEADING),
       },
+      // A question drawn as its card carries Open page in the "⋯" menu of the card's frame head,
+      // which replaces the column's own head line (dispatch://INFRA-6758; the reviewed design's
+      // Part 2, 9.4, and 10.3 row 1 for a thread's frame).
       {
         fragment: `#b-${seed.quotedBlockId}`,
+        inMenu: true,
         path: talk,
         row: seed.quoted,
         shows: () => expect(pane.getByTestId(`ask-${seed.quoted}`)).toBeVisible(),
       },
       {
         fragment: "",
+        inMenu: true,
         path: issue,
         row: seed.plain,
         shows: () => expect(pane.getByTestId(`ask-${seed.plain}`)).toBeVisible(),
@@ -584,6 +589,12 @@ test("Open page opens the document of the question, at its section, for each kin
       }
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", item.row);
       await item.shows();
+      if (item.inMenu) {
+        await pane
+          .locator("[data-ask-card-head]")
+          .getByRole("button", { exact: true, name: "More" })
+          .click();
+      }
       await expect
         .soft(openPage, `item ${index + 1}'s Open page`)
         .toHaveAttribute("href", `${item.path}${item.fragment}`);

@@ -174,8 +174,10 @@ interface DetailsEditorProps extends Omit<HeaderFormProps, "onSaved"> {
 
 /** A sidebar value that opens its editor (dispatch://INFRA-6758; the design's Part 3, 15.2: a
  *  quiet button, text that fills on hover, at the one control height - 28 px, 36 px on a phone,
- *  with a finger's 44 px target from `ds-control`). */
-const quietValue = `ds-control inline-flex h-7 min-w-0 max-w-full items-center rounded-md px-1.5 text-left text-sm outline-none focus-visible:ring-2 max-md:h-9 ${surfaceMutedHoverBg} ${textPrimaryOnSurface} ${focusVisibleRing}`;
+ *  with a finger's 44 px target from `ds-control`). Its padding is the spacing scale's 8 px, and
+ *  it stands that far into the label's gap, so its words stand flush on the value's edge as the
+ *  design's Part 5, 22.2, fault 13, asks of a ghost control in a field. */
+const quietValue = `ds-control -ml-2 inline-flex h-7 min-w-0 max-w-full items-center rounded-md px-2 text-left text-sm outline-none focus-visible:ring-2 max-md:h-9 ${surfaceMutedHoverBg} ${textPrimaryOnSurface} ${focusVisibleRing}`;
 
 /**
  * The value of the sidebar's "Messages go to" row. Its groups, in this order: the route - a quiet

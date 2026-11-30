@@ -438,17 +438,19 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
       ]);
 
       if (surface.multiple) {
+        // The card's thread stands in its one body, under the question and above the answer
+        // controls (dispatch://INFRA-6758; the reviewed design's Part 2, 9.2 row 8: "the thread
+        // should maybe come before the ability to answer"), and only once.
         const thread = card.getByTestId(`thread-${surface.id(data)}`);
         await expect(thread).toContainText(ASK_TODAY.reply);
-        await expect(body.getByTestId(`thread-${surface.id(data)}`)).toHaveCount(0);
-        const [bodyBox, threadBox] = await Promise.all([body.boundingBox(), thread.boundingBox()]);
-        expect(
-          bodyBox !== null &&
-            threadBox !== null &&
-            (threadBox.y + threadBox.height <= bodyBox.y ||
-              bodyBox.y + bodyBox.height <= threadBox.y),
-          "AskCard's thread must sit wholly above or below its body"
-        ).toBe(true);
+        await expect(thread).toHaveCount(1);
+        await expect(body.getByTestId(`thread-${surface.id(data)}`)).toHaveCount(1);
+        await expectOrdered([
+          body.getByText(surface.question, { exact: true }).first(),
+          thread,
+          ...options,
+          body.locator(ANSWER),
+        ]);
       }
     });
   }
@@ -1428,6 +1430,17 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     if (answers)
       return sent.pathname === `${api}/me/answers` || path === askRead(data.records.changed);
+    // The header's pull request, with its state and its checks, which today's issue page draws
+    // in its one state line on every tab (dispatch://INFRA-6758; the reviewed design's Part 2,
+    // 11.1 row 5), where main's page read none of them: the read of the pull request the seed's
+    // repository holds (`seedDashboard`), and of its head's check runs and workflow runs.
+    if (
+      /^\/api\/github\/rest\/repos\/acme\/dashboard-[0-9a-f]{8}\/(pulls\/\d+|commits\/[0-9a-f]{40}\/check-runs|actions\/runs)$/.test(
+        sent.pathname
+      )
+    ) {
+      return true;
+    }
     if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;

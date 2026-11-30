@@ -21,6 +21,7 @@ import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { outsideAskCard } from "../inbox/ask-card";
+import { useMarginSidebarBox } from "../issue-page/margin-slot";
 import { PlanTab } from "../plan/PlanTab";
 import { useDesktopLayout, usePhoneLayout } from "../prototype/prototype-choices";
 import {
@@ -40,6 +41,7 @@ import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader } from "./IssueHeader";
+import { SidebarFold } from "./IssueSidebar";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
@@ -247,11 +249,16 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const [artifactShowDiff, setArtifactShowDiff] = useState(false);
   const [artifactToolbar, setArtifactToolbar] = useState<DocumentToolbar | undefined>(undefined);
-  // The sidebar's place (dispatch://INFRA-6758; the design's Part 2, 11.2): beside the body on
-  // a desktop, after it on a phone, and from 761 to 1279 px under the header and above the
-  // body, unless the reader chose the desktop or the phone layout for those widths. The header
-  // draws the sidebar's groups into it.
+  // The sidebar's place (dispatch://INFRA-6758; the design's Part 2, 11.2, and the INFRA-1196
+  // architect's ruling of 2026-11-30): never between the header and the body where a column
+  // beside it can hold it. While the margin is a column, the sidebar stands in it, above Comments
+  // and Pinned (`useMarginSidebarBox`), and the body keeps the page's column; with the margin
+  // collapsed to its rail, beside the body where the page's column holds both. From 761 to
+  // 1279 px, unless the reader chose the desktop or the phone layout for those widths, it stands
+  // under the header folded to one line of its group names (`SidebarFold`); on a phone, after
+  // the body. The header draws the sidebar's groups into whichever box this is.
   const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
+  const marginSidebar = useMarginSidebarBox();
   const desktopLayout = useDesktopLayout();
   const phoneLayout = usePhoneLayout();
   const handleSpecToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
@@ -460,7 +467,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
 
   return (
     // A container, so the sidebar stands beside the body only where the page's own column has
-    // room for both (60rem): today's page keeps its comments margin beside it from 1280 px.
+    // room for both (60rem).
     <section className="@container">
       <IssueHeader
         documentArtifact={spec}
@@ -468,27 +475,29 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         issue={issue.data}
         priorityWrite={priorityWrite}
         state={issueState}
-        sidebar={sidebar}
+        sidebar={marginSidebar ?? sidebar}
       />
       <div
         className={
-          desktopLayout
+          marginSidebar === null && desktopLayout
             ? "flex flex-col gap-4 @min-[60rem]:flex-row @min-[60rem]:items-start @min-[60rem]:gap-8"
             : "flex flex-col gap-4"
         }
       >
-        <aside
-          aria-label="Issue properties"
-          className={
-            desktopLayout
-              ? `border-b pb-4 @min-[60rem]:order-last @min-[60rem]:w-[22rem] @min-[60rem]:shrink-0 @min-[60rem]:border-b-0 @min-[60rem]:border-l @min-[60rem]:pb-0 @min-[60rem]:pl-6 ${borderDefault}`
-              : phoneLayout
-                ? `order-last border-t pt-4 ${borderDefault}`
-                : `border-b pb-4 ${borderDefault}`
-          }
-          data-issue-sidebar-slot=""
-          ref={setSidebar}
-        />
+        {marginSidebar !== null ? null : !desktopLayout && !phoneLayout ? (
+          <SidebarFold slot={setSidebar} />
+        ) : (
+          <aside
+            aria-label="Issue properties"
+            className={
+              desktopLayout
+                ? `border-b pb-4 @min-[60rem]:order-last @min-[60rem]:w-[22rem] @min-[60rem]:shrink-0 @min-[60rem]:border-b-0 @min-[60rem]:border-l @min-[60rem]:pb-0 @min-[60rem]:pl-6 ${borderDefault}`
+                : `order-last border-t pt-4 ${borderDefault}`
+            }
+            data-issue-sidebar-slot=""
+            ref={setSidebar}
+          />
+        )}
         <div className="min-w-0 flex-1">
           <IssueTabs
             activeTab={activeTab}

@@ -17,7 +17,11 @@ import {
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
-import { useMarginDrawer, useMarginSlotFill } from "../issue-page/margin-slot";
+import {
+  useMarginDrawer,
+  useMarginSidebarBoxRef,
+  useMarginSlotFill,
+} from "../issue-page/margin-slot";
 import {
   COMPACT_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
@@ -231,6 +235,7 @@ export function MarginSheet({
   // Details is on screen only while it is open: a composer mounted in a closed Details takes the
   // focus once the drawer opens for it (`Margin.tsx`), not while it is hidden.
   const drawerOpen = useMarginDrawer()?.open === true;
+  const sidebarBoxRef = useMarginSidebarBoxRef();
   const sheetDragOrigin = useRef<number | undefined>(undefined);
   const sheetDragMoved = useRef(false);
   const dialog = useDialog<HTMLElement>({
@@ -361,6 +366,16 @@ export function MarginSheet({
         >
           {covered ? null : (
             <>
+              {/* Today's issue page draws its sidebar's groups here, above the tabs, while the
+                  margin is a column (`useMarginSidebarBox`); every other page leaves it empty,
+                  and an empty box takes no room. */}
+              {compactSheet || drawer ? null : (
+                <div
+                  className={`mb-4 border-b pb-4 empty:hidden ${borderDefault}`}
+                  data-margin-sidebar=""
+                  ref={sidebarBoxRef}
+                />
+              )}
               <div className={`flex items-center justify-between border-b ${borderDefault}`}>
                 <div className="flex" role="tablist">
                   {(owner?.kind === "document"

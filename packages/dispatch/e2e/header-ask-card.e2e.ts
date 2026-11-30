@@ -23,14 +23,16 @@ import { signIn } from "./users";
 
 test.beforeEach(() => forgetSeedProject());
 
-/** Row 1's constants, measured on `main` at 7844ebbb1cfd3d6bcd8f26db6156b32658851f98 with a mouse
- *  (INFRA-6757 was not on main then): the space from the top of the Inbox item's surface to the
- *  top of the ask body, and the height of Filter, View and the search box, or at 390 px of the
- *  phone bar's controls. */
+/** Row 1's constants, measured on `main` with a mouse. `controls` and `head`, at
+ *  7844ebbb1cfd3d6bcd8f26db6156b32658851f98 (INFRA-6757 was not on main then): the space from the
+ *  top of the Inbox item's surface to the top of the ask body, and the height of Filter, View and
+ *  the search box, or at 390 px of the phone bar's controls. `threadsHead1440`, at
+ *  90ad50882409448363e47ad2dabbdcff7c44044c: in the new page's Threads, the space from the top of
+ *  a question's record to the top of its ask body, at 1440 px (it was 34.5 px at 1024 px too). */
 const MAIN = {
   controls: { 390: 44, 1024: 44, 1440: 44 },
   head: { 390: 52, 1024: 140, 1440: 76 },
-  threadsHead1440: 0,
+  threadsHead1440: 34.5,
 } as const;
 
 /** The design language's control height for a width (Part 3, 15.1). */
@@ -112,9 +114,7 @@ test("row 1: the card head and the Inbox controls are lower than on main @pr", a
     return top("[data-thread-record] [data-ask-body]") - top("[data-thread-record]");
   });
   console.log(`ROW1 threads head at 1440: ${threadsHead}`);
-  if (MAIN.threadsHead1440 > 0) {
-    expect(threadsHead, "the Threads head at 1440 px").toBeLessThan(MAIN.threadsHead1440);
-  }
+  expect(threadsHead, "the Threads head at 1440 px").toBeLessThan(MAIN.threadsHead1440);
 });
 
 test("row 2: the header title is drawn at the page title size @pr", async ({ page }) => {

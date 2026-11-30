@@ -1,6 +1,26 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useId, useState } from "react";
 
-import { borderDefault, textMutedOnSurface, textPrimaryOnSurface } from "../../theme/classes";
+import { ChevronDownIcon } from "../../components/design-controls";
+import {
+  borderDefault,
+  dsGhostHoverOnHead,
+  focusVisibleRing,
+  textMutedOnSurface,
+  textPrimaryOnSurface,
+  textSecondaryOnSurface,
+} from "../../theme/classes";
+
+/** The sidebar's groups, in the order it draws them (the design's Part 2, 11.2). */
+export const SIDEBAR_GROUPS = [
+  "People",
+  "Labels",
+  "Where it sits",
+  "Review",
+  "Code",
+  "About",
+] as const;
+
+export type SidebarGroupTitle = (typeof SIDEBAR_GROUPS)[number];
 
 /**
  * One named group of the issue page's sidebar (dispatch://INFRA-6758; the design's Part 2,
@@ -14,7 +34,7 @@ export function SidebarGroup({
 }: {
   children: ReactNode;
   id?: string;
-  title: string;
+  title: SidebarGroupTitle;
 }): ReactNode {
   return (
     <section
@@ -48,4 +68,37 @@ export function SidebarRow({ children, label }: { children: ReactNode; label: st
 /** An empty value, said in words ("None", "No one"), as the design language's field form says. */
 export function EmptyValue({ children }: { children: string }): ReactNode {
   return <span className={textMutedOnSurface}>{children}</span>;
+}
+
+/**
+ * The sidebar where the window has no right column and the design stands it under the header
+ * (from 761 to 1279 px, the design's Part 2, 11.2): folded to one line of its group names that a
+ * press opens, so the tabs and the first lines of the body show on the first screen
+ * (dispatch://INFRA-6758; the INFRA-1196 architect's ruling of 2026-11-30). `slot` is the box
+ * the header draws the groups into. It stays mounted while folded, so an editor of a group keeps
+ * its draft across a fold and a press opens the groups as they were.
+ */
+export function SidebarFold({ slot }: { slot: (box: HTMLElement | null) => void }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const groupsId = useId();
+  return (
+    <aside
+      aria-label="Issue properties"
+      className={`border-b pb-2 ${borderDefault}`}
+      data-issue-sidebar-slot=""
+      data-sidebar-fold={open ? "open" : "folded"}
+    >
+      <button
+        aria-controls={groupsId}
+        aria-expanded={open}
+        className={`ds-control -ml-2 inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 text-sm outline-none focus-visible:ring-2 ${textSecondaryOnSurface} ${dsGhostHoverOnHead} ${focusVisibleRing}`}
+        onClick={() => setOpen((was) => !was)}
+        type="button"
+      >
+        <span className="truncate">{SIDEBAR_GROUPS.join(" · ")}</span>
+        <ChevronDownIcon className={open ? "rotate-180" : undefined} />
+      </button>
+      <div className="pt-2" hidden={!open} id={groupsId} ref={slot} />
+    </aside>
+  );
 }

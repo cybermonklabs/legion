@@ -83,6 +83,17 @@ const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
  *  leaving for the rest of the page (`IssueTree.tsx`'s `releaseFocus`). */
 export const DETAILS_ATTRIBUTE = "data-details";
 
+/** The box at the head of the margin's column that today's issue page draws its sidebar's
+ *  groups into (dispatch://INFRA-6758; the INFRA-1196 architect's ruling of 2026-11-30: at a
+ *  desktop width the sidebar stands in the right column, above Comments and Pinned, as the
+ *  design's right column draws it, and never between the header and the body). Null while the
+ *  margin keeps no column of its own: below `xl`, collapsed to its rail, under a phone's margin
+ *  thread, and as the new page's Details. */
+const MarginSidebarBoxContext = createContext<HTMLElement | null>(null);
+
+/** Where the margin registers that box, as the ref of the element it draws. */
+const MarginSidebarBoxRegistry = createContext<(box: HTMLElement | null) => void>(() => {});
+
 export function MarginSlotProvider({
   children,
   drawer,
@@ -96,6 +107,7 @@ export function MarginSlotProvider({
   drawsSlot?: boolean;
 }): ReactNode {
   const [fill, setFill] = useState<MarginFill | undefined>(undefined);
+  const [sidebarBox, setSidebarBox] = useState<HTMLElement | null>(null);
   // A fill is a function, and React reads a function handed to a setter as an updater, so a
   // registration always wraps it in one.
   const register = useCallback((next: MarginFill | undefined) => setFill(() => next), []);
@@ -103,11 +115,26 @@ export function MarginSlotProvider({
     <MarginFillRegistry.Provider value={register}>
       <MarginDrawerContext.Provider value={drawer}>
         <MarginDrawsSlotContext.Provider value={drawsSlot}>
-          <MarginFillContext.Provider value={fill}>{children}</MarginFillContext.Provider>
+          <MarginSidebarBoxRegistry.Provider value={setSidebarBox}>
+            <MarginSidebarBoxContext.Provider value={sidebarBox}>
+              <MarginFillContext.Provider value={fill}>{children}</MarginFillContext.Provider>
+            </MarginSidebarBoxContext.Provider>
+          </MarginSidebarBoxRegistry.Provider>
         </MarginDrawsSlotContext.Provider>
       </MarginDrawerContext.Provider>
     </MarginFillRegistry.Provider>
   );
+}
+
+/** The margin's column box for today's issue page's sidebar, or null where the margin keeps no
+ *  column: the page then places the sidebar in its own column (`IssuePage`). */
+export function useMarginSidebarBox(): HTMLElement | null {
+  return useContext(MarginSidebarBoxContext);
+}
+
+/** The ref the margin's column puts on the box it offers today's issue page's sidebar. */
+export function useMarginSidebarBoxRef(): (box: HTMLElement | null) => void {
+  return useContext(MarginSidebarBoxRegistry);
 }
 
 /** The Details drawer the margin is on this page, or `undefined` where it is a column. */

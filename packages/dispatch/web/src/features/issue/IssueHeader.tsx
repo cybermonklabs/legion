@@ -470,14 +470,15 @@ export function IssueHeader({
     );
   const quietButton = `inline-flex h-7 items-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`;
   // The sidebar (the design's Part 2, 11.2): every property Details held, in named groups that
-  // always show. The page places it (`IssuePage`'s slot): beside the body on a desktop, under the
-  // header from 761 to 1279 px, after the body on a phone. It is drawn from here because its
+  // always show. The page places it (`IssuePage`): in the margin's column above Comments and
+  // Pinned on a desktop, beside the body while that margin is collapsed, under the header folded
+  // to one line from 761 to 1279 px, after the body on a phone. It is drawn from here because its
   // editors - the route, the parent - share this header's one write of the issue.
   const sidebarContent = (
-    // As many columns of groups as the sidebar's place holds: one beside the body, two or more
-    // where it stands under the header, so it costs the body little height there.
+    // As many columns of groups as the sidebar's place holds: one in a column, two or more where
+    // it opens under the header, so it costs the body little height there.
     <div
-      className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-x-8 gap-y-4"
+      className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-x-8 gap-y-4"
       data-issue-sidebar=""
     >
       <SidebarGroup title="People">
