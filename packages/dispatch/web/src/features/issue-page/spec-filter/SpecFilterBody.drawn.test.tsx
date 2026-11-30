@@ -85,6 +85,7 @@ import {
 } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
+import { VIEW_READS } from "../view-reads";
 import { SpecFilterBody } from "./SpecFilterBody";
 import {
   answeredAsk,
@@ -280,8 +281,12 @@ function drawBody(
   const spies = {
     asks: spyOn(api, "listIssueAsks"),
     blocks: spyOn(api, "getArtifactBlocks"),
+    comments: spyOn(api, "listComments"),
     coverage: spyOn(api, "getIssueCoverage"),
     decisions: spyOn(api, "getIssueDecisions"),
+    // The results as the Spec view's tree reads them (`VIEW_READS`): with their standing fields
+    // alone and no check's words.
+    narrowedResults: spyOn(api, "getNarrowedIssueResults"),
     results: spyOn(api, "getIssueResults"),
   };
   /** Leaves one read as `state` says: answered by `answer`, failed, or never answering. */
@@ -302,9 +307,19 @@ function drawBody(
     client.setQueryData(["decisions", KEY], answer);
     spies.decisions.mockResolvedValue(answer);
   });
+  // The comments of the decisions document, which the Spec view's tree reads for its Changes
+  // once the decisions read names that document (`VIEW_READS`): none.
+  spies.comments.mockResolvedValue([]);
   settle(results, spies.results, () => {
     client.setQueryData(issueResultsQuery(KEY).queryKey, resultsOf(checks));
     spies.results.mockResolvedValue(resultsOf(checks));
+  });
+  settle(results, spies.narrowedResults, () => {
+    client.setQueryData(
+      VIEW_READS.spec({ decisionsDocument: undefined, key: KEY }).results.queryKey,
+      resultsOf(checks)
+    );
+    spies.narrowedResults.mockResolvedValue(resultsOf(checks) as never);
   });
   settle(coverage, spies.coverage, () => {
     client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
@@ -1079,7 +1094,9 @@ test("an address naming a statement puts the focus on it", async () => {
 
 /** `client` holding every read the page's tree is built from, answered: the issue holds two
  *  threads of comments and nothing else, as the outline's own cases seed them
- *  (`IssueTree.test.tsx`'s `seedBodyReads`). Who is reading is each case's own. */
+ *  (`IssueTree.test.tsx`'s `seedBodyReads`), each under its whole read's key and under the keys
+ *  Spec and Conversation read the results and the messages by (`VIEW_READS`). Who is reading
+ *  is each case's own. */
 function holdTreeReads(client: QueryClient): void {
   client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
   client.setQueryData(issueResultsQuery(KEY).queryKey, resultsOf([]));
@@ -1091,6 +1108,11 @@ function holdTreeReads(client: QueryClient): void {
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, [...TWO_THREADS]);
   client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
+  for (const view of ["conversation", "spec"] as const) {
+    const reads = VIEW_READS[view]({ decisionsDocument: undefined, key: KEY });
+    client.setQueryData(reads.results.queryKey, resultsOf([]));
+    if (view === "conversation") client.setQueryData(reads.messages.queryKey, []);
+  }
 }
 
 // The names reads are the page's tree's, read last, once no read the tree is built from is still
@@ -1313,21 +1335,21 @@ test("a names line that stands again in the Spec view for a refusal it counted i
   const view = drawStage("", { client, issue, preset: "spec" });
   try {
     await waitFor(() => alertSaying(view, STATE_LINES.names_unreadable));
+    // The Spec view names its drawn rows alone (dispatch://INFRA-6679 K5), its statements among
+    // them, so a statement the coverage read brings is a new set of addresses, and taking it out
+    // again brings back the set whose refusal the line counted.
     await act(async () => {
-      client.setQueryData(
-        issueCommentsQuery(KEY).queryKey,
-        TWO_THREADS.filter((comment) => comment.id !== "reply-b")
-      );
+      client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead(["r1"]));
     });
     await waitFor(() =>
       expect(
         view.queryByText(STATE_LINES.names_unreadable),
-        "the names' line stayed once the names of the smaller set answered"
+        "the names' line stayed once the names of the new set answered"
       ).toBeNull()
     );
     names.mockReturnValueOnce(new Promise<never>(() => {}) as never);
     await act(async () => {
-      client.setQueryData(issueCommentsQuery(KEY).queryKey, [...TWO_THREADS]);
+      client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
     });
     const words = await waitFor(() => view.getByText(STATE_LINES.names_unreadable));
     expect(words, "the names' line said again a refusal it had counted").not.toHaveAttribute(

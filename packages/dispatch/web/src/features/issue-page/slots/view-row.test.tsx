@@ -4,7 +4,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../../api/client";
-import { issueResultsQuery, referenceTargetsQuery } from "../../../api/queries";
+import { issueResultsViewQuery, referenceTargetsQuery } from "../../../api/queries";
 import type {
   ArtifactBlock,
   MyRepliesResponse,
@@ -20,8 +20,9 @@ import { replyRow } from "../../threads/replies-fixture";
 import { decisionsRead, issueDetails, SPEC_SLUG } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { TWO_THREADS } from "../outline-fixtures";
-import { FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER } from "../page-words";
+import { FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER, type Preset } from "../page-words";
 import type { Filter } from "../presets";
+import { sentTreeReads, spyTreeReads } from "../view-reads-fixtures";
 import { ProvidersSlot } from "./providers";
 import { ViewRowSlot } from "./view-row";
 
@@ -106,41 +107,33 @@ const DAEMON_THREAD = replyRow("daemon-thread", {
   root_author: { id: `legion-daemon:${issueDetails().project}`, kind: "session" },
 });
 
-/** Answers every read the row reaches: the tree's six reads, the documents' blocks, the reader,
- *  the names, and the reader's unread threads, with no thread. A case changes the answer of the
- *  read it holds out or fails. */
+/** Answers every read the row reaches: the tree's reads in each shape a view reads them in
+ *  (`spyTreeReads`), the documents' blocks, the reader, the names, and the reader's unread
+ *  threads, with no thread. A case changes the answer of the read it holds out or fails. */
 function answerReads() {
+  const { restore: _restore, ...tree } = spyTreeReads({ comments: TWO_THREADS });
   return {
-    asks: spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
+    ...tree,
     blocks: spyOn(api, "getArtifactBlocks").mockImplementation(
       (id: string) =>
         Promise.resolve(
           id === "artifact-spec" ? [requirementBlock("r1"), requirementBlock("r2")] : []
         ) as never
     ),
-    comments: spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
-    coverage: spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-    decisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
-      open_questions: [],
-    } as never),
-    messages: spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
     names: spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
     replies: spyOn(api, "listMyReplies").mockResolvedValue(unreadReplies([])),
-    results: spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
     who: spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
   };
 }
 
-/** The view row of the fixtures' issue at `path`, its own address unless given, under the page's
- *  providers. Each case draws it at 1440 px (`DESKTOP_WIDTH`), from 1280 px up, where the row
- *  draws the controls as toggles. */
-function renderViewRow(client: QueryClient, path = presetPath(KEY, "conversation")) {
+/** The view row of the fixtures' issue at `path`, the address of `preset`'s own view unless
+ *  given, under the page's providers. Each case draws it at 1440 px (`DESKTOP_WIDTH`), from
+ *  1280 px up, where the row draws the controls as toggles. */
+function renderViewRow(client: QueryClient, path?: string, preset: Preset = "conversation") {
   const issue = issueDetails();
-  const route = { key: issue.key, kind: "conversation" } as const;
+  const route = { key: issue.key, kind: preset } as const;
   return render(
-    <MemoryRouter initialEntries={[path]}>
+    <MemoryRouter initialEntries={[path ?? presetPath(KEY, preset)]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <ProvidersSlot issue={issue} route={route}>
@@ -292,12 +285,13 @@ test("the view row draws no count while a read of the tree stands failed", async
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
-  reads.results.mockRejectedValue(new Error("the results' read failed"));
+  // The results as Conversation reads them, with their standing fields alone (`VIEW_READS`).
+  reads.narrowedResults.mockRejectedValue(new Error("the results' read failed"));
   const view = renderViewRow(client);
   try {
     await waitFor(() =>
       expect(
-        client.getQueryState(issueResultsQuery(KEY).queryKey)?.status,
+        client.getQueryState(issueResultsViewQuery(KEY, { results: "standing" }).queryKey)?.status,
         "the results' read did not fail"
       ).toBe("error")
     );
@@ -357,42 +351,55 @@ test("the view row draws no count while the reader's login is out, and the real 
 // Under a words filter a plan task's or a callout's words come from the names read alone, so
 // until that read answered Plan matched none of the issue's steps and drew 0 as its count, which a
 // names read that failed left for good. Under one the row draws no count, unit word or flag until
-// the names are held, and the real counts once they are.
+// the names are held, and the real counts once they are. A words filter names every node of the
+// tree on every view (dispatch://INFRA-6679 K5), so on Spec, which draws no step and names none
+// without one, the step's words are read all the same, and Plan counts it as Conversation does.
 test("under a words filter the view row draws no count while the names read is out, and the real counts once it has answered", async () => {
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-  const client = newClient();
-  const reads = answerReads();
-  // The spec holds a step too.
-  reads.blocks.mockImplementation(blocksWithStep);
-  // The names read, held out until the case answers it with the step's words.
-  const names = Promise.withResolvers<{ targets: ReferenceTarget[] }>();
-  reads.names.mockReturnValue(names.promise as never);
-  const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
-  try {
-    // The names are read once every other read of the tree has answered.
-    await waitFor(() => expect(reads.names, "the names were never read").toHaveBeenCalled());
-    expect(client.isFetching(), "a read other than the names' is still out").toBe(1);
-    expect(drawnCounts(view.container), "the row drew a count with the names read out").toEqual({});
-    expect(
-      view.getByRole("toolbar").textContent,
-      "a control drew more than its name with the names read out"
-    ).toBe(NAMES_ALONE);
-
-    await act(async () =>
-      names.resolve({
-        targets: [{ gone: false, kind: "block", name: "Hang the lanterns first.", ref: STEP }],
-      })
-    );
-    await waitFor(() =>
+  for (const preset of ["conversation", "spec"] as const) {
+    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const client = newClient();
+    const reads = answerReads();
+    // The spec holds a step too.
+    reads.blocks.mockImplementation(blocksWithStep);
+    // The names read, held out until the case answers it with the step's words.
+    const names = Promise.withResolvers<{ targets: ReferenceTarget[] }>();
+    reads.names.mockReturnValue(names.promise as never);
+    const view = renderViewRow(client, `${presetPath(KEY, preset)}?q=lanterns`, preset);
+    try {
+      // The names are read once every other read of the tree has answered.
+      await waitFor(() =>
+        expect(reads.names, `the names were never read on ${preset}`).toHaveBeenCalled()
+      );
+      expect(client.isFetching(), `a read other than the names' is still out on ${preset}`).toBe(1);
       expect(
-        drawnCounts(view.container).plan,
-        "Plan did not count the step its words match once the names read had answered"
-      ).toBe("1")
-    );
-  } finally {
-    view.unmount();
-    restoreMatchMedia();
-    for (const spy of Object.values(reads)) spy.mockRestore();
+        reads.names.mock.calls.some(([refs]) => refs.includes(STEP)),
+        `the names read on ${preset} did not ask for the step's address`
+      ).toBe(true);
+      expect(
+        drawnCounts(view.container),
+        `the row drew a count with the names read out on ${preset}`
+      ).toEqual({});
+      expect(
+        view.getByRole("toolbar").textContent,
+        `a control drew more than its name with the names read out on ${preset}`
+      ).toBe(NAMES_ALONE);
+
+      await act(async () =>
+        names.resolve({
+          targets: [{ gone: false, kind: "block", name: "Hang the lanterns first.", ref: STEP }],
+        })
+      );
+      await waitFor(() =>
+        expect(
+          drawnCounts(view.container).plan,
+          `Plan did not count the step its words match once the names read had answered on ${preset}`
+        ).toBe("1")
+      );
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+      for (const spy of Object.values(reads)) spy.mockRestore();
+    }
   }
 });
 
@@ -557,6 +564,139 @@ test("with no filter the view row draws the real counts while the names read is 
       client.isFetching({ queryKey: ["reference-targets"] }),
       "the names read is not out"
     ).toBe(1);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    for (const spy of Object.values(reads)) spy.mockRestore();
+  }
+});
+
+/** The reads of the tree each view's row sends on its first load (dispatch://INFRA-6679's "Who
+ *  reads what on each view"), the decisions document being the fixtures' (`issueDetails`). */
+const VIEW_ROW_SENDS: Readonly<Record<Preset, readonly string[]>> = {
+  conversation: [
+    "asks",
+    "comments",
+    "coverage",
+    "messages?outline=true",
+    "results?results=standing",
+  ],
+  dashboard: [
+    "asks?words=none",
+    "comments?artifact=artifact-decisions",
+    "coverage?words=none",
+    "results?results=standing&check_words=none",
+  ],
+  decisions: [
+    "asks",
+    "comments?artifact=artifact-decisions",
+    "coverage?words=none",
+    "results?results=standing&check_words=none",
+  ],
+  plan: [
+    "asks?words=none",
+    "comments?artifact=artifact-decisions",
+    "coverage?words=none",
+    "results?results=standing&check_words=none",
+  ],
+  spec: [
+    "asks",
+    "comments?artifact=artifact-decisions",
+    "coverage",
+    "results?results=standing&check_words=none",
+  ],
+  threads: [
+    "asks?words=none",
+    "comments?artifact=artifact-decisions",
+    "coverage?words=none",
+    "results?results=standing&check_words=none",
+  ],
+  verification: [
+    "asks?words=none",
+    "comments?artifact=artifact-decisions",
+    "coverage",
+    "results?results=drawn",
+  ],
+};
+
+/** The whole lists the box's writer the page's providers mount reads of its own
+ *  (`outline-writer.tsx`), which are no read of the view row's tree. */
+const WRITER_READS: readonly string[] = ["asks", "comments", "messages"];
+
+// Each view's row counts over the tree as that view reads it, so it sends the view's reads of
+// the tree and no other - the asks and the coverage without their words where the view draws
+// none, the decisions document's comments, and no messages but on Conversation - and draws the
+// same counts on every view, each count read off the same nodes.
+test("the view row of each view sends that view's reads of the tree, and draws the same counts", async () => {
+  for (const preset of PRESET_ORDER) {
+    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const client = newClient();
+    const reads = answerReads();
+    reads.decisions.mockResolvedValue(decisionsRead([]) as never);
+    const view = renderViewRow(client, undefined, preset);
+    try {
+      await waitFor(() =>
+        expect(
+          drawnCounts(view.container),
+          `the row did not draw the real counts on ${preset}`
+        ).toEqual(ANSWERED_COUNTS)
+      );
+      await waitFor(() => expect(client.isFetching(), `a read is still out on ${preset}`).toBe(0));
+      const expected = VIEW_ROW_SENDS[preset];
+      expect(
+        sentTreeReads(reads).filter(
+          (read) => expected.includes(read) || !WRITER_READS.includes(read)
+        ),
+        `the row on ${preset} sent other reads of the tree`
+      ).toEqual([...expected]);
+      expect(
+        reads.names.mock.calls.length > 0,
+        `the row on ${preset} sent ${reads.names.mock.calls.length === 0 ? "no" : "a"} names read`
+      ).toBe(preset !== "dashboard" && preset !== "threads");
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+      for (const spy of Object.values(reads)) spy.mockRestore();
+    }
+  }
+});
+
+// Plan reads the asks without their words for its counts (K8), but a words filter matches on
+// each node's words: under one Plan reads the asks whole, so a closed question whose words alone
+// hold the filter's word is counted by Decisions as it was before the cut.
+test("under a words filter on Plan the Decisions count holds a closed question its words match", async () => {
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const client = newClient();
+  const reads = answerReads();
+  reads.asks.mockResolvedValue([
+    {
+      answer: { at: "2026-11-06T00:00:00Z", selected: [], text: "Yes.", user: "alice" },
+      artifact_id: null,
+      author: { id: "session-architect", kind: "session" },
+      block_id: null,
+      created_at: "2026-11-05T02:00:00Z",
+      id: "ask-lanterns",
+      issue_key: KEY,
+      kind: "question",
+      multiple: false,
+      options: [],
+      question: "Shall we hang the lanterns before the gate?",
+      state: "answered",
+    },
+  ] as never);
+  const view = renderViewRow(client, `${presetPath(KEY, "plan")}?q=lanterns`, "plan");
+  try {
+    await waitFor(() =>
+      expect(
+        drawnCounts(view.container),
+        "Decisions did not count the closed question its words match under the filter on Plan"
+      ).toEqual({ decisions: "1", plan: "0", spec: "0", verification: "0" })
+    );
+    expect(reads.asks, "Plan read no whole asks under the words filter").toHaveBeenCalled();
+    expect(
+      reads.asksWithoutWords,
+      "Plan read the asks without their words under the words filter"
+    ).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     restoreMatchMedia();

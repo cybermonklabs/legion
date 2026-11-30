@@ -41,6 +41,7 @@ import { ANSWER_LINES, CONTROL_LABELS, issueStatusWord, STATE_LINES } from "./pa
 import { nearestScroll, scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
 import { useIssueSubscribers } from "./useIssueSubscribers";
+import { readsAddress } from "./view-reads";
 
 /** What each of Details' three places below is handed: the issue as the details slot reads it,
  *  and the reader's own state of every issue. */
@@ -472,7 +473,7 @@ function AddressedHistoryTurn({
   search: string;
 }): null {
   const following = useFollowing();
-  const { reads, readsHeld, root } = useOutlineReads(issue);
+  const { reads, readsHeld, root } = useOutlineReads(issue, readsAddress(address, route, search));
   const { reveal } = useAddressTarget(root, address);
   const fallback = useAddressFallback({
     address,

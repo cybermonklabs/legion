@@ -50,6 +50,7 @@ import { ViewPlanSlot } from "../slots/view-plan";
 import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
 import { issueAsksQuery } from "../useIssueTree";
+import { VIEW_READS } from "../view-reads";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
 
 /**
@@ -1034,6 +1035,22 @@ function slotClient({
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   for (const read of ["comments", "issue-messages"]) client.setQueryData([read, KEY], []);
+  // The reads as Plan reads them for its counts (`VIEW_READS`): the asks and the coverage
+  // without their words, and the results with their standing fields alone.
+  const plan = VIEW_READS.plan({ decisionsDocument: undefined, key: KEY });
+  client.setQueryData(plan.asks.queryKey, []);
+  client.setQueryData(plan.coverage.queryKey, {
+    gaps: [],
+    has_plan: true,
+    issue: KEY,
+    requirements: [],
+    spec_artifact_id: SPEC_ARTIFACT,
+  });
+  client.setQueryData(plan.results.queryKey, {
+    checks: [],
+    issue: KEY,
+    verification_artifact_id: "",
+  });
   if (planHeld) {
     client.setQueryData(artifactBlocksQuery(PLAN_ARTIFACT).queryKey, [
       taskBlock("t1"),
@@ -1051,7 +1068,7 @@ type DrawnSlot = RenderResult & { readonly redraw: (issue: IssueDetails) => void
  *  page draws a view in (`slots/stage.tsx`), with the providers the page draws every slot under
  *  (`slots/providers.tsx`). */
 function renderSlot(client: QueryClient, shown: IssueDetails): DrawnSlot {
-  const route = { key: KEY, kind: "issue" } as const;
+  const route = { key: KEY, kind: "plan" } as const;
   const draw = (issue: IssueDetails): ReactNode => (
     <MemoryRouter>
       <QueryClientProvider client={client}>

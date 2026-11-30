@@ -1,4 +1,5 @@
 import { isCheck, type TreeNode } from "./issue-tree";
+import { everythingOpened } from "./tree-keys";
 
 /**
  * How much of the issue's tree is drawn. Pure, over the model `issue-tree.ts` builds, so the
@@ -244,6 +245,46 @@ export function treeRows(
   };
   walk(root, 1, above);
   return rows;
+}
+
+/**
+ * `opened` with the chain down to a node held open (`IssueTree`): each branch of `held` unfolded
+ * and taken out of the reader's folds, and each of `path` opened past the drawn levels too, so
+ * the node is a row of its own at any depth. For an address's node, `held` is `path` but for the
+ * branches the reader folded since the address was followed; a key or the page's opening that
+ * goes to a node holds its whole path.
+ */
+export function withPathOpen(
+  opened: OpenedBranches,
+  held: readonly string[],
+  path: readonly string[]
+): OpenedBranches {
+  return {
+    branches: new Set([...opened.branches, ...held]),
+    closed:
+      held.length === 0 || opened.closed.size === 0
+        ? opened.closed
+        : new Set([...opened.closed].filter((id) => !held.includes(id))),
+    deeper: new Set([...opened.deeper, ...path]),
+  };
+}
+
+/**
+ * What an outline draws open on its first draw, before the reader opens or folds anything
+ * (`IssueTree`): under a filter every branch of the view (`everythingOpened`), with no filter on
+ * none but what the frontier opens (`NOTHING_OPENED`), and over either the chain `path` down to
+ * the node the address names held open (`withPathOpen`). The rows that draw are `treeRows` over
+ * the view's root with it, the same at every width before the reader acts: below 1024 px the
+ * outline draws one level under its root, which on that draw opens nothing the frontier and the
+ * path do not, and its zoom to the address's parent draws a part of those rows.
+ */
+export function firstFold(
+  root: TreeNode,
+  path: readonly string[],
+  filtering: boolean
+): OpenedBranches {
+  const opened = filtering ? everythingOpened(root) : NOTHING_OPENED;
+  return path.length === 0 ? opened : withPathOpen(opened, path, path);
 }
 
 /** The nodes above the one the outline is rooted at, outermost first: the breadcrumb a reader

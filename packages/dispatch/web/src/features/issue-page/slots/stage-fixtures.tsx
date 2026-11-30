@@ -13,7 +13,7 @@ import {
 } from "react-router-dom";
 
 import { ApiError, api } from "../../../api/client";
-import type { IssueDetails } from "../../../api/types";
+import type { Comment, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { MarginProvider } from "../../margin/margin-context";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
@@ -251,29 +251,43 @@ export function commentGone(): Mock<typeof api.getComment> {
   );
 }
 
-/** Every read the page's tree is built from, answered with nothing, and who is reading. */
+/** Every read the page's tree is built from, answered with nothing, in each shape a view reads
+ *  it in (`view-reads.ts`), and who is reading. The comment route (`GET /api/v1/comments/{id}`),
+ *  which a view that reads no whole comments reads the thread of an addressed comment through,
+ *  answers from what the comments read answers, as the server does from the same comments: each
+ *  comment with the replies whose `reply_to` names it, and 404 for an id none of them has. A case
+ *  that holds or refuses the comments read holds or refuses the comment route with it. */
 export function stubReads(): { mockRestore(): void }[] {
+  const coverage = {
+    gaps: [],
+    has_plan: false,
+    issue: KEY,
+    requirements: [],
+    spec_artifact_id: "",
+  };
+  const results = { checks: [], issue: KEY, verification_artifact_id: "" };
   return [
-    spyOn(api, "getIssueCoverage").mockResolvedValue({
-      gaps: [],
-      has_plan: false,
-      issue: KEY,
-      requirements: [],
-      spec_artifact_id: "",
-    }),
+    spyOn(api, "getIssueCoverage").mockResolvedValue(coverage),
+    spyOn(api, "getIssueCoverageWithoutWords").mockResolvedValue(coverage),
     spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
       open_questions: [],
     }),
-    spyOn(api, "getIssueResults").mockResolvedValue({
-      checks: [],
-      issue: KEY,
-      verification_artifact_id: "",
-    }),
+    spyOn(api, "getIssueResults").mockResolvedValue(results),
+    spyOn(api, "getNarrowedIssueResults").mockResolvedValue(results as never),
     spyOn(api, "getIssueReferences").mockResolvedValue({ members: [], truncated: false }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    spyOn(api, "listIssueAsksWithoutWords").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "getComment").mockImplementation(async (id: string) => {
+      const comments: readonly Comment[] = await api.listComments(KEY);
+      const comment = comments.find((one) => one.id === id);
+      if (comment === undefined) {
+        throw new ApiError(404, { code: "NOT_FOUND", error: "no such comment" });
+      }
+      return { comment, replies: comments.filter((one) => one.reply_to === id) } as never;
+    }),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),

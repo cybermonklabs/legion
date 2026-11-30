@@ -272,12 +272,15 @@ function countOf(root: TreeNode, type: NodeType, counts: (node: TreeNode) => boo
 /** The decisions of the view that restate a person's answer: the sections of `decisions.md`
  *  the tree hangs under the answered question they name. The Decisions filter draws that
  *  answer as the decision and the section as no entry (R2, R9, `decisions-filter/
- *  decisions-parts.ts`), so its count leaves them out. */
+ *  decisions-parts.ts`), so its count leaves them out. An ask read without its words holds no
+ *  answer to draw and says it was answered all the same (`TreeNode.answered`), so a view that
+ *  read the asks for its counts alone counts as one that read them whole. */
 function restatedAnswers(root: TreeNode): number {
   const found = new Set<string>();
   const walk = (node: TreeNode): void => {
+    const answered = node.answer !== undefined || node.answered === true;
     for (const child of node.children) {
-      if (node.type === "ask" && node.answer !== undefined && child.type === "decision") {
+      if (node.type === "ask" && answered && child.type === "decision") {
         found.add(child.id);
       }
       walk(child);

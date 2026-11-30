@@ -298,7 +298,7 @@ const dashboardRepliesQuery = (key: string) =>
     queryFn: () => api.listMyReplies({ issue: key, state: "unread" }),
   });
 
-export { dashboardRepliesQuery, isDaemon };
+export { dashboardRepliesQuery, decisionChangesQuery, isDaemon };
 
 /** What waits on the reader, as `useWaitingItems` answers it. */
 export interface WaitingView {

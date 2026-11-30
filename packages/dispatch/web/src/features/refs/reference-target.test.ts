@@ -17,9 +17,10 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { whoAmIQuery } from "../../api/queries";
+import { issueBriefQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { Agent, GraphReferences, IssueReferenceSummary } from "../../api/types";
+import { MarginSlotProvider } from "../issue-page/margin-slot";
 import { refocus } from "../issue-page/window-focus-fixture";
 import { comment as commentFixture } from "../margin/margin-fixture";
 import { agentsQuery } from "./agent-registry";
@@ -987,4 +988,59 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     title: undefined,
   });
   expect(listAgents).not.toHaveBeenCalled();
+});
+
+// dispatch://INFRA-6679 K6: on the new issue page, which reads its own issue whole or brief
+// before any row cites it, a reference to that issue's document is named from that read and sends
+// no summary read of its own; on every other page the reference reads the summary, as it did.
+test("a document of an issue the new page holds the read of is named from that read, with no summary read", async () => {
+  const reads = spyReads();
+  const route: DispatchReferenceRoute = { key: "CORE-1", kind: "artifact", slug: "design" };
+  const held = {
+    artifacts: [
+      {
+        id: "doc-1",
+        kind: "doc",
+        name: "design.md",
+        primary: true,
+        slug: "design",
+        versions: [{ number: 1 }, { number: 3 }],
+      },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Design decision",
+  };
+  const drawer = { open: false, page: undefined, setOpen: () => {}, setPage: () => {} };
+  for (const [read, queryKey] of [
+    ["whole", issueQuery("CORE-1").queryKey],
+    ["brief", issueBriefQuery("CORE-1").queryKey],
+  ] as const) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(queryKey, held as never);
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(MarginSlotProvider, { children, drawer, drawsSlot: true })
+      );
+    const view = renderHook(() => useReferenceTarget(route, { text: false }), { wrapper });
+    await waitFor(() => expect(view.result.current.title, `the ${read} read`).toBe("design.md"));
+    expect(view.result.current.missing).toBe(false);
+    view.unmount();
+  }
+  expect(
+    reads.getIssueSummary,
+    "the new page read the summary of its own document"
+  ).not.toHaveBeenCalled();
+  // Off the new page the same reference reads the summary, the issue read held or not.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(issueQuery("CORE-1").queryKey, held as never);
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client: queryClient }, children);
+  const view = renderHook(() => useReferenceTarget(route, { text: false }), { wrapper });
+  await waitFor(() => expect(view.result.current.title).toBe("design.md"));
+  expect(reads.getIssueSummary).toHaveBeenCalledTimes(1);
+  view.unmount();
 });

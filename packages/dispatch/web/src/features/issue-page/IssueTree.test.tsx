@@ -35,7 +35,13 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
-import { issueCoverageQuery, issueResultsQuery, referenceTargetsQuery } from "../../api/queries";
+import {
+  issueCoverageQuery,
+  issueCoverageWithoutWordsQuery,
+  issueResultsQuery,
+  issueResultsViewQuery,
+  referenceTargetsQuery,
+} from "../../api/queries";
 import type {
   Artifact,
   Comment,
@@ -115,7 +121,7 @@ import { FAILED_READ_RETRY } from "./slots/failed-read-line";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
 import { TAB_STOP_ROW } from "./tree-focus";
-import { issueAsksQuery } from "./useIssueTree";
+import { issueAsksQuery, issueAsksWithoutWordsQuery } from "./useIssueTree";
 import type { OnEditing, OnEditor } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
 
@@ -9260,18 +9266,32 @@ test("a crumb of a deleted comment draws its deleted line, and an edited one's s
 
 /** Seeds `client` with the reader and every read the body's tree is built from (`slots/body.tsx`),
  *  each answered empty, but the comments', which answer `comments` and are left unread where
- *  none are given. */
+ *  none are given: each under the key every view reads it by (`VIEW_READS`) - whole, and in each
+ *  shape a view narrows it to - and the results under the whole read's key too, which a words
+ *  filter reads. */
 function seedBodyReads(
   client: QueryClient,
   { comments }: { readonly comments?: readonly Comment[] } = {}
 ): void {
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   client.setQueryData(issueCoverageQuery(KEY).queryKey, { requirements: [] } as never);
+  client.setQueryData(issueCoverageWithoutWordsQuery(KEY).queryKey, {
+    requirements: [],
+  } as never);
   client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
+  for (const view of [
+    { results: "drawn" },
+    { results: "standing" },
+    { checkWords: "none", results: "standing" },
+  ] as const) {
+    client.setQueryData(issueResultsViewQuery(KEY, view).queryKey, { checks: [] } as never);
+  }
   client.setQueryData(["decisions", KEY], { decisions: [], document: null, open_questions: [] });
   client.setQueryData(["asks", KEY], []);
+  client.setQueryData(issueAsksWithoutWordsQuery(KEY).queryKey, []);
   if (comments !== undefined) client.setQueryData(["comments", KEY], comments);
   client.setQueryData(["issue-messages", KEY], []);
+  client.setQueryData(["issue-messages", KEY, { outline: true }], []);
 }
 
 // The reviewer's finding on the outline's empty line: a tree with no node is also one whose reads
@@ -9283,7 +9303,7 @@ function seedBodyReads(
 test("the outline says the issue holds nothing only once the reads its nodes come from have answered", async () => {
   setViewport(1440);
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
-  const route = { key: KEY, kind: "issue" } as const;
+  const route = { key: KEY, kind: "conversation" } as const;
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -9459,7 +9479,7 @@ test("with no filter the outline says the issue holds nothing while the names re
   );
   try {
     const { client, view } = renderAddressedBody(
-      buildIssuePath({ key: KEY, kind: "issue" }),
+      presetPath(KEY, "conversation"),
       [],
       BodySlot,
       issueDetails()
@@ -9504,7 +9524,7 @@ test("a tree given no empty line draws none for an issue that holds nothing", ()
 test("the outline mounted again past 30 s reads none of the reads it waits on again", async () => {
   setViewport(1440);
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
-  const route = { key: KEY, kind: "issue" } as const;
+  const route = { key: KEY, kind: "conversation" } as const;
   // The app's client's `staleTime` (`main.tsx`), which a read that sets none of its own takes.
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
@@ -9653,7 +9673,7 @@ test("Back to an address after a fold on its path draws its node again", async (
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
+    const body = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
     const { container } = body.view;
     await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
     await body.follow(buildIssuePath({ id: "reply-b", key: KEY, kind: "comment" }));
@@ -9686,7 +9706,7 @@ test("a comment's address followed while the reader is zoomed into another branc
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
+    const body = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
     const { container } = body.view;
     await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
     await user.keyboard(".");
@@ -10453,7 +10473,7 @@ test("a failed names read draws its line over the tree with every row drawn, and
   names.mockRejectedValueOnce(serverDown());
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
   try {
-    const { view } = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
+    const { view } = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
     const { container } = view;
     const { inTree, line, overTree, retry } = await failedLines(container, 1, "names");
     expect(line.querySelector('[role="alert"]')?.textContent).toBe(STATE_LINES.names_unreadable);
@@ -10485,23 +10505,25 @@ test("a failed names read draws its line over the tree with every row drawn, and
 });
 
 // A names line that stands again for a failure it already counted has said it, and is drawn
-// without speaking. The names read of the tree's set is refused; a comment goes, the names read of
-// the smaller set answers, and the line leaves. The comment comes back: the names read is back on
-// the first set, which holds no answer and the refusal the line counted, and runs again, so the
-// line stands again, its words and its Retry drawn with no live role.
+// without speaking. The names read of the tree's set is refused; a thread the outline draws goes,
+// the names read of the smaller set answers, and the line leaves. The thread comes back: the names
+// read is back on the first set, which holds no answer and the refusal the line counted, and runs
+// again, so the line stands again, its words and its Retry drawn with no live role. The names are
+// read for the rows drawn alone (dispatch://INFRA-6679 K5), and the frontier draws each thread's
+// head folded here, so the thread that goes is one whose head is drawn.
 test("a names line that stands again for a failure it counted is drawn without speaking", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   names.mockRejectedValueOnce(serverDown());
   const out = Promise.withResolvers<never>();
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
+    const body = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
     const { container } = body.view;
     await failedLines(container, 1, "names");
     await act(async () => {
       body.client.setQueryData(
         ["comments", KEY],
-        TWO_THREADS.filter((comment) => comment.id !== "reply-b")
+        TWO_THREADS.filter((comment) => comment.id !== "head-b" && comment.reply_to !== "head-b")
       );
     });
     await failedLinesGone(container, "names");
@@ -10827,14 +10849,14 @@ test("a failed results read draws its line over the tree, and the page opens on 
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
-  const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
+  const results = spyOn(api, "getNarrowedIssueResults").mockRejectedValue(serverDown());
   try {
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
       StageSlot,
       undefined,
-      [["asks", KEY], issueResultsQuery(KEY).queryKey]
+      [["asks", KEY], issueResultsViewQuery(KEY, { results: "standing" }).queryKey]
     );
     const { container } = view;
     const { inTree, line, overTree } = await failedLines(container, 1, "results");
@@ -10872,14 +10894,14 @@ test("with the asks and the results reads failed, the page opens on the asks' Re
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
-  const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
+  const results = spyOn(api, "getNarrowedIssueResults").mockRejectedValue(serverDown());
   try {
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
       TWO_THREADS,
       StageSlot,
       undefined,
-      [["asks", KEY], issueResultsQuery(KEY).queryKey]
+      [["asks", KEY], issueResultsViewQuery(KEY, { results: "standing" }).queryKey]
     );
     const { container } = view;
     await failedLines(container, 2, "asks and results");
@@ -10960,7 +10982,7 @@ test("a failed asks read that answers with a question that waits before its Retr
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
-  const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
+  const results = spyOn(api, "getNarrowedIssueResults").mockRejectedValue(serverDown());
   const frames = framesByHand();
   try {
     const body = renderAddressedBody(
@@ -10968,7 +10990,7 @@ test("a failed asks read that answers with a question that waits before its Retr
       TWO_THREADS,
       StageSlot,
       undefined,
-      [["asks", KEY], issueResultsQuery(KEY).queryKey]
+      [["asks", KEY], issueResultsViewQuery(KEY, { results: "standing" }).queryKey]
     );
     const { container } = body.view;
     await failedLines(container, 2, "asks and results");
@@ -11612,7 +11634,14 @@ function standInViews(container: HTMLElement): (string | null)[] {
 test("under a view whose slot is not filled, an item's address beside the view's draws the body: it lands on the item's row, or says the issue holds none", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const read = spyOn(api, "getComment").mockRejectedValue(noSuchComment());
+  // The comment route answers from the issue's comments, as the server does: a view that reads
+  // no whole comments reads the addressed comment's thread through it (`ViewReads.items`), and
+  // it answers 404 for an id none of them has.
+  const read = spyOn(api, "getComment").mockImplementation(async (id: string) => {
+    const comment = TWO_THREADS.find((one) => one.id === id);
+    if (comment === undefined) throw noSuchComment();
+    return { comment, replies: TWO_THREADS.filter((one) => one.reply_to === id) } as never;
+  });
   try {
     for (const preset of VIEW_PRESETS) {
       (document.activeElement as HTMLElement | null)?.blur();
@@ -11845,7 +11874,7 @@ async function dropFocusedComment(
   then?: (user: UserEvent, client: QueryClient) => Promise<void>
 ): Promise<{ readonly container: HTMLElement; readonly unmount: () => void }> {
   const user = userEvent.setup();
-  const body = renderAddressedBody(`/issues/${KEY}`, THREE_COMMENTS);
+  const body = renderAddressedBody(presetPath(KEY, "conversation"), THREE_COMMENTS);
   const { container } = body.view;
   await waitFor(() => expect(focusedRow(container)).toBe("first"));
   await user.keyboard(focus);
@@ -11981,7 +12010,7 @@ test("a press on the fold control over the focused row, the tree's last, drops t
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   try {
-    const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
+    const body = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
     const { container } = body.view;
     await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
     await user.keyboard("{End}");
@@ -12035,7 +12064,9 @@ test("the cycle key that drops the focused row from the view hands the focus to 
 // out as `t c` and Back leave it out, and the reply it matched, which it drew under its thread
 // with every branch open, is folded away under that thread as the frontier draws the tree again.
 // The tree the rows come from is another one, as after a read, but at a new address, so the row
-// now in the reply's place takes the focus.
+// now in the reply's place takes the focus. The filter's address opens Conversation, and `t c`
+// writes Conversation's own address, which the outline is drawn under; the issue's own address
+// opens Dashboard, which draws no outline.
 test("an address followed that drops the focused row, the words filter turned off, hands the focus to the row now in its place", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -12047,7 +12078,7 @@ test("an address followed that drops the focused row, the words filter turned of
     await user.keyboard("j");
     await waitFor(() => expect(focusedRow(container)).toBe("reply-b"));
 
-    await body.follow(`/issues/${KEY}`);
+    await body.follow(presetPath(KEY, "conversation"));
     await waitFor(() => expect(rowsFor(container, "reply-b")).toEqual([]));
     expect(
       focusedRow(container),
@@ -12980,7 +13011,7 @@ test("an item followed again after its read failed draws no failure while its re
   try {
     const body = renderAddressedBody(address, TWO_THREADS);
     await waitFor(() => body.view.getByRole("heading", { name: "Couldn't load this comment" }));
-    await body.follow(buildIssuePath({ key: KEY, kind: "issue" }));
+    await body.follow(presetPath(KEY, "conversation"));
     await waitFor(() => expect(rowsFor(body.view.container, "head-a")).not.toEqual([]));
 
     const again = Promise.withResolvers<never>();
@@ -13321,6 +13352,9 @@ test("a failed read of an id written short, of an ask and of a message draws a R
   setViewport(1440);
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  // The tree reads a message an address names in its whole thread (`ViewReads.items`), which
+  // fails as the landing's read of it does, the server being down.
+  const thread = spyOn(api, "getMessageThread").mockRejectedValue(serverDown());
   const reads = [
     {
       name: "a comment's id written short",
@@ -13366,6 +13400,7 @@ test("a failed read of an id written short, of an ask and of a message draws a R
     }
   } finally {
     names.mockRestore();
+    thread.mockRestore();
     for (const { read } of reads) read.mockRestore();
   }
 });

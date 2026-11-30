@@ -15,6 +15,7 @@ import { filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
+import { readsAddress } from "../view-reads";
 
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
@@ -28,7 +29,12 @@ import { useIssueKeymap } from "../useIssueKeymap";
  * decision `waiting` until the login answers, so the Decisions flag would omit decisions that
  * need review. Under a words filter (`?q=`) they wait for the names (`namesHeld`), since the
  * names supply the words of plan tasks and callouts. Without a words filter the counts do not
- * depend on the names.
+ * depend on the names. The tree is read as the active view reads it (`view-reads.ts`), so the
+ * row sends no read its view does not: each view reads what its counts need of each read -
+ * the asks and the coverage without their words where the view draws none, the comments of the
+ * decisions document, which hold the changes its review flag counts - and under a words filter,
+ * which matches on every node's words, the asks, the coverage and the results whole and the
+ * names of every node, so a filtered address keeps every count.
  *
  * The Threads control's count is read off no tree (dispatch://INFRA-5704/spec#b-r-control): it is
  * the number of the rows of Waiting on me, which the row reads itself (`useWaitingCount`) over the
@@ -46,7 +52,10 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
+  const { namesHeld, readsHeld, root } = useOutlineReads(
+    issue,
+    readsAddress(address, route, search)
+  );
   // Decisions' flag counts the decisions marked `waiting` for the reader.
   const viewer = useQuery(whoAmIQuery()).data?.login;
   // The four filter signals follow `?q=` and stay hidden until their reads are ready.

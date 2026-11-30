@@ -4,6 +4,7 @@ import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactElement, type ReactNode } from "react";
 
 import { countEngineParses } from "../../__tests__/display-trees";
+import { firstLoadRecord } from "../../__tests__/first-load-fixtures";
 import type {
   Artifact,
   ArtifactBlock,
@@ -33,10 +34,12 @@ import { usePlainHeadline } from "../refs/plain-text";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
+import { shaped } from "./decisions-filter/decisions-fixtures";
 import { chipName, drawnLine, FIRST_LINE_LIMIT, firstLineOf } from "./first-line";
 import { historyItem } from "./issue-address";
 import {
   buildIssueTree,
+  type IssueTreeReads,
   lineWordsRaw,
   type NodeChip,
   nodeWords,
@@ -3966,4 +3969,99 @@ test("a result node holds the server's reading of its observed text where the re
   const stored = nodeOf(root, "res-stored");
   expect(stored?.tree).toBeUndefined();
   expect(stored === undefined ? "" : nodeLineOf(stored)).toBe("Stored words only.");
+});
+
+/** The body of the first-load record `name` (`first-load-fixtures.ts`): the real handler's answer
+ *  to the read of `FLD-1` the record names, under its option or with none. */
+function firstLoad<Body>(name: string): Body {
+  return firstLoadRecord<Body>(name).body;
+}
+
+/** The results record `name` with its check `k-moved` failing at its basis: the seed's check
+ *  whose words moved under both its results, read with its pass taken out and its fail recorded
+ *  against its words now. The same change on every shape of the read, since each carries every
+ *  result's standing fields, so the seed holds a failing check in each. */
+function withFailingCheck(name: string): NonNullable<IssueTreeReads["results"]> {
+  const answer = structuredClone(firstLoad<{ checks: unknown[] | null }>(name));
+  for (const check of (answer.checks ?? []) as {
+    block_id: string;
+    results?: { check_words_moved?: boolean; verdict: string }[] | null;
+  }[]) {
+    if (check.block_id !== "k-moved") continue;
+    check.results = (check.results ?? [])
+      .filter((result) => result.verdict === "fail")
+      .map((result) => ({ ...result, check_words_moved: false }));
+  }
+  return answer as never;
+}
+
+// dispatch://INFRA-6679 (R2, K1, K3, K8): each view reads the tree's reads in the shape its first
+// draw needs, and the view row counts over that tree on every view. The narrowed answers are the
+// real handlers' (`testdata/first_load`), over one seeded issue whose checks pass, stand
+// retracted and out of date - and here one fails at its basis (`withFailingCheck`) - and whose
+// decision waits on the reader's review for a statement the coverage holds: built from each
+// view's shapes, the tree gives the four filter signals the whole reads give, the failing flag
+// and the review flag among them.
+test("the view row's four signals over each view's narrowed reads are those of the whole reads", () => {
+  // Each record seeds a database of its own, so the open asks one record's issue read names are
+  // another record's ids: the issue's open asks are left out, as every asks read holds each open
+  // ask, whole or without its words.
+  const issue: IssueDetails = { ...firstLoad<IssueDetails>("issue"), open_asks: [] };
+  const decisions: IssueDecisions = {
+    decisions: [
+      {
+        ...decision("d-one", "The decision.", []),
+        links: [shaped(`dispatch://${issue.key}/spec#b-r-one`)],
+        ref: `dispatch://${issue.key}/artifact/notes-md#b-d-one`,
+        waiting_review: true,
+      },
+    ],
+    document: null,
+    open_questions: [],
+  };
+  // The turns are left out of every shape: each record's seed numbers its rows from one in each
+  // table, so a comment's or a message's id is an ask's of another record, and its node would
+  // stand in the ask's place. No filter signal counts a turn: the comments count only through
+  // the Changes of a decisions document, which the seed holds none of.
+  const whole: IssueTreeReads = {
+    asks: firstLoad("asks"),
+    coverage: firstLoad("coverage"),
+    decisions,
+    issue,
+    results: withFailingCheck("results"),
+    viewer: "alice",
+  };
+  const signals = filterSignals(buildIssueTree(whole), "");
+  expect(signals.verification.flag, "the whole reads hold no failing check").toEqual({
+    count: 1,
+    word: "failing",
+  });
+  expect(signals.decisions.flag, "the whole reads hold no decision to review").toEqual({
+    count: 1,
+    word: "to_review",
+  });
+  // Each view's shapes (`VIEW_READS`).
+  const counts: IssueTreeReads = {
+    ...whole,
+    asks: firstLoad("asks.words-none"),
+    coverage: firstLoad("coverage.words-none"),
+    results: withFailingCheck("results.standing.check-words-none"),
+  };
+  const shapes: Readonly<Record<string, IssueTreeReads>> = {
+    conversation: { ...whole, results: withFailingCheck("results.standing") },
+    "dashboard, plan and threads": counts,
+    decisions: { ...counts, asks: whole.asks },
+    spec: { ...counts, asks: whole.asks, coverage: whole.coverage },
+    verification: {
+      ...counts,
+      coverage: whole.coverage,
+      results: withFailingCheck("results.drawn"),
+    },
+  };
+  for (const [view, reads] of Object.entries(shapes)) {
+    expect(
+      filterSignals(buildIssueTree(reads), ""),
+      `${view}'s reads give other signals than the whole reads`
+    ).toEqual(signals);
+  }
 });

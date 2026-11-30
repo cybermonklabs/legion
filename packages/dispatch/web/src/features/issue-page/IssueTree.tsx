@@ -68,6 +68,7 @@ import {
   type OpenedBranches,
   pathTo,
   treeRows,
+  withPathOpen,
   zoomBreadcrumb,
 } from "./tree-fold";
 import { everythingOpened, nodesInOrder, rowKeyOf } from "./tree-keys";
@@ -397,14 +398,16 @@ export function IssueTree({
           closed,
           heldPath.map((above) => above.id)
         );
+  // The same fold the names read takes the first draw's rows from (`useIssueTree`'s
+  // `drawnNodes`, over `firstFold`).
   const shown: OpenedBranches =
     heldPath.length === 0
       ? filtered
-      : {
-          branches: new Set([...filtered.branches, ...heldPath.map((above) => above.id)]),
-          closed: openPath(filtered.closed),
-          deeper: new Set([...filtered.deeper, ...path.map((above) => above.id)]),
-        };
+      : withPathOpen(
+          filtered,
+          heldPath.map((above) => above.id),
+          path.map((above) => above.id)
+        );
   // The fold is seeded with the path the breadcrumb holds, so a row is keyed by its path from
   // the issue whether or not the reader has zoomed: a body they pinned, the row they are
   // editing and the tree's one tab stop are held by that key, and a zoom either way leaves

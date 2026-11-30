@@ -11,11 +11,16 @@ import {
   useQueries,
   useQuery,
 } from "@tanstack/react-query";
-import { useContext } from "react";
+import { useContext, useMemo } from "react";
 
 import { ApiError, api, artifactVersionPath } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
-import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
+import {
+  issueBriefQuery,
+  issueCollaboratorsQuery,
+  issueQuery,
+  usersQuery,
+} from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   Artifact,
@@ -25,6 +30,7 @@ import type {
   CommentRead,
   DisplayTree,
   GraphReferences,
+  IssueDetails,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
   MessageRead,
@@ -673,6 +679,61 @@ function answeredNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
 }
 
+/** An issue read, whole or brief (`issueBriefQuery`), as a reference to the issue reads it: what
+ *  its summary read answers (`issueSummaryQuery`, `GET /issues/{key}/summary`) - the issue's
+ *  key, project, title and status, and every artifact in the order the issue read lists them,
+ *  each with its id, slug, name, kind, greatest version number (null for none) and whether it is
+ *  the spec - drawn from the read a page already holds. A brief read carries each artifact's
+ *  newest version alone, which is its greatest. */
+function heldSummary(
+  issue: Pick<IssueDetails, "key" | "project" | "status" | "title"> & {
+    readonly artifacts:
+      | readonly (Pick<Artifact, "id" | "kind" | "name" | "primary" | "slug"> & {
+          readonly versions: readonly { readonly number: number }[] | null;
+        })[]
+      | null;
+  }
+): IssueReferenceSummary {
+  return {
+    documents: (issue.artifacts ?? []).map((artifact) => {
+      const numbers = (artifact.versions ?? []).map((version) => version.number);
+      return {
+        id: artifact.id,
+        kind: artifact.kind,
+        latest_version: numbers.length === 0 ? null : Math.max(...numbers),
+        name: artifact.name,
+        primary: artifact.primary,
+        slug: artifact.slug,
+      };
+    }),
+    key: issue.key,
+    project: issue.project,
+    status: issue.status,
+    title: issue.title,
+  };
+}
+
+/**
+ * What a reference to the issue `key` and to its documents shows, on the new issue page, from
+ * the issue read the page holds of it (dispatch://INFRA-6679 K6): the page's own issue is read
+ * whole or brief before any row cites it, so a row citing it or one of its documents names them
+ * from that read and sends no summary read of its own (`heldSummary`). The read is watched and
+ * never sent, so it is undefined for an issue the page holds no read of, which a reference reads
+ * the summary of as it always has, and on every other page, today's issue page among them, which
+ * reads the summary as it did (`useNewIssuePageFreshness`).
+ */
+function useHeldIssueSummary(key: string | undefined): IssueReferenceSummary | undefined {
+  const watched = useNewIssuePageFreshness() === undefined ? undefined : key;
+  const whole = useReferenceQuery(
+    watched === undefined ? undefined : { ...issueQuery(watched), enabled: false }
+  );
+  const brief = useReferenceQuery(
+    watched === undefined ? undefined : { ...issueBriefQuery(watched), enabled: false }
+  );
+  const held = whole?.data ?? brief?.data;
+  return useMemo(() => (held === undefined ? undefined : heldSummary(held)), [held]);
+}
+
 /** Every read behind one drawn reference, each made through `useReferenceQuery`, since each
  *  waits on something the reference may not have at mount: a short id's whole id, a document's
  *  id, the registry's answer. */
@@ -744,9 +805,13 @@ export function useReferenceData(
         : goneBlockPost?.kind === "comment"
           ? goneBlockPost.id
           : undefined;
+  // A reference to an issue the new page holds the read of is named from that read, with no
+  // summary read (`useHeldIssueSummary`); every other reads the summary.
+  const held = useHeldIssueSummary(summaryKey);
   const issue = useReferenceQuery(
-    summaryKey === undefined ? undefined : issueSummaryQuery(summaryKey)
+    summaryKey === undefined || held !== undefined ? undefined : issueSummaryQuery(summaryKey)
   );
+  const issueSummary = held ?? issue?.data;
   const messageQueryResult = useReferenceQuery(
     message === undefined ? undefined : messageQuery(message.key, message.id)
   );
@@ -767,7 +832,7 @@ export function useReferenceData(
       : agentArtifact !== undefined
         ? sessionArtifact?.data
         : route?.kind === "artifact"
-          ? artifactAtAddress(issue?.data?.documents, route.slug)
+          ? artifactAtAddress(issueSummary?.documents, route.slug)
           : undefined;
   const text = useReferenceQuery(
     options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
@@ -863,7 +928,7 @@ export function useReferenceData(
     answeredNotFound(block?.error) &&
     (goneBlockPost === undefined || (post !== undefined && blockDeletion === null));
   return {
-    issue: issue?.data,
+    issue: issueSummary,
     artifact,
     markdown: textRead !== undefined && "markdown" in textRead ? textRead.markdown : undefined,
     markdownTree:
@@ -892,7 +957,7 @@ export function useReferenceData(
       (componentRoute !== undefined &&
         architecture?.data !== undefined &&
         component === undefined) ||
-      (route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined),
+      (route?.kind === "artifact" && issueSummary !== undefined && artifact === undefined),
     block: blockData,
     blockDeletion,
   };

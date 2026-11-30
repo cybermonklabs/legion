@@ -1,11 +1,5 @@
 import { primarySpec } from "../../api/issue-cache";
-import type {
-  CheckBlock,
-  CheckResult,
-  DisplayTree,
-  IssueCoverage,
-  IssueDetails,
-} from "../../api/types";
+import type { CheckBlock, CheckResult, DisplayTree, IssueDetails } from "../../api/types";
 import { newestTimeFirst } from "../../lib/timestamps";
 import { parseNodeReference } from "../refs/routes";
 import type { CheckState, StatementState } from "./page-words";
@@ -75,7 +69,7 @@ export function nodeIdOf(
  */
 export function coverageStatements(
   issue: Pick<IssueDetails, "artifacts" | "key" | "primary_artifact_id">,
-  coverage: IssueCoverage | undefined
+  coverage: { readonly requirements: readonly { readonly block_id: string }[] | null } | undefined
 ): (reference: string) => boolean {
   const specSlug = primarySpec(issue)?.slug ?? "";
   const statements = new Set(
@@ -129,7 +123,7 @@ export function coverageStatements(
  * that basis, so one check reads one state wherever it is drawn, each told apart by a word and a
  * shape (R15, R21).
  */
-function checkState(check: CheckStateReads): CheckState {
+function checkState(check: CheckStateReads<StandingFields>): CheckState {
   if ((check.results ?? []).length === 0) return "no-result";
   if (check.pass_stands === undefined) return "unreadable";
   if (check.pass_stands.answer === "yes") return "passed";
@@ -140,23 +134,34 @@ function checkState(check: CheckStateReads): CheckState {
   return standing.commit_stands?.answer === "other_commit" ? "older" : "failed";
 }
 
+/** The fields of a result a check's state is read from: its standing at its check's basis, who
+ *  withdrew it, its verdict, its commit and when it was recorded. A result a view reads for its
+ *  counts alone holds these and nothing else (`StandingResult`, dispatch://INFRA-6679 K1), so
+ *  each rule here reads a check from it as from the whole result. */
+export type StandingFields = Pick<
+  CheckResult,
+  "check_words_moved" | "commit_sha" | "commit_stands" | "created_at" | "retracted" | "verdict"
+>;
+
 /** What a check's state is read from: the server's answer over its results and the results
- *  themselves. `pass_stands` is declared required by the API types and is missing from what
- *  the deployed server sends, so it is optional here and the page reads a payload without it
- *  rather than throwing over the whole issue page. */
-export type CheckStateReads = Pick<CheckBlock, "results"> & {
+ *  themselves, whole (`CheckResult`) or as their standing fields alone (`StandingFields`).
+ *  `pass_stands` is declared required by the API types and is missing from what the deployed
+ *  server sends, so it is optional here and the page reads a payload without it rather than
+ *  throwing over the whole issue page. */
+export type CheckStateReads<R extends StandingFields = CheckResult> = {
   readonly pass_stands?: CheckBlock["pass_stands"];
+  readonly results?: readonly R[] | null;
 };
 
 /** How one check stands, as the server reads the commit each of its results ran at. */
-export interface CheckStanding {
+export interface CheckStanding<R extends StandingFields = CheckResult> {
   /** How it stands, in the states `NODE_STATE_WORDS.check` names. */
   readonly state: CheckState;
   /** The result that state stands on: the newest result over the check's words now at its
    *  basis, a pass or a fail, where one is there; else the newest result that stands at all,
    *  and none for a check the server says passed with no pass at its basis in the read. Absent
    *  where none stands. */
-  readonly stands?: CheckResult;
+  readonly stands?: R;
 }
 
 /**
@@ -193,7 +198,9 @@ export interface CheckStanding {
  * answer: Out of date for a newest result at another commit or over moved words, Retracted,
  * Cannot tell, or Failed for a newest fail at a commit Dispatch could not place.
  */
-export function checkStanding(check: CheckStateReads): CheckStanding {
+export function checkStanding<R extends StandingFields>(
+  check: CheckStateReads<R>
+): CheckStanding<R> {
   const standing = newestFirst(standingResults(check));
   // The newest result that stands for something at the commit the server names for the check:
   // over the check's words now and at its basis (`standingCommit`). A check with no result has
@@ -215,20 +222,22 @@ export function checkStanding(check: CheckStateReads): CheckStanding {
  *  stands at its check's basis" that a check's state (`checkStanding`) and its body's mark
  *  (`statement-state.ts`'s `atBasis`) share, so the two never disagree. Whether anybody withdrew
  *  the result is no part of it: both read it only of a result that stands (`standingResults`). */
-export function standsAtBasis(result: CheckResult): boolean {
+export function standsAtBasis(result: StandingFields): boolean {
   return result.check_words_moved !== true && result.commit_stands?.answer === "at_basis";
 }
 
 /** Every result of `check` nobody withdrew, which is every result that stands as evidence: the
  *  server's `passStandsOf` skips a withdrawn one, and so does every reading of the page. */
-export function standingResults(check: CheckStateReads): readonly CheckResult[] {
+export function standingResults<R extends StandingFields>(check: CheckStateReads<R>): readonly R[] {
   return (check.results ?? []).filter((result) => result.retracted === undefined);
 }
 
 /** `results` newest first, by the time each was recorded (`newestTimeFirst`). The server already
  *  answers newest first; this reads the times themselves, so the order is the model's own and no
  *  caller depends on the order a read happened to arrive in. */
-export function newestFirst(results: readonly CheckResult[]): readonly CheckResult[] {
+export function newestFirst<R extends Pick<CheckResult, "created_at">>(
+  results: readonly R[]
+): readonly R[] {
   return [...results].sort((first, second) => newestTimeFirst(first.created_at, second.created_at));
 }
 
@@ -247,7 +256,9 @@ export function newestFirst(results: readonly CheckResult[]): readonly CheckResu
  * row is not read at it: the row reads each check at the commit the server names for that check
  * (`checkStanding`, decision 152).
  */
-export function namedCommit(checks: readonly CheckStateReads[]): string | undefined {
+export function namedCommit(
+  checks: readonly CheckStateReads<StandingFields>[]
+): string | undefined {
   const named = checks.flatMap((check) =>
     standingResults(check).filter(
       (result) => result.commit_sha !== "" && result.check_words_moved !== true
@@ -274,7 +285,10 @@ export function namedCommit(checks: readonly CheckStateReads[]): string | undefi
  * A check's own row never reads it: its word is `checkStanding`'s (decision 152), so a check can
  * read Passed on its row and Out of date here.
  */
-export function stateAtCommit(standing: CheckStanding, commit: string | undefined): CheckState {
+export function stateAtCommit(
+  standing: CheckStanding<StandingFields>,
+  commit: string | undefined
+): CheckState {
   if (commit === undefined) return standing.state;
   if (standing.state !== "passed" && standing.state !== "failed") return standing.state;
   return standing.stands?.commit_sha === commit ? standing.state : "older";

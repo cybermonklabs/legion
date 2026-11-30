@@ -16,6 +16,7 @@ import { EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
 import { SpecFilterBody } from "../spec-filter/SpecFilterBody";
 import { nodesInOrder } from "../tree-keys";
+import { readsAddress } from "../view-reads";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -42,8 +43,10 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   // the render that draws them, so a reference the page asks for is read once and not again by a
   // row. The body lands on the node the address names only once every read the tree's rows
   // come from has settled (`readsSettled`), for the one reason `SpecFilterBody` gives.
-  const { failed, names, namesHeld, published, readsHeld, readsSettled, root } =
-    useOutlineReads(issue);
+  const { failed, names, namesHeld, published, readsHeld, readsSettled, root } = useOutlineReads(
+    issue,
+    readsAddress(address, route, search)
+  );
   // What the first group's two rows count, over the whole tree and under the same words filter as
   // the view row's signals, once the tree may be counted (`briefCounts`).
   const counts = useMemo(

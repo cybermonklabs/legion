@@ -8,6 +8,7 @@ import { IssueReadMark } from "../IssueReadMark";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
 import type { SlotProps } from "../slot-props";
+import { readsAddress } from "../view-reads";
 
 /**
  * The foot of the new issue page: the end of the outline, which reads the issue once the
@@ -49,12 +50,15 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
     documentOpen: address.document !== undefined,
     viewOn: address.preset !== "conversation",
   };
-  // The issue's one tree, read as the outline reads it (`useOutlineReads`, as the view row does),
-  // so it costs no request: the box reads off it which entries and statements a draft it keeps
-  // can go back to. Until every read the tree is built from holds its answer and its names are
-  // held, the tree may lack a row that is there, so the box is handed none and draws no draft as
-  // gone meanwhile.
-  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
+  // The issue's one tree, read as the outline reads it for the active view (`useOutlineReads`,
+  // as the view row does), so it costs no request: the box reads off it which entries and
+  // statements a draft it keeps can go back to. Until every read the tree is built from holds
+  // its answer and its names are held, the tree may lack a row that is there, so the box is
+  // handed none and draws no draft as gone meanwhile.
+  const { namesHeld, readsHeld, root } = useOutlineReads(
+    issue,
+    readsAddress(address, route, search)
+  );
   const shown = useComposerShown(place);
   // Threads draws neither the box nor the issue's read mark, at rest or with a held target
   // (dispatch://INFRA-5704/spec#b-r-joins, R16): a record opened there has a box of its own, and

@@ -127,40 +127,37 @@ const ISSUE_ROW = "[data-verification-body] [data-verification-issue]";
 const STATEMENT_ROW = `[data-verification-body] ${nodeRowSelectorOf(blockNodeId(SPEC_SLUG, STATEMENT))}`;
 
 // The Verification view lands on the row an address names once every read the tree's rows come
-// from has settled, as the Spec view does. With the messages read out, the view draws its rows
-// from its own reads, and the stage puts the focus on the issue's row, the view's tab stop; the
-// statement's row does not take it. Once the messages answer every read has settled, and the
-// statement's row takes the focus. Drawn again, the reader presses a control outside the stage
-// while the messages are out, and once they answer the control keeps the focus: the landing
-// yields to a reader who acted since they followed the address.
+// from has settled, as the Spec view does. With the asks read out - which Verification reads
+// without their words for its counts (`VIEW_READS`) - the view draws its rows from its own reads,
+// and the stage puts the focus on the issue's row, the view's tab stop; the statement's row does
+// not take it. Once the asks answer every read has settled, and the statement's row takes the
+// focus. Drawn again, the reader presses a control outside the stage while the asks are out, and
+// once they answer the control keeps the focus: the landing yields to a reader who acted since
+// they followed the address.
 test("an address naming a statement on the Verification view lands the focus on that statement's row once the reads have settled", async () => {
   answerVerificationReads();
   const address = `#b-${STATEMENT}`;
-  const messagesOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+  const asksOut = Promise.withResolvers<[]>();
+  spyOn(api, "listIssueAsksWithoutWords").mockReturnValue(asksOut.promise);
   const view = drawStage(address, { issue: verifiedIssue(), preset: "verification" });
-  await rowTakesFocus(view, ISSUE_ROW, "the Verification view with the messages out");
+  await rowTakesFocus(view, ISSUE_ROW, "the Verification view with the asks out");
   // The frame a landing would have asked for as the rows were drawn.
   await act(() => nextFrame());
   expect(
     view.container.querySelector(STATEMENT_ROW),
     "the statement's row took the focus before the reads settled"
   ).not.toHaveFocus();
-  await act(async () => messagesOut.resolve([]));
+  await act(async () => asksOut.resolve([]));
   await rowTakesFocus(view, STATEMENT_ROW, "the statement's address once the reads settled");
   expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
   cleanup();
 
   const actedOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(actedOut.promise);
+  spyOn(api, "listIssueAsksWithoutWords").mockReturnValue(actedOut.promise);
   const control = document.body.appendChild(document.createElement("button"));
   try {
     const acted = drawStage(address, { issue: verifiedIssue(), preset: "verification" });
-    await rowTakesFocus(
-      acted,
-      ISSUE_ROW,
-      "the Verification view drawn again with the messages out"
-    );
+    await rowTakesFocus(acted, ISSUE_ROW, "the Verification view drawn again with the asks out");
     act(() => {
       control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       control.focus();
@@ -183,19 +180,19 @@ test("an address naming a statement on the Verification view lands the focus on 
 
 // The address's row takes the tree's one tab stop as the reads settle only where no key moved the
 // stop in that following, as the Spec view keeps the row the reader moved to first. With the
-// messages read out, the view draws its rows from its own reads and the stage puts the focus on
-// the issue's row; ArrowDown moves the focus, and the stop with it, to the first statement. Once
-// the messages answer, the landing yields to that key and leaves the focus there, and the stop
-// stays with it: Tab out of the tree and Shift+Tab back lands where the reader was, not on the
+// asks read out, the view draws its rows from its own reads and the stage puts the focus on the
+// issue's row; ArrowDown moves the focus, and the stop with it, to the first statement. Once the
+// asks answer, the landing yields to that key and leaves the focus there, and the stop stays
+// with it: Tab out of the tree and Shift+Tab back lands where the reader was, not on the
 // address's row.
 test("a row the reader moved to by key before the reads settled keeps the tab stop", async () => {
   const user = userEvent.setup();
   const second = "r2";
   answerVerificationReads([STATEMENT, second]);
-  const messagesOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+  const asksOut = Promise.withResolvers<[]>();
+  spyOn(api, "listIssueAsksWithoutWords").mockReturnValue(asksOut.promise);
   const view = drawStage(`#b-${second}`, { issue: verifiedIssue(), preset: "verification" });
-  await rowTakesFocus(view, ISSUE_ROW, "the Verification view with the messages out");
+  await rowTakesFocus(view, ISSUE_ROW, "the Verification view with the asks out");
   await user.keyboard("{ArrowDown}");
   const first = view.container.querySelector<HTMLElement>(STATEMENT_ROW);
   const addressed = view.container.querySelector<HTMLElement>(
@@ -203,7 +200,7 @@ test("a row the reader moved to by key before the reads settled keeps the tab st
   );
   expect(first, "ArrowDown from the issue's row did not reach the first statement").toHaveFocus();
   expect(addressed, "the view drew no row for the address's statement").toBeInTheDocument();
-  await act(async () => messagesOut.resolve([]));
+  await act(async () => asksOut.resolve([]));
   // The frame a landing would have asked for as the reads settled.
   await act(() => nextFrame());
   expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");

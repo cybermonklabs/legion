@@ -3,29 +3,32 @@ import { useMemo, useRef } from "react";
 
 import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
-import {
-  artifactBlocksQuery,
-  issueCoverageQuery,
-  issueResultsQuery,
-  referenceTargetsQuery,
-  whoAmIQuery,
-} from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
+import { artifactBlocksQuery, referenceTargetsQuery, whoAmIQuery } from "../../api/queries";
+import type { IssueDetails, MessageRead, ReferenceTarget } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { askQuery, commentQuery, EVENT_FRESH } from "../refs/reference-target";
+import { buildDispatchReference } from "../refs/routes";
+import { type AddressTarget, pathToTarget } from "./issue-address";
 import {
   buildIssueTree,
   type DocumentBlocks,
   type IssueTreeReads,
   nodeWords,
-  type TreeAsk,
   type TreeNode,
+  type ViewAsk,
 } from "./issue-tree";
+import type { Preset } from "./page-words";
+import { isFilter, presetView } from "./presets";
 import { addAskedReference, citedReferences } from "./row-references";
+import { specSummary } from "./spec-summary";
 import { NO_TARGET_NAMING, targetNaming } from "./target-naming";
+import { messageThreadQuery } from "./threads/thread-lookup";
 import { askState } from "./tree-drafts";
+import { firstFold, pathTo, treeRows, withPathOpen } from "./tree-fold";
+import { nodesInOrder } from "./tree-keys";
 import { useLineRefusals } from "./useLineRefusals";
+import type { ViewReads } from "./view-reads";
 
 /** The issue's tree, and how far the reads it is built from have got. */
 export interface IssueTreeView {
@@ -44,6 +47,20 @@ export interface IssueTreeView {
    *  missing from `root` because it has not arrived rather than because its document holds
    *  none. A view that draws from the blocks it holds reads `blocksHeld` instead. */
   readonly blocksRead: boolean;
+  /** The reads of the issue's conversation as the tree took them in: the asks, the comments and
+   *  the messages its view reads (`ViewReads`), each with what the address names beside them
+   *  (`AddressedItems`) - the ask read whole, the comment's thread, the message's thread - and
+   *  each undefined until its read has answered, and where the view reads none and the address
+   *  names nothing of it. */
+  readonly conversation: {
+    readonly asks: IssueTreeReads["asks"];
+    readonly comments: IssueTreeReads["comments"];
+    readonly messages: IssueTreeReads["messages"];
+  };
+  /** Whether every read of what the address names beside the view's own reads
+   *  (`AddressedItems`) has answered, with its data or with its failure: the tree holds the item
+   *  once it has, or never will. True where the address names none. */
+  readonly itemsSettled: boolean;
   /** The names line's state while the names stand failed (`useLineRefusals`), and none while
    *  they do not: what a view reads to draw the page's line that the names failed. The names
    *  reads are the batched one and the one more that names what a typed block's words cite
@@ -63,17 +80,18 @@ export interface IssueTreeView {
    *  nothing (`standsFailed`). */
   readonly namesFailure: NamesFailure | undefined;
   /** Whether the names the tree is built from are held: the batched names read has answered
-   *  (`useIssueTree`). That read is always made: the root's words write the issue's own key
-   *  (`issue-tree.ts`'s `assemble`), and a key written bare is an address the read names
-   *  (`row-references.ts`'s `citedReferences`). It alone gives a plan task's and a callout's
-   *  words, as what it answers for the block's own address, which it is given (`tree-drafts.ts`'s
-   *  `addDocumentBlocks`): until it answers such a node has none, and a view that reads the
-   *  nodes' words - a words filter's count, or its line that nothing holds the words - waits on
-   *  it. The one more read is no part of this: it names only what a block's words cite that the
-   *  batched read was not given, which is no node's own address, so it gives no node its words.
-   *  The batched read's last answer stands while its read of a new set of addresses is out or
-   *  has failed (`namesFailure`), so the names stay held then; where its very first read fails
-   *  it holds none, and this is false until it answers. */
+   *  (`useIssueTree`), or the view asks it for no address (`ViewReads.names`), once every other
+   *  read has answered. A view that names its drawn rows always asks it for the issue's own
+   *  key: the root's words write it (`issue-tree.ts`'s `assemble`), and a key written bare is an
+   *  address the read names (`row-references.ts`'s `citedReferences`). It alone gives a plan
+   *  task's and a callout's words, as what it answers for the block's own address, which it is
+   *  given (`tree-drafts.ts`'s `addDocumentBlocks`): until it answers such a node has none, and
+   *  a view that reads the nodes' words - a words filter's count, or its line that nothing holds
+   *  the words - waits on it. The one more read is no part of this: it names only what a block's
+   *  words cite that the batched read was not given, which is no node's own address, so it gives
+   *  no node its words. The batched read's last answer stands while its read of a new set of
+   *  addresses is out or has failed (`namesFailure`), so the names stay held then; where its
+   *  very first read fails it holds none, and this is false until it answers. */
   readonly namesHeld: boolean;
   /** What the page publishes of its batched read (`usePublishReferenceNames`), which the view
    *  that draws the tree's rows hands them as well, in the render that draws them
@@ -129,15 +147,17 @@ export function treeDocumentIds(issue: IssueDetails): string[] {
 }
 
 /**
- * Every `dispatch://` address the tree holds: each node's own, so a block's words can be read,
- * each chip's, so a chip can name its target, and each one a node's words or its answer cite, so
- * a row links what its words name from this read and makes none per mention
- * (`row-references.ts`). This is what the batched reference read is given, which is why the page
- * draws every chip and every link in one request rather than one per node (R21); a block whose
- * words come from that read's own answer cites what nothing else cites, which one more read
- * names (`useIssueTree`). It is here, beside the reads it is the key of, and not beside the
- * model, which makes no read; what a text cites is read by `citedReferences`
- * (`row-references.ts`), over the one reader of a text's citations (`text-references.ts`).
+ * Every `dispatch://` address `nodes` hold: each node's own, so a block's words can be read,
+ * each chip's, so a chip can name its target, the one a filter's row draws its parent's line by
+ * (`TreeNode.parentLine`), which links the row to that parent - Plan's chart links a task to the
+ * statement it serves by it - and each one a node's words or its answer cite, so a row links
+ * what its words name from this read and makes none per mention (`row-references.ts`). This is
+ * what the batched reference read is given, which is why the page draws every chip and every
+ * link in one request rather than one per node (R21); a block whose words come from that read's
+ * own answer cites what nothing else cites, which one more read names (`useIssueTree`). It is
+ * here, beside the reads it is the key of, and not beside the model, which makes no read; what a
+ * text cites is read by `citedReferences` (`row-references.ts`), over the one reader of a text's
+ * citations (`text-references.ts`).
  *
  * Beside an issue's whole spec goes the issue's own address. A link titles the spec by the
  * issue's title (`issueOrDocumentTitle`), which the read answers only under that address, so
@@ -146,24 +166,25 @@ export function treeDocumentIds(issue: IssueDetails): string[] {
  * `treeContext`).
  *
  * The note a person wrote as they declined an ask is drawn under the ask's row in the Decisions
- * view (`DecisionsRow.tsx`'s `Declined`) from the asks read, not from a node, so what each note
- * cites (`asks`) is asked for here too. An ask is declined by the tree's own rule (`askState`):
- * the server stores a decline as a `resolved` ask whose resolution is of kind `declined`.
+ * view (`DecisionsRow.tsx`'s `Declined`) from the asks read, not from a node, so what the note of
+ * each of `declined` cites is asked for here too. An ask is declined by the tree's own rule
+ * (`askState`): the server stores a decline as a `resolved` ask whose resolution is of kind
+ * `declined`. An ask read without its words holds no note.
  */
-function treeReferences(root: TreeNode, asks: readonly TreeAsk[] = []): string[] {
+function nodeReferences(nodes: readonly TreeNode[], declined: readonly ViewAsk[]): string[] {
   const refs = new Set<string>();
-  const walk = (node: TreeNode): void => {
+  for (const node of nodes) {
     if (node.reference !== undefined) addAskedReference(refs, node.reference);
     for (const chip of [...node.chips, ...node.alsoUnder]) addAskedReference(refs, chip.ref);
+    const line = node.parentLine?.reference;
+    if (line !== undefined) addAskedReference(refs, line);
     for (const reference of citedReferences(nodeWords(node))) addAskedReference(refs, reference);
     for (const reference of citedReferences(node.answer?.text ?? "")) {
       addAskedReference(refs, reference);
     }
-    for (const child of node.children) walk(child);
-  };
-  walk(root);
-  for (const ask of asks) {
-    if (askState(ask) !== "declined") continue;
+  }
+  for (const ask of declined) {
+    if ("words_omitted" in ask || askState(ask) !== "declined") continue;
     for (const reference of citedReferences(ask.resolution?.reason ?? "")) {
       addAskedReference(refs, reference);
     }
@@ -171,9 +192,96 @@ function treeReferences(root: TreeNode, asks: readonly TreeAsk[] = []): string[]
   return [...refs];
 }
 
+/** Every node of the tree under `root`, `root` among them, a node drawn under two parents once
+ *  for each. */
+function everyNode(root: TreeNode): TreeNode[] {
+  const nodes: TreeNode[] = [];
+  const walk = (node: TreeNode): void => {
+    nodes.push(node);
+    for (const child of node.children) walk(child);
+  };
+  walk(root);
+  return nodes;
+}
+
+/**
+ * The nodes `view` draws over the tree `root` before the reader acts, in and below the
+ * viewport, at every width (dispatch://INFRA-6679 K5), which its names read is asked for: the
+ * issue itself, whose words write its own key; on Conversation and Spec, whose head draws the
+ * issue's three sentences, the spec's summary (`specSummary`), which neither draws as a row; and
+ * every row the outline's first draw draws, read as `IssueTree` reads it: `treeRows` over the
+ * view the slot hands it (`presetView`, with the node `target` names kept and the summary left
+ * out), with the fold of its first draw (`firstFold`) - every branch open under a filter, the
+ * frontier's alone with none on, and the path down to the node `target` names held open. With
+ * no filter on and no node named, the page opens on the first question that waits on the reader
+ * (`IssueTree`'s opening), and where that question's row is drawn nowhere the opening unfolds
+ * the path to it, so its rows are drawn too. Dashboard and Threads draw no row of the tree, and
+ * read no names for it (`ViewReads.names`).
+ */
+export function drawnNodes(
+  root: TreeNode,
+  view: Preset,
+  target: AddressTarget | undefined,
+  specSlug: string
+): TreeNode[] {
+  const reveal = pathToTarget(root, target) ?? [];
+  const last = reveal.at(-1);
+  const named: ReadonlySet<string> = new Set(last === undefined ? [] : [last.id]);
+  const memo = specSummary(root, specSlug);
+  const nodes: TreeNode[] = [root];
+  if (memo !== undefined && (view === "conversation" || view === "spec")) nodes.push(memo);
+  const shown = isFilter(view)
+    ? presetView(root, view, "", named)
+    : presetView(root, "conversation", "", named, memo?.id);
+  const path = reveal.map((node) => node.id);
+  const fold = firstFold(shown.root, path, shown.filtering);
+  let rows = treeRows(shown.root, fold);
+  const question =
+    shown.rootRow && last === undefined
+      ? nodesInOrder(shown.root).find((node) => node.type === "ask" && node.waiting)?.id
+      : undefined;
+  if (
+    question !== undefined &&
+    !rows.some((row) => row.kind === "node" && row.node.id === question)
+  ) {
+    const above = (pathTo(shown.root, question) ?? []).slice(0, -1).map((node) => node.id);
+    rows = treeRows(shown.root, withPathOpen(fold, above, above));
+  }
+  for (const row of rows) if (row.kind === "node") nodes.push(row.node);
+  return nodes;
+}
+
+/**
+ * The addresses the batched names read is given for the view of `reads` over the tree `root`
+ * (dispatch://INFRA-6679 K5): those of the nodes it draws (`drawnNodes`) and of the declined
+ * asks among them, those of every node and every declined ask under a words filter, which
+ * matches on each node's words and counts all four filters' kinds over the whole tree, and none
+ * on a view that draws no row of the tree (`ViewReads.names`).
+ */
+function viewReferences(
+  root: TreeNode,
+  reads: Pick<ViewReads, "names" | "preset" | "target">,
+  specSlug: string,
+  asks: readonly ViewAsk[] = []
+): string[] {
+  if (reads.names === "none") return [];
+  if (reads.names === "every") return nodeReferences(everyNode(root), asks);
+  const nodes = drawnNodes(root, reads.preset, reads.target, specSlug);
+  const drawn = new Set(nodes.map((node) => node.reference));
+  return nodeReferences(
+    nodes,
+    asks.filter((ask) =>
+      drawn.has(buildDispatchReference({ id: ask.id, key: root.id, kind: "ask" }))
+    )
+  );
+}
+
 /** The set of addresses the batched names read is given until the gate first opens: none, and
  *  the same empty set on every render, so the read's options are made once meanwhile. */
 const NO_REFS: readonly string[] = [];
+
+/** The names of a set of no address, which no read answers: none, the same on every render. */
+const NO_TARGETS: readonly ReferenceTarget[] = [];
 
 /**
  * The last value given other than undefined: the one given while there is one, and the last one
@@ -258,37 +366,64 @@ export const issueMessagesOutlineQuery = (key: string) =>
     queryFn: () => api.listIssueMessages(key, { outline: "true" }),
   });
 
+/** Whether a view sends `read` (`view-reads.ts`): every read but one that stands in for a read it
+ *  does not send, which is observed with `enabled: false`. An observer of such a read holds no
+ *  request, and nothing that waits on the view's reads waits on it. */
+export function sends(read: { readonly enabled?: unknown }): boolean {
+  return read.enabled !== false;
+}
+
+/** `answer`'s rows with each of `added` in place of the row of its id, and each one no row has
+ *  added after them: what an address names, read whole, beside a view's own read of the list. */
+function withItems<T>(
+  answer: readonly T[] | undefined,
+  added: readonly T[],
+  idOf: (row: T) => string
+): readonly T[] | undefined {
+  if (added.length === 0) return answer;
+  const byId = new Map(added.map((row) => [idOf(row), row]));
+  const kept = (answer ?? []).map((row) => byId.get(idOf(row)) ?? row);
+  const held = new Set(kept.map(idOf));
+  return [...kept, ...added.filter((row) => !held.has(idOf(row)))];
+}
+
 /**
- * The issue's tree, from the page's reads. This hook is where the reads are; `buildIssueTree` is
- * pure and holds none of them, so the model is testable without a server and the page makes no
- * request per node.
+ * The issue's tree, from the reads its view makes (`reads`, `view-reads.ts`'s `viewReads`). This
+ * hook is where the reads are; `buildIssueTree` is pure and holds none of them, so the model is
+ * testable without a server and the page makes no request per node.
  *
  * The reads are the issue's own (handed in, because the page already has it), the coverage, the
  * decisions, the results, the issue's asks, and the blocks of the spec and of the plan,
  * Verification and decisions documents (`treeDocumentIds`) - ids, types and
  * attributes, never text, which is how a `serves` edge is held without reading a document the
- * reader has not opened (R20). Every one of them is a key another surface of this issue already
- * reads, so opening the Conversation or the Decisions panel after the tree finds them answered
- * rather than fetching again. The conversation's comments and messages are nodes of this tree
- * too, its turns, and the comments also say which decisions a person asked to change
- * (`tree-drafts.ts`'s `treeDrafts`, `decision-review.ts`). No document is a node of the tree
- * (R3), so nothing here reads a document's own text. The reader's login says which open
- * questions wait on the reader (`IssueTreeReads.viewer`).
+ * reader has not opened (R20). Each is read in the shape its view's first draw needs
+ * (dispatch://INFRA-6679): the results, the asks and the coverage whole or narrowed, under the
+ * key that shape's own definition gives it, which every other observer of the view takes too.
+ * The conversation's comments and messages are nodes of this tree too, its turns, and the
+ * comments also say which decisions a person asked to change (`tree-drafts.ts`'s `treeDrafts`,
+ * `decision-review.ts`): Conversation reads the whole comments and the messages its outline
+ * draws, and every other view the decisions document's comments alone, which hold those
+ * changes, and no message. What the address names beside them is read whole and taken in
+ * (`ViewReads.items`): an ask the view reads without its words, a comment's thread on a view
+ * that reads no whole comments, and a message's thread. No document is a node of the tree (R3),
+ * so nothing here reads a document's own text. The reader's login says which open questions
+ * wait on the reader (`IssueTreeReads.viewer`).
  *
- * The names come last and all at once: the tree is built, every address it holds is read in one
- * batched request (`referenceTargetsQuery`; a tree holding more addresses than the server reads
- * at once costs one request per batch of them, which no ordinary issue reaches), and the tree is
- * built again with the names in it. A typed block that is no statement, check, ask or decision -
- * a plan task, a callout - has no words until that read answers, so what its words cite is in
- * no address the read was given: one more read names those addresses alone, made only where
- * such words cite one, and the tree is built with both answers. That is the last read of a
- * round: a node's words come from the names of node addresses, every one of which the first
- * read holds, so the second's answer changes no node's words. Until the names answer the tree
- * draws, with a chip naming its target's address and a block of a document carrying no words
- * yet; on every read after the first the names already in hand stand while the new set loads,
- * and after its read fails (`IssueTreeView.namesFailure`).
+ * The names come last and all at once: the tree is built, every address its view draws
+ * (`viewReferences`) is read in one batched request (`referenceTargetsQuery`; a set holding more
+ * addresses than the server reads at once costs one request per batch of them, which no
+ * ordinary issue reaches), and the tree is built again with the names in it. A typed block that
+ * is no statement, check, ask or decision - a plan task, a callout - has no words until that
+ * read answers, so what its words cite is in no address the read was given: one more read names
+ * those addresses alone, those of the view's drawn rows, made only where such words cite one,
+ * and the tree is built with both answers. That is the last read of a round: a node's words come
+ * from the names of node addresses, every one of which the first read holds, so the second's
+ * answer changes no node's words. Until the names answer the tree draws, with a chip naming its
+ * target's address and a block of a document carrying no words yet; on every read after the
+ * first the names already in hand stand while the new set loads, and after its read fails
+ * (`IssueTreeView.namesFailure`). A view that draws no row of the tree asks for no name.
  */
-export function useIssueTree(issue: IssueDetails): IssueTreeView {
+export function useIssueTree(issue: IssueDetails, view: ViewReads): IssueTreeView {
   const key = issue.key;
   // Every read here takes `EVENT_FRESH`: events refresh it, and a slot mounted again reads
   // nothing.
@@ -314,15 +449,60 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // the cache holds. A names read's key is the set of addresses it names, so a tree that comes to
   // hold another set reads again under a key of its own, and only a change under an address the
   // tree already names needs a rule. No rule names `["whoami"]`, which the tree reads with
-  // `EVENT_FRESH` too: the reader's login does not change while a page is open.
-  const coverage = useQuery({ ...issueCoverageQuery(key), ...EVENT_FRESH });
+  // `EVENT_FRESH` too: the reader's login does not change while a page is open. Each narrowed
+  // read hangs beneath its whole read's key and is refreshed by every rule that refreshes it.
+  //
+  // A read the view does not send stands in observed and unsent (`sends`): nothing is read of it
+  // and the tree takes nothing of it, whatever the cache holds under its key.
+  const coverage = useQuery({ ...view.coverage, ...EVENT_FRESH });
   const decisions = useQuery({ ...issueDecisionsQuery(key, true), ...EVENT_FRESH });
-  const results = useQuery({ ...issueResultsQuery(key), ...EVENT_FRESH });
-  const asks = useQuery({ ...issueAsksQuery(key), ...EVENT_FRESH });
+  const results = useQuery({ ...view.results, ...EVENT_FRESH });
+  const asks = useQuery({ ...view.asks, ...EVENT_FRESH });
   // Under the keys the margin, the history and the focused row's facts read too, so a reader
   // opening the panel after the tree finds them answered rather than read a second time.
-  const comments = useQuery({ ...issueCommentsQuery(key), ...EVENT_FRESH });
-  const messages = useQuery({ ...issueMessagesQuery(key), ...EVENT_FRESH });
+  const comments = useQuery({ ...view.comments, ...EVENT_FRESH });
+  const messages = useQuery({ ...view.messages, ...EVENT_FRESH });
+  // What the address names beside the view's own reads (`ViewReads.items`), each read whole
+  // under its own route's key, which the address's landing and Threads' lookups read it by too:
+  // the ask, the comment with the replies under it and, for a reply, the thread it is in, read by
+  // the head its `reply_to` names, and the message's whole thread.
+  const items = view.items;
+  const addressedAsk = useQuery({
+    ...askQuery(items.ask),
+    ...EVENT_FRESH,
+    enabled: items.ask !== undefined,
+  });
+  const addressedComment = useQuery({
+    ...commentQuery(items.comment),
+    ...EVENT_FRESH,
+    enabled: items.comment !== undefined,
+  });
+  const threadHead =
+    items.comment === undefined
+      ? undefined
+      : (addressedComment.data?.comment.reply_to ?? undefined);
+  const addressedHead = useQuery({
+    ...commentQuery(threadHead),
+    ...EVENT_FRESH,
+    enabled: threadHead !== undefined,
+  });
+  const addressedMessage = useQuery({
+    ...messageThreadQuery(key, items.message),
+    ...EVENT_FRESH,
+    enabled: items.message !== undefined,
+  });
+  // An item's read waits on its first answer alone, a failure among them: one that failed - an
+  // id no record holds answers 404 - holds the tree back no more while another observer of its
+  // key reads it again (the address's landing, `useItemLanding`), which TanStack puts back in
+  // `pending`. Waiting on that refetch would let the landing it serves go, and come back, and read
+  // it again, for ever.
+  const firstAnswerOut = (read: { readonly errorUpdateCount: number; readonly isPending: boolean }) =>
+    read.isPending && read.errorUpdateCount === 0;
+  const itemsPending =
+    (items.ask !== undefined && firstAnswerOut(addressedAsk)) ||
+    (items.comment !== undefined && firstAnswerOut(addressedComment)) ||
+    (threadHead !== undefined && firstAnswerOut(addressedHead)) ||
+    (items.message !== undefined && firstAnswerOut(addressedMessage));
   // The reader, whose own turn an open question may be (`IssueTreeReads.viewer`): the shell's
   // one read of who is signed in, so it costs no request of its own.
   const who = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
@@ -348,50 +528,73 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     }),
     queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH })),
   });
+  // The conversation's reads as the tree takes them in: the view's own, and what the address
+  // names read whole in place of the row the view's read holds of it.
+  const asksSent = sends(view.asks);
+  const commentsSent = sends(view.comments);
+  const messagesSent = sends(view.messages);
+  const asksData = asksSent ? asks.data : undefined;
+  const commentsData = commentsSent ? comments.data : undefined;
+  const messagesData = messagesSent ? messages.data : undefined;
+  const askItem = addressedAsk.data?.ask;
+  const commentItem = addressedComment.data;
+  const headItem = addressedHead.data;
+  const messageItem = addressedMessage.data;
+  const conversation = useMemo(
+    (): IssueTreeView["conversation"] => ({
+      asks: withItems(asksData, askItem === undefined ? [] : [askItem], (ask) => ask.id),
+      comments: withItems(
+        commentsData,
+        [headItem, commentItem].flatMap((thread) =>
+          thread === undefined ? [] : [thread.comment, ...(thread.replies ?? [])]
+        ),
+        (comment) => comment.id
+      ),
+      messages: withItems(
+        messagesData,
+        messageItem === undefined ? [] : [messageItem],
+        (thread: MessageRead) => thread.message.id
+      ),
+    }),
+    [askItem, asksData, commentItem, commentsData, headItem, messageItem, messagesData]
+  );
   // One value, so the model is given the reads and nothing else.
   const reads = useMemo<IssueTreeReads>(
     () => ({
-      asks: asks.data,
-      comments: comments.data,
+      ...conversation,
       coverage: coverage.data,
       decisions: decisions.data,
       documents: documents.blocks,
       issue,
-      messages: messages.data,
       results: results.data,
       viewer,
     }),
-    [
-      asks.data,
-      comments.data,
-      coverage.data,
-      decisions.data,
-      documents.blocks,
-      issue,
-      messages.data,
-      results.data,
-      viewer,
-    ]
+    [conversation, coverage.data, decisions.data, documents.blocks, issue, results.data, viewer]
   );
+  const specSlug = primarySpec(issue)?.slug ?? "";
   const unnamed = useMemo(() => buildIssueTree(reads), [reads]);
-  const refs = useMemo(() => treeReferences(unnamed, asks.data), [unnamed, asks.data]);
+  const refs = useMemo(
+    () => viewReferences(unnamed, view, specSlug, conversation.asks),
+    [conversation.asks, specSlug, unnamed, view]
+  );
   // One request for every name, not one per read that landed. Each of these reads adds nodes to
   // the tree as it arrives, so asking while any is still out would ask for the addresses known
   // so far and ask again for the rest: measured on this pod, that cost the first load two reads
   // and sometimes three, where the design is "the names come last and all at once" (above) and
   // the first load's budget is 40 requests. The reader's login
   // is one of the reads this gate waits on: it adds no node, but the tree is built again when
-  // it answers, since it says which questions wait on the reader. Every one of these reads is
-  // always enabled, so each ends in an answer or an error and none of them holds the names for
-  // good. Nothing waits on the names: until they land the tree draws with each chip naming its
-  // target's address.
+  // it answers, since it says which questions wait on the reader. Every one of these reads the
+  // view sends is enabled, so each ends in an answer or an error and none of them holds the
+  // names for good; a read it does not send is no part of the gate. Nothing waits on the names:
+  // until they land the tree draws with each chip naming its target's address.
   const treeRead =
-    !asks.isPending &&
-    !comments.isPending &&
-    !coverage.isPending &&
+    !(asksSent && asks.isPending) &&
+    !(commentsSent && comments.isPending) &&
+    !(sends(view.coverage) && coverage.isPending) &&
     !decisions.isPending &&
-    !messages.isPending &&
-    !results.isPending &&
+    !(messagesSent && messages.isPending) &&
+    !(sends(view.results) && results.isPending) &&
+    !itemsPending &&
     !who.isPending &&
     !documents.pending;
   // The last answer stands while the next one loads and after it fails, because the key is the
@@ -418,12 +621,15 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // while another read runs: whether it runs again, and a Retry that asks it again. Where the
   // read that ran answers with words that cite an address the tree did not hold, the gate opens
   // on a new set, and the line stays while the read under it is out, with the same alert and the
-  // focus its Retry holds (`useLineRefusals`). Until the gate first opens the set is none.
+  // focus its Retry holds (`useLineRefusals`). Until the gate first opens the set is none, and
+  // a view that draws no row of the tree is given none once it has opened, which is no read and
+  // holds every name it asks for: none (`ViewReads.names`).
   const askedFor = useLastAnswer(treeRead ? refs : undefined) ?? NO_REFS;
+  const opened = useLastAnswer(treeRead ? true : undefined) === true;
   const targetsQuery = useMemo(() => referenceTargetsQuery(askedFor), [askedFor]);
   const targetsHash = useMemo(() => hashKey(targetsQuery.queryKey), [targetsQuery]);
   const targets = useQuery({ ...targetsQuery, ...EVENT_FRESH });
-  const targetsAnswered = targets.data !== undefined;
+  const targetsAnswered = askedFor.length === 0 || targets.data !== undefined;
   const firstAnsweredSet = useLastAnswered(askedFor, targetsAnswered);
   const firstHeld = useQuery({
     ...referenceTargetsQuery(firstAnsweredSet),
@@ -432,8 +638,13 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   });
   const firstAnswer = targets.data ?? firstHeld.data;
   const first = useMemo(
-    () => (firstAnswer === undefined ? undefined : (firstAnswer.targets ?? [])),
-    [firstAnswer]
+    () =>
+      firstAnswer !== undefined
+        ? (firstAnswer.targets ?? [])
+        : opened && askedFor.length === 0
+          ? NO_TARGETS
+          : undefined,
+    [askedFor, firstAnswer, opened]
   );
   const firstTree = useMemo(
     () => (first === undefined ? unnamed : buildIssueTree({ ...reads, targets: first })),
@@ -460,10 +671,10 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     const asked = new Set(askedFor);
     const held = new Set(refs);
     const before = new Set(kept.current);
-    return treeReferences(firstTree).filter(
+    return viewReferences(firstTree, view, specSlug).filter(
       (reference) => !asked.has(reference) && (!held.has(reference) || before.has(reference))
     );
-  }, [askedFor, first, firstTree, refs]);
+  }, [askedFor, first, firstTree, refs, specSlug, view]);
   kept.current = extra;
   const moreQuery = useMemo(() => referenceTargetsQuery(extra), [extra]);
   const moreHash = useMemo(() => hashKey(moreQuery.queryKey), [moreQuery]);
@@ -581,11 +792,22 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     () => ({
       blocksHeld: documents.held,
       blocksRead: documents.read,
+      conversation,
+      itemsSettled: !itemsPending,
       namesFailure,
       namesHeld,
       published,
       root,
     }),
-    [documents.held, documents.read, namesFailure, namesHeld, published, root]
+    [
+      conversation,
+      documents.held,
+      documents.read,
+      itemsPending,
+      namesFailure,
+      namesHeld,
+      published,
+      root,
+    ]
   );
 }

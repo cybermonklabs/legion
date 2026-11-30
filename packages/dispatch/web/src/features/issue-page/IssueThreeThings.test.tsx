@@ -7,7 +7,12 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
-import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueCoverageQuery,
+  issueResultsQuery,
+  issueResultsViewQuery,
+} from "../../api/queries";
 import type {
   Artifact,
   ArtifactBlock,
@@ -977,14 +982,21 @@ function seededClient(): QueryClient {
   client.setQueryData(["asks", KEY], []);
   client.setQueryData(["comments", KEY], []);
   client.setQueryData(["issue-messages", KEY], []);
+  // The results and the messages as Conversation reads them (`VIEW_READS`), which the slot's
+  // tree reads with no words filter on; under one it reads the whole results above.
+  client.setQueryData(issueResultsViewQuery(KEY, { results: "standing" }).queryKey, {
+    checks: [],
+  } as never);
+  client.setQueryData(["issue-messages", KEY, { outline: true }], []);
   client.setQueryData(artifactBlocksQuery(specDocument.id).queryKey, [block("summary", "callout")]);
   client.setQueryData(artifactBlocksQuery(decisionsDocument.id).queryKey, []);
   return client;
 }
 
-/** The Contents slot of `issue` over `client`'s reads, as the page draws it at `address`. */
+/** The Contents slot of `issue` over `client`'s reads, as the page draws it at `address` with no
+ *  view on: Conversation, the one view the slot draws on. */
 function drawContents(client: QueryClient, issue: IssueDetails, address = "/"): RenderResult {
-  const route = { key: KEY, kind: "issue" } as const;
+  const route = { key: KEY, kind: "conversation" } as const;
   return render(
     <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={client}>
@@ -1146,8 +1158,8 @@ test("the Contents slot under a words filter keeps a message the reader wrote th
     text: "Please add a quokka statement.",
   });
   const root = treeNode(KEY, "issue", { children: [message], held: 2 });
-  const reads = spyOn(outlineReads, "useOutlineReads").mockImplementation((issue) => ({
-    ...useOutlineReadsItself(issue),
+  const reads = spyOn(outlineReads, "useOutlineReads").mockImplementation((issue, address) => ({
+    ...useOutlineReadsItself(issue, address),
     root,
   }));
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);

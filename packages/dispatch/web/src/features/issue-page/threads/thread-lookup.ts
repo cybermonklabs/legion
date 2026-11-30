@@ -90,7 +90,7 @@ function settledRead(query: LookupQuery): boolean {
 
 /** The whole conversation of the message `id`, read by any message id in it, under the issue's
  *  message key, which every message event of the issue refreshes (`api/event-refresh.ts`). */
-const messageThreadQuery = (key: string, id: string | undefined) =>
+export const messageThreadQuery = (key: string, id: string | undefined) =>
   queryOptions({
     queryFn: () => api.getMessageThread(id ?? ""),
     queryKey: ["issue-message", key, "thread", id],

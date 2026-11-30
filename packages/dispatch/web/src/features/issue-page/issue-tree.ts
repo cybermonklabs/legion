@@ -1,4 +1,10 @@
 import type {
+  AskWordsOmitted,
+  IssueCoverageWordsOmitted,
+  NarrowedCheckResults,
+} from "@legion/contracts";
+
+import type {
   Actor,
   ArtifactBlock,
   Ask,
@@ -250,8 +256,12 @@ export function parentLineOf(node: TreeNode): ParentLine {
 export interface TreeNode {
   /** The other parents this node is also drawn under (R1, R4); empty for a node drawn once. */
   readonly alsoUnder: readonly NodeChip[];
-  /** A person's answer to this ask, where it has one. */
+  /** A person's answer to this ask, where it has one and its read holds its words. */
   readonly answer?: NodeAnswer;
+  /** Whether a person answered this ask where its read left the answer's words out
+   *  (`wordsOmitted`): the ask holds an answer that it has no `answer` to draw. Absent on every
+   *  other node. */
+  readonly answered?: true;
   /** When the node was made, as the model records it, where it records one: a turn's, an ask's
    *  and a result's creation, a decision's last change, the issue's own creation. A block of a
    *  document carries none, and its row draws no time (R9). */
@@ -359,6 +369,13 @@ export interface TreeNode {
   readonly type: NodeType;
   /** Whether the model marks this decision unsure, which its row says in one word (R9). */
   readonly unsure?: true;
+  /** Whether the read this node comes from left its own words out (dispatch://INFRA-6679 K1,
+   *  K8): a check, an ask, a statement or a result as the view's counts read it. Its `text` and
+   *  `tree` are then the batched reference read's, where that read names the node's block, and
+   *  none for an ask or a result; its body holds no fact, option or answer its read did not
+   *  hold, so no view draws words it did not read. Absent on every node whose read held its
+   *  words. */
+  readonly wordsOmitted?: true;
   /** Whether this node waits on the reader: a decision waiting for their review, which is where
    *  Keep and Change are drawn and what the Decisions preset opens on (R7), or an open question
    *  whose turn is the reader's own - it waits on a person, and that person
@@ -406,12 +423,19 @@ export interface DocumentBlocks {
 export type TreeAsk = Omit<Ask, "answer" | "options" | "resolution"> &
   Pick<AskWithTrees, "answer" | "options" | "question_tree" | "resolution">;
 
+/** An ask as a view reads it: whole (`TreeAsk`), or without its words (`AskWordsOmitted`,
+ *  dispatch://INFRA-6679 K8), which a view whose first draw holds no ask's words reads for its
+ *  counts. */
+export type ViewAsk = TreeAsk | AskWordsOmitted;
+
 /** The page's reads, as one value. Every field but the issue is optional, because the tree draws
- *  from the reads that have answered rather than waiting for the last of them. */
+ *  from the reads that have answered rather than waiting for the last of them. Each read is in
+ *  the shape the view reads it in (`view-reads.ts`): the asks, the coverage and the results whole
+ *  or narrowed for its first draw, and the comments and messages only where it reads them. */
 export interface IssueTreeReads {
   /** The issue's asks, from the conversation; merged with the issue read's open asks by id. */
-  readonly asks?: readonly TreeAsk[];
-  readonly coverage?: IssueCoverage;
+  readonly asks?: readonly ViewAsk[];
+  readonly coverage?: IssueCoverage | IssueCoverageWordsOmitted;
   readonly decisions?: IssueDecisions;
   /** The issue's comments, each a node of the tree (`addTurns`), with each body's reading. */
   readonly comments?: readonly (Comment & Pick<CommentWithTrees, "body_tree">)[];
@@ -421,8 +445,9 @@ export interface IssueTreeReads {
   /** The issue's messages with their replies, each a node of the tree (`addTurns`) but those of a
    *  thread only Threads draws (`buildIssueTree`). */
   readonly messages?: readonly MessageRead[];
-  /** Each check of the Verification document with the results recorded against it. */
-  readonly results?: IssueCheckResults;
+  /** Each check of the Verification document with the results recorded against it, whole or
+   *  narrowed (`NarrowedCheckResults`, dispatch://INFRA-6679 K1). */
+  readonly results?: IssueCheckResults | NarrowedCheckResults;
   /** What every `dispatch://` address the tree holds points at, in one read. */
   readonly targets?: readonly ReferenceTarget[];
   /** The reader's login, which an open question waits on where its turn is theirs
@@ -626,6 +651,7 @@ function assemble(
     return {
       alsoUnder: others.map((one) => chipOf(references.get(one) ?? one)),
       ...(draft.answer === undefined ? {} : { answer: draft.answer }),
+      ...(draft.answered === undefined ? {} : { answered: draft.answered }),
       ...(draft.at === undefined ? {} : { at: draft.at }),
       ...(draft.author === undefined ? {} : { author: draft.author }),
       children,
@@ -653,6 +679,7 @@ function assemble(
       ...(draft.tree === undefined ? {} : { tree: draft.tree }),
       type: draft.type,
       ...(draft.unsure === undefined ? {} : { unsure: draft.unsure }),
+      ...(draft.wordsOmitted === undefined ? {} : { wordsOmitted: draft.wordsOmitted }),
       waiting: draft.waiting,
     };
   };

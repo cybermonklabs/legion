@@ -66,6 +66,7 @@ import { ProvidersSlot } from "./slots/providers";
 import { targetNaming, treeContext } from "./target-naming";
 import { nodesInOrder } from "./tree-keys";
 import { treeDocumentIds, useIssueTree } from "./useIssueTree";
+import { useViewReads } from "./view-reads";
 import { overflowing, wordsScrollRules, wordsScrollSheet } from "./words-scroll-fixtures";
 
 /**
@@ -1147,6 +1148,8 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
     ["asks", KEY],
     ["comments", KEY],
     ["issue-messages", KEY],
+    // The messages the outline draws, which the tree reads on Conversation (`VIEW_READS`).
+    ["issue-messages", KEY, { outline: true }],
   ]) {
     reads.setQueryData(queryKey, []);
   }
@@ -1168,11 +1171,25 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
     status: "todo",
     title,
   });
-  const page = renderHook(() => useIssueTree(issue), {
-    wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={reads}>{children}</QueryClientProvider>
-    ),
-  });
+  // The tree as Conversation reads it under a words filter, which reads every read whole and
+  // names every node, as these seeded reads hold them (`viewReads`).
+  const page = renderHook(
+    () =>
+      useIssueTree(
+        issue,
+        useViewReads(issue, {
+          filter: "every node",
+          item: undefined,
+          preset: "conversation",
+          target: undefined,
+        })
+      ),
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={reads}>{children}</QueryClientProvider>
+      ),
+    }
+  );
   const drawn: RenderResult[] = [];
   try {
     await waitFor(() => expect(page.result.current.namesHeld).toBe(true));

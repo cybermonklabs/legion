@@ -2,21 +2,15 @@ import { type QueryObserverResult, useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
-import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../api/queries";
+import { artifactBlocksQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import type { PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import type { IssueTreeReads, TreeNode } from "./issue-tree";
 import { STATE_LINES } from "./page-words";
-import {
-  issueAsksQuery,
-  issueCommentsQuery,
-  issueMessagesQuery,
-  type NamesFailure,
-  treeDocumentIds,
-  useIssueTree,
-} from "./useIssueTree";
+import { type NamesFailure, sends, treeDocumentIds, useIssueTree } from "./useIssueTree";
+import { type ReadsAddress, useViewReads, type ViewReads } from "./view-reads";
 
 /** One line the outline draws over the tree (`FailedReadLine`), with a Retry. A read the rows
  *  come from has one while it stands failed (`standsFailed`), and its Retry asks that read alone
@@ -76,10 +70,11 @@ export interface OutlineReads {
   /** What the page publishes of its batched names read (`IssueTreeView.published`), which the
    *  outline hands its rows in the render that draws them (`IssueTree`'s `published`). */
   readonly published: PublishedReferences;
-  /** The reads of the issue's conversation the tree's turns come from, each undefined until it
-   *  has answered, and whether each of the six reads the tree's other nodes come from - the
-   *  coverage, the decisions, the results, the asks, the comments and the messages - holds its
-   *  answer (`held`). */
+  /** The reads of the issue's conversation the tree's turns come from, as the tree took them in
+   *  (`IssueTreeView.conversation`), each undefined until it has answered, and whether each of
+   *  the six reads the tree's other nodes come from that the view sends - the coverage, the
+   *  decisions, the results, the asks, the comments and the messages - holds its answer, and
+   *  what the address names beside them has answered (`held`). */
   readonly reads: {
     readonly asks: IssueTreeReads["asks"];
     readonly comments: IssueTreeReads["comments"];
@@ -90,9 +85,10 @@ export interface OutlineReads {
    *  document the tree reads holding its blocks (`IssueTreeView.blocksHeld`). */
   readonly readsHeld: boolean;
   /** Whether every read the tree's rows come from has answered, with its data or with its
-   *  failure: the six reads here and every document's blocks. It is what the page's first focus
-   *  waits on, since until then a read still out can draw rows above the row it would land on,
-   *  and a failed read answers too, where `readsHeld` would wait for ever. */
+   *  failure: the six reads here that the view sends, what the address names beside them, and
+   *  every document's blocks. It is what the page's first focus waits on, since until then a
+   *  read still out can draw rows above the row it would land on, and a failed read answers too,
+   *  where `readsHeld` would wait for ever. A read the view does not send is no part of it. */
   readonly readsSettled: boolean;
   /** The whole tree (`useIssueTree`). */
   readonly root: TreeNode;
@@ -110,48 +106,52 @@ export const blocksKey = (id: string): ReadKey => `blocks:${id}`;
 
 /** The six reads the tree's nodes other than the issue's children and the documents' blocks come
  *  from, in the order they are given, each under the key and with the freshness `useIssueTree`
- *  reads it by, so they cost no request of their own; and the key each one's line is drawn under,
- *  what it says, and whether the questions come from it (`failedLines`). */
-function sixReads(key: string) {
+ *  reads it by for the view of `reads` (`ViewReads`), so they cost no request of their own; the
+ *  key each one's line is drawn under, what it says, whether the questions come from it
+ *  (`failedLines`), and whether the view sends it (`sends`). */
+function sixReads(key: string, reads: ViewReads) {
   return [
     {
       bringsQuestions: false,
       line: "coverage",
       message: STATE_LINES.coverage_unreadable,
-      query: { ...issueCoverageQuery(key), ...EVENT_FRESH },
+      query: { ...reads.coverage, ...EVENT_FRESH },
+      sent: sends(reads.coverage),
     },
     {
       bringsQuestions: false,
       line: "decisions",
       message: STATE_LINES.issue_decisions_unreadable,
       query: { ...issueDecisionsQuery(key, true), ...EVENT_FRESH },
+      sent: true,
     },
     {
       bringsQuestions: false,
       line: "results",
       message: STATE_LINES.results_unreadable,
-      query: { ...issueResultsQuery(key), ...EVENT_FRESH },
+      query: { ...reads.results, ...EVENT_FRESH },
+      sent: sends(reads.results),
     },
     {
       bringsQuestions: true,
       line: "asks",
       message: STATE_LINES.asks_unreadable,
-      query: { ...issueAsksQuery(key), ...EVENT_FRESH },
+      query: { ...reads.asks, ...EVENT_FRESH },
+      sent: sends(reads.asks),
     },
     {
       bringsQuestions: false,
       line: "comments",
       message: STATE_LINES.comments_unreadable,
-      query: { ...issueCommentsQuery(key), ...EVENT_FRESH },
+      query: { ...reads.comments, ...EVENT_FRESH },
+      sent: sends(reads.comments),
     },
     {
       bringsQuestions: false,
       line: "messages",
       message: STATE_LINES.messages_unreadable,
-      query: {
-        ...issueMessagesQuery(key),
-        ...EVENT_FRESH,
-      },
+      query: { ...reads.messages, ...EVENT_FRESH },
+      sent: sends(reads.messages),
     },
   ] as const;
 }
@@ -169,18 +169,22 @@ function queriesOf<T extends readonly { readonly query: object }[]>(
 /** The line of each of `answers`' reads that stands failed (`standsFailed`), in their order, and
  *  none for a read that does not: while its read runs again the line stays, busy (`retrying`).
  *  The read at `index` draws its line under the key and in the words `lineOf(index)` gives, which
- *  says too whether the questions come from it, and is asked only for a read that stands failed.
- *  Its Retry is the read's own `refetch`, which asks that read alone again and is one function
- *  for as long as the read is observed, so a line that says the same is the same value. */
+ *  says too whether the questions come from it, and is asked only for a read that stands failed;
+ *  it gives none for a read the view does not send, which draws no line whatever the cache holds
+ *  under its key. Its Retry is the read's own `refetch`, which asks that read alone again and is
+ *  one function for as long as the read is observed, so a line that says the same is the same
+ *  value. */
 function failedLines(
   answers: readonly QueryObserverResult<unknown>[],
-  lineOf: (index: number) => Pick<FailedRead, "bringsQuestions" | "key" | "message">
+  lineOf: (index: number) => Pick<FailedRead, "bringsQuestions" | "key" | "message"> | undefined
 ): FailedRead[] {
   return answers.flatMap((answer, index) => {
     if (!standsFailed(answer)) return [];
+    const line = lineOf(index);
+    if (line === undefined) return [];
     return [
       {
-        ...lineOf(index),
+        ...line,
         failure: answer.errorUpdateCount,
         placesRows: true,
         retry: answer.refetch,
@@ -223,34 +227,39 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
 }
 
 /**
- * The issue's tree, the reads the outline waits on, and the line of each that stands failed, the
- * names' as the tree says it (`failed`): for whatever draws or lands on the outline, and for the
- * view row, which counts each view's nodes once every read holds its answer (`readsHeld`), and
- * under a words filter once the names are held too (`namesHeld`), and draws no line. One place
- * for those reads and how they are kept fresh, so every caller reads each of them under the one
- * key and with the one freshness, and two callers on one page cost no request more than one. A
- * caller that draws no line costs no render for them while no read stands failed: `useQueries`
- * shares what each `combine` gives structurally, and the list is the one empty list
+ * The issue's tree as the view `address` opens reads it, the reads the outline waits on, and the
+ * line of each that stands failed, the names' as the tree says it (`failed`): for whatever draws
+ * or lands on the outline, and for the view row, which counts each view's nodes once every read
+ * holds its answer (`readsHeld`), and under a words filter once the names are held too
+ * (`namesHeld`), and draws no line. One place for those reads and how they are kept fresh, so
+ * every caller reads each of them under the one key its view reads it by (`view-reads.ts`) and
+ * with the one freshness, and two callers on one page cost no request more than one. A caller
+ * that draws no line costs no render for them while no read stands failed: `useQueries` shares
+ * what each `combine` gives structurally, and the list is the one empty list
  * (`NO_FAILED_READS`) while none does.
  *
  * Whether every read the tree's nodes come from holds its answer (`readsHeld`): the issue's
  * children come with the issue, the documents' blocks are `blocksHeld`, and every other node
- * comes from one of the six reads here, read under the keys `useIssueTree` reads them by, so
- * they cost no request of their own. A read that stands failed holds nothing either
- * (`standsFailed`): the page cannot say what it would have held, so the outline says that the
- * read failed (`failed`). One whose refresh failed holds the answer it had, which its rows are
- * drawn from, and says nothing. The names' line stands while
- * `IssueTreeView.namesFailure` is set: from a failure of a names read that holds no answer
- * under its set of addresses until every one of them holds one, so it stays while a read under a
- * new set is out, though no names read stands failed then - the tree draws the names an older
- * set's read gave meanwhile. Its Retry asks again every names read that holds no answer under its
- * set, a first read of a new set included, and no other read, and the line is busy while one of
- * those runs (`retrying`). Whether the names are held is the tree's own answer
- * (`IssueTreeView.namesHeld`). The conversation's reads are kept too, which tell a turn the
- * outline leaves out (`useAddressFallback`).
+ * comes from one of the six reads here that the view sends, read under the keys `useIssueTree`
+ * reads them by, so they cost no request of their own, or from what the address names beside
+ * them, held once its read has answered (`IssueTreeView.itemsSettled`). A read the view does not
+ * send is waited on by nothing and draws no line, so no count waits for ever on a read its view
+ * never makes. A read that stands failed holds nothing either (`standsFailed`): the page cannot
+ * say what it would have held, so the outline says that the read failed (`failed`). One whose
+ * refresh failed holds the answer it had, which its rows are drawn from, and says nothing. The
+ * names' line stands while `IssueTreeView.namesFailure` is set: from a failure of a names read
+ * that holds no answer under its set of addresses until every one of them holds one, so it
+ * stays while a read under a new set is out, though no names read stands failed then - the tree
+ * draws the names an older set's read gave meanwhile. Its Retry asks again every names read that
+ * holds no answer under its set, a first read of a new set included, and no other read, and the
+ * line is busy while one of those runs (`retrying`). Whether the names are held is the tree's
+ * own answer (`IssueTreeView.namesHeld`). The conversation's reads are kept too, which tell a
+ * turn the outline leaves out (`useAddressFallback`).
  */
-export function useOutlineReads(issue: IssueDetails): OutlineReads {
-  const { blocksHeld, namesFailure, namesHeld, published, root } = useIssueTree(issue);
+export function useOutlineReads(issue: IssueDetails, address: ReadsAddress): OutlineReads {
+  const view = useViewReads(issue, address);
+  const { blocksHeld, conversation, itemsSettled, namesFailure, namesHeld, published, root } =
+    useIssueTree(issue, view);
   const key = issue.key;
   const documentIds = treeDocumentIds(issue);
   const documents = useQueries({
@@ -269,27 +278,21 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
     // cost no request of their own.
     queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH })),
   });
-  const six = sixReads(key);
+  const six = sixReads(key, view);
   const own = useQueries({
-    combine: (
-      answers
-    ): { failed: readonly FailedRead[]; reads: OutlineReads["reads"]; settled: boolean } => {
-      const [, , , asks, comments, messages] = answers;
-      return {
-        failed: failedLines(answers, (index) => ({
-          bringsQuestions: six[index].bringsQuestions,
-          key: six[index].line,
-          message: six[index].message,
-        })),
-        reads: {
-          asks: asks.data,
-          comments: comments.data,
-          held: answers.every((answer) => answer.data !== undefined),
-          messages: messages.data,
-        },
-        settled: answers.every((answer) => !answer.isPending),
-      };
-    },
+    combine: (answers): { failed: readonly FailedRead[]; held: boolean; settled: boolean } => ({
+      failed: failedLines(answers, (index) =>
+        six[index].sent
+          ? {
+              bringsQuestions: six[index].bringsQuestions,
+              key: six[index].line,
+              message: six[index].message,
+            }
+          : undefined
+      ),
+      held: answers.every((answer, index) => !six[index].sent || answer.data !== undefined),
+      settled: answers.every((answer, index) => !six[index].sent || !answer.isPending),
+    }),
     queries: queriesOf(six),
   });
   const names = useNamesLine(namesFailure);
@@ -300,14 +303,16 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
         : [...own.failed, ...documents.failed, ...names],
     [documents.failed, names, own.failed]
   );
+  const held = own.held && itemsSettled;
+  const reads = useMemo(() => ({ ...conversation, held }), [conversation, held]);
   return {
     failed,
     names,
     namesHeld,
     published,
-    reads: own.reads,
-    readsHeld: own.reads.held && blocksHeld,
-    readsSettled: own.settled && documents.settled,
+    reads,
+    readsHeld: held && blocksHeld,
+    readsSettled: own.settled && itemsSettled && documents.settled,
     root,
   };
 }

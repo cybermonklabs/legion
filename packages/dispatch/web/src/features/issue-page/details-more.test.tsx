@@ -30,6 +30,7 @@ import { liveSocketFor } from "../../api/live-socket";
 import {
   issueCoverageQuery,
   issueResultsQuery,
+  issueResultsViewQuery,
   issueStepsQuery,
   userStateQuery,
 } from "../../api/queries";
@@ -85,6 +86,8 @@ import {
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
+import { messageThreadQuery } from "./threads/thread-lookup";
+import { issueMessagesOutlineQuery } from "./useIssueTree";
 
 const KEY = "CORE-1";
 
@@ -2678,7 +2681,11 @@ const AGENTS_THREAD: MessageRead = {
  *  (`AGENTS_THREAD`), and the issue's results and decisions, which the outline lands by too,
  *  held empty; the spy that answers each read of the outline's coverage, which it lands by as
  *  well, with none, and which a case can hold out instead; and the spy that answers each read of
- *  the names the page's words reference with none. The case restores both spies. */
+ *  the names the page's words reference with none. The case restores both spies. The outline
+ *  reads under Conversation's keys (`VIEW_READS`): its messages are the threads a person wrote in
+ *  whose root the daemon did not write (`messages?outline=true`), which the agents' thread is
+ *  not, so it answers none, and a message an address names it reads in its own thread's read
+ *  (`ViewReads.items`), which answers the agents' thread. */
 function agentsThreadClient() {
   const getIssueCoverage = spyOn(api, "getIssueCoverage").mockResolvedValue({
     requirements: [],
@@ -2686,7 +2693,12 @@ function agentsThreadClient() {
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const client = readsHeld();
   client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD]);
+  client.setQueryData(issueMessagesOutlineQuery(KEY).queryKey, []);
+  client.setQueryData(messageThreadQuery(KEY, AGENTS_THREAD.message.id).queryKey, AGENTS_THREAD);
   client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
+  client.setQueryData(issueResultsViewQuery(KEY, { results: "standing" }).queryKey, {
+    checks: [],
+  } as never);
   client.setQueryData(["decisions", KEY], { decisions: [], document: null, open_questions: [] });
   return { client, getIssueCoverage, names };
 }
@@ -2803,6 +2815,7 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
     replies: [],
   };
   client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD, note]);
+  client.setQueryData(messageThreadQuery(KEY, note.message.id).queryKey, note);
   const hold: DrawerHold = {};
   const view = render(
     <MemoryRouter
@@ -2849,15 +2862,18 @@ function readAgainFromNothing(client: QueryClient, queryKey: readonly unknown[])
   });
 }
 
-/** Reads the outline's messages again from nothing (`readAgainFromNothing`), which takes the
- *  agents' turn back and the history with it while Details is shut; then answers that read with
- *  the agents' thread through `answer`, and waits for the history to mark the turn again and two
- *  frames past it, where an open of Details the answer asked for has run. */
+/** Reads the outline's messages again from nothing (`readAgainFromNothing`): the threads it reads
+ *  and the agents' thread the address names, which it reads whole in its own thread's read
+ *  (`ViewReads.items`). That takes the agents' turn back and the history with it while Details is
+ *  shut; then answers those reads with the agents' thread through `answer`, and waits for the
+ *  history to mark the turn again and two frames past it, where an open of Details the answer
+ *  asked for has run. */
 async function readMessagesAgainFromNothing(
   client: QueryClient,
   answer: (messages: MessageRead[]) => void
 ): Promise<void> {
   readAgainFromNothing(client, ["issue-messages", KEY]);
+  readAgainFromNothing(client, messageThreadQuery(KEY, AGENTS_THREAD.message.id).queryKey);
   await waitFor(() =>
     expect(
       screen.queryByTestId("issue-history"),
@@ -2918,11 +2934,19 @@ test("a fragment typed at the history's address opens Details again, though the 
 // as the turn was taken back, so it opened again at each answer of the reads.
 test("a closed Details stays closed when the outline's reads answer again for the same following of an agents' turn's address, and after a fragment typed there while a read the outline lands by is out, opens once at the turn and stays closed at a later answer of the reads", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
-  // Each read of the outline's messages is answered through the resolver it finds here.
+  // Each read of the outline's messages is answered through the resolver it finds here: the
+  // threads it reads, and the thread of the message the address names, read whole.
   let messages = Promise.withResolvers<MessageRead[]>();
   const listIssueMessages = spyOn(api, "listIssueMessages").mockImplementation(
     () => messages.promise
   );
+  const getMessageThread = spyOn(api, "getMessageThread").mockImplementation(async (id) => {
+    const thread = (await messages.promise).find((each) => each.message.id === id);
+    if (thread === undefined) {
+      throw new ApiError(404, { code: "NOT_FOUND", error: "no such message" });
+    }
+    return thread as never;
+  });
   const { client, getIssueCoverage, names } = agentsThreadClient();
   const hold: DrawerHold = {};
   const id = AGENTS_THREAD.message.id;
@@ -2983,7 +3007,13 @@ test("a closed Details stays closed when the outline's reads answer again for th
     ).toBe(false);
   } finally {
     view.unmount();
-    for (const spy of [getIssueCoverage, getIssueEvents, listIssueMessages, names]) {
+    for (const spy of [
+      getIssueCoverage,
+      getIssueEvents,
+      getMessageThread,
+      listIssueMessages,
+      names,
+    ]) {
       spy.mockRestore();
     }
   }

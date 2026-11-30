@@ -14,6 +14,7 @@ import { useAskOutline, useFocusBranch } from "../outline-request";
 import { isFilter, presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
+import { readsAddress } from "../view-reads";
 
 /**
  * The contents slot, which the Spec view's work fills: what the page's Contents pane holds from
@@ -33,7 +34,10 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
   const specSlug = primarySpec(issue)?.slug ?? "";
   const address = issueAddress(route, search, hash, specSlug);
-  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
+  const { namesHeld, readsHeld, root } = useOutlineReads(
+    issue,
+    readsAddress(address, route, search)
+  );
   // The sentences are drawn from the summary node's reading (`TreeNode.tree`), which comes with
   // the batched names read, and that read waits until no read of the tree is still out - the
   // plan's blocks, the comments, the messages and the reader's login among them

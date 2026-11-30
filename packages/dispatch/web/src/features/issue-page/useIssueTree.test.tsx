@@ -32,9 +32,27 @@ import {
 } from "../refs/reference-names";
 import type { TreeNode } from "./issue-tree";
 import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
+import { presetView } from "./presets";
 import { Publisher, publishedNames } from "./projection-fixture";
+import { firstFold, treeRows } from "./tree-fold";
 import { nodesInOrder } from "./tree-keys";
-import { useIssueTree } from "./useIssueTree";
+import { type IssueTreeView, useIssueTree as useViewTree } from "./useIssueTree";
+import { type ReadsAddress, useViewReads } from "./view-reads";
+
+/** The address these cases read the tree at: Conversation under a words filter, which reads the
+ *  asks, the comments, the coverage and the results whole and names every node of the tree
+ *  (`viewReads`), so the names a case counts are every address the tree holds. */
+const EVERY_NODE: ReadsAddress = {
+  filter: "every node",
+  item: undefined,
+  preset: "conversation",
+  target: undefined,
+};
+
+/** The tree of `issue` as these cases read it (`EVERY_NODE`). */
+function useIssueTree(issue: IssueDetails): IssueTreeView {
+  return useViewTree(issue, useViewReads(issue, EVERY_NODE));
+}
 
 /** The name the page published for `reference`, as a surface under the store reads it, or
  *  `undefined` where it published none. */
@@ -2211,5 +2229,75 @@ test("a delete after a grown tree's names read failed names the deleted line, ne
     });
   } finally {
     page.restore();
+  }
+});
+
+// dispatch://INFRA-6679 K5: Conversation's names read is asked for the addresses of the rows the
+// outline draws before the reader acts, and for no other: its rows are `treeRows` over the
+// Conversation view of the tree with the fold of its first draw (`firstFold`), as `IssueTree`
+// draws them, so a root turn's row is named, with what its words cite, and the reply folded
+// away under it is not - neither its own address nor what its words cite.
+test("Conversation's names read asks for each row the outline first draws, and for none folded away", async () => {
+  const head: Comment = { ...comment, body: "Read dispatch://CORE-8 first.", id: "comment-head" };
+  const reply: Comment = {
+    ...comment,
+    answers: head.id,
+    body: "And dispatch://CORE-7 after it.",
+    created_at: "2026-11-05T02:00:00Z",
+    id: "comment-reply",
+    reply_to: head.id,
+  };
+  const asked: (readonly string[])[] = [];
+  const stubs = [
+    ...stubTreeReads(
+      async (refs) => {
+        asked.push(refs);
+        return { targets: [] };
+      },
+      { comments: [head, reply] }
+    ),
+    spyOn(api, "getNarrowedIssueResults").mockResolvedValue({
+      checks: [],
+      issue: KEY,
+      verification_artifact_id: "",
+    } as never),
+  ];
+  const conversation: ReadsAddress = {
+    filter: "",
+    item: undefined,
+    preset: "conversation",
+    target: undefined,
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  try {
+    const view = renderHook(() => useViewTree(issue, useViewReads(issue, conversation)), {
+      wrapper,
+    });
+    await waitFor(() => expect(view.result.current.namesHeld).toBe(true));
+    const names = new Set(asked.flat());
+    const shown = presetView(view.result.current.root, "conversation", "");
+    const drawn = treeRows(shown.root, firstFold(shown.root, [], shown.filtering)).flatMap((row) =>
+      row.kind === "node" && row.node.reference !== undefined ? [row.node.reference] : []
+    );
+    const replyRef = `dispatch://${KEY}/comment/${reply.id}`;
+    expect(drawn, "the first draw draws the reply folded under its head").not.toContain(replyRef);
+    for (const reference of drawn) {
+      expect(names.has(reference), `the names read did not ask for the drawn ${reference}`).toBe(
+        true
+      );
+    }
+    expect(names.has("dispatch://CORE-8"), "the names read left out what a drawn row cites").toBe(
+      true
+    );
+    expect(names.has(replyRef), "the names read asked for the folded reply").toBe(false);
+    expect(
+      names.has("dispatch://CORE-7"),
+      "the names read asked for what the folded reply cites"
+    ).toBe(false);
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
   }
 });

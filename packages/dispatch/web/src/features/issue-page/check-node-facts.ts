@@ -1,3 +1,5 @@
+import type { NarrowedCheckBlock, StandingResult } from "@legion/contracts";
+
 import type { CheckBlock, CheckResult } from "../../api/types";
 import { resultRoleWords } from "./check-facts";
 import type { NodeFact } from "./issue-tree";
@@ -36,21 +38,25 @@ import {
  *  as a recorded one is, under the check, and where the run proved nothing the check has no
  *  result at all, so its body says why in the server's own words (`ci.detail`). A block that
  *  carries `ci_check` and holds a recorded result is no check CI proves, and the server gives
- *  it no `ci`: it reads as the ordinary check it is. */
-export function checkFacts(check: CheckBlock): NodeFact[] {
+ *  it no `ci`: it reads as the ordinary check it is. A check read without its words
+ *  (`NarrowedCheckBlock.words_omitted`, dispatch://INFRA-6679 K1) holds no `run` and no
+ *  `negative_control`, and draws neither, since a blank one would say the check names none. */
+export function checkFacts(check: CheckBlock | NarrowedCheckBlock): NodeFact[] {
   const when: Readonly<Record<string, string>> = CHECK_WHEN_WORDS;
   const facts: NodeFact[] = [
     { draw: "word", name: "when", value: when[check.when] ?? "" },
     { draw: "text", name: "surface", value: check.surface },
-    { draw: "command", name: "run", value: check.run },
   ];
+  if (check.run !== undefined) facts.push({ draw: "command", name: "run", value: check.run });
   if (check.ci !== undefined) {
     facts.push({ draw: "text", name: "ci_check", value: check.ci.run });
     if ((check.results ?? []).length === 0) {
       facts.push({ draw: "text", name: "ci_unproved", value: check.ci.detail });
     }
   }
-  facts.push({ draw: "text", name: "negative_control", value: check.negative_control });
+  if (check.negative_control !== undefined) {
+    facts.push({ draw: "text", name: "negative_control", value: check.negative_control });
+  }
   return facts;
 }
 
@@ -94,5 +100,26 @@ export function resultFacts(result: CheckResult): NodeFact[] {
   for (const screenshot of result.screenshots ?? []) {
     facts.push({ draw: "picture", name: "screenshot", value: screenshot });
   }
+  return facts;
+}
+
+/** What a result read with its standing fields alone says of itself (`StandingResult`,
+ *  dispatch://INFRA-6679 K1): its verdict, whether it still speaks for the work, and the commit
+ *  it ran at, each by `resultFacts`' rule. Who ran it, how, what it counted and saw are no part
+ *  of that read, so none of them is drawn until a read of the whole result holds them. */
+export function standingResultFacts(result: StandingResult): NodeFact[] {
+  const stands =
+    result.check_words_moved === true
+      ? NODE_STATE_WORDS.check.older
+      : result.commit_stands === undefined
+        ? undefined
+        : RESULT_STANDS_WORDS[result.commit_stands.answer];
+  const verdicts: Readonly<Record<string, string>> = RESULT_VERDICT_WORDS;
+  const facts: NodeFact[] = [
+    { draw: "word", name: "verdict", value: verdicts[result.verdict] ?? result.verdict },
+  ];
+  if (stands !== undefined) facts.push({ draw: "word", name: "stands", value: stands });
+  if (result.commit_sha !== "")
+    facts.push({ draw: "text", name: "commit", value: result.commit_sha });
   return facts;
 }

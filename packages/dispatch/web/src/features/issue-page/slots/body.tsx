@@ -40,6 +40,7 @@ import { abortOnReaderAct } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
 import { focusIsLoose } from "../tree-focus";
+import { readsAddress } from "../view-reads";
 import { FailedReadLine } from "./failed-read-line";
 import { useFollowing } from "./following";
 
@@ -63,8 +64,10 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // line's place. With no filter on the line reads no words, and does not wait on the names.
   // What the page publishes of its batched names read the tree hands its rows and crumbs in the
   // render that draws them (`published`), so none of them reads a reference the page asks for.
-  const { failed, namesHeld, published, reads, readsHeld, readsSettled, root } =
-    useOutlineReads(issue);
+  const { failed, namesHeld, published, reads, readsHeld, readsSettled, root } = useOutlineReads(
+    issue,
+    readsAddress(address, route, search)
+  );
   const key = issue.key;
   // The conversation's current point (R12), read from the whole tree so a filter does not move it.
   const point = useCurrentPoint(root);

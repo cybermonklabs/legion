@@ -316,10 +316,13 @@ function askRow(id: string): string {
 // A key pressed on a row of the view is an act of the following too, but the row that holds the
 // focus leaves the page with the view where the view then draws no node the address names. The
 // outline drawn in the view's place lands as it does where the reader pressed nothing: with the
-// comments read out the view draws the questions, `j` is pressed on the first one's row, and once
-// the comments answer, the outline's line that the issue holds no such comment takes the focus.
+// comments read out - the decisions document's, which the decisions read names and the view
+// reads for its Changes (`VIEW_READS`) - the view draws the questions, `j` is pressed on the first
+// one's row, and once the comments answer, the outline's line that the issue holds no such
+// comment takes the focus.
 test("`j` on a row of the Decisions view, before it draws the outline's line for a comment the issue holds none of in its place, leaves the focus on that line", async () => {
   spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
+  spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([]));
   const commentsOut = Promise.withResolvers<Comment[]>();
   spyOn(api, "listComments").mockReturnValue(commentsOut.promise);
   const read = commentGone();
@@ -567,10 +570,12 @@ test("under the Decisions view and words, a fragment the browser changes under o
 
 // A read the view draws no line of its own for, refused, is no row of the view. The Decisions
 // view draws a line for the decisions read and the asks alone, so with the comments read refused
-// a comment named beside it lands on nothing there: the stage draws the outline in the view's
-// place, which says the comments could not be loaded, with the focus on its Retry, as it did
-// before the view was filled.
+// - the decisions document's, which the decisions read names and the view reads for its Changes
+// (`VIEW_READS`) - a comment named beside it lands on nothing there: the stage draws the outline
+// in the view's place, which says the comments could not be loaded, with the focus on its Retry,
+// as it did before the view was filled.
 test("the comments read refused, a comment named beside the Decisions view draws the outline in its place, with the comments' line and the focus on its Retry", async () => {
+  spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([]));
   spyOn(api, "listComments").mockRejectedValue(REFUSED);
   const view = drawStage("?comment=reply-b");
   await retryTakesFocus(view, STATE_LINES.comments_unreadable, "the comment's address");
