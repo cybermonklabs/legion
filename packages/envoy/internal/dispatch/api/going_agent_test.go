@@ -610,6 +610,7 @@ func TestTheAgentWireCalls(t *testing.T) {
 // for each run the agent starts: that write is logged at debug, and no warning. Every other write
 // that fails is still a warning: a claim whose agent closed its connection logs one.
 func TestARenewItsAgentClosedLogsNoWarning(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	rig := newGoingAgentRig(t, func(agent *AgentListener) { agent.claimWait = time.Minute })
 	logged := &logBuffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
