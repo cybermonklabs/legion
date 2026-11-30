@@ -3314,9 +3314,11 @@ refused or has no file in that release, or when the table records nothing, which
 
 Requests, records, decisions and the audit trail live in the broker's Postgres database
 ([Concepts](/legion/broker/concepts/#the-audit-record) explains them). The `audit` table is only
-appended to: the database refuses every `UPDATE`, `DELETE` and `TRUNCATE` of it with SQLSTATE
-`23514`, from any role, the broker's own login included (migration `0054_audit_append_only`), so a
-row cannot be corrected, moved or pruned by hand. To read the latest events:
+appended to (migration `0054_audit_append_only`): the database refuses every `UPDATE`, `DELETE`
+and `TRUNCATE` of it with SQLSTATE `23514` from every role that neither owns the table nor is a
+superuser, and from the owner, the broker's own login, while the trigger stands. The owner and a
+superuser can disable or drop the trigger; nothing else can correct, move or prune a row. To read
+the latest events:
 
 ```sql
 select at, kind, actor, enrollment_id, request_id, grant_id, detail

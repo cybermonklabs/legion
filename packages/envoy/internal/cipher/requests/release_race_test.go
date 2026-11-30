@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -23,7 +24,10 @@ import (
 // returns. Two more hold a writer open past the mint, so the release's last check must wait for
 // it: a revoke written and not yet committed, and a lock on the grant's row held until the grant
 // has expired, which the check must compare with the clock once it holds the row, not with when
-// its transaction began. Each answers ErrGrantNotLive with no value and no grant.used row.
+// its transaction began. The revoke in flight runs once more on a pool whose transactions begin at
+// REPEATABLE READ unless they name a level, where a check that took the pool's default would fail
+// its lock with 40001 once the revoke committed. Each answers ErrGrantNotLive with no value and no
+// grant.used row.
 //
 // Control, in the test: with nothing changed during the mint, the same release answers its one
 // value and writes its one row.
@@ -34,7 +38,7 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 		if proxy {
 			path = "proxy"
 		}
-		for _, change := range []string{"none", "grant revoke", "enrollment revoke", "adoption", "grant expiry", "lease expiry", "revoke in flight", "expiry while the row is held"} {
+		for _, change := range []string{"none", "grant revoke", "enrollment revoke", "adoption", "grant expiry", "lease expiry", "revoke in flight", "revoke in flight on a repeatable read pool", "expiry while the row is held"} {
 			t.Run(path+"/"+change, func(t *testing.T) {
 				t.Parallel()
 				m, enr, key, _ := newPlaceholderFixture(t, bound(rule("LOGIN_KEY", "example")))
@@ -42,6 +46,11 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 					policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
 				_, grantID := grantOf(t, m, enr, key, "read the login", "LOGIN_KEY")
 				other, _ := newEnrollment(t, m.Store, "session", "other-"+t.Name(), new(fixtureOperator), nil)
+				if change == "revoke in flight on a repeatable read pool" {
+					serverDefault := m.Store.Pool
+					m.Store.Pool = storetest.RepeatableReadByDefault(t, m.Store)
+					t.Cleanup(func() { m.Store.Pool = serverDefault })
+				}
 				// held is the writer a change leaves open past the mint, which the test commits once
 				// the release waits behind it.
 				held := make(chan pgx.Tx, 1)
@@ -72,7 +81,7 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 						_, err = m.Store.Pool.Exec(ctx, `update grants set expires_at=now()-interval '1 second' where id=$1`, grantID)
 					case "lease expiry":
 						_, err = m.Store.Pool.Exec(ctx, `update enrollments set lease_expires_at=now()-interval '1 hour' where id=$1`, enr)
-					case "revoke in flight":
+					case "revoke in flight", "revoke in flight on a repeatable read pool":
 						err = hold(ctx, `update grants set revoked_at=now(), revoked_by='human:`+fixtureOperator+`' where id=$1`)
 					case "expiry while the row is held":
 						// FOR NO KEY UPDATE, the lock a revoke's own update takes: a key check of
@@ -151,5 +160,85 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAReleaseInFlightLeavesItsPodToTakeItsClaimsHandOver: when a pod of a Legion claim ends while
+// another pod of the claim is live, the end hands what the ended pod held to the live one (enroll's
+// handOver), and passes over a live pod whose row another transaction holds. A release's last check
+// (auditGrantUsed) must not be such a holder, or every pod in the middle of a release is passed
+// over and the ended pod's grants wait on a dead row for the carry sweep to revoke. Pod B's real
+// release of its own grant is held inside that check, behind a writer of B's grant row, while the
+// sweep ends pod A of the same claim, whose lease lapsed: the sweep hands A's grant to B, and B's
+// release then answers its value.
+//
+// Control, in the test: with no release in flight, the same sweep hands A's grant to B, so the
+// claim is one a hand-over reaches.
+func TestAReleaseInFlightLeavesItsPodToTakeItsClaimsHandOver(t *testing.T) {
+	t.Parallel()
+	for _, inFlight := range []bool{false, true} {
+		name := "nothing in flight"
+		if inFlight {
+			name = "a release in flight on pod B"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			m, b, keyB, _ := newFixture(t)
+			_, bGrant := grantOf(t, m, b, keyB, "deploy the worker", "AUTO_TOKEN")
+			a, keyA := newEnrollment(t, m.Store, "session", "pod-a-"+t.Name(), new(fixtureOperator), nil)
+			_, aGrant := grantOf(t, m, a, keyA, "deploy the worker", "AUTO_TOKEN")
+			if _, err := m.Store.Pool.Exec(ctx, `update enrollments set owner='claim:legion-acme-acme-12-planner',
+				carry_principal='account:system:serviceaccount:legion:legion-worker', session_id='planner-'||id::text
+				where id = any($1::uuid[])`, []string{a, b}); err != nil {
+				t.Fatalf("make pods A and B two pods of one claim: %v", err)
+			}
+			if _, err := m.Store.Pool.Exec(ctx, `update enrollments set lease_expires_at = now() - interval '1 minute' where id=$1`, a); err != nil {
+				t.Fatalf("lapse pod A's lease: %v", err)
+			}
+			type answer struct {
+				values int
+				err    error
+			}
+			released := make(chan answer, 1)
+			var writer pgx.Tx
+			if inFlight {
+				var err error
+				if writer, err = m.Store.Pool.Begin(ctx); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
+				if _, err := writer.Exec(ctx, `select 1 from grants where id=$1 for no key update`, bGrant); err != nil {
+					t.Fatalf("hold pod B's grant row as a writer of it does: %v", err)
+				}
+				go func() {
+					release, err := m.Values(ctx, bGrant, b, ReleaseCall{})
+					released <- answer{len(release.Values), err}
+				}()
+				storetest.AwaitLockWaiters(t, m.Store.Pool, writer, 1)
+			}
+			ended, err := (&enroll.Service{Store: m.Store}).EndLapsed(ctx)
+			if err != nil || len(ended) != 1 || ended[0].ID != a || ended[0].Dormant || ended[0].HandedTo != b {
+				t.Fatalf("EndLapsed = %+v, %v; want pod A %s ended, not dormant, handed to pod B %s", ended, err, a, b)
+			}
+			var holder string
+			if err := m.Store.Pool.QueryRow(ctx, `select enrollment_id::text from grants where id=$1`, aGrant).Scan(&holder); err != nil || holder != b {
+				t.Fatalf("pod A's grant %s hangs off %q (%v), want pod B's %s", aGrant, holder, err, b)
+			}
+			if !inFlight {
+				return
+			}
+			select {
+			case got := <-released:
+				t.Fatalf("pod B's release answered %d values, %v before its grant's writer let go; want it in flight through the sweep", got.values, got.err)
+			default:
+			}
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatalf("commit the writer of pod B's grant: %v", err)
+			}
+			if got := testwait.Receive(t, "pod B's release to answer", released); got.err != nil || got.values != 1 {
+				t.Fatalf("pod B's release = %d values, %v; want its one value", got.values, got.err)
+			}
+		})
 	}
 }

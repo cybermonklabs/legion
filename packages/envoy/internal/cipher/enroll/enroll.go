@@ -1691,7 +1691,8 @@ type endedEnrollment struct {
 // row only a third pod would take from. A live pod another end or a renewal holds at that moment
 // is passed over rather than waited for (skip locked), because two pods of one claim ending at
 // once would each wait on the other; with none to take it the row goes dormant as before, and the
-// claim's next enrolment takes it.
+// claim's next enrolment takes it. A release in flight on the live pod holds only its grant's row,
+// never the pod's, so it is no reason to pass the pod over.
 //
 // The probe reads the principal as well as the name because dormancy is a promise that some
 // later enrolment can take what the row still holds, and adopt matches on the whole pair
@@ -1725,6 +1726,18 @@ func endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind, reason strin
 		if err := tx.QueryRow(ctx, `select coalesce(e.session_id,'') <> '' and e.carry_principal is not null and (
 				`+holdsForItsSession+`), e.owner
 			from enrollments e where e.id=$1`, id).Scan(&dormant, &owner); err != nil {
+			return endedEnrollment{}, err
+		}
+	}
+	// An end that leaves the row's grants live, by leaving the row dormant or handing it over,
+	// first takes each one's row: a release in its last check holds the grant's row for share and
+	// reads the enrollment live under it (requests.Machine's auditGrantUsed), so the end waits for
+	// that release to commit rather than end the row under it. The dormant end writes no grant row
+	// it would otherwise wait on. The terminal end below revokes the same rows, which waits the
+	// same way. A release takes no enrollment lock, so this cannot wait on a transaction that waits
+	// on the row lock the caller holds.
+	if dormant {
+		if _, err := tx.Exec(ctx, `select 1 from grants where enrollment_id=$1 and revoked_at is null for no key update`, id); err != nil {
 			return endedEnrollment{}, err
 		}
 	}

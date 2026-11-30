@@ -1,12 +1,14 @@
 -- packages/envoy/internal/cipher/store/migrations/0054_audit_append_only.up.sql
 -- audit is the broker's record of each enrollment, request, decision, release and end, which the
 -- access review reads over GET /v1/grant-log. Every writer of it appends a row, and none changes or
--- removes one. The trigger below holds every role to that, the broker's own login, which owns the
--- table, included, whatever code, language or migration sends the statement: an UPDATE, a DELETE or
--- a TRUNCATE of audit is refused with SQLSTATE 23514 (check_violation), and the statement and its
--- transaction roll back. It fires once for each statement, before the statement runs, so one that
--- matches no row is refused too, as is one on an empty table. INSERT and SELECT are left as they
--- were.
+-- removes one. The trigger below holds to that every role that neither owns the table nor is a
+-- superuser, whatever code, language or migration sends the statement: an UPDATE, a DELETE or a
+-- TRUNCATE of audit is refused with SQLSTATE 23514 (check_violation), and the statement and its
+-- transaction roll back. A statement from the owner, the broker's own login since it runs the
+-- migrations, is refused the same way while the trigger stands, but the owner can disable or drop
+-- the trigger, and so can a superuser, which can also skip it under session_replication_role =
+-- replica. It fires once for each statement, before the statement runs, so one that matches no row
+-- is refused too, as is one on an empty table. INSERT and SELECT are left as they were.
 --
 -- No release of the broker updates, deletes or truncates audit, so the release before this one,
 -- which still serves the database while this one rolls out, is refused nothing. Creating the
