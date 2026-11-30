@@ -5,13 +5,14 @@ each number there that is not a count of the model's own text is measured here, 
 the GitHub job) that measured it. A build Job has 4 CPUs and 16 GiB, TLC runs with 4 workers and a 12 GiB heap, and
 the tools are Quint 0.35.0, its Rust evaluator 0.8.0 and Apalache 0.62.4, as `.github/ci-tools.yaml` pins them.
 
-`f1a663d5` holds the model's files that this file reports on; the commit after it changes only README.md and this
-file. Each run below names its head. From `be044c86` to `7ef94cc0` the deeper run gained its own scope of the
-reduction; `ci` and every corpus plan read the same reduction as before by construction (`REDUCE_OUTSIDE =
-REDUCE_ALL`, the empty set), and INFRA-1232 normal's state counts are equal at `be044c86` and at `997cc243` (13,082
-and 18,478). From `7ef94cc0` to `997cc243` only `gen/report.py` changed. From `997cc243` to `f1a663d5` the planted
-fault `fix-step-order` got a new fixture (README.md, "Reductions"), so the modules that run the fixtures (`ci`,
-`deep`, `sim_deep`) were measured again; a corpus plan alone runs no fixture and is the same model at both heads.
+`f1a663d5` holds the model's files that this file reports on; the commits after it change only README.md,
+corpus/README.md and this file. Each run below names its head. From `be044c86` to `7ef94cc0` the deeper run gained
+its own scope of the reduction; `ci` and every corpus plan read the same reduction as before by construction
+(`REDUCE_OUTSIDE = REDUCE_ALL`, the empty set), and INFRA-1232 normal's state counts are equal at `be044c86` and at
+`997cc243` (13,082 and 18,478). From `7ef94cc0` to `997cc243` only `gen/report.py` changed. From `997cc243` to
+`f1a663d5` the planted fault `fix-step-order` got a new fixture (README.md, "Reductions"), so the modules that run the
+fixtures (`ci`, `deep`, `sim_deep`) were measured again; a corpus plan alone runs no fixture and is the same model at
+both heads.
 
 ## The runs of this file
 
@@ -117,6 +118,25 @@ ci_shape_1232_sample variant: equal
 The numbers of the README's "R4's CI bound" (16,377 plans; 1,771,739 and 6,808,651 states) are from the research of
 dispatch://INFRA-6542/comment/7e58761b-757f-455f-97d7-f546b7038f66, which names its Jobs and its head (`c4373a08`
 with the reductions it measured). They count plans and states of a family that no depth of the manifest checks whole.
+
+### Corpus plans in the deeper run's TLC stage
+
+TLC on `deep.qnt` at `5c0d7582` (the model's files of `f1a663d5`), `chains+uncoded`, each run with a bound of
+3,600 s. First as committed, then with one corpus plan added: as two setups (both texts, one failed report for each
+step and every other bound 0), or as a plan of `PLANS` with `deep`'s bounds (one failed report for each step, one
+refused merge for each task, one defect). The hold run checks the 16 `hold` properties together. The 23 witness runs
+check each witness's negation in a module that imports `deep`. README.md, "Corpus plans that the deeper run's TLC
+stage does not hold", compares these times with the runner's 295 s.
+
+| `deep.qnt` | Hold run | `violate` runs | Witness runs | Job |
+| --- | --- | --- | --- | --- |
+| as committed | 127 s, 161,231 states | 28 s to 69 s | 29 s to 52 s (the 20 that the Job's log kept) | `infra6542-quint-df7md` |
+| with INFRA-4681 normal as two setups | 1,113 s, 739,723 states | 43 s to 145 s | no result: Quint's flattener refused the module that negates the witnesses | `infra6542-quint-6njfs` |
+| with INFRA-3193 normal as two setups | 1,648 s, 904,374 states | 31 s to 100 s | no result, the same | `infra6542-quint-7t29j` |
+| with INFRA-3585 normal as two setups | no end in 3,600 s (2,831,761 states by then) | not run | not run | `infra6542-quint-q78db` |
+| with INFRA-4681 normal in `PLANS` | no end in 3,600 s (2,821,018 states) | not run | not run | `infra6542-quint-rqpmx` |
+| with INFRA-3193 normal in `PLANS` | no end in 3,600 s (2,517,768 states) | not run | not run | `infra6542-quint-5dlbf` |
+| with INFRA-3585 normal in `PLANS` | no end in 3,600 s (2,989,816 states) | not run | not run | `infra6542-quint-4g5vp` |
 
 ## The approved text and the variant at each depth
 

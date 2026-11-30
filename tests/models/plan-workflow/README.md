@@ -393,8 +393,13 @@ REPORT.md gives each number of this section with the head and the Job that measu
   normal, and 839 s on INFRA-3585 normal's approved text; on every other text and plan it does not end within 1,800 s,
   and the simulator checks it. Adding INFRA-4681 normal to the `ci` module would add its 313,464 states to the 102,817
   of each TLC run there, four times the states of the `exhaustive` stage, which does not fit the CI job; so INFRA-1232
-  normal is the largest normal plan the `ci` depth holds. REPORT.md gives each plan's results, and the corpus README
-  each plan's depth and the time of its last measured run.
+  normal is the largest normal plan the `ci` depth holds. The deeper run's TLC stage (`deep.qnt`) holds INFRA-1232
+  normal too, and no other corpus plan fits it: the runner counts this model's one `deep` timeout once for each of its
+  71 TLC runs, so with a leg of this model's own (dispatch://INFRA-6551, decision 12) each of the 29 runs that are not
+  planted faults must end within 21,000 s / 71 = 295 s. In `deep.qnt` the hold run takes 127 s as it stands; with
+  INFRA-4681 normal or INFRA-3193 normal added it takes 1,113 s or 1,648 s, and with INFRA-3585 normal it does not end
+  within 3,600 s ("Corpus plans that the deeper run's TLC stage does not hold", below). REPORT.md gives each plan's
+  results, and the corpus README each plan's depth and the time of its last measured run.
 
 ## Findings
 
@@ -429,6 +434,25 @@ the exhaustive check (REPORT.md has the traces).
 
 The variant keeps 1, 2 and 6 and removes 3, 4, 5 and 7. Whether the root's architect takes it to the person is the
 architect's; REPORT.md gives each property's result for each text at each depth.
+
+### Corpus plans that the deeper run's TLC stage does not hold
+
+R7 lets the simulator check a corpus plan only when the plan's check does not fit the deeper run. These 13 plans do
+not fit its TLC stage, so `sim_deep.qnt` checks each one (REPORT.md, "Corpus plans in the deeper run's TLC stage",
+gives every run):
+
+- **INFRA-4681 normal and INFRA-3193 normal.** Added to `deep.qnt` as two setups (both texts, one failed report for
+  each step and every other bound 0), the hold run ends in 1,113 s (739,723 states) and 1,648 s (904,374 states). The
+  runner allows each TLC run 295 s.
+- **INFRA-3585 normal.** Added the same way, the hold run does not end within 3,600 s (2,831,761 states by then).
+- **The other ten plans.** TLC's hold run does not end within 1,800 s at the `ci` depth's bounds for at least one
+  text, alone, with no fixture beside it (corpus/README.md gives the states).
+
+With `deep`'s own bounds (one refused merge for each task and one defect), the hold run with INFRA-4681 normal,
+INFRA-3193 normal or INFRA-3585 normal added does not end within 3,600 s. Decision 17 of dispatch://INFRA-6551 gives
+each kind of TLC run its own bound, so that the hold run can take what the other runs leave of the leg's 21,000 s.
+When those bounds are on the runner, each plan is placed again against them (the issue's architect's decision,
+dispatch://INFRA-6542/comment/e6b0cf90-1b92-4712-b579-2cce064d9a18).
 
 ## The root spec's requirements
 
