@@ -249,22 +249,14 @@ func heldDeps(t *testing.T, tokens map[string]platformToken, exchange map[string
 // refreshedDeps is deps with its held answers made for services and one refresh of them made.
 func refreshedDeps(t *testing.T, deps Deps, services []config.NATSService) Deps {
 	t.Helper()
-	return refreshedDepsOn(t, deps, services, time.Now)
-}
-
-// refreshedDepsOn is refreshedDeps with the held answers' clock now (heldAccess.now), set before
-// the refresh.
-func refreshedDepsOn(t *testing.T, deps Deps, services []config.NATSService, now func() time.Time) Deps {
-	t.Helper()
 	deps.held = newHeldAccess(deps, services)
 	require.NotNil(t, deps.held, "no service entry names a project to ask Dispatch about")
-	deps.held.now = now
 	deps.held.refresh(t.Context())
 	return deps
 }
 
-// heldClock is a clock a test gives the held answers (refreshedDepsOn) and moves by hand, so an
-// answer reaches projectaccess.KeptAnswerTTL with no wait: it reads at until advance moves it.
+// heldClock is a clock a test passes as Deps.Now so it can age answers to
+// projectaccess.KeptAnswerTTL without waiting.
 type heldClock struct {
 	mu sync.Mutex
 	at time.Time
@@ -438,7 +430,10 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 			askedAt: func() time.Time { return clock.read().Add(-10 * time.Second) },
 		}
 		heldServices := []config.NATSService{services[0]}
-		aged := refreshedDepsOn(t, Deps{ServiceToken: serviceTokens(tokens), Exchange: exchange, Access: answering.access, MemberKind: answering.memberKind}, heldServices, clock.read)
+		aged := refreshedDeps(t, Deps{
+			ServiceToken: serviceTokens(tokens), Exchange: exchange,
+			Access: answering.access, MemberKind: answering.memberKind, Now: clock.read,
+		}, heldServices)
 		decideAged := func() error {
 			_, err := Decide(t.Context(), aged, heldServices, serviceRequest(heldAccount))
 			return err
@@ -582,13 +577,16 @@ func TestAHeldAnswerFollowsDispatchAndOutlivesAnOutageUpToTheBound(t *testing.T)
 	now := time.Now()
 	clock := &heldClock{at: now}
 	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
-	tokens := map[string]platformToken{"pub-daemon-token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}
+	tokens := make(map[string]platformToken, 1)
 	dispatch := &dispatchAnswers{projects: map[string]bool{"PUB": true}, private: map[string]bool{"PUB": true}}
-	deps := refreshedDepsOn(t, Deps{
+	deps := refreshedDeps(t, Deps{
 		ServiceToken: serviceTokens(tokens), Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}}),
-		Access: dispatch.access, MemberKind: dispatch.memberKind,
-	}, services, clock.read)
+		Access: dispatch.access, MemberKind: dispatch.memberKind, Now: clock.read,
+	}, services)
 	decide := func() error {
+		// Each decision gets a fresh token so only the held answers age.
+		issued := clock.read()
+		tokens["pub-daemon-token"] = platformToken{account: pubDaemonAccount, issued: issued, expiry: issued.Add(time.Hour)}
 		_, err := Decide(t.Context(), deps, services, serviceRequest("pub-daemon-token"))
 		return err
 	}

@@ -210,7 +210,7 @@ func newHeldAccess(deps Deps, services []config.NATSService) *heldAccess {
 	}
 	return &heldAccess{
 		access: deps.Access, memberKind: deps.MemberKind, asks: asks, persons: persons, log: log,
-		now: time.Now, read: make(chan struct{}),
+		now: deps.now, read: make(chan struct{}),
 		answers: make(map[heldKey]heldAnswer, len(asks)), kinds: make(map[string]heldKind, len(persons)),
 	}
 }
