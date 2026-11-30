@@ -65,11 +65,12 @@ func readGoingStreamWithin(t *testing.T, rig goingRoutesRig, id, login string, w
 // stores an ending of its own: the stop's code, which the card says as "You stopped this
 // answer.". A run that a newer question of its person ended is no stop the person made, and it
 // stores an ending of its own too: the code the card says as "A newer question replaced this
-// answer.". So a reader of either run's stream is written the frames the run stored and then that
-// ending at once, rather than held open, its record polled, until the run's window ends and then
-// told that the model did not reply. The server's log names that ending's code: it neither says
-// that the run ran out of time nor gives the code of a model that did not reply. Not parallel:
-// the default logger is the test's own.
+// answer.", whether the server ends it for that newer question or the bar's own cancel at the
+// keystroke ends it, naming the newer question as its reason. So a reader of either run's stream
+// is written the frames the run stored and then that ending at once, rather than held open, its
+// record polled, until the run's window ends and then told that the model did not reply. The
+// server's log names that ending's code: it neither says that the run ran out of time nor gives
+// the code of a model that did not reply. Not parallel: the default logger is the test's own.
 func TestAStoppedRunsStreamEndsAtOnceWithItsOwnEnding(t *testing.T) {
 	for _, stopped := range []struct {
 		how  string
@@ -78,6 +79,12 @@ func TestAStoppedRunsStreamEndsAtOnceWithItsOwnEnding(t *testing.T) {
 	}{
 		{how: "the cancel route", code: answerStoppedCode, stop: func(t *testing.T, rig goingRoutesRig, id string) {
 			cancelled := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests/"+id+"/cancel", nil, "alice")
+			if cancelled.Code != http.StatusOK {
+				t.Fatalf("cancel: status=%d body=%s", cancelled.Code, cancelled.Body.String())
+			}
+		}},
+		{how: "the cancel route naming a newer question", code: answerSupersededCode, stop: func(t *testing.T, rig goingRoutesRig, id string) {
+			cancelled := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests/"+id+"/cancel", map[string]any{"reason": "superseded"}, "alice")
 			if cancelled.Code != http.StatusOK {
 				t.Fatalf("cancel: status=%d body=%s", cancelled.Code, cancelled.Body.String())
 			}
@@ -146,5 +153,24 @@ func TestAStoppedRunsStreamEndsAtOnceWithItsOwnEnding(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A cancel whose reason is neither of the two is refused, 400 INVALID_BODY, and stops nothing: the
+// run answers to its end, so a client's mistyped reason never reads as the person's stop.
+func TestACancelWithAnUnknownReasonIsRefusedAndTheRunAnswers(t *testing.T) {
+	t.Parallel()
+	answerer, _ := newGoingModelAnswerer(t, goingtest.Reply{
+		Final: &goingtest.Final{Answer: strings.Repeat("The pelicans arrive in spring. ", 6)}, Chunk: 4, Pause: 50 * time.Millisecond,
+	})
+	rig := newGoingRoutesRig(t, answerer)
+	id := askRun(t, rig, "alice", map[string]any{"words": "when do the pelicans arrive?"})
+	refused := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests/"+id+"/cancel", map[string]any{"reason": "later"}, "alice")
+	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_BODY" {
+		t.Fatalf("a cancel with the reason \"later\" answered %d %s %q, want 400 INVALID_BODY", refused.Code, code, text)
+	}
+	stored := rig.awaitTerminal(t, id)
+	if last := stored[len(stored)-1]; !strings.Contains(last, " "+contracts.GoingEventEnd+" ") {
+		t.Fatalf("after the refused cancel the run stored %v, want it to answer to its end", stored)
 	}
 }
