@@ -13,9 +13,14 @@ import {
 } from "@tanstack/react-query";
 import { useContext } from "react";
 
-import { ApiError, api, artifactVersionPath } from "../../api/client";
+import { ApiError, api, artifactVersionPath, isArtifactDeleted } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
-import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
+import {
+  issueCollaboratorsQuery,
+  issueQuery,
+  referenceTargetsQuery,
+  usersQuery,
+} from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   Artifact,
@@ -142,8 +147,10 @@ export interface ReferenceTarget {
    *  text. `undefined` while loading or for a target with nothing to say. */
   readonly description: string | undefined;
   /** The deletion of the comment or the issue message a reference names, or whose block it
-   *  names, once read; null for every other target and for a post nobody deleted. A deleted
-   *  post's body is cleared, so a card that drew `description` alone would say nothing at all. */
+   *  names, or of the whole document a delete marked (`documentDeletion`), once read; null for
+   *  every other target and for one nobody deleted. A deleted post's body is cleared, and no read
+   *  answers a deleted document's text, so a card that drew `description` alone would say
+   *  nothing at all. */
   readonly deleted: PostDeletion | null;
   /** When the author of that comment or issue message last replaced its body, once read; null
    *  for every other target and for a post nobody edited. */
@@ -498,19 +505,26 @@ export interface ReferenceData {
   /** Whether Dispatch answered that the target does not exist: the read of the record behind the
    *  reference answered 404 (a project with no architecture among them), or the read that lists
    *  it came back without it - an issue's artifacts with neither the slug nor, for a document, the
-   *  name an artifact reference writes (`artifactAtAddress`), a project's architecture without the
-   *  component, Dispatch's record of sessions without the session (one the registry lists, and
-   *  one that ended, are both known), the registry without a session that holds the role and the
-   *  record's issue's collaborators without it. False while loading and for any other failure, so
-   *  a reference that names a real target never loses its link to a slow or dropped read. The
-   *  document editor reads the same answer (`document-references.tsx`, through
-   *  `useReferenceTarget`), so a comment and the editor cannot disagree. */
+   *  name an artifact reference writes (`artifactAtAddress`), and no mark of a delete in the names
+   *  read either (`documentDeletion`), a project's architecture without the component, Dispatch's
+   *  record of sessions without the session (one the registry lists, and one that ended, are both
+   *  known), the registry without a session that holds the role and the record's issue's
+   *  collaborators without it. False while loading and for any other failure, so a reference that
+   *  names a real target never loses its link to a slow or dropped read. The document editor
+   *  reads the same answer (`document-references.tsx`, through `useReferenceTarget`), so a comment
+   *  and the editor cannot disagree. */
   readonly missing: boolean;
   /** The deletion of the comment or message a block reference's block belongs to: its graph
    *  node's mark, or - where the read answers that the block is gone, which leaves no node -
    *  the post's own read's, once read. Null for a block of a post that stands, of an ask or of a
    *  document, and for every other target. */
   readonly blockDeletion: PostDeletion | null;
+  /** The delete of the whole document a document reference names: the mark the names read
+   *  answers for its address (`ReferenceTarget.deleted_at`, `deleted_by`), read only where the
+   *  summary that lists the document leaves it out (an issue's) or answers
+   *  `410 ARTIFACT_DELETED` (a project's), since neither carries a deleted document. Null for a
+   *  document that stands, while that read loads, and for every other target. */
+  readonly documentDeletion: PostDeletion | null;
 }
 
 export interface ReferenceReadOptions {
@@ -769,6 +783,25 @@ export function useReferenceData(
         : route?.kind === "artifact"
           ? artifactAtAddress(issue?.data?.documents, route.slug)
           : undefined;
+  // A whole document its issue's summary leaves out, or whose project summary answers
+  // `410 ARTIFACT_DELETED`, may be one a delete marked, which keeps its address and every link to
+  // it: neither summary carries a deleted document, and the names read answers its mark
+  // (`ReferenceTarget.deleted_at`, `deleted_by`). It is read only then, for that one address,
+  // unpinned, since the mark is the document's whatever version a link pins.
+  const absentDocument =
+    route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined
+      ? route
+      : document !== undefined && isArtifactDeleted(projectDocument?.error)
+        ? document
+        : undefined;
+  const names = useReferenceQuery(
+    absentDocument === undefined
+      ? undefined
+      : referenceTargetsQuery([buildDispatchReference({ ...absentDocument, version: undefined })])
+  );
+  const namedDocument = names?.data?.targets[0];
+  const documentDeletion =
+    namedDocument?.kind === "artifact" && !namedDocument.gone ? postDeletion(namedDocument) : null;
   const text = useReferenceQuery(
     options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
   );
@@ -892,9 +925,14 @@ export function useReferenceData(
       (componentRoute !== undefined &&
         architecture?.data !== undefined &&
         component === undefined) ||
-      (route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined),
+      (route?.kind === "artifact" &&
+        issue?.data !== undefined &&
+        artifact === undefined &&
+        names?.isSuccess === true &&
+        documentDeletion === null),
     block: blockData,
     blockDeletion,
+    documentDeletion,
   };
 }
 
@@ -980,6 +1018,7 @@ export function useReferenceTarget(
     block,
     blockDeletion,
     comment,
+    documentDeletion,
     component,
     issue,
     markdown,
@@ -1022,7 +1061,8 @@ export function useReferenceTarget(
   const headline = useMarkdownHeadline(authoredTree, linkTitleMax(route), authored, TITLE_NAMING);
   const post =
     kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
-  const deleted = kind === "block" ? blockDeletion : postDeletion(post);
+  const deleted =
+    kind === "block" ? blockDeletion : kind === "document" ? documentDeletion : postDeletion(post);
   const edited = (kind === "block" ? block?.node.edited_at : post?.edited_at) ?? null;
 
   let shown: ShownTarget;
@@ -1119,7 +1159,8 @@ export interface ReferenceLabel {
  * prints the post it names the way the post's own page does (INFRA-1523, R2 and R3):
  *
  * - a comment or an issue message its author deleted reads as the deleted line's words
- *   (`deletedLineText`), never as the headline of its emptied body, which is no words at all;
+ *   (`deletedLineText`), never as the headline of its emptied body, which is no words at all,
+ *   and so does a whole document a delete marked, whose text no read answers while it is deleted;
  * - a block of a deleted post keeps the words its author wrote - a bare address its own address -
  *   and never reads as the deleted line, which is the post's own link's text: the block is gone
  *   with the post's text, and the hover card says the post is deleted;
@@ -1136,7 +1177,7 @@ export function useReferenceLabel(
   const agentText = useAgentText();
   const kind = route === undefined ? undefined : referenceTargetKind(route);
   if (target.deleted !== null) {
-    return kind === "comment" || kind === "message"
+    return kind === "comment" || kind === "message" || kind === "document"
       ? { deleted: true, text: deletedLineText(target.deleted, agentText) }
       : { deleted: false, text: undefined };
   }

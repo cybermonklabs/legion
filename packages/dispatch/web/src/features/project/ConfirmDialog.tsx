@@ -4,7 +4,9 @@ import {
   backdrop50,
   borderDefault,
   card,
+  dangerText,
   primaryButtonBg,
+  primaryButtonDisabled,
   primaryButtonEnabledHoverBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
@@ -16,22 +18,31 @@ import { useDialog } from "../shell/useDialog";
 
 /**
  * The page's own "are you sure", for a table action that closes an issue or that first moves an
- * epic into work: the same small modal `EpicNameDialog` uses, so it traps focus, closes on
- * Escape and gives focus back to the control the reader came from. Never `window.confirm`, which
- * a browser may suppress and which cannot name what is about to happen in the page's own words.
+ * epic into work, and for a document's delete: the same small modal `EpicNameDialog` uses, so it
+ * traps focus, closes on Escape and gives focus back to the control the reader came from. Never
+ * `window.confirm`, which a browser may suppress and which cannot name what is about to happen in
+ * the page's own words. A caller whose action is out while the dialog stays open names it
+ * (`busyLabel`), which holds the confirm button, and shows what Dispatch refused in it
+ * (`problem`), as the document's delete does (`RemoveDocument`).
  */
 export function ConfirmDialog({
   title,
   body,
+  busyLabel,
   changes,
   confirmLabel,
   onCancel,
   onConfirm,
+  problem,
 }: {
   /** The dialog's heading and accessible name. */
   title: string;
   /** What the action will do, in full: what it touches and what it closes. */
   body: ReactNode;
+  /** The confirm button's label while the action it started is out, which holds the button by
+   *  `heldPress`'s rule: `aria-disabled`, never `disabled`, so it keeps the focus, and a press of
+   *  it does nothing. */
+  busyLabel?: string;
   /** Each change the action makes before the one the reader asked for, one line each. */
   changes?: readonly string[];
   confirmLabel: string;
@@ -39,6 +50,9 @@ export function ConfirmDialog({
   /** Runs on the reader's yes, given the confirm button they pressed: a caller can arm a hand-off
    *  with it before the action runs (`IssuesTable`). */
   onConfirm: (control: HTMLButtonElement) => void;
+  /** What became of the action the confirm button started, in the server's own words where it
+   *  refused it, shown above the buttons. */
+  problem?: string;
 }): ReactNode {
   const confirmRef = useRef<HTMLButtonElement>(null);
   const dialog = useDialog<HTMLDivElement>({
@@ -69,6 +83,11 @@ export function ConfirmDialog({
               ))}
             </ul>
           )}
+          {problem === undefined ? null : (
+            <p className={`text-sm ${dangerText}`} role="alert">
+              {problem}
+            </p>
+          )}
           <div className="flex items-center justify-end gap-2">
             <button
               className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
@@ -78,12 +97,15 @@ export function ConfirmDialog({
               Cancel
             </button>
             <button
-              className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg}`}
-              onClick={(event) => onConfirm(event.currentTarget)}
+              aria-disabled={busyLabel === undefined ? undefined : true}
+              className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
+              onClick={(event) => {
+                if (busyLabel === undefined) onConfirm(event.currentTarget);
+              }}
               ref={confirmRef}
               type="button"
             >
-              {confirmLabel}
+              {busyLabel ?? confirmLabel}
             </button>
           </div>
         </div>

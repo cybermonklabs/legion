@@ -8,6 +8,7 @@ import type { Artifact, DispatchEvent, IssueDetails } from "../../api/types";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ActivityLine } from "./ActivityLine";
+import { activityDescription } from "./activity-model";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -138,6 +139,38 @@ test("an added artifact's name links to the artifact", () => {
     expect(screen.getByText(/^added/).textContent).toBe("added cu-update-2026-09-15.md");
   } finally {
     cleanup();
+  }
+});
+
+// A restore brings the document back under the slug it always had, so its line links the name to
+// the document's page, as a creation's does; a delete's line names it with no link.
+test("a restored document's line says restored and links its name to the document", () => {
+  const restored: DispatchEvent = {
+    ...base,
+    id: 6,
+    payload: { artifact: uploaded },
+    seq: 6,
+    type: "artifact.restored",
+  };
+  expect(activityDescription(restored)).toEqual(["restored cu-update-2026-09-15.md"]);
+  const { cleanup } = renderLine(restored, ["restored cu-update-2026-09-15.md"]);
+
+  try {
+    const link = screen.getByRole("link", { name: "cu-update-2026-09-15.md" });
+    expect(link.getAttribute("href")).toBe("/issues/OPS-52/artifacts/cu-update-2026-09-15-md");
+    expect(screen.getByText(/^restored/).textContent).toBe("restored cu-update-2026-09-15.md");
+  } finally {
+    cleanup();
+  }
+  const removed: DispatchEvent = { ...restored, id: 5, seq: 5, type: "artifact.removed" };
+  expect(activityDescription(removed)).toEqual(["removed cu-update-2026-09-15.md"]);
+  const deleted = renderLine(removed, ["removed cu-update-2026-09-15.md"]);
+
+  try {
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText(/^removed/).textContent).toBe("removed cu-update-2026-09-15.md");
+  } finally {
+    deleted.cleanup();
   }
 });
 

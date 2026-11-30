@@ -23,10 +23,13 @@ export function askResolutionReason(resolution: AskResolution): string | undefin
  * The word for each way an ask is closed, as `askResolutionBadge` below spells it: the badge the
  * card draws and the verb of its resolution line. The list of the new issue page's words reads
  * this table (`NODE_STATE_WORDS.ask` in `features/issue-page/page-words.ts`), so an ask's row
- * there says of a closed ask what its card says.
+ * there says of a closed ask what its card says. `document_deleted` is an ask the delete of its
+ * document withdrew, which the document's restore opens again, apart from one the close of its
+ * issue withdrew (`withdrawn`), which the issue's reopen opens.
  */
 export const ASK_RESOLUTION_WORDS = {
   declined: "Declined",
+  document_deleted: "Withdrawn: its document was deleted",
   resolved: "Resolved",
   retracted: "Retracted",
   withdrawn: "Withdrawn",
@@ -37,6 +40,8 @@ export function askResolutionBadge(resolution: AskResolution): string {
   switch (resolution.kind) {
     case "withdrawn":
       return "Withdrawn";
+    case "document_deleted":
+      return "Withdrawn: its document was deleted";
     case "retracted":
       return "Retracted";
     case "declined":

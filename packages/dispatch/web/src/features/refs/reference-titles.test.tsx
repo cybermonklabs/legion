@@ -227,6 +227,77 @@ test("a reference to a deleted message says it is deleted and never reads as an 
   }
 });
 
+// A deleted document keeps its address and every link to it, but neither summary lists it: an
+// issue's leaves it out and a project document's answers `410 ARTIFACT_DELETED`. The names read
+// answers its mark, so a link to it, in a comment or in another document's text, says who deleted
+// it, and never reads as a missing target or as the document's name.
+test("a reference to a deleted document says who deleted it, on an issue and on a project", async () => {
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
+    Promise.resolve({
+      targets: refs.map((ref) => ({
+        deleted_at: DELETED_AT,
+        deleted_by: { id: "bob", kind: "user" },
+        gone: false,
+        kind: "artifact",
+        name: "Launch notes",
+        ref,
+      })),
+    })
+  );
+  spies.push(
+    getReferenceTargets,
+    spyOn(api, "getProjectDocumentSummary").mockRejectedValue(
+      new ApiError(410, {
+        code: "ARTIFACT_DELETED",
+        error:
+          "artifact launch-notes (Launch notes) was deleted by user bob at 2026-11-13T12:00:00Z; dispatch artifact-restore brings it back",
+      })
+    )
+  );
+  for (const written of [
+    "dispatch://CORE-1/artifact/launch-notes",
+    "dispatch://CORE/artifact/launch-notes",
+  ]) {
+    const queryClient = freshClient();
+    queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
+    const view = render(withQueries(queryClient, <MarkdownBody markdown={`see ${written}`} />));
+
+    try {
+      const link = () => view.container.querySelector("a");
+      await waitFor(() => expect(link()?.textContent ?? "").toBe("Deleted by bob"), {
+        timeout: 2000,
+      });
+      expect(link()?.querySelector("[data-post-deleted]")).not.toBeNull();
+      expect(getReferenceTargets).toHaveBeenLastCalledWith([written]);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+// A document the issue's summary leaves out and the names read answers as gone is no deleted
+// document: nothing answers to its address, so the link reads as the words its author wrote.
+test("a reference to a document nothing answers to reads as the words its author wrote", async () => {
+  spies.push(
+    spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
+      Promise.resolve({
+        targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
+      })
+    )
+  );
+  const queryClient = freshClient();
+  queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
+  const written = "dispatch://CORE-1/artifact/launch-notes";
+  const view = render(withQueries(queryClient, <MarkdownBody markdown={`see ${written}`} />));
+
+  try {
+    await waitFor(() => expect(view.container.textContent).toBe(`see ${written}`));
+    expect(view.container.textContent).not.toContain("Deleted");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a reference to an edited message marks it as edited, and one to a standing message does not", async () => {
   const standing = "8e3b5f74-af6d-4c9b-9d4e-5f6a7b8c9d0e";
   spies.push(

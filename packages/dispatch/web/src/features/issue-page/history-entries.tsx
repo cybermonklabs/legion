@@ -223,9 +223,11 @@ export function Entry({
         <span className="min-w-40 flex-1 break-words" data-node-words="">
           {head}
           {/* `main`'s line links a document's name in the application's link blue, which
-              Details draws in no line: those two lines are the history's own. So is a line that
-              names a block by its node's words, where `main`'s names it by its id. */}
-          {entry.event.type === "artifact.created" || entry.event.type === "artifact.renamed" ? (
+              Details draws in no line: those three lines are the history's own. So is a line
+              that names a block by its node's words, where `main`'s names it by its id. */}
+          {entry.event.type === "artifact.created" ||
+          entry.event.type === "artifact.renamed" ||
+          entry.event.type === "artifact.restored" ? (
             <DocumentLine artifact={entry.event.payload.artifact} description={entry.description} />
           ) : entry.block === undefined ? (
             <ActivityLine description={entry.description} event={entry.event} issueKey={issueKey} />

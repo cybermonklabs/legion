@@ -621,6 +621,7 @@ test("no phrase of the list holds an internal word", () => {
 test("each way a question is closed has one word on its card and in the list", () => {
   expect(Object.keys(ASK_RESOLUTION_WORDS).sort()).toEqual([
     "declined",
+    "document_deleted",
     "resolved",
     "retracted",
     "withdrawn",

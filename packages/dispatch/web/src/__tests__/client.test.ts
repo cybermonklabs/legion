@@ -7,6 +7,7 @@ import {
   apiErrorMessage,
   createApiClient,
   type FetchImplementation,
+  isArtifactDeleted,
   isCredentialFeatureOff,
   isDeliveryNotConfigured,
   isDocumentNewerContent,
@@ -830,7 +831,8 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   const api = createApiClient(stub.fetch);
 
   await api.listProjectArtifacts("CORE");
-  await api.listProjectArtifacts("CORE", true);
+  await api.listProjectArtifacts("CORE", { unlinked: true });
+  await api.listProjectArtifacts("CORE", { include_deleted: true });
   await api.uploadArtifact(
     { project: "CORE" },
     { content: "# Design notes\n", name: "Design notes" },
@@ -849,6 +851,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/projects/CORE/artifacts"],
     ["GET", "/api/v1/projects/CORE/artifacts?unlinked=true"],
+    ["GET", "/api/v1/projects/CORE/artifacts?include_deleted=true"],
     ["POST", "/api/v1/projects/CORE/artifacts"],
     ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
@@ -860,10 +863,33 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v1/artifacts/artifact-1/blocks"],
     ["GET", "/api/v1/issues/CORE-1/references?versions=latest"],
   ]);
-  expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({
+  expect(JSON.parse(stub.requests[3]?.body as string)).toEqual({
     content: "# Design notes\n",
     name: "Design notes",
   });
+});
+
+// A deleted document's page reads its mark from its owner's list asked with `include_deleted`,
+// since a read of the document by its own address answers `410 ARTIFACT_DELETED`; the delete is
+// a `DELETE` with no key and the restore a `POST` under the press's key.
+test("API client reads an owner's deleted documents and deletes and restores a document", async () => {
+  const stub = stubFetch(() => Response.json({}));
+  const api = createApiClient(stub.fetch);
+
+  await api.listArtifacts("CORE-1");
+  await api.listArtifacts("CORE-1", { include_deleted: true });
+  await api.deleteArtifact("artifact-1", keyed("delete-1"));
+  await api.restoreArtifact("artifact-1", keyed("restore-1"));
+
+  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v1/issues/CORE-1/artifacts"],
+    ["GET", "/api/v1/issues/CORE-1/artifacts?include_deleted=true"],
+    ["DELETE", "/api/v1/artifacts/artifact-1"],
+    ["POST", "/api/v1/artifacts/artifact-1/restores"],
+  ]);
+  expect(new Headers(stub.requests[2]?.init?.headers).has("Idempotency-Key")).toBe(false);
+  expect(new Headers(stub.requests[3]?.init?.headers).get("Idempotency-Key")).toBe("restore-1");
+  expect(stub.requests[3]?.body).toBeUndefined();
 });
 test("API client reaches an agent conversation's artifacts under the agent's session", async () => {
   const stub = stubFetch(() => Response.json({}));
@@ -1032,6 +1058,36 @@ test(
     expect(isSearchTimeout(serverErrorResult)).toBe(false);
   }
 );
+
+// A deleted document answers `410 ARTIFACT_DELETED` until someone restores it, so a reload of its
+// address shows the deleted page at once rather than asking again; a `410` of any other code is
+// no answer about a document, and is retried as any other failure is.
+test("isRetryableQueryError does not retry a deleted document's 410", async () => {
+  const answered = (code: string) =>
+    createApiClient(
+      stubFetch(() =>
+        Response.json(
+          {
+            code,
+            deleted_at: "2026-11-30T10:00:00Z",
+            deleted_by: { id: "alice", kind: "user" },
+            error:
+              "artifact launch-notes (Launch notes) was deleted by user alice at 2026-11-30T10:00:00Z; dispatch artifact-restore brings it back",
+          },
+          { status: 410 }
+        )
+      ).fetch
+    )
+      .getProjectArtifact("CORE", "launch-notes")
+      .catch((error: unknown) => error);
+
+  const deleted = await answered("ARTIFACT_DELETED");
+  expect(isArtifactDeleted(deleted)).toBe(true);
+  expect(isRetryableQueryError(deleted)).toBe(false);
+  const other = await answered("GONE");
+  expect(isArtifactDeleted(other)).toBe(false);
+  expect(isRetryableQueryError(other)).toBe(true);
+});
 
 test("a refusal keeps the server's Retry-After in delta-seconds, and no delay for a date or junk", async () => {
   const refusal = (headers: Record<string, string>) =>

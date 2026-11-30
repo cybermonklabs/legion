@@ -1269,7 +1269,8 @@ export function NodeEdges({
  * as the row names it (`DeletedLine`), where the published name holds it as no registry knows
  * it, so such a chip reads nothing; and a post its author edited by its words cut to the chip's
  * length, then ` · edited` (`EditedMark`), drawn after the cut, so no cut takes the mark
- * (deleted-post R2 and R3).
+ * (deleted-post R2 and R3). A document's chip names a document its delete marked by the same
+ * deleted line, in place of the page's word for a document, so a link to it says who deleted it.
  */
 function Chip({
   chip,
@@ -1289,24 +1290,27 @@ function Chip({
   const ambiguous = chip.ambiguous === true;
   const gone = chip.gone && !ambiguous;
   const target = parseNodeReference(chip.ref);
-  // A whole document by the page's word for it, which the chip's reading carries (`chipWord`),
-  // and where it carries none, the word the page's rule gives it by its address and the issue
-  // the node's record is on: that issue's spec as the Spec, and another issue's as a document.
-  const anyDocument = ambiguous ? undefined : documentWord(target, issue);
-  const word = anyDocument === undefined ? undefined : (chip.reading?.chipWord ?? anyDocument);
-  // A block by its first block of words, the line the store projected from the reading the page
-  // published for it, which the chip carries: such a chip waits on that line and reads nothing.
-  const { lines } = useKnownReferences();
-  const blockLine = !ambiguous && !gone && namesBlockByLine(target, chip.reading);
-  const line = blockLine ? lines.get(chip.ref) : undefined;
   // A deleted comment or message by its deleted line, named from the delete as its row names
-  // the actor; a block of one is gone, and the model names it by nothing.
+  // the actor, and so a document its delete marked; a block of either is gone, and the model
+  // names it by nothing.
   const agentText = useAgentText();
   const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
   const deletedLine =
     ambiguous || gone || deleted === null || chip.reading === undefined
       ? undefined
       : deletedLineText(deleted, { label: agentText.author });
+  // A whole document by the page's word for it, which the chip's reading carries (`chipWord`),
+  // and where it carries none, the word the page's rule gives it by its address and the issue
+  // the node's record is on: that issue's spec as the Spec, and another issue's as a document.
+  // A deleted document is drawn by its deleted line instead, which says why it opens no text.
+  const anyDocument =
+    ambiguous || deletedLine !== undefined ? undefined : documentWord(target, issue);
+  const word = anyDocument === undefined ? undefined : (chip.reading?.chipWord ?? anyDocument);
+  // A block by its first block of words, the line the store projected from the reading the page
+  // published for it, which the chip carries: such a chip waits on that line and reads nothing.
+  const { lines } = useKnownReferences();
+  const blockLine = !ambiguous && !gone && namesBlockByLine(target, chip.reading);
+  const line = blockLine ? lines.get(chip.ref) : undefined;
   // The address as one text run, which the projection reads as the reference it is.
   const address = useMemo(() => titleReading(chip.ref), [chip.ref]);
   const { reads, text } = usePlainHeadline(

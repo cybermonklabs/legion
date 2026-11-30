@@ -576,7 +576,8 @@ export function useAgentText(): AgentText {
 
 /** The text before and after a resolution's actor. A withdrawal is the close of the ask's issue,
  *  so it names the closer: `Withdrawn when <agent> closed the issue`. A decline is the person's
- *  own act, so it says what they did: `<agent> declined to answer`. Else `<Verb> by <agent>`. */
+ *  own act, so it says what they did: `<agent> declined to answer`. Else `<Verb> by <agent>`, the
+ *  delete of the ask's document among them: `Withdrawn: its document was deleted by <agent>`. */
 function resolutionFrame(resolution: AskResolution): readonly [before: string, after: string] {
   if (resolution.kind === "withdrawn") return ["Withdrawn when ", " closed the issue"];
   if (resolution.kind === "declined") return ["", " declined to answer"];
@@ -584,6 +585,7 @@ function resolutionFrame(resolution: AskResolution): readonly [before: string, a
 }
 
 /** `Resolved by <agent>` / `Retracted by <agent>` / `Withdrawn when <agent> closed the issue` /
+ *  `Withdrawn: its document was deleted by <agent>` /
  *  `<agent> declined to answer`: the actor sentence of a resolution, for callers that render its
  *  reason (`askResolutionReason`) with their own markup. `agent="static"` names the agent
  *  without its link, for a host that is itself one control (a listbox option). */

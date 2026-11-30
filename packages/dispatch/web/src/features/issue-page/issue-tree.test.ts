@@ -3019,6 +3019,52 @@ test("a declined ask is drawn Declined, as the card beside it is", () => {
   expect(nodeStateWord(node?.state ?? "open")).toBe(askResolutionBadge(declining));
 });
 
+// An ask its document's delete withdrew stands in that state, `document_deleted`, apart from one
+// the close of its issue withdrew: the row says what the card says, "Withdrawn: its document was
+// deleted", so a reader knows the document's restore, not the issue's reopen, opens it.
+test("an ask its document's delete withdrew is drawn as withdrawn by the delete, as its card is", () => {
+  const spec = artifact("artifact-spec", SPEC, "spec.md", true);
+  const withdrawing: AskResolution = {
+    actor: { id: "alice", kind: "user" },
+    at: "2026-11-30T10:00:00Z",
+    kind: "document_deleted",
+    reason: "Withdrawn by the delete of notes.md.",
+  };
+  const withdrawn: Ask = {
+    anchor: null,
+    answer: null,
+    author: { id: "planner", kind: "session" },
+    artifact_id: null,
+    asked_of: null,
+    asked_of_at: null,
+    asked_of_by: null,
+    block_artifact: { id: spec.id, primary: true, slug: SPEC },
+    block_id: "q1",
+    created_at: "2026-11-05T00:00:00Z",
+    edited_at: null,
+    id: "ask-1",
+    issue_key: KEY,
+    kind: "question",
+    multiple: false,
+    opened_event_id: 1,
+    options: [],
+    question: "Which width does the tree read at?",
+    resolution: withdrawing,
+    state: "resolved",
+    urgency: "med",
+  };
+  const root = buildIssueTree({
+    asks: [withdrawn],
+    documents: [{ artifactId: spec.id, blocks: [block("q1", "ask")] }],
+    issue: issueDetails([spec]),
+  });
+
+  const node = nodeOf(root, blockNodeId(SPEC, "q1"));
+  expect(node?.state).toBe("document_deleted");
+  expect(nodeStateWord(node?.state ?? "open")).toBe("Withdrawn: its document was deleted");
+  expect(nodeStateWord(node?.state ?? "open")).toBe(askResolutionBadge(withdrawing));
+});
+
 // R8: a plan task that names no requirement it serves and no declaration it attempts is work
 // nobody asked for. A check is held to neither - a check is there to prove a requirement and
 // attempts no declaration at all - so the gap is the plan task's alone.

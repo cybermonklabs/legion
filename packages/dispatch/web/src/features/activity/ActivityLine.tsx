@@ -91,12 +91,13 @@ export function ActivityLine({
   issueKey: string;
 }): ReactNode {
   switch (event.type) {
-    // The slug does not move with a correction, so the new title links to the page the old one
-    // did, which is the page a creation links to. A removed document has no page at all, so
-    // `artifact.removed` takes the plain line the default below renders: a link to a gone
-    // document would answer "No artifact … on …".
+    // The slug does not move with a correction or a restore, so the new title and the restored
+    // document link to the page the old one did, which is the page a creation links to. A deleted
+    // document's page holds none of its text, only who deleted it and Restore, so
+    // `artifact.removed` takes the plain line the default below renders.
     case "artifact.created":
     case "artifact.renamed":
+    case "artifact.restored":
       return (
         <LinkedName
           description={description}

@@ -1048,6 +1048,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "artifact.human_edited": "none",
   "artifact.removed": "none",
   "artifact.renamed": "none",
+  "artifact.restored": "none",
   "artifact.version": "version",
   "ask.anchor_refreshed": "ask",
   "ask.answered": "ask",
@@ -1245,12 +1246,15 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     },
   ];
   // A reference to the document shows its name, kind and latest version. A correction moves the
-  // name it shows. A new document can be the one a reference that found nothing named (no data
-  // to test), so it refreshes those too.
+  // name it shows, and a delete and a restore whether it shows the document or its delete. A new
+  // document can be the one a reference that found nothing named (no data to test), so it
+  // refreshes those too.
   if (
     event.type === "artifact.version" ||
     event.type === "artifact.created" ||
-    event.type === "artifact.renamed"
+    event.type === "artifact.renamed" ||
+    event.type === "artifact.removed" ||
+    event.type === "artifact.restored"
   ) {
     const created = event.type === "artifact.created";
     targets.push({
@@ -1545,11 +1549,18 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  if (event.type === "artifact.renamed" || event.type === "artifact.removed") {
+  if (
+    event.type === "artifact.renamed" ||
+    event.type === "artifact.removed" ||
+    event.type === "artifact.restored"
+  ) {
     // A correction moves the title the issue's document list, the document's own read and every
-    // reference to it show; a removal takes the row out of them. Both name the document itself,
-    // and both move the `attached_to` edge the issue's backlink panel lists. Neither touches a
-    // version, so the coverage and the results stand.
+    // reference to it show; a delete takes the row out of them, and its address then draws the
+    // deleted page, read from the list with its deleted documents (`["artifacts", key,
+    // "include_deleted"]`, under the list's key); a restore puts the row back, and the address
+    // draws the document again. Each names the document itself, and each moves the
+    // `attached_to` edge the issue's backlink panel lists. None touches a version, so the
+    // coverage and the results stand.
     targets.push(
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact.id] },
@@ -1897,7 +1908,7 @@ function addressUnder(address: string, owner: string, next: string): boolean {
 }
 
 /** The slug of the project document `event` is on, where its payload carries it: a created,
- *  renamed or removed document's own, an edited or a deleted comment's document's
+ *  renamed, removed or restored document's own, an edited or a deleted comment's document's
  *  (`artifact_slug`, which the read of a deleted comment's event keeps beside its delete marks),
  *  and an edited ask's document's, the one its anchor quotes (`anchor_artifact`), for an edit
  *  through the ask's own route or a document version's rewording of a block ask, whose event the
@@ -1912,6 +1923,7 @@ function projectDocumentSlug(event: DispatchEvent): string | undefined {
   switch (event.type) {
     case "artifact.created":
     case "artifact.removed":
+    case "artifact.restored":
     case "artifact.renamed":
       return event.payload.artifact.slug;
     case "ask.edited":
@@ -2046,8 +2058,9 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * (`eventAddresses`).
  * A document's creation (`artifact.created`) gives words to an address a page cited before the
  * document existed, its rename (`artifact.renamed`) moves the name the read answers for an
- * address to the document, and its removal (`artifact.removed`) makes every address to it and to
- * its blocks name nothing (`gone`), so each refreshes them too.
+ * address to the document, its delete (`artifact.removed`) marks the address to it deleted and
+ * makes every address to its blocks name nothing, and its restore (`artifact.restored`) takes the
+ * mark off again and gives its blocks back their words, so each refreshes them too.
  *
  * Of the names reads the app holds, each event refreshes those whose key holds an address it can
  * change: one of the issue or the project document it is on (`eventAddresses`), and, for a
@@ -2107,6 +2120,7 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
   switch (event.type) {
     case "artifact.created":
     case "artifact.removed":
+    case "artifact.restored":
     case "artifact.renamed":
     case "artifact.version":
     case "ask.edited":

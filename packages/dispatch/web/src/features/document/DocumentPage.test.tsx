@@ -245,6 +245,81 @@ test("shows Document not found with a way back for an unknown slug", async () =>
   }
 });
 
+// A project's document is deleted from its own page as an issue's is: Delete asks, and once the
+// delete lands the document's read answers `410 ARTIFACT_DELETED`, so the page draws the deleted
+// page, read from the project's list with its deleted documents: who deleted it and when, and
+// Restore, with none of its text. Restore brings the live document back with its editor.
+test("a project's document is deleted from its page, which then offers Restore, and the restore brings it back", async () => {
+  const user = userEvent.setup();
+  const deleted: Artifact = {
+    ...artifact,
+    deleted_at: "2026-11-30T10:00:00Z",
+    deleted_by: { id: "alice", kind: "user" },
+  };
+  const gone = new ApiError(410, {
+    code: "ARTIFACT_DELETED",
+    error:
+      "artifact design-notes (Design notes) was deleted by user alice at 2026-11-30T10:00:00Z; dispatch artifact-restore brings it back",
+  });
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "# Design notes",
+    version: 1,
+    unsettled: false,
+    token: "sha256:design-notes",
+  });
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([deleted]);
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
+    getProjectArtifact.mockRejectedValue(gone);
+    return Promise.resolve();
+  });
+  const restoreArtifact = spyOn(api, "restoreArtifact").mockImplementation(() => {
+    getProjectArtifact.mockResolvedValue(artifact);
+    listProjectArtifacts.mockResolvedValue([artifact]);
+    return Promise.resolve(artifact);
+  });
+  const { runtime, view } = renderDocumentPage();
+
+  try {
+    await screen.findByTestId("artifact-header");
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    await screen.findByRole("textbox", { name: "Document editor" });
+
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete Design notes?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    const page = await screen.findByTestId("deleted-document");
+    expect(deleteArtifact).toHaveBeenCalledWith("artifact-1", keyedAttempt);
+    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", {
+      include_deleted: true,
+      unlinked: true,
+    });
+    expect(page.textContent).toContain("Deleted by alice at ");
+    expect(screen.queryByRole("textbox", { name: "Document editor" })).toBeNull();
+    expect(screen.queryByTestId("artifact-header")).toBeNull();
+
+    await user.click(within(page).getByRole("button", { name: "Restore" }));
+    expect(restoreArtifact).toHaveBeenCalledWith("artifact-1", keyedAttempt);
+    await screen.findByTestId("artifact-header");
+    expect(screen.queryByTestId("deleted-document")).toBeNull();
+  } finally {
+    view.unmount();
+    restoreArtifact.mockRestore();
+    deleteArtifact.mockRestore();
+    listProjectArtifacts.mockRestore();
+    listAgents.mockRestore();
+    getArtifactText.mockRestore();
+    getArtifactSubscribers.mockRestore();
+    getArtifact.mockRestore();
+    getProjectArtifact.mockRestore();
+  }
+});
+
 test("shows Subscribed agents and unsubscribes after confirming the dialog", async () => {
   const user = userEvent.setup();
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);

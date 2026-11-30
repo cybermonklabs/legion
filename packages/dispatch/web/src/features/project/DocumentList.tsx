@@ -27,6 +27,7 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import { CreateDocument } from "../artifacts/CreateDocument";
+import { RemoveDocument, removalIsOffered } from "../artifacts/DocumentWayBack";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath, documentRoute } from "../refs/routes";
@@ -37,11 +38,13 @@ function documentUpdatedAt(document: Artifact): string {
 }
 
 /** One document of the project's list. Its groups, in this order: Name (the document's link, its
- *  copy-reference button and its approval chip), Kind (the kind and the latest version's size),
- *  Issue (the issue it belongs to, when it has one) and Updated. From `sm` they are the four
- *  columns of a grid whose first column shrinks, the name truncating with its whole text as its
- *  title; on a phone Name takes a line of its own and the other three share the line under it,
- *  each moving to the next line whole when that line is too narrow. */
+ *  copy-reference button, its Delete where a delete is offered (`removalIsOffered`), and its
+ *  approval chip), Kind (the kind and the latest version's size), Issue (the issue it belongs to,
+ *  when it has one) and Updated. From `sm` they are the four columns of a grid whose first column
+ *  shrinks, the name truncating with its whole text as its title; on a phone Name takes a line of
+ *  its own and the other three share the line under it, each moving to the next line whole when
+ *  that line is too narrow. The list keys each row by its document, so the delete a row holds
+ *  (`RemoveDocument`) is that document's alone. */
 function DocumentRow({ document }: { document: Artifact }): ReactNode {
   // The latest version's stored size (its markdown's bytes), so a document near the size cap
   // shows in the list without being opened.
@@ -80,6 +83,7 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
             </Link>
           )}
           <CopyRefButton route={documentRoute(document)} />
+          {removalIsOffered(document) ? <RemoveDocument artifact={document} /> : null}
         </div>
         <ApprovalChip artifact={document} />
       </div>
@@ -107,7 +111,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
   const upload = useArtifactUpload({ project }, { immediate: true });
   const documents = useQuery({
     queryKey: ["project", project, "artifacts"],
-    queryFn: () => api.listProjectArtifacts(project, true),
+    queryFn: () => api.listProjectArtifacts(project, { unlinked: true }),
   });
 
   if (documents.isPending) {

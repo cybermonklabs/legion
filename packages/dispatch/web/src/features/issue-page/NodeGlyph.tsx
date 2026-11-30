@@ -47,6 +47,7 @@ const GLYPH_PATHS: Readonly<Record<string, string>> = {
   "ask-answered": "M2 9 l4 4 l8 -10",
   "ask-open": "M8 2 a6 6 0 1 0 0.01 0 Z M8 6 v3 M8 11.5 v0.5",
   "ask-declined": ASK_CLOSED,
+  "ask-document-deleted": ASK_CLOSED,
   "ask-resolved": ASK_CLOSED,
   "ask-retracted": ASK_CLOSED,
   "ask-withdrawn": ASK_CLOSED,

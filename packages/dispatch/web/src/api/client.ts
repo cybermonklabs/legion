@@ -401,6 +401,15 @@ export function isArtifactNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "ARTIFACT_NOT_FOUND";
 }
 
+/** Whether `error` is Dispatch's answer that the document a read or a write names was deleted
+ *  (`410 ARTIFACT_DELETED`), whose body says who deleted it and when. Its rows are kept, so it is
+ *  no missing document: its page reads the deleted mark from the `include_deleted` list and offers
+ *  the restore. Asking again answers the same until someone restores it, so no read retries it
+ *  (`isRetryableQueryError`). */
+export function isArtifactDeleted(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 410 && error.code === "ARTIFACT_DELETED";
+}
+
 // An unsubscribe of a session the owner's subscriptions no longer name: removed already - by an
 // earlier unsubscribe whose answer the page never had, or by someone else - which is the state
 // the unsubscribe asks for.
@@ -569,18 +578,19 @@ export function isAgentListRefilling(error: unknown): boolean {
 }
 
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
-// source, an unconfigured credential broker or delivery timeline, a stored document outside
-// Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
-// bound, or a GitHub read of a repository without the App installed is definitive or too costly to
-// send again at once; any other failure (dropped connection, a read past its deadline, 5xx, a
-// document holding content this build cannot read yet) is worth a couple of automatic attempts
-// before surfacing a Retry affordance to the user.
+// source, an unconfigured credential broker or delivery timeline, a deleted document (410), a
+// stored document outside Proof's schema, a stored history that cannot load, a reference closure
+// or a search cut at its bound, or a GitHub read of a repository without the App installed is
+// definitive or too costly to send again at once; any other failure (dropped connection, a read
+// past its deadline, 5xx, a document holding content this build cannot read yet) is worth a
+// couple of automatic attempts before surfacing a Retry affordance to the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
     !isSourceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
     !isDeliveryNotConfigured(error) &&
+    !isArtifactDeleted(error) &&
     !isDocumentSchemaError(error) &&
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
@@ -1780,12 +1790,19 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }
 
-  listArtifacts(key: string) {
-    return this.read("/api/v1/issues/{key}/artifacts", { key });
+  /** `GET /api/v1/issues/{key}/artifacts`: the issue's artifacts. With `include_deleted`, its
+   *  deleted documents too, each carrying who deleted it and when (`deleted_at`, `deleted_by`),
+   *  which the page of a deleted document reads, since every read of it by its own address
+   *  answers `410 ARTIFACT_DELETED`. */
+  listArtifacts(key: string, query?: Query<"/api/v1/issues/{key}/artifacts", "get">) {
+    return this.read("/api/v1/issues/{key}/artifacts", { key }, query);
   }
 
-  listProjectArtifacts(key: string, unlinked?: boolean) {
-    return this.read("/api/v1/projects/{key}/artifacts", { key }, { unlinked });
+  /** `GET /api/v1/projects/{key}/artifacts`: the project's artifacts and its issues' but their
+   *  specs, or with `unlinked` the project's own alone. With `include_deleted`, the deleted
+   *  documents too, as `listArtifacts` reads them. */
+  listProjectArtifacts(key: string, query?: Query<"/api/v1/projects/{key}/artifacts", "get">) {
+    return this.read("/api/v1/projects/{key}/artifacts", { key }, query);
   }
 
   uploadArtifact(owner: ArtifactOwner, input: CreateArtifactInput, bounds: WriteBounds) {
@@ -1810,10 +1827,17 @@ export class DispatchApiClient {
     return this.patch("/api/v1/artifacts/{id}", { id }, input, bounds);
   }
 
-  /** Removes a document of an issue that is still untouched. Dispatch refuses one that holds
-   *  anything, in a sentence that names which test it failed. */
+  /** Deletes a document of an issue or of a project, on an open or a closed issue. Dispatch keeps
+   *  its rows and marks it deleted, and refuses the primary document and a role document
+   *  (`409 ARTIFACT_NOT_DELETABLE`); a second delete of a deleted document answers as the first. */
   async deleteArtifact(id: string, bounds: WriteBounds): Promise<void> {
     await this.remove("/api/v1/artifacts/{id}", { id }, bounds);
+  }
+
+  /** Restores a deleted document with every version, comment, ask, review and link it kept, and
+   *  answers it live; a restore of a live document changes nothing and answers it too. */
+  restoreArtifact(id: string, bounds: WriteBounds) {
+    return this.post("/api/v1/artifacts/{id}/restores", { id }, undefined, bounds);
   }
 
   getArtifact(id: string) {

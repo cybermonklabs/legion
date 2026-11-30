@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 
-import { createIssue, createProject, getArtifact, listIssueArtifacts } from "./api";
+import { createIssue, createProject, listIssueArtifacts } from "./api";
 import { documentEditor } from "./editor";
 import { resetDatabase } from "./seed";
 import { navigateInApp } from "./sends";
@@ -28,10 +28,9 @@ async function issueDocument(issue: string, slug: string) {
   return document;
 }
 
-// SLOW(>=2s): four documents made in the browser, each with its own editor mounted on the live
-// document, the settlement that versions what was typed into the fourth, and the issue's whole
-// Activity read after them.
-test("a document's title is corrected and a document made by mistake is removed, from its row and from its own page", async ({
+// SLOW(>=2s): three documents made in the browser, each with its own editor mounted on the live
+// document, and the issue's whole Activity read after them.
+test("a document's title is corrected and a document made by mistake is deleted, from its row and from its own page", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -65,52 +64,41 @@ test("a document's title is corrected and a document made by mistake is removed,
   await expect(page.getByRole("link", { exact: true, name: "Launch notes" })).toBeVisible();
   await expect(page.getByRole("link", { exact: true, name: "Lauch notes" })).toHaveCount(0);
 
-  // A second document, made by mistake and removed from its row in that list.
+  // A second document, made by mistake and deleted from its row in that list, through the
+  // dialog the row's Delete opens.
   await createDocument(page, "Draft notes");
   await expect(page).toHaveURL(`${documents}/draft-notes`);
   await expect(documentEditor(page)).toBeAttached();
   await navigateInApp(page, documents);
   const draftRow = page.getByTestId("artifact-draft-notes");
-  await draftRow.getByRole("button", { name: "Remove" }).click();
+  await draftRow.getByRole("button", { exact: true, name: "Delete" }).click();
+  await page
+    .getByRole("dialog", { name: "Delete Draft notes?" })
+    .getByRole("button", { exact: true, name: "Delete" })
+    .click();
   await expect(draftRow).toHaveCount(0);
 
-  // A third, removed from its own page: the person stays on the address the issue no longer
-  // holds, where the panel says the document is gone rather than failing to load.
+  // A third, deleted from its own page: the person stays on the address the issue's list no
+  // longer holds, where the page says who deleted it and offers Restore rather than failing to
+  // load. A document with text in it, and the restore, are `document-delete.e2e.ts`'s rows.
   await createDocument(page, "Spare notes");
   await expect(page).toHaveURL(`${documents}/spare-notes`);
   await expect(documentEditor(page)).toBeAttached();
-  await header.getByRole("button", { name: "Remove" }).click();
-  await expect(page.getByText(`No artifact spare-notes on ${issue.key}.`)).toBeVisible();
+  await header.getByRole("button", { exact: true, name: "Delete" }).click();
+  await page
+    .getByRole("dialog", { name: "Delete Spare notes?" })
+    .getByRole("button", { exact: true, name: "Delete" })
+    .click();
+  const deleted = page.getByTestId("deleted-document");
+  await expect(deleted.getByText(/^Deleted by alice at .+\.$/u)).toBeVisible();
+  await expect(deleted.getByRole("button", { name: "Restore" })).toBeVisible();
   await expect(page).toHaveURL(`${documents}/spare-notes`);
   expect((await listIssueArtifacts(issue.key)).map((item) => item.slug)).not.toContain(
     "spare-notes"
   );
 
-  // A fourth the person wrote in: the removal is refused in words that say so, and the document
-  // is still there after it.
-  await navigateInApp(page, documents);
-  await createDocument(page, "Kept notes");
-  await expect(page).toHaveURL(`${documents}/kept-notes`);
-  await expect(documentEditor(page)).toBeAttached();
-  // An empty document holds no text a caret can enter, so the first line is typed where the
-  // click puts the caret rather than after text (`typeAtEnd` throws on it).
-  await documentEditor(page).click();
-  await page.keyboard.type("A line nobody is to lose.");
-  const kept = await issueDocument(issue.key, "kept-notes");
-  // The writing is the server's to see, so the row waits for the settlement that versions it.
-  await expect
-    .poll(async () => (await getArtifact(kept.id)).versions?.length ?? 0)
-    .toBeGreaterThan(1);
-  await header.getByRole("button", { name: "Remove" }).click();
-  await expect(header.getByRole("alert")).toHaveText(
-    "artifact kept-notes (Kept notes) is not untouched: it holds writing; a document is removed " +
-      "only while it holds nothing"
-  );
-  await expect(header.getByRole("heading", { name: "Kept notes" })).toBeVisible();
-  expect((await listIssueArtifacts(issue.key)).map((item) => item.slug)).toContain("kept-notes");
-
   // What the issue records of all of it: one line for the correction, naming both titles, and
-  // one for each removal, naming the document.
+  // one for each delete, naming the document.
   await page.getByRole("tab", { name: "Activity" }).click();
   const lines = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
   await expect(lines.filter({ hasText: "renamed Lauch notes to Launch notes" })).toHaveCount(1);

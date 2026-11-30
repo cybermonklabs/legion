@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
@@ -16,6 +16,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ArtifactHeader } from "./ArtifactHeader";
+import { DeletedDocument } from "./DeletedDocument";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -368,10 +369,21 @@ test("Correct title puts the focus in Title, and closing the form gives it back 
   }
 });
 
-// The removal leaves the person on the document's own address, which the issue no longer holds,
-// so the artifacts panel's own branch says it is gone. A version route is normalised away: the
-// version the person was reading went with the document.
-test("the removal sends the delete and leaves the person on the gone document's address", async () => {
+/** Presses the page's Delete, then the Delete of the dialog it opens, as a person deletes the
+ *  document the page shows; answers the dialog, which stays open while the delete is out and
+ *  where Dispatch refuses it. */
+async function deleteThrough(user: UserEvent): Promise<HTMLElement> {
+  await user.click(screen.getByRole("button", { name: "Delete" }));
+  const dialog = screen.getByRole("dialog", { name: /^Delete / });
+  await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+  return dialog;
+}
+
+// The delete asks first, in one dialog that names the document and says what stays, and Cancel
+// there sends nothing. Once it lands, the person stays on the document's own address, which its
+// owner's read no longer holds, so the page draws the deleted page there. A version route is
+// normalised away: no version of a deleted document is read.
+test("the delete asks first, sends the delete and leaves the person on the document's address", async () => {
   const user = userEvent.setup();
   let stored: Artifact[] = [document()];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
@@ -385,7 +397,15 @@ test("the removal sends the delete and leaves the person on the gone document's 
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const asked = screen.getByRole("dialog", { name: "Delete Lauch notes?" });
+    expect(asked).toHaveTextContent(
+      "Delete Lauch notes?Comments, asks and links on it stay, and Restore brings it back."
+    );
+    await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deleteArtifact).not.toHaveBeenCalled();
+    await deleteThrough(user);
 
     await waitFor(() => expect(deleteArtifact).toHaveBeenCalledWith("artifact-1", keyedAttempt));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(documentPath));
@@ -398,27 +418,25 @@ test("the removal sends the delete and leaves the person on the gone document's 
   }
 });
 
-// Dispatch removes only a document that holds nothing, and its refusal names which test the
-// document failed; that sentence is shown where the person pressed.
-test("a refused removal shows the server's own sentence", async () => {
+// Dispatch refuses the delete of the primary document and of a role document
+// (`409 ARTIFACT_NOT_DELETABLE`), and a document deleted meanwhile answers as the first delete
+// did; either way its sentence is shown in the dialog, where the person pressed, and the
+// document stays.
+test("a refused delete shows the server's own sentence in the dialog and the document stays", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const refusal = "artifact lauch-notes (Lauch notes) is not deletable: it plays the plan role";
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
-    new ApiError(409, {
-      code: "ARTIFACT_NOT_UNTOUCHED",
-      error:
-        "Lauch notes is not untouched: it holds writing; a document is removed only while it holds nothing",
-    })
+    new ApiError(409, { code: "ARTIFACT_NOT_DELETABLE", error: refusal })
   );
   const view = renderPage(documentPath);
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    const dialog = await deleteThrough(user);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Lauch notes is not untouched: it holds writing; a document is removed only while it holds nothing"
-    );
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
+    expect(screen.getByRole("dialog", { name: "Delete Lauch notes?" })).toBe(dialog);
     expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
@@ -427,13 +445,76 @@ test("a refused removal shows the server's own sentence", async () => {
   }
 });
 
-// A removal is a `DELETE`, which sends no key, and Dispatch keeps no answer for one. Here the
-// reader stopped a removal that had reached Dispatch while the line was down: the document is
-// gone, and no answer came back. Pressed while its refusal is on screen, Remove is the Retry of
-// that removal (`retry`), a new `DELETE` to Dispatch, which finds no document and answers
-// `404 ARTIFACT_NOT_FOUND`. That is the removal done - the document is gone, which is what the
-// person asked - so the page shows the document removed and no refusal.
-test("Remove after a stopped removal that landed takes the not-found as done", async () => {
+// A `410 ARTIFACT_DELETED` is Dispatch's own refusal of a write to a document already deleted,
+// whatever route answers it; the dialog shows its words as it shows any refusal's.
+test("a delete refused as deleted shows the server's words in the dialog", async () => {
+  const user = userEvent.setup();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const refusal =
+    "artifact lauch-notes (Lauch notes) was deleted by user bob at 2026-11-30T10:00:00Z; dispatch artifact-restore brings it back";
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
+    new ApiError(410, { code: "ARTIFACT_DELETED", error: refusal })
+  );
+  const view = renderPage(documentPath);
+
+  try {
+    await screen.findByRole("heading", { name: "Lauch notes" });
+    const dialog = await deleteThrough(user);
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
+    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    deleteArtifact.mockRestore();
+  }
+});
+
+// While the delete is out the dialog stays open, its Delete held, `aria-disabled` and never
+// `disabled`, so it keeps the focus, and a second press sends nothing; the dialog closes once the
+// delete has landed and the list has been read again.
+test("while the delete is out, the dialog stays open and its Delete is held", async () => {
+  const user = userEvent.setup();
+  let stored: Artifact[] = [document()];
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+    Promise.resolve(stored)
+  );
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(async () => {
+    await landed;
+    stored = [];
+  });
+  const view = renderPage(documentPath);
+
+  try {
+    await screen.findByRole("heading", { name: "Lauch notes" });
+    const dialog = await deleteThrough(user);
+    await waitFor(() => expect(deleteArtifact).toHaveBeenCalledTimes(1));
+    const held = within(dialog).getByRole("button", { name: "Deleting…" });
+    expect(held).toHaveAttribute("aria-disabled", "true");
+    expect(held).not.toBeDisabled();
+    await user.click(held);
+    expect(deleteArtifact).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("dialog", { name: "Delete Lauch notes?" })).toBe(dialog);
+
+    await act(async () => land());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("heading", { name: "Lauch notes" })).toBeNull();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    deleteArtifact.mockRestore();
+  }
+});
+
+// A delete is a `DELETE`, which sends no key, and Dispatch keeps no answer for one. Here the
+// reader stopped a delete that had reached Dispatch while the line was down, while a release
+// rolled and an earlier build's removal answered it: the document is gone, and no answer came
+// back. Pressed while its refusal is on screen, the dialog's Delete is the Retry of that delete
+// (`retry`), a new `DELETE` to Dispatch, which finds no document and answers
+// `404 ARTIFACT_NOT_FOUND`. That is the delete done - the document is gone, which is what the
+// person asked - so the page shows the document gone and no refusal.
+test("Delete after a stopped delete that landed takes the not-found as done", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   let stored: Artifact[] = [document()];
@@ -466,7 +547,7 @@ test("Remove after a stopped removal that landed takes the not-found as done", a
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await deleteThrough(user);
     await stopTheLateWrite(view.queryClient);
     expect(screen.getByRole("alert")).not.toBeNull();
     // The key each call is handed is the one the page holds that press under, which a `DELETE`
@@ -475,14 +556,14 @@ test("Remove after a stopped removal that landed takes the not-found as done", a
     const stopped = deleteArtifact.mock.calls.length;
 
     answering = true;
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
     await held.give();
     await tick(1_000);
 
     expect(deleteArtifact).toHaveBeenCalledTimes(stopped + 1);
     expect(deleteArtifact.mock.calls.at(-1)?.[1]?.key).toBe(stoppedKey);
     expect(screen.queryByRole("alert")).toBeNull();
-    // The removal landed, so the page read the document list again, which no longer holds it.
+    // The delete landed, so the page read the document list again, which no longer holds it.
     expect(screen.queryByRole("heading", { name: "Lauch notes" })).toBeNull();
   } finally {
     view.unmount();
@@ -501,10 +582,11 @@ const releaseNotes = document({
 });
 
 // One header is drawn for one document after another as the route moves, and a refusal belongs
-// to the document whose removal it refused. The reader who moves on from that document is shown
-// none of it, and Remove there removes the document now shown: a Retry of the refused removal
-// would ask for it again, refused the same way each time, and this document could not be removed.
-test("after a refused removal, the next document's page shows no refusal and its Remove removes it", async () => {
+// to the document whose delete it refused. The reader who moves on from that document is shown
+// none of it, and Delete there deletes the document now shown: a Retry of the refused delete
+// would ask for it again, refused the same way each time, and this document could not be
+// deleted.
+test("after a refused delete, the next document's page shows no refusal and its Delete deletes it", async () => {
   const user = userEvent.setup();
   let stored: Artifact[] = [document(), releaseNotes];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
@@ -512,17 +594,18 @@ test("after a refused removal, the next document's page shows no refusal and its
   );
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
     new ApiError(409, {
-      code: "ARTIFACT_NOT_UNTOUCHED",
-      error:
-        "Lauch notes is not untouched: it holds writing; a document is removed only while it holds nothing",
+      code: "ARTIFACT_NOT_DELETABLE",
+      error: "artifact lauch-notes (Lauch notes) is not deletable: it plays the plan role",
     })
   );
   const view = renderPage(documentPath);
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Lauch notes is not untouched");
+    const dialog = await deleteThrough(user);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("is not deletable");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("is not deletable");
 
     await user.click(screen.getByRole("link", { name: "Release notes" }));
     await screen.findByRole("heading", { name: "Release notes" });
@@ -532,7 +615,7 @@ test("after a refused removal, the next document's page shows no refusal and its
       stored = [document()];
       return Promise.resolve();
     });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await deleteThrough(user);
 
     await waitFor(() => expect(deleteArtifact).toHaveBeenCalledTimes(2));
     expect(deleteArtifact).toHaveBeenLastCalledWith("artifact-2", keyedAttempt);
@@ -543,10 +626,10 @@ test("after a refused removal, the next document's page shows no refusal and its
   }
 });
 
-// A removal lands when Dispatch answers it, by when the reader may have moved to another
-// document. The way back to the gone document's address is for a reader still on its page: one
-// who moved on stays on the page they moved to, which is still there.
-test("a removal that lands after the reader moved to another document leaves them on that one", async () => {
+// A delete lands when Dispatch answers it, by when the reader may have moved to another
+// document. The way back to the deleted document's address is for a reader still on its page:
+// one who moved on stays on the page they moved to, which is still there.
+test("a delete that lands after the reader moved to another document leaves them on that one", async () => {
   const user = userEvent.setup();
   let stored: Artifact[] = [document(), releaseNotes];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
@@ -561,8 +644,9 @@ test("a removal that lands after the reader moved to another document leaves the
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await deleteThrough(user);
     await waitFor(() => expect(deleteArtifact).toHaveBeenCalledWith("artifact-1", keyedAttempt));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
 
     await user.click(screen.getByRole("link", { name: "Release notes" }));
     await screen.findByRole("heading", { name: "Release notes" });
@@ -577,7 +661,7 @@ test("a removal that lands after the reader moved to another document leaves the
   }
 });
 
-// A correction belongs to the document it was made on, as a removal does: the open form, the
+// A correction belongs to the document it was made on, as a delete does: the open form, the
 // title typed into it and what became of its Save. Here Dispatch had not answered it when the
 // reader stopped it. The reader who moves on to the next document is shown none of it, and Save
 // there corrects the document now shown, to the title typed for it: the form left open would
@@ -646,9 +730,10 @@ test("after a stopped correction, the next document's page shows none of it and 
   }
 });
 
-// A removal the reader stopped may have been made, so the row does not say it failed. Remove is
-// its Retry (`retry`), so the row says what a press of Remove does with the stopped removal.
-test("a removal the reader stopped says Remove makes it again, not that it failed", async () => {
+// A delete the reader stopped may have been made, so the dialog does not say it failed. Its
+// Delete is the Retry (`retry`), so the dialog says what a press of Delete does with the stopped
+// delete, and the document stays.
+test("a delete the reader stopped says Delete makes it again, not that it failed", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
@@ -660,16 +745,17 @@ test("a removal the reader stopped says Remove makes it again, not that it faile
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    const dialog = await deleteThrough(user);
     await stopTheLateWrite(view.queryClient);
 
-    expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the removal of “Lauch notes”", "made", {
-        again: "Remove",
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      stoppedWriteNote("the delete of “Lauch notes”", "made", {
+        again: "Delete",
         method: "DELETE",
         stopped: new SendStoppedError(),
       })
     );
+    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -678,46 +764,43 @@ test("a removal the reader stopped says Remove makes it again, not that it faile
   }
 });
 
-// A closed issue takes no correction and no removal, as it takes no upload: each control says
-// why before it is pressed, and pressing it writes nothing.
-test("a closed issue refuses both ways back on the document's own page", async () => {
+// A closed issue takes no correction, as it takes no upload: the control says why before it is
+// pressed, and pressing it writes nothing. A document of a closed issue is deleted as one of an
+// open issue is, so its Delete is offered and asks.
+test("a closed issue refuses the correction on the document's own page and offers the delete", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
   const renameArtifact = spyOn(api, "renameArtifact").mockResolvedValue(document());
-  const deleteArtifact = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
   const view = renderPage(documentPath, true);
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
     const correct = screen.getByRole("button", { name: "Correct title" });
-    const remove = screen.getByRole("button", { name: "Remove" });
+    const remove = screen.getByRole("button", { name: "Delete" });
     expect(correct).toHaveAttribute("aria-disabled", "true");
     expect(correct).toHaveAttribute(
       "title",
       "This issue is closed. Reopen it to correct the title."
     );
-    expect(remove).toHaveAttribute("aria-disabled", "true");
-    expect(remove).toHaveAttribute(
-      "title",
-      "This issue is closed. Reopen it to remove this document."
-    );
+    expect(remove).not.toHaveAttribute("aria-disabled");
+    expect(remove).not.toHaveAttribute("title");
 
     await user.click(correct);
     expect(screen.queryByRole("form", { name: "Correct title" })).not.toBeInTheDocument();
-    await user.click(remove);
     expect(renameArtifact).not.toHaveBeenCalled();
-    expect(deleteArtifact).not.toHaveBeenCalled();
+    await user.click(remove);
+    expect(screen.getByRole("dialog", { name: "Delete Lauch notes?" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
     renameArtifact.mockRestore();
-    deleteArtifact.mockRestore();
   }
 });
 
-// A project's document is not removed: the header that covers both pages offers the correction
-// there and no removal at all.
-test("a project document's page offers the correction and no removal", async () => {
+// A project's document is deleted as an issue's is: the header that covers both pages offers the
+// correction there and the delete. A document that plays a role, here an issue's plan, is
+// refused whatever state it is in, so it is offered no delete.
+test("a project document's page offers the correction and the delete, and a role document no delete", async () => {
   const projectDocument = document({
     issue_key: null,
     ref_key: "CORE/lauch-notes",
@@ -728,10 +811,81 @@ test("a project document's page offers the correction and no removal", async () 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
     expect(screen.getByRole("button", { name: "Correct title" })).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
+  }
+
+  const plan = document({
+    name: "plan.md",
+    ref_key: "CORE-1/plan-md",
+    role: "plan",
+    slug: "plan-md",
+  });
+  const listPlan = spyOn(api, "listArtifacts").mockResolvedValue([plan]);
+  const planPage = renderPage(buildIssuePath({ key: "CORE-1", kind: "artifact", slug: "plan-md" }));
+
+  try {
+    await screen.findByRole("heading", { name: "plan.md" });
+    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+  } finally {
+    planPage.unmount();
+    listPlan.mockRestore();
+  }
+});
+
+/** A document its delete marked, as the list with the deleted documents answers it. */
+const deletedNotes = document({
+  deleted_at: "2026-11-30T10:00:00Z",
+  deleted_by: { id: "bob", kind: "user" },
+});
+
+/** The deleted page of `artifact`, under a query client and a router of its own. */
+function renderDeletedPage(artifact: Artifact) {
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter initialEntries={[documentPath]}>
+      <QueryClientProvider client={queryClient}>
+        <DeletedDocument artifact={artifact} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { ...view, queryClient };
+}
+
+// The deleted page says who deleted the document and when, with none of its text, and offers
+// Restore. A restore Dispatch refuses shows its own words beside Restore, which is its Retry,
+// and the page stays as it was.
+test("the deleted page names who deleted it, and a refused restore shows the server's words", async () => {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const refusal = "artifact not found";
+  const restoreArtifact = spyOn(api, "restoreArtifact").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: refusal })
+  );
+  const view = renderDeletedPage(deletedNotes);
+
+  try {
+    const page = screen.getByRole("region", { name: "Lauch notes" });
+    expect(page.textContent).toContain("Deleted by bob at ");
+    expect(within(page).getByText((_, element) => element?.tagName === "TIME")).toHaveAttribute(
+      "datetime",
+      "2026-11-30T10:00:00Z"
+    );
+    await user.click(within(page).getByRole("button", { name: "Restore" }));
+
+    await waitFor(() => expect(restoreArtifact).toHaveBeenCalledWith("artifact-1", keyedAttempt));
+    expect(await within(page).findByRole("alert")).toHaveTextContent(refusal);
+    expect(within(page).getByRole("button", { name: "Restore" })).not.toBeNull();
+    expect(page.textContent).toContain("Deleted by bob at ");
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+    listAgents.mockRestore();
+    restoreArtifact.mockRestore();
   }
 });
 

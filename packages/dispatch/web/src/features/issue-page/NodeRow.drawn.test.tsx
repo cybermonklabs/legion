@@ -1932,6 +1932,52 @@ test("a chip names a deleted post by its deleted line, and an edited one by its 
   }
 });
 
+// A document its delete marked keeps its address, and the batched read answers it standing with
+// the delete's mark (`deleted_at`, `deleted_by`). A chip naming it, built by the page's own rule
+// (`treeContext`), draws the deleted line in the deleted line's italic, where a standing
+// document's chip draws the page's word for a document: its reader learns why it opens no text.
+test("a chip naming a deleted document draws the deleted line, not the word for a document", async () => {
+  await warmMarkdownRenderer();
+  const notes = `dispatch://${KEY}/artifact/notes-md`;
+  const standing = `dispatch://${KEY}/artifact/release-md`;
+  const reads = {
+    issue: issueDetails(),
+    targets: [
+      {
+        deleted_at: DELETED_AT,
+        deleted_by: UNTITLED,
+        gone: false,
+        kind: "artifact",
+        name: "notes.md",
+        ref: notes,
+      },
+      { gone: false, kind: "artifact", name: "release.md", ref: standing },
+    ],
+  } satisfies IssueTreeReads;
+  const context = treeContext(reads);
+  const chips = [context.chipOf(notes), context.chipOf(standing)];
+  expect(chips[0]?.deletedAt).toBe(DELETED_AT);
+  const view = renderRow(node({ chips, id: "comment-9", text: "Read these.", type: "comment" }), {
+    body: false,
+    published: { ...targetNaming(reads), asked: new Set([notes, standing]) },
+  });
+  try {
+    const drawn = () =>
+      [...view.container.querySelectorAll("[data-node-chip]")].map((chip) => chip.textContent);
+    await waitFor(() =>
+      expect(drawn()).toEqual([
+        `Deleted by ${CONTROL_LABELS.unnamed_author}`,
+        NODE_TYPE_NAMES.document,
+      ])
+    );
+    const drawnChips = [...view.container.querySelectorAll("[data-node-chip]")];
+    expect(drawnChips[0]?.querySelector("a [data-post-deleted]")?.className).toContain("italic");
+    expect(drawnChips[1]?.querySelector("[data-post-deleted]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 // R3 of dispatch://INFRA-1523, and the architect's ruling of 2026-11-20 07:52Z, on a chip cut
 // short: a deleted post's chip whose actor is named by one long word is cut right after "Deleted
 // by" (`chipWords`), and that cut still draws the deleted line, in its italic, its opening marked

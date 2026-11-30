@@ -91,7 +91,10 @@ export interface TreeContext {
  *   titles is named by the page's word for a document. The reading carries the page's word for the
  *   document as well (`ReferenceNameReading.chipWord`, `documentWord`), which every chip draws
  *   in place of its name, a tie's and one in place in a node's words: a chip never draws a
- *   document's file name (decision 39).
+ *   document's file name (decision 39). A document its delete marked
+ *   (`ReferenceTarget.deleted_at`) is named by the deleted line's words instead
+ *   (`deletedLineText`), as a deleted post is, and carries no word for a document: a chip naming
+ *   it draws the deleted line.
  * - **An issue** - the read answers that its target is one - by its title, which is no markdown,
  *   read as one text run (`titleReading`), so nothing in it is parsed. The issue and each child
  *   the issue read lists are named by their whole titles, which that read holds, so their chips
@@ -177,8 +180,15 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       }
       return word === undefined ? { tree: whole } : { fallback: word, tree: whole };
     }
-    // A block of it returned above, so this is the document itself: one of this issue's by the
-    // issue read, and another issue's by what the batched read answered for it.
+    // A block of it returned above, so this is the document itself. One its delete marked - this
+    // issue's, another's or a project's - is named by the deleted line's words, as a deleted post
+    // is, and never by its name or the page's word for a document: the read answers its mark
+    // (`ReferenceTarget.deleted_at`), and nothing of its text is read while it is deleted.
+    if (deleted !== null && target?.kind === "artifact") {
+      return { words: deletedLineText(deleted, ACTOR) };
+    }
+    // Else one of this issue's by the issue read, and another issue's by what the batched read
+    // answered for it.
     if (route?.kind === "spec" || route?.kind === "artifact") {
       const own =
         route.key !== key
@@ -296,10 +306,11 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
  *   string, marked with `editedName` (`row-references.ts`); the row's chip draws the mark as an
  *   element of its own with `EditedMark`.
  * - **`deleted`**: the references among `readings` whose comment or message its author deleted,
- *   by its delete (`NodeChip.deletedAt`, `deletedBy`), each named in `readings` by its deleted
- *   line. A row's words draw that line in the deleted line's italic and name its actor as the
- *   page names an author, where the published name holds the actor as no registry knows it
- *   (`RowText.tsx`, INFRA-1196's decision 342); every other link draws the published name.
+ *   or whose document a delete marked, by that delete (`NodeChip.deletedAt`, `deletedBy`), each
+ *   named in `readings` by its deleted line. A row's words draw that line in the deleted line's
+ *   italic and name its actor as the page names an author, where the published name holds the
+ *   actor as no registry knows it (`RowText.tsx`, INFRA-1196's decision 342); every other link
+ *   draws the published name.
  *
  * Every reference in `edited` and in `deleted` is in `readings`: a target with no name takes no
  * mark, and a block of a deleted post is gone. None is in both `edited` and `deleted`: a deleted

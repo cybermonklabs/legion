@@ -8,7 +8,13 @@ import { buildIssuePath, type DispatchRoute } from "../refs/routes";
 import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
+import { DeletedDocumentRoute } from "./DeletedDocument";
 
+/**
+ * The issue's Artifacts panel: the issue's document list, or the page of the one document the
+ * route names. A document the issue read does not hold is a deleted one, whose page says who
+ * deleted it and when and offers Restore (`DeletedDocumentRoute`), or one the issue never held.
+ */
 export function ArtifactRoutePanel({
   active,
   artifact,
@@ -47,17 +53,23 @@ export function ArtifactRoutePanel({
           <ArtifactsTab isClosed={isClosed} />
         ) : artifactRoute !== undefined && !isPrimaryArtifactRoute ? (
           artifact === undefined ? (
-            <section className="space-y-3">
-              <p className={dangerText}>
-                No artifact {artifactRoute.slug} on {artifactRoute.key}.
-              </p>
-              <Link
-                className={`font-medium underline ${linkText} ${linkHoverText}`}
-                to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
-              >
-                View artifacts
-              </Link>
-            </section>
+            <DeletedDocumentRoute
+              missing={
+                <section className="space-y-3">
+                  <p className={dangerText}>
+                    No artifact {artifactRoute.slug} on {artifactRoute.key}.
+                  </p>
+                  <Link
+                    className={`font-medium underline ${linkText} ${linkHoverText}`}
+                    to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
+                  >
+                    View artifacts
+                  </Link>
+                </section>
+              }
+              owner={{ issue: artifactRoute.key }}
+              slug={artifactRoute.slug}
+            />
           ) : (
             <div className="space-y-4">
               <ArtifactHeader

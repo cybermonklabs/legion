@@ -2041,6 +2041,9 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "artifact.removed": event("artifact.removed", {
     artifact: { id: "artifact-3", name: "Launch notes" },
   }),
+  "artifact.restored": event("artifact.restored", {
+    artifact: { id: "artifact-3", name: "Launch notes" },
+  }),
   "artifact.version": event("artifact.version", { artifact_id: "artifact-3" }),
   "artifact.human_edited": event("artifact.human_edited", {
     artifact_id: "artifact-3",

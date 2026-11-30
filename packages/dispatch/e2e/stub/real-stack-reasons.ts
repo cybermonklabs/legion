@@ -136,7 +136,7 @@ export const realStackReasons: Record<string, string> = {
   "document-table.e2e.ts":
     "the table is drawn in the live spec editor, and its width is read off the page; a full-lane row, since the pull-request lane's budget is full",
   "document-way-back.e2e.ts":
-    "a correction and two removals written and then re-read on the open page, the issue's list and its Activity; the refused removal is the server's judgement that the document holds writing, which only a settled version makes true",
+    "a correction and two deletes written and then re-read on the open page, the issue's list and its Activity; the deleted page reads the server's mark of the delete, who made it and when",
   "document.e2e.ts": "collaboration, uploads, marks, and the live connection dot",
   "download-names.e2e.ts":
     "the server computes each download's Content-Disposition, the name the browser saves, and its Cache-Control; the rows write a version and then download again, since an older version's name changes only once a newer one is written",
