@@ -94,6 +94,12 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(issueReferencesRead{}):  "IssueReferences",
 	reflect.TypeOf(referenceLinkRead{}):    "ReferenceLink",
 
+	// The rows of a narrowed list each whole or in part (partRow), whose generic Go names would
+	// render as PartRowOf and their two type arguments: each is named for the row it is.
+	reflect.TypeOf(checkResultRow{}):  "CheckResultRow",
+	reflect.TypeOf(commentReplyRow{}): "CommentReplyRow",
+	reflect.TypeOf(messageReplyRow{}): "MessageReplyRow",
+
 	// The members of the collaborators answer, whose Go names say which handler built them and
 	// whose names here are the ones main's TypeScript exported and a consumer imports
 	// (packages/contracts/.changes/unreleased/pr2234-added-1.yaml announces them).

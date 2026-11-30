@@ -5,13 +5,17 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type agentResponse struct {
@@ -109,17 +113,69 @@ func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 // `state`, so the Agents page shows a session that missed its heartbeats as stalled rather than
 // dropping it: it is still working, still holds its claims, and is still a target a reader may
 // pick (dispatch://INFRA-392).
+//
+// ?id=<session id> and ?role=<role name> (dispatch://INFRA-6679 K4), each repeatable, answer the
+// list's rows of those sessions and of the sessions holding those roles alone, in the list's order
+// (namedSessions); with neither the answer is the whole list.
 func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r)
+	named, err := parseNamedSessions(r.URL.Query())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	rows, ok := s.agentRows(w, r, named)
 	if !ok {
 		return
 	}
 	WriteJSON(w, http.StatusOK, rows)
 }
 
+// namedSessions is GET /api/v1/agents's first-load option (K4): the sessions id names and the
+// roles role names, whose holders the list keeps. The zero value names none, which keeps every
+// session: the whole list, which GET /api/v2/agents answers too.
+type namedSessions struct {
+	ids, roles []string
+}
+
+// parseNamedSessions reads namedSessions from query: 1 to contracts.KnownSessionsMax values of id
+// and role in all, counted as sent, each id a session id as GET /api/v1/agents/known takes one
+// (text.IsSessionID, at most knownSessionIDMax bytes) and each role not empty. Anything else is
+// 400 INVALID_QUERY naming the parameter.
+func parseNamedSessions(query url.Values) (namedSessions, error) {
+	named := namedSessions{ids: query["id"], roles: query["role"]}
+	if total := len(named.ids) + len(named.roles); total > contracts.KnownSessionsMax {
+		return namedSessions{}, errorf(apicode.InvalidQuery,
+			"id and role name at most %d sessions and roles in all (%d named)", contracts.KnownSessionsMax, total)
+	}
+	for _, id := range named.ids {
+		if len(id) > knownSessionIDMax || !text.IsSessionID(id) {
+			return namedSessions{}, errorf(apicode.InvalidQuery,
+				"id %q is not a session id: one is not empty, is at most %d bytes, and holds no whitespace, no control "+
+					"character and none of the characters that end a reference in text", id, knownSessionIDMax)
+		}
+	}
+	for _, role := range named.roles {
+		if strings.TrimSpace(role) == "" {
+			return namedSessions{}, errorf(apicode.InvalidQuery, "role must name a role: an empty role names no session")
+		}
+	}
+	return named, nil
+}
+
+// keeps is whether the list keeps session: every session where named names none, else a session
+// id names or one holding a role role names.
+func (named namedSessions) keeps(session envoy.Session) bool {
+	if len(named.ids) == 0 && len(named.roles) == 0 {
+		return true
+	}
+	return slices.Contains(named.ids, session.SessionID) ||
+		slices.ContainsFunc(session.Roles, func(role string) bool { return slices.Contains(named.roles, role) })
+}
+
 // agentRows is the list both versions of the agents route answer (listAgents says how it is
-// read), newest heartbeat first, then by session id, or the refusal it writes and false.
-func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
+// read), newest heartbeat first, then by session id, of the sessions named keeps, or the refusal it
+// writes and false. The counts and the activity are read for the kept sessions alone.
+func (s *server) agentRows(w http.ResponseWriter, r *http.Request, named namedSessions) ([]agentResponse, bool) {
 	if !s.requireAuthenticated(w, r) {
 		return nil, false
 	}
@@ -157,8 +213,11 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		// Nothing to look up: both aggregates would bind an empty id list and return no rows.
 		return []agentResponse{}, true
 	}
-	// The roster's list is every read's, so the sort orders a copy of it.
-	sessions := slices.Clone(roster.sessions)
+	// The roster's list is every read's, so the sort orders a copy of it, which the option narrows.
+	sessions := slices.DeleteFunc(slices.Clone(roster.sessions), func(session envoy.Session) bool { return !named.keeps(session) })
+	if len(sessions) == 0 {
+		return []agentResponse{}, true
+	}
 	sort.SliceStable(sessions, func(left, right int) bool {
 		if sessions[left].LastSeen != sessions[right].LastSeen {
 			return sessions[left].LastSeen > sessions[right].LastSeen

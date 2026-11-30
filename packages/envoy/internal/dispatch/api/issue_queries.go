@@ -1328,13 +1328,25 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // The route's reach is read after both (routeRosterOrUnknown), and only for an issue with a route:
 // a statement of its own for the listener's stored answer (storedRouteRoster), and a shared listener
 // fetch only when that answer is stale, so a routed issue's read is one round trip more.
+//
+// ?artifacts=brief (dispatch://INFRA-6679 K2) answers issueBriefDetail: the same read with each
+// artifact without its created_by and with its newest version alone, which carries no authors, and
+// version_count, how many versions it holds; batch 2 reads no version past the newest
+// (queueBriefArtifactDetails). Any other value is 400 INVALID_QUERY.
 func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
+	artifacts, err := queryOption("artifacts", r.URL.Query()["artifacts"], "brief")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	trees := wantsDisplayTrees(r)
-	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees)
+	parts := everyIssueReadPart
+	parts.briefArtifacts = artifacts == "brief"
+	read, versionCounts, err := s.readIssueWith(r.Context(), who, r.PathValue("key"), trees, parts)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1351,6 +1363,10 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		roster := s.routeRosterOrUnknown(r.Context())
 		read.IssueRouteReach = roster.reach(read.Route)
 		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
+	}
+	if parts.briefArtifacts {
+		WriteJSON(w, http.StatusOK, briefIssueDetail(read, versionCounts))
+		return
 	}
 	WriteJSON(w, http.StatusOK, read)
 }
@@ -1410,6 +1426,26 @@ type issueDetail struct {
 	ComponentsReasonTree model.DisplayTree `json:"components_reason_tree,omitempty"`
 }
 
+// issueBriefDetail is what GET /api/v1/issues/{key}?artifacts=brief answers: issueDetail with each
+// artifact artifactBriefRead.
+type issueBriefDetail struct {
+	issueDetail
+	Artifacts []artifactBriefRead `json:"artifacts"`
+}
+
+// briefIssueDetail is read, an issue's read under artifacts=brief, as that option answers it, each
+// artifact with the count of its versions versionCounts holds.
+func briefIssueDetail(read issueDetail, versionCounts map[string]int) issueBriefDetail {
+	brief := issueBriefDetail{issueDetail: read}
+	if read.Artifacts != nil {
+		brief.Artifacts = make([]artifactBriefRead, len(read.Artifacts))
+		for index, artifact := range read.Artifacts {
+			brief.Artifacts[index] = artifactBriefOf(artifact, versionCounts[artifact.ID])
+		}
+	}
+	return brief
+}
+
 // issuePullRequest is the pull request an issue's read names (issueDetail.PullRequest): its
 // repository, under the name pull_request_heads keys its row by, its number, its state and its
 // address on GitHub.
@@ -1427,8 +1463,13 @@ type issuePullRequest struct {
 // (everyIssueReadPart), and GET /api/v2/issues/{key} only those its include= names (the route
 // map's J3). pullRequest is GET /api/v1/issues/{key}'s: getIssueV2 does not name it, since
 // issueReadV2 carries no pull request (dispatch://INFRA-4071/spec R2).
+// briefArtifacts is GET /api/v1/issues/{key}?artifacts=brief's alone (dispatch://INFRA-6679 K2):
+// the default read and GET /api/v2/issues/{key} read every version.
 type issueReadParts struct {
 	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
+	// briefArtifacts reads each artifact's newest version alone and how many it holds
+	// (queueBriefArtifactDetails), in place of every version.
+	briefArtifacts bool
 }
 
 // everyIssueReadPart are the parts of an issue's read, GET /api/v1/issues/{key}'s.
@@ -1452,6 +1493,9 @@ type issueRead struct {
 	designGates       []issueDesignGate
 	referencedByCount int
 	pullRequest       *issuePullRequest
+	// versionCounts is how many versions each artifact holds, by id, read under
+	// briefArtifacts alone.
+	versionCounts map[string]int
 }
 
 // readIssue runs getIssue's two batches, whose statements and scans are the ones the sequential
@@ -1468,27 +1512,34 @@ type issueRead struct {
 // One statement of the first batch has no sequential loader beside it: the issue's pull request
 // (issuePullRequestStatement), which this read alone answers.
 func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool) (issueDetail, error) {
-	parts, err := s.readIssueParts(ctx, who, key, everyIssueReadPart)
+	read, _, err := s.readIssueWith(ctx, who, key, trees, everyIssueReadPart)
+	return read, err
+}
+
+// readIssueWith is readIssue of the parts parts names, with how many versions each artifact
+// holds where parts reads them brief (issueReadParts.briefArtifacts), nil otherwise.
+func (s *server) readIssueWith(ctx context.Context, who model.Actor, key string, trees bool, parts issueReadParts) (issueDetail, map[string]int, error) {
+	read, err := s.readIssueParts(ctx, who, key, parts)
 	if err != nil {
-		return issueDetail{}, err
+		return issueDetail{}, nil, err
 	}
-	read := issueDetail{
-		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
-		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
-		ReferencedByCount: parts.referencedByCount,
+	detail := issueDetail{
+		Issue: read.issue, Blocks: read.blocks, Progress: read.progress, PullRequest: read.pullRequest,
+		CommentCount: read.commentCount, Children: read.children, DesignGates: read.designGates,
+		ReferencedByCount: read.referencedByCount,
 	}
 	// The approvals are read by the second batch, so their reasons are registered after it,
 	// where the sequential loader read them after loadArtifacts. The reasons, the open asks'
 	// texts and the attachment's reason are one query of the stored trees, and what it did not
 	// hold is stored on a goroutine of its own, beside the rest of the request.
 	reader := s.readDisplayTrees(ctx, trees)
-	read.Artifacts = artifactReads(parts.artifacts, reader)
-	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)
-	if read.Issue.Components.Mode == "none" {
-		reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason)
+	detail.Artifacts = artifactReads(read.artifacts, reader)
+	detail.OpenAsks = issueOpenAsksOf(read.asks, read.replies, reader)
+	if detail.Issue.Components.Mode == "none" {
+		reader.textOf(&detail.ComponentsReasonTree, detail.Issue.Components.Reason)
 	}
 	reader.resolve()
-	return read, nil
+	return detail, read.versionCounts, nil
 }
 
 // readIssueParts is the database work of an issue's read, both versions': its two batches, the
@@ -1581,7 +1632,10 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
 
-	if err := s.readIssueDetails(ctx, who, artifactPointers(read.artifacts), askReadPointers(read.asks)); err != nil {
+	if parts.briefArtifacts {
+		read.versionCounts = map[string]int{}
+	}
+	if err := s.readIssueDetails(ctx, who, artifactPointers(read.artifacts), askReadPointers(read.asks), read.versionCounts); err != nil {
 		return issueRead{}, err
 	}
 	return read, nil
@@ -1590,10 +1644,17 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 // readIssueDetails is getIssue's second batch: what only the first batch's answers name, filled
 // into the artifacts and asks it read, by the one queue-and-apply each of them has
 // (queueArtifactDetails, queueAskDetails). An issue with no artifact and no open ask names
-// nothing, so it queues nothing and sends no batch.
-func (s *server) readIssueDetails(ctx context.Context, who model.Actor, artifacts []*model.Artifact, asks []*model.Ask) error {
+// nothing, so it queues nothing and sends no batch. versionCounts, non-nil for a read of the
+// artifacts brief, takes how many versions each holds, and each is given its newest version alone
+// (queueBriefArtifactDetails).
+func (s *server) readIssueDetails(ctx context.Context, who model.Actor, artifacts []*model.Artifact, asks []*model.Ask, versionCounts map[string]int) error {
 	batch := &pgx.Batch{}
-	applyArtifacts := queueArtifactDetails(ctx, batch, artifacts)
+	var applyArtifacts func()
+	if versionCounts != nil {
+		applyArtifacts = queueBriefArtifactDetails(ctx, batch, artifacts, versionCounts)
+	} else {
+		applyArtifacts = queueArtifactDetails(ctx, batch, artifacts)
+	}
 	applyAsks := queueAskDetails(ctx, batch, who, asks)
 	if batch.Len() == 0 {
 		return nil

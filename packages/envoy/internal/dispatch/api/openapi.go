@@ -1655,6 +1655,20 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		success.opaque = append(success.opaque, shape.OpaqueContentTypes...)
 	}
 	for _, also := range shape.Also {
+		if also.Narrowed {
+			// A narrowed answer and the route's own can both match one body, so the status answers
+			// anyOf them, and the narrowed arm is marked (openAPINarrowedArm).
+			schema, err := e.schema(also.Body)
+			if err != nil {
+				return nil, err
+			}
+			at := answer(also.Status)
+			at.anyOf = true
+			if err := at.hold(openAPINarrowedArm(schema)); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if also.Advice == nil {
 			if err := add(also.Status, also.Body); err != nil {
 				return nil, err
@@ -1868,4 +1882,21 @@ func (e *openAPIEmitter) advisedSchema(payload any, payloadSchema map[string]any
 // null.
 func openAPINullable(schema map[string]any) map[string]any {
 	return map[string]any{"anyOf": []any{schema, map[string]any{"type": "null"}}}
+}
+
+// openAPINarrowedKeyword marks an arm of a success answer that only a query option asks for
+// (routeAnswer.Narrowed). A validator reads no keyword it does not know, so the arm holds a body
+// as any arm does; the contracts' TypeScript render (packages/contracts/scripts/gen-api.ts) leaves
+// the marked arms out of the operation's answer type, so a reader that sends no option reads the
+// type it read before the option existed, and reads each narrowed answer through its own exported
+// schema name.
+const openAPINarrowedKeyword = "x-narrowed"
+
+// openAPINarrowedArm is schema, a narrowed answer's, with openAPINarrowedKeyword beside it, in a
+// map of its own: a reflected schema is shared by every caller of its type and never written.
+func openAPINarrowedArm(schema map[string]any) map[string]any {
+	arm := make(map[string]any, len(schema)+1)
+	maps.Copy(arm, schema)
+	arm[openAPINarrowedKeyword] = true
+	return arm
 }

@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Dispatch's issue reads take first-load options that answer only what a view of the new issue
+  page draws before the reader acts: `results=drawn|standing|none`, `check_words=none` and
+  `check=<block id>` on `GET /api/v1/issues/{key}/results`; `artifacts=brief` on
+  `GET /api/v1/issues/{key}`; `id=` and `role=` on `GET /api/v1/agents`; `fields=marks` on
+  `GET /api/v1/issues/{key}/events`; `replies=heads` on the comments, messages and asks thread
+  pages; `outline=true` on `GET /api/v1/issues/{key}/messages`; and `words=none` on the asks list
+  and on coverage. Each answer under an option marks what it left out (`standing_only`,
+  `words_omitted`, `version_count`) and the server skips the work for it. A request without an
+  option gets the answer it got before.
+time: 2026-11-30T17:42:49Z
+custom:
+    Issue: first-load-options

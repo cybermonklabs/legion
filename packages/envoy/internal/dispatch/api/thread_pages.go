@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -243,29 +244,13 @@ var commentThreadPageQuery = `
 // kept list in answerCommentList, it reads as everyReader so a cached answer cannot expose
 // a reply block reserved for one caller.
 func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
-	pool := s.deps.Store.Pool
-	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, append(page.args(key), artifact, page.person)...)
+	selected, comments, err := s.selectCommentThreads(ctx, key, artifact, page)
 	if err != nil {
 		return commentThreadPage{}, err
 	}
 	result := commentThreadPage{Threads: make([]commentThreadRow, len(selected.positions)), Before: selected.before, Remaining: selected.remaining}
 	if len(selected.positions) == 0 {
 		return result, nil
-	}
-	rows, err := pool.Query(ctx, `select `+commentColumns+`
-  from comments where (id = any($1::uuid[]) or reply_to = any($1::uuid[]))
-   and issue_key = $2 and ask_id is null
-  order by created_at, id`, selected.ids(), key)
-	if err != nil {
-		return commentThreadPage{}, err
-	}
-	comments, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return scanComment(row) })
-	if err != nil {
-		return commentThreadPage{}, err
-	}
-	comments, err = s.hydrateCommentSideTables(ctx, pool, everyReader, comments)
-	if err != nil {
-		return commentThreadPage{}, err
 	}
 	indexes := make(map[string]int, len(selected.positions))
 	for i, pos := range selected.positions {
@@ -283,6 +268,102 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 			thread := &result.Threads[indexes[*read.ReplyTo]]
 			thread.Replies = append(thread.Replies, read)
 		}
+	}
+	return result, nil
+}
+
+// selectCommentThreads is the page of comment threads commentThreadPageQuery selects, and every
+// comment of those threads, oldest first, hydrated as everyReader reads them.
+func (s *server) selectCommentThreads(ctx context.Context, key, artifact string, page threadPage) (selectedThreads, []model.Comment, error) {
+	pool := s.deps.Store.Pool
+	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, append(page.args(key), artifact, page.person)...)
+	if err != nil || len(selected.positions) == 0 {
+		return selected, nil, err
+	}
+	rows, err := pool.Query(ctx, `select `+commentColumns+`
+  from comments where (id = any($1::uuid[]) or reply_to = any($1::uuid[]))
+   and issue_key = $2 and ask_id is null
+  order by created_at, id`, selected.ids(), key)
+	if err != nil {
+		return selectedThreads{}, nil, err
+	}
+	comments, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return scanComment(row) })
+	if err != nil {
+		return selectedThreads{}, nil, err
+	}
+	comments, err = s.hydrateCommentSideTables(ctx, pool, everyReader, comments)
+	if err != nil {
+		return selectedThreads{}, nil, err
+	}
+	return selected, comments, nil
+}
+
+// commentThreadHeadsRow is a commentThreadRow under replies=heads (dispatch://INFRA-6679 K7b):
+// its replies whole or their heads (commentReplyRow).
+type commentThreadHeadsRow struct {
+	Comment        shapedComment     `json:"comment"`
+	Replies        []commentReplyRow `json:"replies"`
+	LastActivityAt string            `json:"last_activity_at"`
+}
+
+// commentThreadHeadsPage is the comment route's activity answer under replies=heads.
+type commentThreadHeadsPage struct {
+	Threads   []commentThreadHeadsRow `json:"threads"`
+	Before    *string                 `json:"before"`
+	Remaining int                     `json:"remaining"`
+}
+
+// readCommentThreadHeadsPage is readCommentThreadPage under replies=heads: each thread's first
+// comment whole, each reply that begins a record of its own whole (wholeReplies; a thread is on
+// text where its first comment is anchored or quotes), and every other reply its head, whose texts
+// it registers no tree for.
+func (s *server) readCommentThreadHeadsPage(ctx context.Context, key, artifact string, page threadPage, trees bool) (commentThreadHeadsPage, error) {
+	selected, comments, err := s.selectCommentThreads(ctx, key, artifact, page)
+	if err != nil {
+		return commentThreadHeadsPage{}, err
+	}
+	result := commentThreadHeadsPage{Threads: make([]commentThreadHeadsRow, len(selected.positions)), Before: selected.before, Remaining: selected.remaining}
+	if len(selected.positions) == 0 {
+		return result, nil
+	}
+	roots := make(map[string]model.Comment, len(selected.positions))
+	replies := make(map[string][]model.Comment, len(selected.positions))
+	for _, comment := range comments {
+		if comment.ReplyTo == nil {
+			roots[comment.ID] = comment
+		} else {
+			replies[*comment.ReplyTo] = append(replies[*comment.ReplyTo], comment)
+		}
+	}
+	whole := map[string]bool{}
+	for id, root := range roots {
+		maps.Copy(whole, wholeReplies(id, root.Anchor != nil || quotes(root.ReplyBlock), commentThreadReplies(replies[id])))
+	}
+	reader := s.readDisplayTrees(ctx, trees)
+	reads := make([]shapedComment, len(comments))
+	for index, comment := range comments {
+		reads[index].Comment = comment
+		if comment.ReplyTo == nil || whole[comment.ID] {
+			reads[index].shape(reader)
+		}
+	}
+	// Resolve the trees before copying shaped comments into their threads.
+	reader.resolve()
+	indexes := make(map[string]int, len(selected.positions))
+	shaped := make([][]shapedComment, len(selected.positions))
+	for i, pos := range selected.positions {
+		indexes[pos.id] = i
+		result.Threads[i].LastActivityAt = pos.activity()
+	}
+	for _, read := range reads {
+		if read.ReplyTo == nil {
+			result.Threads[indexes[read.ID]].Comment = read
+		} else {
+			shaped[indexes[*read.ReplyTo]] = append(shaped[indexes[*read.ReplyTo]], read)
+		}
+	}
+	for i := range result.Threads {
+		result.Threads[i].Replies = commentReplyRows(shaped[i], whole)
 	}
 	return result, nil
 }
@@ -334,24 +415,13 @@ var messageThreadPageQuery = `
 // readMessageThreadPage selects roots first, then uses hydrateMessageThreads as the list
 // does. This limits body and display tree work to the chosen threads.
 func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadPage, trees bool) (messageThreadPage, error) {
-	pool := s.deps.Store.Pool
-	selected, err := selectThreads(ctx, pool, messageThreadPageQuery, append(page.args(key), page.person, legionDaemonSessionOf(key))...)
+	selected, roots, err := s.selectMessageThreads(ctx, key, page)
 	if err != nil {
 		return messageThreadPage{}, err
 	}
 	result := messageThreadPage{Threads: make([]messageThreadRow, 0, len(selected.positions)), Before: selected.before, Remaining: selected.remaining}
 	if len(selected.positions) == 0 {
 		return result, nil
-	}
-	rows, err := pool.Query(ctx, `select `+messageColumns+`
-  from unnest($1::uuid[]) with ordinality picked(thread_id, pos)
-  join messages on id = picked.thread_id order by picked.pos`, selected.ids())
-	if err != nil {
-		return messageThreadPage{}, err
-	}
-	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Message, error) { return scanMessage(row) })
-	if err != nil {
-		return messageThreadPage{}, err
 	}
 	reads, err := s.hydrateMessageThreads(ctx, who, roots, trees)
 	if err != nil {
@@ -361,6 +431,45 @@ func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key
 		result.Threads = append(result.Threads, messageThreadRow{messageRead: read, LastActivityAt: selected.positions[i].activity()})
 	}
 	return result, nil
+}
+
+// readMessageThreadHeadsPage is readMessageThreadPage under replies=heads
+// (hydrateMessageThreadHeads).
+func (s *server) readMessageThreadHeadsPage(ctx context.Context, who model.Actor, key string, page threadPage, trees bool) (messageThreadHeadsPage, error) {
+	selected, roots, err := s.selectMessageThreads(ctx, key, page)
+	if err != nil {
+		return messageThreadHeadsPage{}, err
+	}
+	result := messageThreadHeadsPage{Threads: []messageThreadHeadsRow{}, Before: selected.before, Remaining: selected.remaining}
+	if len(selected.positions) == 0 {
+		return result, nil
+	}
+	result.Threads, err = s.hydrateMessageThreadHeads(ctx, who, roots, trees, func(index int) string { return selected.positions[index].activity() })
+	if err != nil {
+		return messageThreadHeadsPage{}, err
+	}
+	return result, nil
+}
+
+// selectMessageThreads is the page of message threads messageThreadPageQuery selects, and their
+// roots in page order, unhydrated.
+func (s *server) selectMessageThreads(ctx context.Context, key string, page threadPage) (selectedThreads, []model.Message, error) {
+	pool := s.deps.Store.Pool
+	selected, err := selectThreads(ctx, pool, messageThreadPageQuery, append(page.args(key), page.person, legionDaemonSessionOf(key))...)
+	if err != nil || len(selected.positions) == 0 {
+		return selected, nil, err
+	}
+	rows, err := pool.Query(ctx, `select `+messageColumns+`
+  from unnest($1::uuid[]) with ordinality picked(thread_id, pos)
+  join messages on id = picked.thread_id order by picked.pos`, selected.ids())
+	if err != nil {
+		return selectedThreads{}, nil, err
+	}
+	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Message, error) { return scanMessage(row) })
+	if err != nil {
+		return selectedThreads{}, nil, err
+	}
+	return selected, roots, nil
 }
 
 // askThreadRow is the existing issue ask list row, including thread when requested, with
@@ -420,6 +529,27 @@ func askThreadPageStatement(stateFilter string) string {
 // readAskThreadPage selects the asks before loading their details and uses the list's row
 // builder, so thread=1 costs one set of batched reads over the page, not a fetch per ask.
 func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, state string, page threadPage, withThread, trees bool) (askThreadPage, error) {
+	selected, asks, lastReplies, err := s.selectAskThreads(ctx, who, key, state, page)
+	if err != nil {
+		return askThreadPage{}, err
+	}
+	result := askThreadPage{Threads: make([]askThreadRow, 0, len(selected.positions)), Before: selected.before, Remaining: selected.remaining}
+	if len(selected.positions) == 0 {
+		return result, nil
+	}
+	reads, err := s.shapeIssueAskRows(ctx, who, asks, lastReplies, withThread, trees, false)
+	if err != nil {
+		return askThreadPage{}, err
+	}
+	for i, read := range reads {
+		result.Threads = append(result.Threads, askThreadRow{issueAskRow: read, LastActivityAt: selected.positions[i].activity()})
+	}
+	return result, nil
+}
+
+// selectAskThreads is the page of asks the page statement of state selects, and those asks with
+// their newest replies, read as the list reads them, in page order.
+func (s *server) selectAskThreads(ctx context.Context, who model.Actor, key, state string, page threadPage) (selectedThreads, []model.Ask, map[string]model.AskLastReply, error) {
 	var statement string
 	switch state {
 	case "open":
@@ -431,30 +561,81 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	}
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, statement, page.args(key)...)
-	if err != nil {
-		return askThreadPage{}, err
-	}
-	result := askThreadPage{Threads: make([]askThreadRow, 0, len(selected.positions)), Before: selected.before, Remaining: selected.remaining}
-	if len(selected.positions) == 0 {
-		return result, nil
+	if err != nil || len(selected.positions) == 0 {
+		return selected, nil, nil, err
 	}
 	asks, lastReplies, err := queryAskReads(ctx, pool, who, askThreadRowsQuery, selected.ids())
 	if err != nil {
-		return askThreadPage{}, err
+		return selectedThreads{}, nil, nil, err
 	}
-	reads, err := s.shapeIssueAskRows(ctx, who, asks, lastReplies, withThread, trees)
+	return selected, asks, lastReplies, nil
+}
+
+// askThreadHeads is an askThread under replies=heads (dispatch://INFRA-6679 K7b): its replies
+// whole or their heads (commentReplyRow).
+type askThreadHeads struct {
+	Replies   []commentReplyRow         `json:"replies"`
+	Edits     []askEditRead             `json:"edits"`
+	Answers   []model.AskAnswerWithTree `json:"answers"`
+	Followers []model.AskFollower       `json:"followers"`
+	askReach
+}
+
+// askThreadHeadsRow is an askThreadRow under replies=heads.
+type askThreadHeadsRow struct {
+	shapedAsk
+	LastReply      *model.AskLastReply `json:"last_reply"`
+	Thread         *askThreadHeads     `json:"thread,omitempty"`
+	LastActivityAt string              `json:"last_activity_at"`
+}
+
+// askThreadHeadsPage is what listIssueAsks answers for order=activity and thread=1 under
+// replies=heads.
+type askThreadHeadsPage struct {
+	Threads   []askThreadHeadsRow `json:"threads"`
+	Before    *string             `json:"before"`
+	Remaining int                 `json:"remaining"`
+}
+
+// readAskThreadHeadsPage is readAskThreadPage with the threads under replies=heads: each ask and
+// every member of its thread but its replies as the page answers them, each reply that begins a
+// record of its own whole (wholeReplies; an ask's record is on text where the ask is anchored), and
+// every other reply its head, whose texts it registers no tree for (attachIssueAskThreads).
+func (s *server) readAskThreadHeadsPage(ctx context.Context, who model.Actor, key, state string, page threadPage, trees bool) (askThreadHeadsPage, error) {
+	selected, asks, lastReplies, err := s.selectAskThreads(ctx, who, key, state, page)
 	if err != nil {
-		return askThreadPage{}, err
+		return askThreadHeadsPage{}, err
+	}
+	result := askThreadHeadsPage{Threads: make([]askThreadHeadsRow, 0, len(selected.positions)), Before: selected.before, Remaining: selected.remaining}
+	if len(selected.positions) == 0 {
+		return result, nil
+	}
+	reads, err := s.shapeIssueAskRows(ctx, who, asks, lastReplies, true, trees, true)
+	if err != nil {
+		return askThreadHeadsPage{}, err
 	}
 	for i, read := range reads {
-		result.Threads = append(result.Threads, askThreadRow{issueAskRow: read, LastActivityAt: selected.positions[i].activity()})
+		row := askThreadHeadsRow{shapedAsk: read.shapedAsk, LastReply: read.LastReply, LastActivityAt: selected.positions[i].activity()}
+		if thread := read.Thread; thread != nil {
+			comments := make([]model.Comment, len(thread.Replies))
+			for index, reply := range thread.Replies {
+				comments[index] = reply.Comment
+			}
+			whole := wholeReplies(read.ID, read.Anchor != nil, commentThreadReplies(comments))
+			row.Thread = &askThreadHeads{
+				Replies: commentReplyRows(thread.Replies, whole), Edits: thread.Edits, Answers: thread.Answers,
+				Followers: thread.Followers, askReach: thread.askReach,
+			}
+		}
+		result.Threads = append(result.Threads, row)
 	}
 	return result, nil
 }
 
 // shapeIssueAskRows builds the rows shared by listIssueAsks and readAskThreadPage. One tree
 // reader serves the asks and any requested threads so their texts can be resolved together.
-func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []model.Ask, lastReplies map[string]model.AskLastReply, withThread, trees bool) ([]issueAskRow, error) {
+// heads shapes the threads' replies as replies=heads does (attachIssueAskThreads).
+func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []model.Ask, lastReplies map[string]model.AskLastReply, withThread, trees, heads bool) ([]issueAskRow, error) {
 	reader := s.readDisplayTrees(ctx, trees)
 	rows := make([]issueAskRow, len(asks))
 	for i, ask := range asks {
@@ -465,7 +646,7 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 		}
 	}
 	if withThread {
-		if err := s.attachIssueAskThreads(ctx, who, rows, reader); err != nil {
+		if err := s.attachIssueAskThreads(ctx, who, rows, reader, heads); err != nil {
 			return nil, err
 		}
 	}

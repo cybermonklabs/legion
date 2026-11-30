@@ -1,0 +1,77 @@
+{
+  "request": "GET /api/v1/issues/FLD-1/results?check=k-drawn&results=none",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": null,
+  "body": {
+    "checks": [
+      {
+        "block_id": "k-drawn",
+        "ref": "dispatch://FLD-1/artifact/verification-md#b-k-drawn",
+        "issue_key": "FLD-1",
+        "artifact_id": "00000000-0000-4000-8000-000000000001",
+        "text": "The drawn result is the newest one nobody withdrew.",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The drawn result is the newest one nobody withdrew."
+                }
+              ]
+            }
+          ]
+        },
+        "when": "before_merge",
+        "surface": "cli",
+        "run": "go test -run k-drawn ./internal/dispatch/api/",
+        "negative_control": "Answer the default and watch k-drawn fail.",
+        "serves": [
+          "dispatch://FLD-1/spec#b-r-one"
+        ],
+        "version": 1,
+        "sha256": "f0155399b10fc89c8de6b31cb227832b69f9a2342d99106a24787d24b1999677",
+        "compared_with": [
+          {
+            "kind": "pull_request",
+            "commit": "1111111111111111111111111111111111111111",
+            "pull_request": 7,
+            "learned_at": {
+              "at": "2000-01-01T00:00:01Z",
+              "kind": "read_at"
+            }
+          }
+        ],
+        "pass_stands": {
+          "answer": "unknown",
+          "reason": "pass_and_fail",
+          "subjects": [
+            {
+              "basis": {
+                "kind": "pull_request",
+                "commit": "1111111111111111111111111111111111111111",
+                "pull_request": 7,
+                "learned_at": {
+                  "at": "2000-01-01T00:00:01Z",
+                  "kind": "read_at"
+                }
+              },
+              "answer": "unknown",
+              "reason": "pass_and_fail",
+              "results": [
+                "00000000-0000-4000-8000-000000000002",
+                "00000000-0000-4000-8000-000000000003"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "issue": "FLD-1",
+    "verification_artifact_id": "00000000-0000-4000-8000-000000000001"
+  }
+}

@@ -94,6 +94,14 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 // transaction, because the reach read ends with a listener call (loadAskReaches). The replies'
 // blocks are read for who.
 func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
+	return s.loadAskThreadsWith(ctx, who, askIDs, reader, nil)
+}
+
+// loadAskThreadsWith is loadAskThreads that shapes, of each ask's replies, only those whole names
+// (nil shapes every reply): an issue's ask page under replies=heads (dispatch://INFRA-6679 K7b)
+// answers the others as their heads, so it registers no tree of their texts, and leaves each as
+// the row it was read as.
+func (s *server) loadAskThreadsWith(ctx context.Context, who model.Actor, askIDs []string, reader *displayTreeReader, whole func(askID string, replies []model.Comment) map[string]bool) (map[string]askThread, error) {
 	threads := make(map[string]askThread, len(askIDs))
 	for _, askID := range askIDs {
 		threads[askID] = askThread{
@@ -128,7 +136,18 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 	// request that asked for them, so the replies' and the rewordings' texts ride in that one
 	// read of the table and what it did not hold is stored back once.
 	for askID, thread := range threads {
-		thread.Replies = shapedComments(replies[askID], reader)
+		if whole == nil {
+			thread.Replies = shapedComments(replies[askID], reader)
+		} else {
+			kept := whole(askID, replies[askID])
+			thread.Replies = make([]shapedComment, len(replies[askID]))
+			for index, reply := range replies[askID] {
+				thread.Replies[index].Comment = reply
+				if kept[reply.ID] {
+					thread.Replies[index].shape(reader)
+				}
+			}
+		}
 		thread.Edits = askEditReads(edits[askID], reader)
 		thread.Followers = followers[askID]
 		thread.askReach = reaches[askID]

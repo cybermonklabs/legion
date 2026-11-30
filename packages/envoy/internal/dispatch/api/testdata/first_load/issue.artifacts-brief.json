@@ -1,0 +1,291 @@
+{
+  "request": "GET /api/v1/issues/FLD-1?artifacts=brief",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": null,
+  "body": {
+    "key": "FLD-1",
+    "project": "FLD",
+    "number": 1,
+    "title": "First load, retitled 205",
+    "status": "triage",
+    "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
+    "rank": "U",
+    "labels": [],
+    "parent": null,
+    "blocked_by": [],
+    "advances": [],
+    "advances_revision": 0,
+    "assignee": "alice",
+    "claim": null,
+    "components": {
+      "mode": "inherit",
+      "ids": [],
+      "unknown": [],
+      "reason": null,
+      "inherited_from": null
+    },
+    "external_links": [],
+    "route": null,
+    "repo": null,
+    "resolved_repo": "acme/widgets",
+    "created_by": {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    },
+    "created_at": "2000-01-01T00:00:01Z",
+    "updated_at": "2000-01-01T00:00:02Z",
+    "closed_at": null,
+    "primary_artifact_id": "00000000-0000-4000-8000-000000000001",
+    "verification_artifact_id": "00000000-0000-4000-8000-000000000002",
+    "plan_artifact_id": "00000000-0000-4000-8000-000000000003",
+    "decisions_artifact_id": "",
+    "last_seq": 262,
+    "blocks": [],
+    "route_status": null,
+    "route_holder": null,
+    "route_status_reason": null,
+    "holder_state": null,
+    "last_seen": null,
+    "takeable_at": null,
+    "progress": {
+      "tasks": null,
+      "children": null
+    },
+    "pull_request": {
+      "repo": "acme/widgets",
+      "number": 7,
+      "state": "open",
+      "url": "https://github.com/acme/widgets/pull/7"
+    },
+    "comment_count": 10,
+    "open_asks": [
+      {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "issue_key": "FLD-1",
+        "artifact_id": null,
+        "block_id": null,
+        "anchor_artifact": {
+          "project": "FLD",
+          "slug": "spec",
+          "name": "spec.md",
+          "primary": true
+        },
+        "author": {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        },
+        "kind": "question",
+        "question": "Is one mark enough?",
+        "multiple": false,
+        "urgency": "med",
+        "anchor": {
+          "artifact_id": "00000000-0000-4000-8000-000000000001",
+          "block_id": "00000000-0000-4000-8000-000000000005",
+          "mark_id": "00000000-0000-4000-8000-000000000004",
+          "version": 1,
+          "quote": "marks what it left out",
+          "orphaned": false
+        },
+        "state": "open",
+        "opened_event_id": 261,
+        "created_at": "2000-01-01T00:00:03Z",
+        "referenced_by_count": 0,
+        "revision": 1,
+        "edited_at": null,
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "waiting_on": "agent",
+        "waiting_on_person": "alice",
+        "question_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Is one mark enough?"
+                }
+              ]
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "b2",
+            "label": "Yes",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Yes"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "b3",
+            "label": "No",
+            "label_tree": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "No"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "answer": null,
+        "last_reply": {
+          "author": {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          },
+          "created_at": "2000-01-01T00:00:04Z"
+        }
+      }
+    ],
+    "children": [],
+    "design_gates": [],
+    "referenced_by_count": 4,
+    "artifacts": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "issue_key": "FLD-1",
+        "project": "FLD",
+        "session_id": null,
+        "ref_key": "FLD-1/spec",
+        "slug": "spec",
+        "name": "spec.md",
+        "kind": "doc",
+        "primary": true,
+        "created_at": "2000-01-01T00:00:05Z",
+        "versions": [
+          {
+            "number": 1,
+            "named": false,
+            "summary": null,
+            "created_at": "2000-01-01T00:00:06Z",
+            "size": 351
+          }
+        ],
+        "version_count": 1,
+        "approval": {
+          "state": "draft",
+          "latest_version": 1
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "issue_key": "FLD-1",
+        "project": "FLD",
+        "session_id": null,
+        "ref_key": "FLD-1/verification-md",
+        "slug": "verification-md",
+        "name": "verification.md",
+        "kind": "doc",
+        "primary": false,
+        "role": "verification",
+        "created_at": "2000-01-01T00:00:07Z",
+        "versions": [
+          {
+            "number": 2,
+            "named": false,
+            "summary": null,
+            "created_at": "2000-01-01T00:00:08Z",
+            "size": 1339
+          }
+        ],
+        "version_count": 2,
+        "approval": {
+          "state": "draft",
+          "latest_version": 2
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "issue_key": "FLD-1",
+        "project": "FLD",
+        "session_id": null,
+        "ref_key": "FLD-1/plan-md",
+        "slug": "plan-md",
+        "name": "plan.md",
+        "kind": "doc",
+        "primary": false,
+        "role": "plan",
+        "created_at": "2000-01-01T00:00:09Z",
+        "versions": [
+          {
+            "number": 1,
+            "named": false,
+            "summary": null,
+            "created_at": "2000-01-01T00:00:10Z",
+            "size": 92
+          }
+        ],
+        "version_count": 1,
+        "approval": {
+          "state": "draft",
+          "latest_version": 1
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "issue_key": "FLD-1",
+        "project": "FLD",
+        "session_id": null,
+        "ref_key": "FLD-1/notes-md",
+        "slug": "notes-md",
+        "name": "notes.md",
+        "kind": "doc",
+        "primary": false,
+        "created_at": "2000-01-01T00:00:11Z",
+        "versions": [
+          {
+            "number": 13,
+            "named": false,
+            "summary": null,
+            "created_at": "2000-01-01T00:00:12Z",
+            "size": 65
+          }
+        ],
+        "version_count": 13,
+        "approval": {
+          "state": "stale",
+          "latest_version": 13,
+          "version": 12,
+          "by": {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          },
+          "at": "2000-01-01T00:00:13Z",
+          "seq": 236,
+          "content_sha256": "9b4e6978acf3513c3a792197be789e7262401d1232c6f34a95cfebf210667418",
+          "content_sha256_source": "insert",
+          "kind": "person"
+        }
+      }
+    ]
+  }
+}

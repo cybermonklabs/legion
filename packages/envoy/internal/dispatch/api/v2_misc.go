@@ -83,7 +83,7 @@ type agentsV2Query struct {
 // listAgentsV2 answers GET /api/v2/agents: one page of the list GET /api/v1/agents answers whole
 // (agentRows).
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r)
+	rows, ok := s.agentRows(w, r, namedSessions{})
 	if !ok {
 		return
 	}

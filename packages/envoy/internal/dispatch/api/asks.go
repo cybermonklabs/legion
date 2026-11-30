@@ -928,6 +928,11 @@ type issueAskRow struct {
 // pay to build them. That parameter batches thread reads over the whole answer, and under
 // order=activity only the page's asks are built (readAskThreadPage). At a cut the list answers
 // no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
+//
+// Two first-load options of dispatch://INFRA-6679 narrow it. replies=heads (K7b) answers the
+// page with its threads (order=activity and thread=1) with each reply that joins its parent's
+// record as its head (readAskThreadHeadsPage). words=none (K8) answers the list, with no page and
+// no thread, as askWordsOmitted rows, reading no tree.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
 		return
@@ -942,9 +947,24 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	page, err := parseThreadPage(r.URL.Query())
+	query := r.URL.Query()
+	page, err := parseThreadPage(query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	heads, err := parseRepliesHeads(query, page != nil && withThread, "order=activity and thread=1")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	words, err := queryOption("words", query["words"], "none")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if words != "" && (page != nil || withThread) {
+		writeError(w, r, apicode.InvalidQuery, "words=none answers the list without its words, and takes no order=activity and no thread=1")
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -952,7 +972,12 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if page != nil {
-		result, err := s.readAskThreadPage(r.Context(), who, r.PathValue("key"), state, *page, withThread, wantsDisplayTrees(r))
+		var result any
+		if heads {
+			result, err = s.readAskThreadHeadsPage(r.Context(), who, r.PathValue("key"), state, *page, wantsDisplayTrees(r))
+		} else {
+			result, err = s.readAskThreadPage(r.Context(), who, r.PathValue("key"), state, *page, withThread, wantsDisplayTrees(r))
+		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -965,8 +990,9 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := wantsDisplayTrees(r)
-	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees)
+	// words=none reads no tree: its rows carry no text.
+	trees := wantsDisplayTrees(r) && words == ""
+	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -975,18 +1001,94 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if words != "" {
+		WriteJSON(w, http.StatusOK, asksWithoutWords(rows))
+		return
+	}
 	WriteJSON(w, http.StatusOK, rows)
+}
+
+// askWordsOmitted is one row of an issue's ask list under words=none (dispatch://INFRA-6679 K8):
+// what a view's counts read of an ask (the dashboard's presets.ts), which is its id, issue, kind,
+// state, block and time, the presence of its answer with that answer's id and chosen labels, the
+// ids of its options and its resolution's kind, with none of its words, and words_omitted: true.
+type askWordsOmitted struct {
+	ID            string                  `json:"id"`
+	IssueKey      *string                 `json:"issue_key"`
+	Kind          string                  `json:"kind"`
+	State         string                  `json:"state"`
+	BlockID       *string                 `json:"block_id"`
+	BlockArtifact *model.AskBlockArtifact `json:"block_artifact,omitempty"`
+	Options       []askOptionMark         `json:"options"`
+	Answer        *askAnswerMark          `json:"answer"`
+	Resolution    *askResolutionMark      `json:"resolution,omitempty"`
+	CreatedAt     time.Time               `json:"created_at"`
+	WordsOmitted  bool                    `json:"words_omitted" const:"true"`
+}
+
+// askOptionMark is an option of an askWordsOmitted: its id alone, absent while the ask's parts
+// are not indexed yet, as model.AskOption's.
+type askOptionMark struct {
+	ID string `json:"id,omitempty"`
+}
+
+// askAnswerMark is the answer of an askWordsOmitted: its id, as model.AskAnswer's, and the
+// options it chose.
+type askAnswerMark struct {
+	ID       string   `json:"id,omitempty"`
+	Selected []string `json:"selected"`
+}
+
+// askResolutionMark is the resolution of an askWordsOmitted: its kind alone.
+type askResolutionMark struct {
+	Kind string `json:"kind"`
+}
+
+// asksWithoutWords is rows, an issue's ask list, as words=none answers it, in its order.
+func asksWithoutWords(rows []issueAskRow) []askWordsOmitted {
+	marked := make([]askWordsOmitted, len(rows))
+	for index, row := range rows {
+		marked[index] = askWordsOmitted{
+			ID: row.ID, IssueKey: row.IssueKey, Kind: row.Kind, State: row.State, BlockID: row.BlockID,
+			BlockArtifact: row.BlockArtifact, CreatedAt: row.CreatedAt, WordsOmitted: true,
+		}
+		if row.Options != nil {
+			marked[index].Options = make([]askOptionMark, len(row.Options))
+			for position, option := range row.Options {
+				marked[index].Options[position] = askOptionMark{ID: option.ID}
+			}
+		}
+		if answer := row.Answer; answer != nil {
+			marked[index].Answer = &askAnswerMark{ID: answer.ID, Selected: answer.Selected}
+		}
+		if resolution := row.Resolution; resolution != nil {
+			marked[index].Resolution = &askResolutionMark{Kind: resolution.Kind}
+		}
+	}
+	return marked
 }
 
 // attachIssueAskThreads hangs each row's thread off it, read for who. loadAskThreads leaves
 // `answers` empty - an Inbox row, its other caller, is an open ask and can have none - so this
-// list, which does carry answered asks, merges them over the same ask ids itself.
-func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader) error {
+// list, which does carry answered asks, merges them over the same ask ids itself. Under heads
+// (replies=heads) it shapes only the replies that begin a record of their own (wholeReplies; an
+// ask's record is on text where the ask is anchored), and leaves every other as it was read.
+func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader, heads bool) error {
 	askIDs := make([]string, len(rows))
 	for index := range rows {
 		askIDs[index] = rows[index].ID
 	}
-	threads, err := s.loadAskThreads(ctx, who, askIDs, reader)
+	var whole func(string, []model.Comment) map[string]bool
+	if heads {
+		onText := make(map[string]bool, len(rows))
+		for index := range rows {
+			onText[rows[index].ID] = rows[index].Anchor != nil
+		}
+		whole = func(askID string, replies []model.Comment) map[string]bool {
+			return wholeReplies(askID, onText[askID], commentThreadReplies(replies))
+		}
+	}
+	threads, err := s.loadAskThreadsWith(ctx, who, askIDs, reader, whole)
 	if err != nil {
 		return err
 	}

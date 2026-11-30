@@ -1,0 +1,26 @@
+{
+  "request": "GET /api/v1/issues/FLD-1/events?limit=1&order=desc&fields=marks",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": "\"0fcea30aa1c6783be9a99bda442114cdb96e039f92e2d5ec76e523fb281b0cb2\"",
+  "body": [
+    {
+      "id": 264,
+      "issue_key": "FLD-1",
+      "artifact_id": null,
+      "project": "FLD",
+      "seq": 262,
+      "type": "ask.resolved",
+      "actor": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "created_at": "2000-01-01T00:00:01Z",
+      "payload": {
+        "id": "00000000-0000-4000-8000-000000000001"
+      }
+    }
+  ]
+}

@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -2208,6 +2209,85 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 	}
 }
 
+// queueBriefArtifactDetails is queueArtifactDetails for the issue read under artifacts=brief
+// (dispatch://INFRA-6679 K2): each artifact's newest version alone, and how many versions it
+// holds into counts, by id, in one statement that reads no version row past the newest
+// (artifactNewestVersionsStatement), and every document's approval as queueArtifactDetails reads
+// it, which reads no version but the newest either (applyApprovals).
+func queueBriefArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, counts map[string]int) func() {
+	versions := map[string][]model.Version{}
+	if ids := artifactIDs(artifacts); len(ids) > 0 {
+		b.Queue(artifactNewestVersionsStatement, ids).Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var artifactID string
+				var count int
+				version, err := scanVersion(rows, &artifactID, &count)
+				if err != nil {
+					return err
+				}
+				versions[artifactID] = []model.Version{version}
+				counts[artifactID] = count
+			}
+			return rows.Err()
+		})
+	}
+	approvals := queueApprovals(ctx, b, artifacts)
+	return func() {
+		applyVersions(artifacts, versions)
+		approvals()
+	}
+}
+
+// artifactBriefRead is one artifact of the issue read under artifacts=brief (K2): artifactRead
+// without created_by, its versions its newest version alone (versionBrief), and version_count, how
+// many versions it holds, which a reader draws as v<N> where the whole read gives the list's length.
+type artifactBriefRead struct {
+	ID           string                `json:"id"`
+	IssueKey     *string               `json:"issue_key"`
+	Project      string                `json:"project"`
+	SessionID    *string               `json:"session_id"`
+	RefKey       string                `json:"ref_key"`
+	Slug         string                `json:"slug"`
+	Name         string                `json:"name"`
+	Kind         string                `json:"kind"`
+	Primary      bool                  `json:"primary"`
+	Role         string                `json:"role,omitempty"`
+	CreatedAt    time.Time             `json:"created_at"`
+	Versions     []versionBrief        `json:"versions"`
+	VersionCount int                   `json:"version_count"`
+	Approval     *artifactApprovalRead `json:"approval,omitempty"`
+}
+
+// versionBrief is a version of a brief artifact: model.Version without its authors.
+type versionBrief struct {
+	Number    int       `json:"number"`
+	Named     bool      `json:"named"`
+	Summary   *string   `json:"summary"`
+	CreatedAt time.Time `json:"created_at"`
+	Size      *int      `json:"size,omitempty"`
+	MIME      *string   `json:"mime,omitempty"`
+	SHA256    *string   `json:"sha256,omitempty"`
+	Token     *string   `json:"token,omitempty"`
+}
+
+// artifactBriefOf is artifact, read with its newest version alone (queueBriefArtifactDetails), as
+// artifacts=brief answers it, holding count versions.
+func artifactBriefOf(artifact artifactRead, count int) artifactBriefRead {
+	brief := artifactBriefRead{
+		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
+		RefKey: artifact.RefKey, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind,
+		Primary: artifact.Primary, Role: artifact.Role, CreatedAt: artifact.CreatedAt,
+		Versions: make([]versionBrief, len(artifact.Versions)), VersionCount: count, Approval: artifact.Approval,
+	}
+	for index, version := range artifact.Versions {
+		brief.Versions[index] = versionBrief{
+			Number: version.Number, Named: version.Named, Summary: version.Summary, CreatedAt: version.CreatedAt,
+			Size: version.Size, MIME: version.MIME, SHA256: version.SHA256, Token: version.Token,
+		}
+	}
+	return brief
+}
+
 // loadArtifactDetails sends queueArtifactDetails's statements as a batch of their own on q, for a
 // read that queues nothing else: an issue's artifacts (loadArtifacts), a project's
 // (listProjectArtifacts), one artifact read by id (loadArtifact) and one read by ref_key or as
@@ -2623,6 +2703,23 @@ const versionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, `
 const artifactVersionsStatement = `
 		select ` + versionColumns + `, v.artifact_id::text
 		from artifact_versions v where v.artifact_id = any($1::uuid[]) order by v.artifact_id, v.number
+	`
+
+// artifactNewestVersionsStatement reads the newest version of every artifact in $1, in
+// versionColumns, each followed by its artifact's id and how many versions that artifact holds: one
+// row an artifact, read through artifact_versions' unique (artifact_id, number) index, so no version
+// row past the newest is read, and the count reads that index alone. An artifact with no version
+// answers no row.
+const artifactNewestVersionsStatement = `
+		select ` + versionColumns + `, listed.id::text, counted.versions
+		from unnest($1::uuid[]) as listed(id)
+		cross join lateral (
+			select count(*)::int as versions from artifact_versions c where c.artifact_id = listed.id
+		) counted
+		join lateral (
+			select * from artifact_versions newest where newest.artifact_id = listed.id
+			order by newest.number desc limit 1
+		) v on true
 	`
 
 // scanVersion reads versionColumns from row; extra receives the columns after them. It states no

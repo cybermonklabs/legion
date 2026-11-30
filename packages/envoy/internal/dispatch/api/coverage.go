@@ -37,9 +37,18 @@ const (
 // What each requirement of the issue's spec lacks. An issue with no spec, or a spec that marks
 // no requirements, answers no requirements and the single gap line. A caller that sent
 // `Dispatch-Trees: 1` is given each requirement's whole content as its text_tree.
+//
+// ?words=none (dispatch://INFRA-6679 K8) answers issueCoverageWordsOmitted: each requirement
+// without its text and text_tree, which it reads no tree for. Any other value is 400
+// INVALID_QUERY.
 func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
+		return
+	}
+	words, err := queryOption("words", r.URL.Query()["words"], "none")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	issueKey := r.PathValue("key")
@@ -47,14 +56,54 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r) && words == "")
 	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, who, issueKey, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees.resolve()
+	if words != "" {
+		WriteJSON(w, http.StatusOK, coverageWithoutWords(coverage))
+		return
+	}
 	WriteJSON(w, http.StatusOK, coverage)
+}
+
+// issueCoverageWordsOmitted is what GET /api/v1/issues/{key}/coverage answers under words=none:
+// model.IssueCoverage with each requirement requirementWordsOmitted.
+type issueCoverageWordsOmitted struct {
+	Issue          string                    `json:"issue"`
+	SpecArtifactID string                    `json:"spec_artifact_id"`
+	HasPlan        bool                      `json:"has_plan"`
+	Requirements   []requirementWordsOmitted `json:"requirements"`
+	Gaps           []string                  `json:"gaps"`
+}
+
+// requirementWordsOmitted is a requirement under words=none: model.RequirementCoverage without
+// its text and text_tree, and words_omitted: true.
+type requirementWordsOmitted struct {
+	BlockID      string   `json:"block_id"`
+	Ref          string   `json:"ref"`
+	Checks       int      `json:"checks"`
+	PlanTasks    int      `json:"plan_tasks"`
+	Gaps         []string `json:"gaps"`
+	WordsOmitted bool     `json:"words_omitted" const:"true"`
+}
+
+// coverageWithoutWords is coverage as words=none answers it.
+func coverageWithoutWords(coverage model.IssueCoverage) issueCoverageWordsOmitted {
+	narrowed := issueCoverageWordsOmitted{
+		Issue: coverage.Issue, SpecArtifactID: coverage.SpecArtifactID, HasPlan: coverage.HasPlan,
+		Requirements: make([]requirementWordsOmitted, len(coverage.Requirements)), Gaps: coverage.Gaps,
+	}
+	for index, requirement := range coverage.Requirements {
+		narrowed.Requirements[index] = requirementWordsOmitted{
+			BlockID: requirement.BlockID, Ref: requirement.Ref, Checks: requirement.Checks,
+			PlanTasks: requirement.PlanTasks, Gaps: requirement.Gaps, WordsOmitted: true,
+		}
+	}
+	return narrowed
 }
 
 // issueCoverage reads the issue's requirements and what serves each, for who: an issue below it

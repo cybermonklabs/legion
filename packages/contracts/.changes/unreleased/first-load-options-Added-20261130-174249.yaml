@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI document declares each first-load option's narrowed answer beside the
+  route's own answer (`anyOf`, the narrowed arm marked `x-narrowed`), and the rendered
+  TypeScript exports each narrowed answer under its own name while each operation's answer type
+  stays the one a request without the option reads.
+time: 2026-11-30T17:42:49Z
+custom:
+    Issue: first-load-options

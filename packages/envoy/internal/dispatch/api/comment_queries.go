@@ -20,7 +20,9 @@ import (
 
 // listComments answers an issue's comment list, scoped by ?artifact= to the comments anchored
 // in one of its documents. Under order=activity it answers threads, and the artifact scope
-// applies to the root so the page keeps its replies.
+// applies to the root so the page keeps its replies; replies=heads (dispatch://INFRA-6679 K7b)
+// answers that page with each reply that joins its parent's record as its head
+// (readCommentThreadHeadsPage), under a validator and a kept answer of its own.
 func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -78,6 +80,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // (refuseThreadPageAtCut).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter, name string) {
 	var page *threadPage
+	heads := false
 	if owner.IssueKey != nil {
 		// Only the issue route accepts paging parameters, and only at the present.
 		if refuseThreadPageAtCut(w, r) {
@@ -85,6 +88,11 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		}
 		var err error
 		page, err = parseThreadPage(r.URL.Query(), "in")
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		heads, err = parseRepliesHeads(r.URL.Query(), page != nil, "order=activity")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -100,7 +108,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.commentListETag(owner, artifactFilter, basis, trees, page)
+		etag := s.commentListETag(owner, artifactFilter, basis, trees, page, heads)
 		if answerNotModified(w, r, etag) {
 			return
 		}
@@ -126,6 +134,8 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			reads = shapedComments(comments, reader)
 			reader.resolve()
 		}
+	} else if heads {
+		reads, err = s.readCommentThreadHeadsPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
 	} else {
 		reads, err = s.readCommentThreadPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
 	}
@@ -195,8 +205,9 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 // part, then the hash of them. Unlike the feed's, it names its owner, so two lists standing at
 // one count never share a validator. An issue's key alone does not name it, since a new issue
 // takes the key of one gone (answerCommentList), so its created_at is written beside the key as
-// eventFeedETag writes it.
-func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
+// eventFeedETag writes it. A page under replies=heads hashes that option too, which no other read
+// does, so every other validator is the one it was.
+func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage, heads bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n",
 		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.lastSeq)
@@ -207,6 +218,9 @@ func (s *server) commentListETag(owner owner, artifactFilter string, basis comme
 		}
 		_, _ = fmt.Fprintf(hash, "order=activity\nlimit=%d\nbefore=%q\nauthor=%q\nperson=%q\n",
 			page.limit, before, page.author, page.person)
+	}
+	if heads {
+		_, _ = fmt.Fprintf(hash, "replies=heads\n")
 	}
 	return s.listETag(hash, trees)
 }
