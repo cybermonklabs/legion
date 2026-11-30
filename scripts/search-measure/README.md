@@ -108,6 +108,29 @@ A run refuses a case whose text has moved since the descriptors were built, and 
 
 `serial120.json` is the 120 case ids of the latency sample, so a latency run is the same sample every time.
 
+## Scoring the labelled query set
+
+`score_set.py` measures the relevance of Dispatch search results against a frozen labelled set.
+
+- `read-set` validates a frozen set and reports its query counts and agreement with the second judge.
+
+- `run` sends the set's queries to one Dispatch server in one search mode and saves the ranked answers.
+
+- `score` grades saved answers and reports metrics and paired differences for the selected runs.
+
+- `production` runs both search modes against production, saves the answers, and reports the comparison with the baseline.
+
+- `outcome` compares saved answers with the baseline without sending searches.
+
+- `gate` compares a change with `main` and records the verdict for both modes, or just the shared modes in a dry run.
+
+- `gate-check` reads the change's first aimed classes and gate run count without scoring or writing a record.
+
+The set's Dispatch issue holds `set-v<N>.jsonl.gz`, `judge-prompt.md`, and `judgments-<model>-<prompt-hash>.jsonl` for each judge.
+`run` saves answers to the local path given by `--out`.
+`score` normally uploads those answers as `answers-<label>.jsonl.gz` to the set's issue, where `production` also saves its runs.
+The set's issue also holds `baseline-answers.jsonl.gz`.
+
 ## A run, end to end
 
 ```bash

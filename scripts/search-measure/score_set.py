@@ -18,6 +18,8 @@ from pathlib import Path
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import ItemReads, SetArtifacts, jsonl_objects, read_seeded_items, reference_tree, write_artifact
+from quality_gate import compare as compare_gate
+from quality_gate import gate_history, print_aims, print_comparison, save_record, start_check
 from quality_judge import (JudgingResult, add_judge_arguments, grade_runs, kappa_text, load_prompt, model_family,
                            pool_grades, read_known_grades, sample_grades)
 from quality_outcome import baseline_label, date_exclusions, later_label, report_outcome
@@ -345,6 +347,116 @@ def _production(args):
         _report_outcome(args, query_set, later, artifacts, client, scratch)
 
 
+def _gate_groups(args):
+    paths = {
+        "full": {"main": args.main_full, "change": args.change_full},
+        "keywords_only": {"main": args.main_keywords, "change": args.change_keywords},
+    }
+    missing = [f"{side}'s {'full-search' if mode == 'full' else 'keyword-only'} run"
+               for mode, pair in paths.items() for side, path in pair.items() if path is None]
+    if missing and not args.dry_run:
+        raise RunRefused("gate requires " + ", ".join(missing))
+    whole = {mode: pair for mode, pair in paths.items() if all(pair.values())}
+    if not whole:
+        raise RunRefused("dry run requires both builds' saved runs in at least one mode")
+    steps = {}
+    for option in args.step:
+        name, sep, value = option.partition("=")
+        files = value.split(",")
+        if not name or not sep or len(files) != len(MODES):
+            raise RunRefused("--step requires NAME=FULL,KEYWORDS")
+        if name in steps:
+            raise RunRefused(f"duplicate step: {name}")
+        step = {mode: {"main": paths[mode]["main"], "change": Path(file)}
+                for mode, file in zip(MODES, files) if mode in whole and file}
+        if not step or (not args.dry_run and step.keys() != whole.keys()):
+            raise RunRefused(f"step {name}: supply a saved run for each required mode")
+        steps[name] = step
+    return whole, steps
+
+
+def _gate(args):
+    if not args.aim and not args.dry_run:
+        raise ScoreRefused("name at least one aimed class with --aim")
+    if args.dry_run and not args.record_issue:
+        raise ScoreRefused("a dry run requires --record-issue")
+    if not args.dry_run and args.record_issue:
+        raise ScoreRefused("--record-issue is only for a dry run")
+    whole, steps = _gate_groups(args)
+    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+    first, count, token = gate_history(client, args.issue)
+    named = list(dict.fromkeys(args.aim))
+    first = first or named
+    aimed = named if args.dry_run else first
+    artifacts = SetArtifacts(args.set_issue, client=client)
+    query_set = artifacts.read()
+    runs, groups = {}, []
+
+    def read_pair(mode, pair, label):
+        group, sides = {}, {}
+        for side, path in pair.items():
+            key = (mode, path)
+            if key not in runs:
+                run = read_saved_run(path)
+                if run.mode != mode:
+                    raise RunRefused(f"{label} {side}: expected mode {mode}, got {run.mode}")
+                if run.header["set_version"] != query_set.version:
+                    raise RunRefused(f"{label} {side}: set version {run.header['set_version']} "
+                                     f"does not match frozen version {query_set.version}")
+                runs[key] = run
+            group[key] = runs[key]
+            sides[side] = runs[key]
+        groups.append(group)
+        return sides
+
+    whole = {mode: read_pair(mode, pair, "whole change") for mode, pair in whole.items()}
+    steps = {name: {mode: read_pair(mode, pair, f"step {name}") for mode, pair in modes.items()}
+             for name, modes in steps.items()}
+    cache = args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
+    items = ItemReads(client, cache, read_seeded_items(args.items) if args.items else None)
+    removed_owners = reference_tree(client)
+    # A scratch set can score with its stored grades without a prompt or gateway.
+    grading_artifacts = artifacts
+    if (args.no_judge and args.set_issue != REFERENCE_SET_ISSUE
+            and query_set.meta["judge_prompt"] not in artifacts.documents):
+        grading_artifacts = None
+    judged = _grade_runs(args, query_set, grading_artifacts, items, runs, removed_owners=removed_owners,
+                         groups=groups)
+
+    def comparisons(pairs):
+        return {mode: compare_gate(query_set, pair, judged.judge_id, judged.grades, aimed,
+                                   removed_owners=removed_owners, owner_of=items.owner, seed=args.seed)
+                for mode, pair in pairs.items()}
+
+    modes = comparisons(whole)
+    step_numbers = {name: comparisons(pairs) for name, pairs in steps.items()}
+    passed = all(numbers["verdict"] == "pass" for numbers in modes.values())
+    if not args.dry_run:
+        count += 1
+    verdict = "pass" if passed else "fail"
+    record = {
+        "kind": "dry_run" if args.dry_run else "gate", "commit": args.commit, "aimed_classes": named,
+        "first_aimed_classes": first, "gate_runs": count, "verdict": verdict,
+        "numbers": {"set_version": query_set.version, "judge": judged.judge_id, "seed": args.seed,
+                    "modes": modes, "steps": step_numbers},
+    }
+    target = args.record_issue if args.dry_run else args.issue
+    save_record(client, target, record, token=token, omit_env=args.gateway_key_env)
+    judged.report()
+    print(f"Set version {query_set.version}, bootstrap seed {args.seed}, 2000 resamples, 95% intervals")
+    print_aims(first, count)
+    if named != first:
+        print(f"Aimed classes for this submission: {', '.join(named) or 'none'}")
+    for label, comparisons_by_mode in [("Whole change", modes), *step_numbers.items()]:
+        for mode, numbers in comparisons_by_mode.items():
+            print(f"{label}: {mode}")
+            print_comparison(numbers)
+    if items.owner_unknown:
+        print(f"Items kept because no read gave their owner: {len(items.owner_unknown)}")
+    print(f"{'Dry run' if args.dry_run else 'Gate'} verdict: {verdict}")
+    return 0 if passed else 1
+
+
 def _outcome_arguments(parser, *, allow_local_set=False):
     parser.set_defaults(set_file=None)
     parser.add_argument("--set-issue", "--issue", default=REFERENCE_SET_ISSUE)
@@ -408,10 +520,37 @@ def main(argv=None):
     _outcome_arguments(production)
     production.add_argument("--pace", type=float, default=1.0)
 
+    gate = commands.add_parser("gate", help="score a build against main and record the no-loss verdict")
+    gate.add_argument("--issue", required=True)
+    gate.add_argument("--commit", required=True)
+    gate.add_argument("--aim", action="append", choices=CLASSES, default=[])
+    gate.add_argument("--set-issue", default=REFERENCE_SET_ISSUE)
+    gate.add_argument("--main-full", type=Path)
+    gate.add_argument("--main-keywords", type=Path)
+    gate.add_argument("--change-full", type=Path)
+    gate.add_argument("--change-keywords", type=Path)
+    gate.add_argument("--step", action="append", metavar="NAME=FULL,KEYWORDS", default=[])
+    gate.add_argument("--dry-run", action="store_true")
+    gate.add_argument("--record-issue")
+    gate.add_argument("--items", type=Path)
+    gate.add_argument("--judgments", type=Path, help="use extra grades from a local judgments file")
+    gate.add_argument("--cache", type=Path)
+    gate.add_argument("--seed", type=int, default=7)
+    add_judge_arguments(gate)
+
+    check = commands.add_parser("gate-check", help="read the kept classes and count without scoring")
+    check.add_argument("--issue", required=True)
+    check.add_argument("--aim", action="append", choices=CLASSES, default=[])
+
     args = parser.parse_args(argv)
     try:
-        {"read-set": _read_set, "run": _run, "score": _score, "outcome": _outcome,
-         "production": _production}[args.command](args)
+        if args.command == "gate":
+            return _gate(args)
+        if args.command == "gate-check":
+            start_check(args.issue, args.aim)
+        else:
+            {"read-set": _read_set, "run": _run, "score": _score, "outcome": _outcome,
+             "production": _production}[args.command](args)
     except (SetRefused, ScoreRefused, RunRefused, DispatchRefused, OSError, RuntimeError,
             KeyError, json.JSONDecodeError) as error:
         print(error, file=sys.stderr)
