@@ -1,4 +1,6 @@
 import { expect, jest, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { QueryClient } from "@tanstack/react-query";
 
 import {
@@ -6,6 +8,7 @@ import {
   ApiError,
   apiErrorMessage,
   createApiClient,
+  type DispatchApiClient,
   type FetchImplementation,
   isCredentialFeatureOff,
   isDeliveryNotConfigured,
@@ -1338,8 +1341,8 @@ test("a PUT or a DELETE without its press's bounds does not type-check", () => {
   expect(bare).toBeInstanceOf(Function);
 });
 
-/** The client's own plumbing, which every write method goes through and which takes no argument a
- *  census could fill: not a write a page makes. */
+/** The client's own plumbing, which every read and write method goes through and which takes no
+ *  argument a census could fill: not a read or a write a page makes. */
 const CLIENT_PLUMBING = new Set([
   "constructor",
   "exchange",
@@ -1359,6 +1362,52 @@ const CLIENT_PLUMBING = new Set([
  *  writing anything a reload should resume, and sits outside the layer. */
 const UNKEYED_POSTS = new Set(["/auth/logout"]);
 
+/** Stands for any argument a method of the client takes: a string where a path wants one
+ *  (`owner/repo`, which a repository path also takes), an empty JSON object where a body does, an
+ *  artifact's owner, and a press's bounds - its key, its login and the `sent` hook every write
+ *  tells as it goes out, which puts each request it is told into `told`. `issue` names the owner
+ *  an upload's three routes are picked by, so a census reaches one of them rather than building a
+ *  path with no owner in it. */
+function standIn(told: string[]) {
+  return Object.assign(new String("owner/repo"), {
+    issue: "CORE-1",
+    key: "census-key",
+    login: "alice",
+    sent: (request: { method: string; path: string }) =>
+      told.push(`${request.method} ${request.path}`),
+    toJSON: () => ({}),
+  });
+}
+
+/** Every method the client has but its plumbing, found from the client itself rather than from a
+ *  list, so a method added later is in each census without anyone naming it. */
+function clientMethods(api: DispatchApiClient): string[] {
+  return Object.getOwnPropertyNames(Object.getPrototypeOf(api)).filter(
+    (name) => !CLIENT_PLUMBING.has(name) && typeof Reflect.get(api, name) === "function"
+  );
+}
+
+/** What the method `name` of `api` settled with, called with `anything` for each argument it
+ *  declares, and for four at least: its value, or what it threw. A method the census's answer does
+ *  not fit throws, and a census judges it by the requests it made. */
+async function calledWith(
+  api: DispatchApiClient,
+  name: string,
+  anything: unknown
+): Promise<{ value: unknown } | { error: unknown }> {
+  const call = Reflect.get(api, name) as (...args: unknown[]) => unknown;
+  try {
+    return {
+      value: await call.apply(
+        api,
+        Array.from({ length: Math.max(call.length, 4) }, () => anything)
+      ),
+    };
+  } catch (error) {
+    return { error };
+  }
+}
+
 /**
  * The one keyed write path, over every method the client has, found from the client itself rather
  * than from a list, so a write method added later is in the census without anyone naming it. Each
@@ -1373,20 +1422,8 @@ test("every write method of the client goes through the one keyed path", async (
   const stub = stubFetch(() => Response.json({}));
   const api = createApiClient(stub.fetch);
   const told: string[] = [];
-  /** Stands for any argument: a path segment, a JSON body, an artifact's owner, and a press's
-   *  bounds. `issue` names the owner an upload's three routes are picked by, so the census
-   *  reaches one of them rather than building a path with no owner in it. */
-  const anything = Object.assign(new String("owner/repo"), {
-    issue: "CORE-1",
-    key: "census-key",
-    login: "alice",
-    sent: (request: { method: string; path: string }) =>
-      told.push(`${request.method} ${request.path}`),
-    toJSON: () => ({}),
-  });
-  const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(api)).filter(
-    (name) => !CLIENT_PLUMBING.has(name) && typeof Reflect.get(api, name) === "function"
-  );
+  const anything = standIn(told);
+  const methods = clientMethods(api);
   /** Every method that made a request that is not a GET, with those requests. */
   const writers = new Map<
     string,
@@ -1394,16 +1431,9 @@ test("every write method of the client goes through the one keyed path", async (
   >();
   const silent: string[] = [];
   for (const name of methods) {
-    const call = Reflect.get(api, name) as (...args: unknown[]) => unknown;
     const before = stub.requests.length;
-    try {
-      await call.apply(
-        api,
-        Array.from({ length: Math.max(call.length, 4) }, () => anything)
-      );
-    } catch {
-      // A read the census's answer does not fit; only the requests it made are judged.
-    }
+    // A read the census's answer does not fit throws; only the requests it made are judged.
+    await calledWith(api, name, anything);
     const made = stub.requests.slice(before);
     if (made.length === 0) silent.push(name);
     const writes = made
@@ -1440,6 +1470,189 @@ test("every write method of the client goes through the one keyed path", async (
       }
     }
   }
+  expect(problems).toEqual([]);
+});
+
+/** What the whole-list census reads of `dispatch-openapi-v2.json`: each route's GET, and the
+ *  schema of its `200` answer, a `$ref` into `components.schemas` or the schema itself. */
+interface OpenApiSchema {
+  $ref?: string;
+  properties?: Record<string, unknown>;
+}
+
+interface OpenApiDocument {
+  components: { schemas: Record<string, OpenApiSchema> };
+  paths: Record<
+    string,
+    {
+      get?: {
+        responses?: Record<string, { content?: Record<string, { schema?: OpenApiSchema }> }>;
+      };
+    }
+  >;
+}
+
+/** One GET route of the `/api/v2` document: its path pattern, split into its segments, and
+ *  whether it is a list route, an operation whose `200` answer holds `items` and `limit` - the
+ *  page `/api/v2` answers a list with. */
+interface ReadRoute {
+  list: boolean;
+  route: string;
+  segments: string[];
+}
+
+/** Every GET route of the `/api/v2` document, read from the contracts package's committed copy
+ *  when the census runs, so a route the document gains or loses is in the census as it stands. */
+function v2ReadRoutes(): ReadRoute[] {
+  const document = JSON.parse(
+    readFileSync(
+      fileURLToPath(
+        new URL("../../../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url)
+      ),
+      "utf8"
+    )
+  ) as OpenApiDocument;
+  const resolved = (schema: OpenApiSchema | undefined): OpenApiSchema | undefined =>
+    schema?.$ref === undefined
+      ? schema
+      : resolved(document.components.schemas[schema.$ref.replace("#/components/schemas/", "")]);
+  return Object.entries(document.paths).flatMap(([route, operations]) => {
+    if (operations.get === undefined) return [];
+    const answer = operations.get.responses?.["200"]?.content?.["application/json"]?.schema;
+    const properties = resolved(answer)?.properties ?? {};
+    const list = "items" in properties && "limit" in properties;
+    return [{ list, route, segments: route.split("/") }];
+  });
+}
+
+/** The route of `routes` that `pathname` is an instance of, a `{name}` segment taking any one
+ *  segment, or undefined where none is. Where two match, the one with more literal segments wins,
+ *  so a path is read as the more specific route's. */
+function routeOf(routes: readonly ReadRoute[], pathname: string): ReadRoute | undefined {
+  const wanted = pathname.split("/");
+  let best: ReadRoute | undefined;
+  let bestLiterals = -1;
+  for (const held of routes) {
+    if (held.segments.length !== wanted.length) continue;
+    let literals = 0;
+    const matches = held.segments.every((segment, index) => {
+      if (segment.startsWith("{") && segment.endsWith("}")) return true;
+      literals += 1;
+      return segment === wanted[index];
+    });
+    if (matches && literals > bestLiterals) {
+      best = held;
+      bestLiterals = literals;
+    }
+  }
+  return best;
+}
+
+/** How many rows the census's Dispatch holds on every list route: it answers them a page of one
+ *  row at a time, so a read that holds every row has asked for two pages. */
+const WHOLE_LIST_TOTAL = 2;
+
+/** The rows an answer holds, as the whole-list census counts them: an array's length, or the
+ *  length of the `items` array of an object that holds one. Anything else - one row picked out of
+ *  a list, rows keyed by id, nothing at all - holds no rows the census can count: undefined. */
+function rowsIn(answer: unknown): number | undefined {
+  if (Array.isArray(answer)) return answer.length;
+  const items = typeof answer === "object" && answer !== null ? Reflect.get(answer, "items") : null;
+  return Array.isArray(items) ? items.length : undefined;
+}
+
+/** The methods that read a list route a page at a time by design, each with the caller that pages
+ *  it or the reason one page is all there is. An entry is added only with that caller named. */
+const PAGED_BY_ITS_VIEW: Record<string, string> = {
+  search:
+    "the search palette (features/search/useTieredSearch.ts) and the reference picker " +
+    "(features/refs/useRefPicker.ts) each read the first page of ranked hits and no page past it",
+  getIssueEvents:
+    "the history's Show more (features/issue-page/IssueHistory.tsx) and threadEventsQuery " +
+    "(features/issue-page/threads/thread-reads.ts) page it by `before`",
+  listMyAnswers:
+    "takes its page from its caller: the Answers page (features/answers/AnswersPage.tsx) pages it " +
+    "by `offset`",
+  getProjectArtifact: "a lookup by `slug`, at most one row",
+  getAgentArtifact: "a lookup by `slug`, at most one row",
+  ownerArtifactText: "a lookup by `slug`, at most one row",
+};
+
+/**
+ * Every read of a list route reads the whole list, over every method the client has
+ * (`clientMethods`), each called with the stand-in argument as the keyed-write census calls it.
+ * The census's Dispatch answers each GET of a list route of the `/api/v2` document with a page of
+ * one row, `limit` 1, and a `total` of `WHOLE_LIST_TOTAL`: no `offset`, or `offset` 0, gets the
+ * first row, `offset` 1 the second, and a later one none; it answers every other request `{}`.
+ *
+ * A method fails when it sends a GET to an `/api/v1` path, and when it reads a list route and its
+ * answer holds fewer rows than the total (`rowsIn`), unless its view pages it (`PAGED_BY_ITS_VIEW`).
+ * A method that threw, or whose answer holds no rows `rowsIn` can count, is judged by the requests
+ * it made instead, as the keyed-write census judges a method that throws: it read the whole of
+ * each list it read when it asked that list's path for its page at `offset` 1 too.
+ */
+test("every read of a list route through the client reads every row, or is one its view pages itself", async () => {
+  const routes = v2ReadRoutes();
+  /** The list route `pathname` reads, or undefined where it reads none. */
+  const listOf = (pathname: string) => {
+    const read = routeOf(routes, pathname);
+    return read?.list === true ? read.route : undefined;
+  };
+  // The census holds the document's lists, not a handful: with none it would pass by matching none.
+  expect(routes.filter(({ list }) => list).length).toBeGreaterThan(50);
+  const origin = "http://dispatch.invalid";
+  const stub = stubFetch(({ init, path }) => {
+    const url = new URL(path, origin);
+    if ((init?.method ?? "GET") !== "GET" || listOf(url.pathname) === undefined) {
+      return Response.json({});
+    }
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    return Response.json({
+      items: offset < WHOLE_LIST_TOTAL ? [{ id: `row-${offset + 1}` }] : [],
+      limit: 1,
+      offset,
+      total: WHOLE_LIST_TOTAL,
+    });
+  });
+  const api = createApiClient(stub.fetch);
+  const anything = standIn([]);
+  const problems: string[] = [];
+  let readers = 0;
+  for (const name of clientMethods(api)) {
+    const before = stub.requests.length;
+    const settled = await calledWith(api, name, anything);
+    const reads = stub.requests
+      .slice(before)
+      .filter(({ init }) => (init?.method ?? "GET") === "GET")
+      .map(({ path }) => new URL(path, origin));
+    if (reads.length > 0) readers += 1;
+    for (const { pathname } of reads) {
+      if (/^\/api\/v1(\/|$)/u.test(pathname)) {
+        problems.push(`${name}: GET ${pathname} reads /api/v1`);
+      }
+    }
+    const lists = reads.filter(({ pathname }) => listOf(pathname) !== undefined);
+    if (lists.length === 0 || Object.hasOwn(PAGED_BY_ITS_VIEW, name)) continue;
+    const read = [...new Set(lists.map(({ pathname }) => listOf(pathname)))].join(", ");
+    const rows = "value" in settled ? rowsIn(settled.value) : undefined;
+    if (rows !== undefined) {
+      if (rows < WHOLE_LIST_TOTAL) {
+        problems.push(`${name}: answered ${rows} of the ${WHOLE_LIST_TOTAL} rows of ${read}`);
+      }
+      continue;
+    }
+    const firstPageOnly = lists.some(
+      ({ pathname }) =>
+        !lists.some((page) => page.pathname === pathname && page.searchParams.get("offset") === "1")
+    );
+    if (firstPageOnly) {
+      const outcome =
+        "error" in settled ? `threw ${String(settled.error)}` : "answered no rows to count";
+      problems.push(`${name}: read the first page of ${read} alone, and ${outcome}`);
+    }
+  }
+  // The census went through the client's reads, not a handful.
+  expect(readers).toBeGreaterThan(60);
   expect(problems).toEqual([]);
 });
 
