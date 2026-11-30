@@ -134,8 +134,7 @@ the job carried before dispatch://INFRA-1545, and each line below names its slow
   larger of two readings over the 5 runs above: the steps before setup-bun took at most 51 s
   (job 141213745688), plus its 57 minutes, 51 + 3420 = 3471 s; the steps before the smoke build,
   whose limit is the same 57 minutes, took at most 63 s in that job, 63 + 3420 = 3483 s. Both are
-  below the first sum, and so is 1500 + 3416 = 4916 s, the sum
-  .github/ci-budgets.md#the-budgets-note gives a job whose slowest step is a build.
+  below the first sum.
   4800 + 3416 = 8216 s -> 137 min. The eight job keys a reviewer of
   dispatch://INFRA-1545 raised by hand did not hold this one, and round 28 of that issue found it
   from the step arithmetic rather than from the figures a comment names.

@@ -1089,11 +1089,8 @@ case "$command" in
         prev_version=${prev_tag#"$prefix"}
         range="$prev_tag..HEAD"
       elif [ -n "$first_npm" ]; then
-        # npm's published version stands in for the tag. Until round 49 of
-        # dispatch://INFRA-1545 any failure of this read became 0.0.0, so a
-        # registry that failed for a moment could stamp a first release 0.0.1
-        # over a package npm carries at a later version. The read goes through
-        # retry_fetch now: npm-published-version.sh, beside this script, reads
+        # npm's published version stands in for the tag. The read goes through
+        # retry_fetch: npm-published-version.sh, beside this script, reads
         # the error code of npm's JSON answer (`npm view --json`), never npm's
         # log lines, which its loglevel and colour settings hide or change. It
         # answers E404 (no such package, a first release) with 0.0.0 and exit

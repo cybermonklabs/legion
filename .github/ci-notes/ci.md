@@ -4561,8 +4561,7 @@ number of minutes.
 before they retried (39 minutes: the filter generation's 9, 3 each for the two cache restores, the
 checkout, the Go install, Bun's setup and install, the merge base, the upload and the paths
 filter, and 1 each for the ref, the scope and main's #5966's "Say what decided each slow suite on
-this run"; main's #5231 gave 34 above 32 before #5649 added the two restores, and #5966 kept the
-40 above 39), plus its slowest retried step alone (the Budgets note of
+this run"), plus its slowest retried step alone (the Budgets note of
 .github/ci-budgets.md): the setup-bun step's two `ci_tools_fetch` calls, 3416 s, above the filter
 generation's 1430 s, the workspace install's 5 x 180 + 150 = 1050 s and the Go install's 675 s.
 2400 + 3416 = 5816 s -> 97 min. The steps before setup-bun carry 1 + 1 + 3 + 3 + 12 = 20 minutes

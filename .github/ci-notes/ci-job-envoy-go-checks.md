@@ -42,11 +42,7 @@ pool, below.
   bounded the step, and a timeout-minutes on a step that only queues would bound the queueing
   alone. The step keeps main's command, which passes the pool's HARNESS_POOL_DEADLINE_MS, the
   part's start plus its bound less 30 s, on to the suite as LEGION_PROOF_DEADLINE_MS, so the
-  suite's waits give up 30 s before the pool stops it. The job's comment once wrote 1950 s for
-  this script as three retried fetches, of which the chart index and the chart archive, 450 s
-  each, stopped being fetches when main's #4272 vendored the chart, and then 525 + 1050 = 1575 s
-  for the whole harness, which main's #6104 split into parts; the 1950 s it writes now is the
-  part's 900 + 1050.
+  suite's waits give up 30 s before the pool stops it.
 - `Pack envoy binaries`, a step of the envoy-go-build job, runs `scripts/go-third-party-notices.sh`
   once per release architecture. The script installs go-licenses through the same helper at the
   same bound, 1050 s, and only where `$tool` is not already executable; the tool's directory is

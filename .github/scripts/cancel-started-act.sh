@@ -13,7 +13,7 @@
 # prints one `cancel <run id>` line per run in the order to act on them. Every GitHub call, and
 # every `git ls-remote` of the repository's refs, is retry_fetch's ladder
 # (.github/scripts/ci-retry.sh, the one retry every download and every API call of this
-# repository's CI makes: dispatch://INFRA-1545, R1 and R2) run through
+# repository's CI makes) run through
 # .github/scripts/gh-read.sh's gh_wait_reset: five attempts, the last starting 150 s after the
 # first, each bounded at the 30 s the Retries note of .github/ci-budgets.md gives one page of a
 # GitHub API route (the report's run lists, up to ten pages, at 300 s). gh_wait_reset waits out a
@@ -52,10 +52,7 @@ remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY
 # names may have completed between the list and the call. The list's ladder is the retry main's
 # #5448 gave it, so one refusal GitHub lifts by itself is read again rather than failing the merge
 # group: merge-group run 45467602844 (pull request #5331's second group) went red whole when the
-# list answered HTTP 500 once, in job 138706588845. #5448 wrote that retry as gh-read.sh's
-# three-attempt gh_read, which gh-read.sh no longer holds, since retry_fetch is the one ladder
-# (dispatch://INFRA-1545); the list takes retry_fetch's five attempts and no second ladder
-# around them.
+# list answered HTTP 500 once, in job 138706588845.
 started_act() {
   local acts act id
   # The `--limit` is 100, well above the number of groups main's merge queue builds at once, and
