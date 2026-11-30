@@ -29,9 +29,5 @@
       "Content-Type": "application/json"
     },
     "body": "{\"error\":\"envoy: the claim record of role legion-acme-acme-9005-architect is unreadable: malformed role claim: it names no holder\"}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9005-architect: listener returned 500 Internal Server Error: {\"error\":\"envoy: the claim record of role legion-acme-acme-9005-architect is unreadable: malformed role claim: it names no holder\"}"
   }
 }

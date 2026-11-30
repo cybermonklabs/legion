@@ -22,9 +22,5 @@
       "Content-Type": "application/json"
     },
     "body": "{\"error\":\"body too large: the limit is 4194304 bytes (4 MiB)\"}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9001-architect: listener returned 413 Request Entity Too Large: {\"error\":\"body too large: the limit is 4194304 bytes (4 MiB)\"}: the listener refused the message itself (413: body too large: the limit is 4194304 bytes (4 MiB))"
   }
 }

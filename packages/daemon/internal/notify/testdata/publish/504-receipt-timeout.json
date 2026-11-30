@@ -29,9 +29,5 @@
       "Content-Type": "application/json"
     },
     "body": "{\"error\":\"role legion-acme-acme-9011-architect: event 5119438e93193534613171075e63ded3 was not confirmed by its holder ses_capture_receipt within 4s (receipt_timeout)\",\"reason\":\"receipt_timeout\",\"event_id\":\"5119438e93193534613171075e63ded3\",\"dedupe_key\":\"legion-outbox:121\",\"holder\":\"ses_capture_receipt\",\"attempts\":2}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9011-architect: listener returned 504 Gateway Timeout: {\"error\":\"role legion-acme-acme-9011-architect: event 5119438e93193534613171075e63ded3 was not confirmed by its holder ses_capture_receipt within 4s (receipt_timeout)\",\"reason\":\"receipt_timeout\",\"event_id\":\"5119438e93193534613171075e63ded3\",\"dedupe_key\":\"legion-outbox:121\",\"holder\":\"ses_capture_receipt\",\"attempts\":2}: the role's holder \"ses_capture_receipt\" did not confirm event 5119438e93193534613171075e63ded3 (receipt_timeout)"
   }
 }

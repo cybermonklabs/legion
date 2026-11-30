@@ -30,9 +30,5 @@
       "Retry-After": "1"
     },
     "body": "{\"code\":\"maybe_stored\",\"error\":\"envoy: an earlier attempt of this message is still being stored: the request ended while an earlier publish under its message id was still in process: context deadline exceeded (after bus: the stream did not acknowledge storing the forward: a publish under the same message id is still in process: nats: duplicate message id is in process)\"}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9008-architect: listener returned 503 Service Unavailable: {\"code\":\"maybe_stored\",\"error\":\"envoy: an earlier attempt of this message is still being stored: the request ended while an earlier publish under its message id was still in process: context deadline exceeded (after bus: the stream did not acknowledge storing the forward: a publish under the same message id is still in process: nats: duplicate message id is in process)\"}"
   }
 }

@@ -29,9 +29,5 @@
       "Content-Type": "application/json"
     },
     "body": "{\"error\":\"envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to \\\"notifications.agent.ses_capture_denied\\\": nats: permissions violation: Permissions Violation for Publish to \\\"notifications.agent.ses_capture_denied\\\"\"}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9006-architect: listener returned 403 Forbidden: {\"error\":\"envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to \\\"notifications.agent.ses_capture_denied\\\": nats: permissions violation: Permissions Violation for Publish to \\\"notifications.agent.ses_capture_denied\\\"\"}: the listener's NATS grant denied the forward (envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to \"notifications.agent.ses_capture_denied\": nats: permissions violation: Permissions Violation for Publish to \"notifications.agent.ses_capture_denied\")"
   }
 }

@@ -29,9 +29,5 @@
       "Content-Type": "application/json"
     },
     "body": "{\"error\":\"no holder for role legion-acme-acme-9002-architect\",\"reason\":\"unclaimed\",\"claim_revision\":0}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9002-architect: listener returned 404 Not Found: {\"error\":\"no holder for role legion-acme-acme-9002-architect\",\"reason\":\"unclaimed\",\"claim_revision\":0}: no live session holds the role"
   }
 }

@@ -10,7 +10,7 @@
     "headers": {
       "Authorization": "Bearer <redacted>",
       "Content-Type": "application/json",
-      "Host": "10.116.12.7:19023"
+      "Host": "192.0.2.1:19023"
     },
     "body": {
       "message": "owner-step on ACME-9001",
@@ -25,13 +25,9 @@
   "response": {
     "status": 421,
     "headers": {
-      "Content-Length": "164",
+      "Content-Length": "162",
       "Content-Type": "application/json"
     },
-    "body": "{\"error\":\"request Host \\\"10.116.12.7:19023\\\" is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS\"}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9001-architect: listener returned 421 Misdirected Request: {\"error\":\"request Host \\\"10.116.12.7:19023\\\" is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS\"}"
+    "body": "{\"error\":\"request Host \\\"192.0.2.1:19023\\\" is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS\"}\n"
   }
 }

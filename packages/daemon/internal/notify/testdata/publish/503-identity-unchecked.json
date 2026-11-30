@@ -30,9 +30,5 @@
       "Retry-After": "1"
     },
     "body": "{\"error\":\"this identity token could not be checked; try again in a minute\"}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9001-architect: listener returned 503 Service Unavailable: {\"error\":\"this identity token could not be checked; try again in a minute\"}"
   }
 }

@@ -30,9 +30,5 @@
       "Retry-After": "1"
     },
     "body": "{\"code\":\"maybe_stored\",\"error\":\"envoy: the stream already knows this message's id, and no stored copy of it was read: read sequence 2 of notifications.agent.ses_capture_full_b: nats: no message found\"}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9010-architect: listener returned 503 Service Unavailable: {\"code\":\"maybe_stored\",\"error\":\"envoy: the stream already knows this message's id, and no stored copy of it was read: read sequence 2 of notifications.agent.ses_capture_full_b: nats: no message found\"}"
   }
 }
