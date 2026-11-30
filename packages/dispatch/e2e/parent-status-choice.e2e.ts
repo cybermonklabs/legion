@@ -15,7 +15,7 @@ import { listTrigger, pickFromList } from "./filters";
 import { type KeyedWrite, watchWrites } from "./keyed-writes";
 import { stopOfflineWrite } from "./offline-writes";
 import { stopTrying } from "./pick-writes";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
 /** What each choice's button says (`CHOICE_LABELS`, ParentStatusDialog.tsx), as a person reads
@@ -549,6 +549,94 @@ test("parent-status-choice: a lane drop whose question closed while its chosen c
     await expect(
       p0Backlog.getByRole("article", { name: `${parent} ${tree.parent.title}` })
     ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// INFRA-5613 R1, the tester's red row at c9b00bf5: once a lane drop's question has closed with its
+// chosen change out, the card is drawn where it stood, and the reader can write it again before
+// that change lands. Here the reader sets the card's priority to P2 with the card's own control;
+// that write waits on the issue's line behind the change. Then the change lands, and the card's
+// late place (`placeOnceChanged`, board-moves.ts) must not put back the dropped lane's priority
+// over the P2 the reader set after the drop. At c9b00bf5 the priority assertion fails: the late
+// place yields only to a newer board move of the card (`newestPlansOf`), so its PATCH of
+// `priority: 0` goes after the reader's `priority: 2`, and the issue ends at P0 with nothing said.
+test("parent-status-choice: a priority set on the card while its closed question's change is out is kept once the change lands", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  // The P0 lane is drawn for the issue in it.
+  const anchor = await createIssue({ project: "CORE", title: "P0 anchor" });
+  await patchIssue(anchor.key, { priority: 0, status: "todo" });
+  const tree = await seedTree("Picked");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    // The chosen change, which is no dry run, waits at the route until the row lets it through.
+    const held = Promise.withResolvers<void>();
+    await page.route(`**/api/v1/issues/${parent}/status-change`, async (route) => {
+      const request = route.request();
+      if (request.method() === "POST" && !(request.postDataJSON() as StatusChangeInput).dry_run) {
+        await held.promise;
+      }
+      return route.fallback();
+    });
+    // The PATCHes of the card the page has out, and when the last one went or ended.
+    let patchesOut = 0;
+    let patchedAt = Date.now();
+    const isPatch = (request: Request) =>
+      request.method() === "PATCH" &&
+      new URL(request.url()).pathname === `/api/v1/issues/${parent}`;
+    const patchEnded = (request: Request) => {
+      if (!isPatch(request)) return;
+      patchesOut -= 1;
+      patchedAt = Date.now();
+    };
+    page.on("request", (request) => {
+      if (!isPatch(request)) return;
+      patchesOut += 1;
+      patchedAt = Date.now();
+    });
+    page.on("requestfinished", patchEnded);
+    page.on("requestfailed", patchEnded);
+    await page.goto("/projects/CORE");
+    await page.getByRole("button", { name: "Board", exact: true }).click();
+    await page.getByRole("button", { name: "Show lanes" }).click();
+    const card = page
+      .getByRole("region", { name: "No priority lane" })
+      .getByRole("article", { name: `${parent} ${tree.parent.title}` });
+    await mouseDrag(
+      page,
+      card,
+      page.getByRole("region", { name: "P0 lane" }).getByRole("region", {
+        exact: true,
+        name: "Backlog",
+      })
+    );
+    const shelving = question(page, parent, "backlog");
+    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(shelving).toHaveCount(0);
+
+    // The reader sets the card's priority after the drop, while the change is still out.
+    await card.getByLabel(`Priority of ${parent}`).selectOption("2");
+    held.resolve();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
+    await expect.poll(async () => (await getIssue(parent)).priority).toBe(2);
+
+    // The card's late place goes within a moment of the landing: a quiet window of two seconds
+    // with no PATCH of the card out covers it, and the reader's P2 stands after it.
+    await expect
+      .poll(() => patchesOut === 0 && Date.now() - patchedAt > 2_000, { timeout: 15_000 })
+      .toBe(true);
+    expect(
+      (await getIssue(parent)).priority,
+      "the drop's late place wrote its lane over the priority the reader set after it"
+    ).toBe(2);
   } finally {
     await context.close();
   }
