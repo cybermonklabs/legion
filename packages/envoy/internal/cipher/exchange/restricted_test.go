@@ -3,44 +3,48 @@ package exchange_test
 import (
 	"errors"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 )
 
-// TestARestrictedMembersMachineLoginIsNamedToItsOneProject: a machine login whose approver
-// Dispatch calls a restricted member is decided named, to exactly the one project its trade asked
-// for, and its token lives at most RestrictedLifetime, 270 seconds; one asking for no project or
-// for two is refused, the refusal naming the rule, the person and how to name the one project.
-//
-// Control: Machine deciding the person scope for every approver; the first row fails naming the
-// scope.
-func TestARestrictedMembersMachineLoginIsNamedToItsOneProject(t *testing.T) {
+// TestALimitedMembersTokensListTheirProjects holds the person scope and the lifetime cap for
+// a limited member's machine login and Dispatch sign-in. Neither path requires one project.
+func TestALimitedMembersTokensListTheirProjects(t *testing.T) {
 	set := listed(t)
 	if exchange.RestrictedLifetime != 270*time.Second {
 		t.Fatalf("RestrictedLifetime = %s, want 4m30s: 300 s less the broker's 30 s cache of Dispatch's answer, the bound on how long a person taken off a project's access list keeps a token for it", exchange.RestrictedLifetime)
 	}
-	claims, err := set.Machine(credentialID, person, "ada-devbox", []string{project}, exchange.ApproverRestricted, nil)
-	if err != nil {
-		t.Fatalf("Machine(a restricted member, [%s]): %v", project, err)
-	}
-	want := exchange.Claims{Session: "ada-devbox", Person: person, Scope: exchange.ProjectScopeNamed, Projects: []string{project},
-		Principal: personPrincipal, Lifetime: exchange.RestrictedLifetime}
-	if !reflect.DeepEqual(claims, want) {
-		t.Fatalf("Machine(a restricted member, [%s]) = %+v, want %+v", project, claims, want)
-	}
-	for _, asked := range [][]string{nil, {project, "OTHER"}} {
-		claims, err := set.Machine(credentialID, person, "ada-devbox", asked, exchange.ApproverRestricted, nil)
-		if !errors.Is(err, exchange.ErrRestrictedOneProject) {
-			t.Fatalf("Machine(a restricted member, %v) = %+v, %v; want ErrRestrictedOneProject", asked, claims, err)
-		}
-		for _, names := range []string{"exactly one project", person, "AGENT_SECRETS_PROJECTS"} {
-			if !strings.Contains(err.Error(), names) {
-				t.Errorf("Machine(a restricted member, %v) refused with %q, which does not name %q", asked, err, names)
+	approved := []string{"person", "p0"}
+	for _, tc := range []struct {
+		name     string
+		projects []string
+		kind     exchange.ApproverKind
+		consent  *[]string
+		lifetime time.Duration
+	}{
+		{"limited machine, no projects", nil, exchange.ApproverRestricted, nil, exchange.RestrictedLifetime},
+		{"limited machine, one project", []string{project}, exchange.ApproverRestricted, nil, exchange.RestrictedLifetime},
+		{"limited machine, two projects", []string{project, "OTHER"}, exchange.ApproverRestricted, nil, exchange.RestrictedLifetime},
+		{"limited sign-in, no projects", nil, exchange.ApproverRestricted, &approved, exchange.RestrictedLifetime},
+		{"limited sign-in, two projects", []string{project, "OTHER"}, exchange.ApproverRestricted, &approved, exchange.RestrictedLifetime},
+		{"full machine, two projects", []string{project, "OTHER"}, exchange.ApproverUnrestricted, nil, 0},
+		{"full sign-in, one project", []string{project}, exchange.ApproverUnrestricted, &approved, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims, err := set.Machine(credentialID, person, "ada-devbox", tc.projects, tc.kind, tc.consent)
+			if err != nil {
+				t.Fatalf("Machine: %v", err)
 			}
-		}
+			if claims.Scope != exchange.ProjectScopePerson || !reflect.DeepEqual(claims.Projects, tc.projects) || claims.Lifetime != tc.lifetime {
+				t.Errorf("Machine = scope %v, projects %v, lifetime %v; want person scope, projects %v, lifetime %v",
+					claims.Scope, claims.Projects, claims.Lifetime, tc.projects, tc.lifetime)
+			}
+			if tc.consent != nil && !reflect.DeepEqual(claims.Consented, *tc.consent) {
+				t.Errorf("Machine consent = %v, want %v", claims.Consented, *tc.consent)
+			}
+		})
 	}
 }
 
@@ -62,37 +66,5 @@ func TestAMachineLoginNotRestrictedActsAsItsPerson(t *testing.T) {
 	claims, err := set.Machine(credentialID, person, "ada-devbox", []string{project}, exchange.ApproverUnknown, nil)
 	if !errors.Is(err, exchange.ErrApproverKindUnknown) {
 		t.Fatalf("Machine(an approver of no kind) = %+v, %v; want ErrApproverKindUnknown", claims, err)
-	}
-}
-
-// TestARestrictedMembersDispatchSignInIsGivenNoToken: a Dispatch sign-in's claims act in every
-// project its person may reach (the consented scope is read under the person scope), which a
-// restricted member's token never does, so Machine refuses a restricted member's sign-in
-// ErrRestrictedSignIn, whatever projects it asks for and whatever scopes its person approved, the
-// empty list included, and the refusal names the person and the browser instead. Control: a member
-// who is not restricted is given the consented claims, carrying the approved scopes beside the
-// person scope.
-//
-// The named revert: drop the refusal, and the restricted member's sign-in is held to one project
-// in a scope the consented token cannot carry, or minted as a person's.
-func TestARestrictedMembersDispatchSignInIsGivenNoToken(t *testing.T) {
-	set := listed(t)
-	for _, approved := range [][]string{{"person"}, {}} {
-		for _, asked := range [][]string{nil, {project}} {
-			claims, err := set.Machine(credentialID, person, "ada-devbox", asked, exchange.ApproverRestricted, &approved)
-			if !errors.Is(err, exchange.ErrRestrictedSignIn) {
-				t.Fatalf("Machine(a restricted member's sign-in approving %v, asking %v) = %+v, %v; want ErrRestrictedSignIn", approved, asked, claims, err)
-			}
-			for _, names := range []string{person, "restricted member", "Dispatch sign-in", "browser"} {
-				if !strings.Contains(err.Error(), names) {
-					t.Errorf("the refusal %q does not name %q", err, names)
-				}
-			}
-		}
-	}
-	approved := []string{"person"}
-	claims, err := set.Machine(credentialID, person, "ada-devbox", []string{project}, exchange.ApproverUnrestricted, &approved)
-	if err != nil || claims.Scope != exchange.ProjectScopePerson || !reflect.DeepEqual(claims.Consented, approved) {
-		t.Fatalf("control: Machine(a full member's sign-in) = %+v, %v; want the person scope consenting %v", claims, err, approved)
 	}
 }

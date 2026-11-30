@@ -527,8 +527,11 @@ A credential enrolls sessions only for its own operator: an enrollment naming an
 `OPERATOR_MISMATCH`. Where `BROKER_PROJECT_ACCESS_URL` is set, a machine login or a pod login
 whose person Dispatch calls a restricted member, someone an access list admitted from outside the
 deployment's sign-in domain, enrolls nothing (`403 RESTRICTED_MEMBER_ENROLLS_NOTHING`), so that
-person's agents are released no secret; the login still trades for a token that names their
-projects. A session such a person already had is denied every secret `restricted-member`, every
+person's agents are released no secret. A limited member's machine login can still trade for a
+`person` token listing zero, one or more projects. The broker checks each listed project against
+Dispatch. The member's Dispatch sign-in can trade a list under the same rules and gets a token with
+its approved scopes. Both tokens live at most 270 seconds. A session such a person already had is
+denied every secret `restricted-member`, every
 name the profiles file answers included, before the file says anything of it, and its grants end
 at their next use ([Operating the broker](/legion/broker/operate/)). Nor is such a
 person any secret's approver, even of a secret they own, of a secret a Google group they are in

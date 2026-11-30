@@ -1636,7 +1636,7 @@ A failed read is reused for 2 seconds from its return.
 The next caller starts a new call after those 2 seconds.
 
 While Dispatch cannot be asked, a token naming no project is minted as before, except for a machine login's token.
-A machine login's trade checks the approver's member kind because the broker holds a restricted approver's machine login to one project.
+A machine login or Dispatch sign-in trade checks the person's member kind to decide whether the 270-second lifetime cap applies.
 Its trade returns `temporarily_unavailable` even for an empty project list unless the broker has a kept answer that the approver is a full member.
 An operator entry naming a person and no project asks for the member kind afresh, never using a kept failure.
 Each mint under that fallback logs a warning with the account, session and person until Dispatch answers again.

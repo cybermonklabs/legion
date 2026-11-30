@@ -970,10 +970,9 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 			claims, err = p.exchange.Policy.Person(subjectToken, actor, name, projects)
 		}
 	case tokenTypeAccessToken:
-		// A machine access token is the broker's own, so there is no issuer to check it against:
-		// the login that was issued it recorded the approver it acts for and the launcher
-		// credential it holds, and those are the identity. What Dispatch calls that approver
-		// decides the token's scope, so it is asked first, and a refusal to answer is the trade's.
+		// The broker issued this access token, so there is no external issuer to check.
+		// The stored launcher credential and person identify the login. Ask Dispatch for the
+		// person's member kind before deciding the lifetime. A refusal to answer stops the trade.
 		credential, _ := subjectToken[oauthwire.ExtraCredentialID].(string)
 		approver, _ := subjectToken["sub"].(string)
 		// A Dispatch sign-in's token names the scopes its person approved beside the credential,
@@ -1288,21 +1287,17 @@ func approverUnreachable(err error) error {
 	return oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.").WithWrap(err).WithDebugError(err)
 }
 
-// approverKind is what Dispatch calls the approver of a machine login whose token is being traded
-// (projectaccess's MemberKind), which decides that token's scope (exchange.Set.Machine): a
-// restricted member's machine is held to the one project its trade names, and everyone else's acts
-// as its person, a full member's and that of a person Dispatch holds no row for alike. A broker
-// that checks no project against Dispatch asks nothing and answers ApproverUnrestricted, as it
-// mints every trade naming no project; a login naming no approver asks nothing either, and
-// answers ApproverUnknown, which Machine refuses after its own refusal of the missing approver.
+// approverKind reads the member kind of the person on a machine login or Dispatch sign-in trade.
+// Both trade under the person scope. The member kind tells exchange.Set.Machine whether to cap
+// the token's lifetime. A broker with no project check asks nothing and uses ApproverUnrestricted.
+// With no approver, it uses ApproverUnknown. Machine refuses the missing approver.
 //
 // While Dispatch cannot be asked, an approver whose last kept member kind is full, and no older
 // than projectaccess.KeptAnswerTTL (one hour), answers ApproverUnrestricted, so the trade goes on,
-// a list naming no project included. Every other
-// unanswered read is refused temporarily_unavailable: this broker cannot tell a restricted
-// member's machine from anyone else's then, and a guess would mint a token acting as its person
-// for one. The broker's own account token not working (refusedByDispatch) and a member kind it
-// does not know (unknownMemberKind) are refused server_error, as every trade that meets them is.
+// a list naming no project included. Every other unanswered read fails with temporarily_unavailable
+// rather than guessing whether the shorter lifetime applies. If Dispatch refuses the broker's own
+// account token (refusedByDispatch) or returns an unknown kind (unknownMemberKind), the trade fails
+// with server_error.
 func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.ApproverKind, error) {
 	if strings.TrimSpace(approver) == "" {
 		return exchange.ApproverUnknown, nil
@@ -1333,16 +1328,12 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 // exchange opens its transaction (exchangeGrant). It reads the claims back off the session, so
 // what it checks is exactly what the token will carry.
 //
-// A token a person's own credential made: every project it names must be one Dispatch says that
-// person sees (projectaccess.Visible). That is a token acting as its person, a sign-in's or a
-// machine login's, and a restricted member's machine login's, which names exactly one project
-// (exchange.Set.Machine). Whether the person is a restricted member was settled before it was
-// decided: a sign-in is taken as a full member's and asks no member kind at all, since the broker
-// verified its account against BROKER_SIGNIN_DOMAIN itself, and a machine login's trade asked
-// Dispatch already (approverKind), so this asks no member kind of either. A list that names no
-// project mints as it always has; one that names a project is never minted unchecked: with no
-// check configured it is refused naming the setting, and while Dispatch cannot be asked it is
-// refused temporarily_unavailable, which a client asks again on.
+// Every project named on a person's own token must be a project Dispatch says the person sees
+// (projectaccess.Visible). This includes a restricted member's machine login and Dispatch sign-in.
+// Their trade already checked the member kind (approverKind). A direct trade of a Workspace identity
+// token checks the domain instead. This check accepts an empty list and never mints a nonempty list
+// unchecked. With no check configured, the refusal names the setting. If Dispatch cannot be reached,
+// the trade fails with temporarily_unavailable so the client can retry.
 //
 // A token an operator's entry maps to its person, a named token or a result entry's results
 // token: its one project must be one Dispatch says the entry's person sees, and a pairing

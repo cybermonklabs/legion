@@ -28,11 +28,9 @@ import (
 // login's trade asks Dispatch while it decides (approverKind), so its rows run decide and then the
 // check, the order exchangeGrant runs them in.
 //
-// The rows of a machine login name its cost and its gap. While Dispatch cannot be reached every
-// machine login's trade is refused temporarily_unavailable, a full member's naming no project
-// included, which a broker that minted it unchecked would have minted as its person. With no check
-// configured a restricted member's machine is minted as its person: the broker cannot tell, so the
-// outside person is held to one project only on a broker that runs the check.
+// If Dispatch cannot be reached, a machine login's trade fails with temporarily_unavailable
+// instead of guessing its member kind. With no check configured, a machine login can still
+// mint a person token naming no projects, without a member-specific lifetime cap.
 //
 // Controls: expect the full member's machine naming no project to mint while Dispatch cannot be
 // reached, and that cell fails naming temporarily_unavailable; expect the restricted member's
@@ -106,9 +104,9 @@ func TestK3TradesByDispatchState(t *testing.T) {
 		{name: "full member's machine, project ACC", tokenType: tokenTypeAccessToken, person: full, projects: []string{"ACC"},
 			want: []string{"invalid_request", minted, "server_error", "temporarily_unavailable"}, wantScope: oauthwire.ProjectScopePerson},
 		{name: "restricted member's machine, no project", tokenType: tokenTypeAccessToken, person: outside,
-			want: []string{minted, "invalid_request", "server_error", "temporarily_unavailable"}, wantScope: oauthwire.ProjectScopePerson},
+			want: []string{minted, minted, "server_error", "temporarily_unavailable"}, wantScope: oauthwire.ProjectScopePerson},
 		{name: "restricted member's machine, project ACC", tokenType: tokenTypeAccessToken, person: outside, projects: []string{"ACC"},
-			want: []string{"invalid_request", minted, "server_error", "temporarily_unavailable"}, wantScope: oauthwire.ProjectScopeNamed},
+			want: []string{"invalid_request", minted, "server_error", "temporarily_unavailable"}, wantScope: oauthwire.ProjectScopePerson},
 	}
 	for _, trade := range trades {
 		for i, state := range states {

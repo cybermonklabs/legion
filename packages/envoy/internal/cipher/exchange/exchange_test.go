@@ -1308,11 +1308,8 @@ func TestMachineActsForTheApproverAndWritesEveryProjectThePersonMay(t *testing.T
 // project, as the named scope does, and its run, and writes only that project's results.
 // from the zero value in a refusal or a log line too. A job entry's decision carries its entry's
 // scope and whole list, the public scope included, which reads apart from every other in a
-// refusal or a log line. A person's own credential (Machine of a member not restricted, and
-// Person here) is never named: a restricted member's machine login is the one person's
-// credential decided named (TestARestrictedMembersMachineLoginIsNamedToItsOneProject), and
-// Dispatch holds such a token to its account as it holds the person scope's, telling it from an
-// operator entry's by the credential its trade recorded.
+// refusal or a log line. A person's own credential uses the person scope, including a limited
+// member's machine login (TestALimitedMembersTokensListTheirProjects).
 func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 	set := listed(t)
 	pod, err := set.Pod(podToken(workerAccount, podUID), "implementer-g1", nil)
