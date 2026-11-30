@@ -452,6 +452,14 @@ func dueBy(armed []time.Time, end time.Time) []time.Time {
 // wait armed for roomQueryWait from the ask and no other deadline on the fake due by then; it has
 // not returned, and once the fake reaches that deadline, with nothing else moved, it returns task
 // B's answer.
+//
+// That reading sees the query not returned at one poll, and a query that stopped waiting early can
+// return between that poll and the move. So the row also reads the product's own record of when
+// it acted, which is on the fake: the WARN a query logs as it returns names the members that did
+// not answer and how long it waited on the service's clock, which only the test moves. Right after
+// each query returns, the lines logged since it was asked have to hold its kind's WARN naming the
+// silent member alone and saying it waited roomQueryWait; a query that stopped waiting before the
+// fake reached its wait's end says it waited less.
 func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -479,6 +487,7 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 		// no waiter on its appends (its cancel is deferred after its done, so it runs first), the
 		// send's once nothing is armed at its deadline.
 		sendBound := asked.Add(roomSyncSendTimeout)
+		asking := logs.Len()
 		result := askOnTheSide(ctx, pair.taskA, pair.database.Pool, pair.artifactID, kind)
 		testwait.Until(t, fmt.Sprintf("%s: task A to wait on the silent member %s alone, task B's answer in, its wait for the answers armed at %v and no other deadline on the fake due by then, and task B to let go of its answer's bounds",
 			kind, silent, end), func() (silentQuery, bool) {
@@ -499,6 +508,12 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 		}
 		if len(waited.answers) != 1 || waited.answers[0].process != pair.taskB.ProcessID() {
 			t.Fatalf("%s answers = %+v, want task B's alone", kind, waited.answers)
+		}
+		warned := linesHolding(logs.String()[asking:], "did not answer a document room query")
+		want := " room=" + pair.artifactID + " kind=" + kind + " members=[" + silent + "] waited=" + roomQueryWait.String() + "\n"
+		if !strings.Contains(warned, want) {
+			t.Fatalf("%s: task A logged %q since the query was asked; want its WARN naming the silent member alone and the %v it waited on the service's clock (%q)",
+				kind, warned, roomQueryWait, want)
 		}
 	}
 	if warned := linesHolding(logs.String()[mark:], "did not answer a document room query"); strings.Count(warned, silent) != 3 {

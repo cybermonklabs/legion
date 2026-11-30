@@ -192,9 +192,9 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 // it, rather than waiting nine seconds of real time out. Its budget over, Shutdown still has to
 // join the timer's settlement, and the budget's end readies no join that does. That join is a state
 // of the service the test reads from one snapshot of every goroutine, Shutdown's own parked in
-// waitSettles (shutdownInItsSettlementJoin), not a window of real time: a Shutdown that skips the
-// join answers instead, and fails by name whenever it answers. Whether the settlement had been let
-// go when Shutdown answered is read in Shutdown's goroutine at the moment it answers.
+// waitSettles (shutdownParkedInJoin, settlementsJoin), not a window of real time: a Shutdown that
+// skips the join answers instead, and fails by name whenever it answers. Whether the settlement had
+// been let go when Shutdown answered is read in Shutdown's goroutine at the moment it answers.
 func TestShutdownJoinsATimersSettlementUnderWay(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -238,7 +238,7 @@ func TestShutdownJoinsATimersSettlementUnderWay(t *testing.T) {
 			t.Fatalf("Shutdown answered (%v) once its drain budget was over, while the timer's settlement was still under way", got.err)
 		default:
 		}
-		return shutdownInItsSettlementJoin(starter)
+		return shutdownParkedInJoin(starter, settlementsJoin)
 	})
 	hold.let()
 	got := testwait.Receive(t, "Shutdown to answer once the timer's settlement could go on", shutdown)
@@ -285,22 +285,38 @@ func (hold *settlementHold) let() {
 	hold.release.Do(func() { close(hold.proceed) })
 }
 
-// shutdownInItsSettlementJoin reads, from one snapshot of every goroutine (goroutinetest.Traces),
+// Two of Shutdown's waits, each as shutdownParkedInJoin matches it: the functions of the package a
+// goroutine parked in it is in, innermost first, each followed by " < ". Shutdown waits in
+// waitGroup in four places: its join of its room workers (waitGroup(ctx, &workers)) and its
+// drain's budgeted wait for the settlements under way (waitGroup(drainCtx, &s.settleWG)), both
+// called from Shutdown itself, its join of the settlements under way (waitSettles) and its join of
+// the evictions (waitEvictions).
+const (
+	// settlementsJoin is Shutdown's join of the settlements under way, which it makes under its
+	// caller's context once it has stopped accepting work (stopAccepting): waitGroup called from
+	// waitSettles, which no other of the four is.
+	settlementsJoin = "docs.waitGroup < docs.(*Service).waitSettles < docs.(*Service).Shutdown < "
+	// workersJoin is Shutdown's join of its room workers, which it makes under its caller's
+	// context: waitGroup called from Shutdown itself. Its drain's budgeted wait for the
+	// settlements is called from there too, so the match is the join only once the drain budget
+	// has ended: that wait selects on drainCtx's Done, closed by then, and a select one of whose
+	// cases is ready takes it without parking. A caller reads this one only once the budget is
+	// over.
+	workersJoin = "docs.waitGroup < docs.(*Service).Shutdown < "
+)
+
+// shutdownParkedInJoin reads, from one snapshot of every goroutine (goroutinetest.Traces),
 // whether the Shutdown that shutdownOnTheSide started from goroutine starter, the test's own, is
-// parked in its join of the settlements under way, and names what it saw of that goroutine: its
-// header and its functions, innermost first. Each part of the match is needed:
+// parked in the wait chain names (settlementsJoin, workersJoin), and names what it saw of that
+// goroutine: its header and its functions, innermost first. Each part of the match is needed:
 //
 //   - its "created by docs.shutdownOnTheSide in goroutine <starter>" line tells this test's
 //     Shutdown from another test's: the package's tests run in parallel, each shuts its own service
 //     down, and every Shutdown waits in the same functions;
 //   - its header's "[select" says it is parked in a select, not running on past one;
-//   - its innermost function of the package being waitGroup, called from waitSettles, called from
-//     Shutdown, says the select it is parked in is the join Shutdown makes under its caller's
-//     context once it has stopped accepting work (stopAccepting). Shutdown waits in waitGroup in
-//     three other places, none of them under waitSettles: its join of its room workers and its
-//     drain's budgeted wait for the same settlements (waitGroup(drainCtx, &s.settleWG)), both
-//     called from Shutdown itself, and its join of the evictions (waitEvictions).
-func shutdownInItsSettlementJoin(starter uint64) (string, bool) {
+//   - its functions from its innermost of the package on, the runtime's left out, beginning with
+//     chain say which of Shutdown's waits in waitGroup the select it is parked in is.
+func shutdownParkedInJoin(starter uint64, chain string) (string, bool) {
 	createdBy := fmt.Sprintf("docs.shutdownOnTheSide in goroutine %d\n", starter)
 	for _, stack := range goroutinetest.Traces() {
 		header, frames, _ := strings.Cut(stack, "\n")
@@ -323,8 +339,7 @@ func shutdownInItsSettlementJoin(starter uint64) (string, bool) {
 		for len(own) > 0 && strings.HasPrefix(own[0], "runtime.") {
 			own = own[1:]
 		}
-		joined := strings.Contains(header, "[select") &&
-			strings.HasPrefix(strings.Join(own, " < "), "docs.waitGroup < docs.(*Service).waitSettles < docs.(*Service).Shutdown < ")
+		joined := strings.Contains(header, "[select") && strings.HasPrefix(strings.Join(own, " < "), chain)
 		return header + " " + strings.Join(functions, " < "), joined
 	}
 	return fmt.Sprintf("no goroutine that shutdownOnTheSide started from goroutine %d in the snapshot", starter), false
@@ -504,16 +519,15 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 // for it. A commit the expired budget then refuses leaves the document to resume from its
 // pending-settlement row, which is a documented, non-error outcome (LEGION-501).
 //
-// What the row needs is that order of events, not a duration. It once wrote the order as a
-// render sleeping ShutdownDrainBudget + 3.4 s of wall clock inside a Shutdown deadline of
-// ShutdownDrainBudget + 5 s, which left 1.6 s of wall clock for the service's start, the
-// settlement's work and its commit, and the row then failed on main for the machine rather than
-// for the product (dispatch://INFRA-3904). Now the service, its drain budget and Shutdown's own
-// deadline - ShutdownDrainBudget plus the 5 s reserve cmd/dispatch/shutdown.go's
+// What the row needs is that order of events, not a duration. The service, its drain budget and
+// Shutdown's own deadline - ShutdownDrainBudget plus the 5 s reserve cmd/dispatch/shutdown.go's
 // documentShutdownTimeout adds past it - all run on one fake clock (drainClock), Shutdown's
 // deadline under the test binary's own (testwait.Context). The render is held until the test has
-// moved that clock 3.4 s past the budget, the measured overrun, with 1.6 s of the reserve still to
-// spare, and each wait ends on its fact.
+// moved that clock 3.4 s past the budget, with 1.6 s of the reserve still to spare, and each wait
+// ends on its fact. The test lets the render go only once this test's Shutdown, its budget over,
+// is seen parked in its join of the per-room workers, read from one snapshot of every goroutine
+// (shutdownParkedInJoin, workersJoin): a Shutdown whose join ran under the drain budget left it as
+// the budget ended, and fails by name whenever it answers.
 //
 // The move comes after the render entered, which is after Shutdown armed drainCtx on the fake, so
 // the budget has certainly ended when the render is let go, whatever the machine's speed. The row
@@ -562,6 +576,17 @@ func TestShutdownReturnsNilForARenderStillRunningPastItsDrainBudget(t *testing.T
 	// ended under it, and Shutdown's own deadline is still 1.6 s off. A render or commit already
 	// running does not stop the instant drainCtx's deadline passes.
 	drainClock.Advance(ShutdownDrainBudget + 3400*time.Millisecond)
+	// The render is let go only once Shutdown, its budget over, is seen still waiting for the
+	// worker whose render is held, in its join under its whole deadline.
+	starter := goroutinetest.ID()
+	testwait.Until(t, "Shutdown, its drain budget over, to be parked in its join of the per-room workers while the render is held", func() (string, bool) {
+		select {
+		case got := <-shutdown:
+			t.Fatalf("Shutdown answered (%v) once its drain budget was over, while the render was still held: its wait for the per-room workers ran under the drain budget, not its whole deadline", got.err)
+		default:
+		}
+		return shutdownParkedInJoin(starter, workersJoin)
+	})
 	letGo()
 
 	got := testwait.Receive(t, "Shutdown to answer once the render finished", shutdown)
