@@ -111,31 +111,23 @@ func requireSharedPending(t *testing.T, req Request, err error) {
 func askSharedPastTheBound(t *testing.T, m *Machine, fake *clocktest.Fake, assignees *standInAssignees, enrollment string, key *ecdsa.PrivateKey) Request {
 	t.Helper()
 	signed := signShared(t, m, key)
-	type created struct {
-		req Request
-		err error
-	}
 	ctx := context.Background()
 	start := fake.Now()
-	answered := make(chan created, 1)
-	go func() {
-		req, err := m.Create(ctx, enrollment, signed, "")
-		answered <- created{req: req, err: err}
-	}()
+	answered := onItsOwn(func() (Request, error) { return m.Create(ctx, enrollment, signed, "") })
 	testwait.Until(t, "Create to ask Dispatch for ACME-1's assignee", func() ([]string, bool) {
 		asked := assignees.keys()
 		return asked, slices.Contains(asked, "ACME-1")
 	})
 	select {
 	case got := <-answered:
-		t.Fatalf("Create answered %+v, %v before the assignee read's bound passed; want it to wait for that bound", got.req, got.err)
+		t.Fatalf("Create answered %+v, %v before the assignee read's bound passed; want it to wait for that bound", got.value, got.err)
 	default:
 	}
 	fake.AwaitArmedAt(t, "the assignee read's bound", start.Add(assigneeBound))
 	fake.Advance(assigneeBound)
 	got := testwait.Receive(t, "Create's answer once the assignee read's bound has passed", answered)
-	requireSharedPending(t, got.req, got.err)
-	return got.req
+	requireSharedPending(t, got.value, got.err)
+	return got.value
 }
 
 // listsFor reports whether GET /v1/pending's list for login holds recordID. It reads both of

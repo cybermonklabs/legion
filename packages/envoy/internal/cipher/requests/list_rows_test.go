@@ -135,15 +135,14 @@ func TestAQuestionAHiddenRowAskedIsAskedOnceForTheList(t *testing.T) {
 
 // listUnderTest is one of the two lists a reader's rows are read on: signed makes a pod of its own
 // (runtime) whose rows land on the list and signs it a request object with reason, and create
-// makes that object's row and answers its id, or why it made none (row does both); listed is the
-// ids outsider's list answers, and read the same ids or the list's error; key is the attribute a
-// rowUnansweredMessage line names a row under. create and read call no method of t, so they may
-// run off the test goroutine.
+// makes that object's row and answers its id, or why it made none (row does both); read answers
+// the ids outsider's list answers, or the list's error, and listed the same ids, failing t on an
+// error; key is the attribute a rowUnansweredMessage line names a row under. create and read call
+// no method of t, so they may run off the test goroutine.
 type listUnderTest struct {
 	name   string
 	signed func(t *testing.T, m *Machine, runtime, reason string) (pod, object string)
 	create func(ctx context.Context, m *Machine, pod, object string) (string, error)
-	listed func(t *testing.T, m *Machine) []string
 	read   func(ctx context.Context, m *Machine) ([]string, error)
 	key    string
 }
@@ -157,6 +156,17 @@ func (l listUnderTest) row(t *testing.T, m *Machine, runtime, reason string) str
 		t.Fatalf("the row whose reason is %q: %v", reason, err)
 	}
 	return id
+}
+
+// listed is the ids outsider's list on l answers, read on t's context, and fails t when the list
+// answers an error.
+func (l listUnderTest) listed(t *testing.T, m *Machine) []string {
+	t.Helper()
+	ids, err := l.read(t.Context(), m)
+	if err != nil {
+		t.Fatalf("%s of %s: %v", l.name, outsider, err)
+	}
+	return ids
 }
 
 // listsUnderTest are the pending list, whose rows are requests of pods that name no person
@@ -176,7 +186,6 @@ var listsUnderTest = []listUnderTest{
 			}
 			return *req.RecordID, nil
 		},
-		listed: func(t *testing.T, m *Machine) []string { return pendingRecords(t, m, outsider) },
 		read: func(ctx context.Context, m *Machine) ([]string, error) {
 			pending, err := m.PendingForApprover(ctx, outsider, PendingStates{})
 			ids := make([]string, 0, len(pending))
@@ -201,7 +210,6 @@ var listsUnderTest = []listUnderTest{
 			}
 			return *req.GrantID, nil
 		},
-		listed: func(t *testing.T, m *Machine) []string { return approverGrants(t, m, outsider) },
 		read: func(ctx context.Context, m *Machine) ([]string, error) {
 			grants, err := m.GrantsForApprover(ctx, outsider)
 			ids := make([]string, 0, len(grants))
@@ -255,72 +263,40 @@ type rowEvent struct {
 	err    error
 }
 
-// rowEvents sets m's row seams to report on the channel it answers, which has room for a wait and
-// a read of each of rows. The seams run on the list's goroutines, which must not wait on the
-// test, so a report that finds no room is dropped, and t fails once it ends, naming how many were.
-func rowEvents(t *testing.T, m *Machine, rows int) <-chan rowEvent {
-	events := make(chan rowEvent, 2*rows)
-	var dropped atomic.Int32
-	report := func(e rowEvent) {
-		select {
-		case events <- e:
-		default:
-			dropped.Add(1)
-		}
-	}
-	m.testRowWaits = func(_, row string) { report(rowEvent{row: row}) }
+// rowEvents sets m's row seams to add each of their reports to the stream it answers. The seams
+// run on the list's goroutines, and Add never waits on the test, so no report is lost.
+func rowEvents(m *Machine) *testwait.Stream[rowEvent] {
+	events := &testwait.Stream[rowEvent]{}
+	m.testRowWaits = func(_, row string) { events.Add(rowEvent{row: row}) }
 	m.testRowRead = func(_, row string, listed bool, err error) {
-		report(rowEvent{row: row, read: true, listed: listed, err: err})
+		events.Add(rowEvent{row: row, read: true, listed: listed, err: err})
 	}
-	t.Cleanup(func() {
-		if n := dropped.Load(); n > 0 {
-			t.Errorf("the list's row seams dropped %d reports past room for one wait and one read of each of its %d rows; want each row to wait at most once and be read once", n, rows)
-		}
-	})
 	return events
 }
 
-// awaitReads waits through testwait.Receive until each of rows has reported on events that its
-// read has ended, passing over every other report.
-func awaitReads(t *testing.T, events <-chan rowEvent, rows ...string) {
+// awaitReads waits through testwait.Next until each of rows has reported on events that its read
+// has ended, passing over every other report.
+func awaitReads(t *testing.T, events *testwait.Stream[rowEvent], rows ...string) {
 	t.Helper()
 	unread := map[string]bool{}
 	for _, row := range rows {
 		unread[row] = true
 	}
+	what := fmt.Sprintf("the read of each of %v to end", rows)
 	for len(unread) > 0 {
-		if e := testwait.Receive(t, fmt.Sprintf("the read of each of %v to end", rows), events); e.read {
-			delete(unread, e.row)
-		}
+		e := testwait.Next(t, what, events, func(e rowEvent) bool { return e.read && unread[e.row] })
+		delete(unread, e.row)
 	}
 }
 
-// listAnswer is what a list read on a goroutine of its own answers.
-type listAnswer struct {
-	ids []string
-	err error
-}
-
-// readOnItsOwn reads outsider's list on m on a goroutine of its own, on t's context, and answers
-// the channel its answer comes on.
-func readOnItsOwn(t *testing.T, m *Machine, list listUnderTest) <-chan listAnswer {
-	ctx := t.Context()
-	answered := make(chan listAnswer, 1)
-	go func() {
-		ids, err := list.read(ctx, m)
-		answered <- listAnswer{ids: ids, err: err}
-	}()
-	return answered
-}
-
-// endOwnRowsClock checks that the list read on answered, begun at start on fake, has not answered
-// yet, moves fake past the list's clock for its reader's own rows (listOwnRowsBound) once the
-// list has armed it, and answers the ids the list then answers.
-func endOwnRowsClock(t *testing.T, fake *clocktest.Fake, start time.Time, answered <-chan listAnswer) []string {
+// endOwnRowsClock checks that the list read on answered (onItsOwn), begun at start on fake, has
+// not answered yet, moves fake past the list's clock for its reader's own rows (listOwnRowsBound)
+// once the list has armed it, and answers the ids the list then answers.
+func endOwnRowsClock(t *testing.T, fake *clocktest.Fake, start time.Time, answered <-chan callAnswer[[]string]) []string {
 	t.Helper()
 	select {
 	case got := <-answered:
-		t.Fatalf("the list answered %v, %v before its clock for its reader's own rows ran out; want it to wait for the rows naming SLOW until then", got.ids, got.err)
+		t.Fatalf("the list answered %v, %v before its clock for its reader's own rows ran out; want it to wait for the rows naming SLOW until then", got.value, got.err)
 	default:
 	}
 	fake.AwaitArmedAt(t, "the list's clock for its reader's own rows", start.Add(listOwnRowsBound))
@@ -329,7 +305,17 @@ func endOwnRowsClock(t *testing.T, fake *clocktest.Fake, start time.Time, answer
 	if got.err != nil {
 		t.Fatalf("the list: %v", got.err)
 	}
-	return got.ids
+	return got.value
+}
+
+// requireOwnRowsClockInsideListWindow fails t unless the list's clock for its reader's own rows
+// (listOwnRowsBound) ends at least 500 ms inside the time Dispatch gives a list
+// (dispatchListWindow).
+func requireOwnRowsClockInsideListWindow(t *testing.T) {
+	t.Helper()
+	if listOwnRowsBound > dispatchListWindow-500*time.Millisecond {
+		t.Fatalf("listOwnRowsBound is %s; want at most %s, inside the %s Dispatch gives a list", listOwnRowsBound, dispatchListWindow-500*time.Millisecond, dispatchListWindow)
+	}
 }
 
 // TestRowsWaitingOnAStalledProjectHoldNoQuestionSlot: 20 rows whose reasons name SLOW, which
@@ -344,9 +330,7 @@ func endOwnRowsClock(t *testing.T, fake *clocktest.Fake, start time.Time, answer
 // a slot: TestARowWaitingOnAnotherRowsQuestionHoldsNoSlot does, on the memo itself.
 func TestRowsWaitingOnAStalledProjectHoldNoQuestionSlot(t *testing.T) {
 	t.Parallel()
-	if listOwnRowsBound > dispatchListWindow-500*time.Millisecond {
-		t.Fatalf("listOwnRowsBound is %s; want at most %s, inside the %s Dispatch gives a list", listOwnRowsBound, dispatchListWindow-500*time.Millisecond, dispatchListWindow)
-	}
+	requireOwnRowsClockInsideListWindow(t)
 	for _, c := range listsUnderTest {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -354,10 +338,11 @@ func TestRowsWaitingOnAStalledProjectHoldNoQuestionSlot(t *testing.T) {
 			stall, team, slow := stalledRowsFirst(t, m, c, 20)
 			fake := clocktest.New(time.Now())
 			m.Clock = fake
-			events := rowEvents(t, m, len(slow)+1)
+			events := rowEvents(m)
 
+			ctx := t.Context()
 			start := fake.Now()
-			answered := readOnItsOwn(t, m, c)
+			answered := onItsOwn(func() ([]string, error) { return c.read(ctx, m) })
 			testwait.Receive(t, "the question about SLOW to reach Dispatch", stall.arrived)
 			awaitReads(t, events, team)
 			listed := endOwnRowsClock(t, fake, start, answered)
@@ -571,18 +556,16 @@ func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 				logtest.SetDefault(t, capture)
 				fake := clocktest.New(time.Now())
 				m.Clock = fake
-				events := rowEvents(t, m, len(slow)+1)
+				events := rowEvents(m)
 
+				ctx := t.Context()
 				start := fake.Now()
-				answered := readOnItsOwn(t, m, c)
+				answered := onItsOwn(func() ([]string, error) { return c.read(ctx, m) })
 				testwait.Receive(t, "the question about SLOW to reach Dispatch", stall.arrived)
 				if k.listed {
 					awaitReads(t, events, team)
 				} else {
-					var first rowEvent
-					for first.row != team {
-						first = testwait.Receive(t, "the TEAM row's first report: its wait for one of the list's places", events)
-					}
+					first := testwait.Next(t, "the TEAM row's first report: its wait for one of the list's places", events, func(e rowEvent) bool { return e.row == team })
 					if first.read {
 						t.Fatalf("the list read the TEAM row, %s, (listed %v, %v) beside %d rows waiting on SLOW; want it to wait for one of the list's %d places until the list's clock runs out", team, first.listed, first.err, k.stalled, listRowsAtOnce)
 					}

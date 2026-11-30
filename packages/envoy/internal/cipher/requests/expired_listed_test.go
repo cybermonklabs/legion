@@ -33,11 +33,7 @@ func listedStates(t *testing.T, m *Machine, login string, states PendingStates) 
 	if err != nil {
 		t.Fatalf("PendingForApprover(%s, %+v): %v", login, states, err)
 	}
-	out := make([]string, len(rows))
-	for i, row := range rows {
-		out[i] = listing(row.RecordID, row.State)
-	}
-	return out
+	return listings(rows)
 }
 
 // listedRow is login's row for recordID in the states asked; ok is false when the list does not
@@ -58,6 +54,15 @@ func listedRow(t *testing.T, m *Machine, login string, states PendingStates, rec
 
 // listing is one "<record id>=<state>" row as listedStates writes it.
 func listing(recordID, state string) string { return recordID + "=" + state }
+
+// listings is rows as listedStates writes them: each "<record id>=<state>", in the list's order.
+func listings(rows []PendingSummary) []string {
+	out := make([]string, len(rows))
+	for i, row := range rows {
+		out[i] = listing(row.RecordID, row.State)
+	}
+	return out
+}
 
 // pastDeadline moves request requestID's pending_expires_at an hour into the past, as though its
 // deadline had passed with no sweep run since, and answers the deadline it now has.

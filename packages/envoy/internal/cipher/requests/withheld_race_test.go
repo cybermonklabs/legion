@@ -39,12 +39,13 @@ func lateAutomaticGrants(t *testing.T, m *Machine) int {
 // The load is 18 workers of 8 rounds each on 6 sessions. Against a reverse lock order
 // (dispatch://INFRA-6804/artifact/mutant-lock-order-patch, version 1: revokeJudged takes the grant
 // for update before lockSessionEnrollments) the test failed 31 of 40 runs at 8 rounds (95% Wilson
-// interval 62-88%), against 30 of 40 at the former 60 rounds (60-86%); main's code passed 20 of 20
-// at 8 rounds. 8 rounds is the smallest load at which it, and every larger load measured, fails no
-// less often than at 60: 4 rounds failed 29 of 40, 2 rounds 23, 1 round 7; fewer sessions caught
-// it no more often (2 sessions: 26 to 32 of 40). Measured in a build Job on 4 CPUs with CI's
-// Postgres image, flags and superuser URL, one process a run, no -race, amd64 where CI's leg runs
-// arm64 (dispatch://INFRA-6804/artifact/plan-md, "The race tests against the reverted code").
+// interval 62-88%), against 30 of 40 at 60 rounds, the load the test ran before (60-86%); the code
+// without the reversal passed 20 of 20 at 8 rounds. 8 rounds is the smallest load at which it, and
+// every larger load measured, fails no less often than at 60: 4 rounds failed 29 of 40, 2 rounds
+// 23, 1 round 7; fewer sessions caught it no more often (2 sessions: 26 to 32 of 40). Measured in
+// a build Job on 4 CPUs with CI's Postgres image, flags and superuser URL, one process a run, no
+// -race, amd64 where CI's leg runs arm64 (dispatch://INFRA-6804/artifact/plan-md, "The race tests
+// against the reverted code").
 func TestCreateAndRevokeByApproverUnderLoadNeverDeadlockOrFail(t *testing.T) {
 	t.Parallel()
 	m, enr0, key0, operator := newFixture(t)
@@ -191,12 +192,13 @@ func TestReverseLockOrderAgainstRevokeByApproverDeadlocks(t *testing.T) {
 // The load is 4 sessions of 6 racers each. Against the reverted withhold
 // (dispatch://INFRA-6804/artifact/mutant-withhold-patch, version 1: lockLiveEnrollment reads the
 // enrollment without `for share`) the test failed 100 of 100 runs at 4 sessions, and 40 of 40 at
-// every size measured from 2 to 120; main's code passed 20 of 20 at 4. The first session of a run
-// never failed it (40 of 40 passed at 1 session), so 4 sessions give three that race; the 95%
-// lower bound of the failure rate at 4 sessions is 97.0% (100 of 100, one-sided Clopper-Pearson),
-// against 92.8% at the former 120 (40 of 40). Measured in a build Job on 4 CPUs with CI's Postgres
-// image, flags and superuser URL, one process a run, no -race, amd64 where CI's leg runs arm64
-// (dispatch://INFRA-6804/artifact/plan-md, "The race tests against the reverted code").
+// every size measured from 2 to 120; the code without the reversal passed 20 of 20 at 4. The first
+// session of a run never failed it (40 of 40 passed at 1 session), so 4 sessions give three that
+// race; the 95% lower bound of the failure rate at 4 sessions is 97.0% (100 of 100, one-sided
+// Clopper-Pearson), against 92.8% at 120 sessions, the load the test ran before (40 of 40).
+// Measured in a build Job on 4 CPUs with CI's Postgres image, flags and superuser URL, one process
+// a run, no -race, amd64 where CI's leg runs arm64 (dispatch://INFRA-6804/artifact/plan-md, "The
+// race tests against the reverted code").
 func TestRequestsRacingTheWithholdOnFreshSessions(t *testing.T) {
 	t.Parallel()
 	m, _, _, operator := newFixture(t)

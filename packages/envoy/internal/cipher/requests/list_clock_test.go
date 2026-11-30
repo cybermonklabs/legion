@@ -82,9 +82,7 @@ func (s *stallFor) States(ctx context.Context, projects []string) (map[string]pr
 // grant list each do so.
 func TestAStalledProjectLeavesOffOnlyTheRowsNamingIt(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
-	if listOwnRowsBound > dispatchListWindow-500*time.Millisecond {
-		t.Fatalf("listOwnRowsBound is %s; want at most %s, inside the %s Dispatch gives a list", listOwnRowsBound, dispatchListWindow-500*time.Millisecond, dispatchListWindow)
-	}
+	requireOwnRowsClockInsideListWindow(t)
 	reasons := []string{"TEAM-1: rotate the deploy key", "rotate the wiki key", stalledProject + "-1: rotate the slow key"}
 	for _, c := range listsUnderTest {
 		t.Run(c.name, func(t *testing.T) {
@@ -101,10 +99,11 @@ func TestAStalledProjectLeavesOffOnlyTheRowsNamingIt(t *testing.T) {
 			logtest.SetDefault(t, capture)
 			fake := clocktest.New(time.Now())
 			m.Clock = fake
-			events := rowEvents(t, m, len(ids))
+			events := rowEvents(m)
 
+			ctx := t.Context()
 			start := fake.Now()
-			answered := readOnItsOwn(t, m, c)
+			answered := onItsOwn(func() ([]string, error) { return c.read(ctx, m) })
 			testwait.Receive(t, "the question about SLOW to reach Dispatch", stall.arrived)
 			awaitReads(t, events, team, plain)
 			listed := endOwnRowsClock(t, fake, start, answered)
