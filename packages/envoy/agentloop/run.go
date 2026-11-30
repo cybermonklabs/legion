@@ -23,6 +23,8 @@ import (
 	openaisdk "github.com/openai/openai-go/v3"
 	openaiopt "github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/responses"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // placeholderKey is the key each vendor client is built with; the run's transport puts the
@@ -54,7 +56,16 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 	messages := append(history, input...)
 
-	transport := newModelTransport(req.Model.Endpoint, req.Final, req.Log)
+	// Every wait of the run is on one clock: Bounds.Time, armed below, and the transport's one
+	// retry, whose pause runs on it and which reads the run's time left from end on it. The nil
+	// check is no cmp.Or: cmp.Or compares the interfaces, which panics on a caller's clock whose
+	// type is not comparable.
+	var c Clock = clock.Real()
+	if req.Clock != nil {
+		c = req.Clock
+	}
+	end := c.Now().Add(req.Bounds.Time)
+	transport := newModelTransport(req.Model.Endpoint, req.Final, req.Log, c, end)
 	model, options, err := languageModel(req, transport.client())
 	if err != nil {
 		return Result{}, err
@@ -100,7 +111,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		opts = append(opts, aisdk.WithTools(set))
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, req.Bounds.Time)
+	runCtx, cancel := c.WithTimeout(ctx, req.Bounds.Time)
 	defer cancel()
 	r.cancel = cancel
 	for {
