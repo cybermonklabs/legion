@@ -161,7 +161,8 @@ def patch_paths(path):
                 continue
             if not name.startswith(prefix) or not relative_path(name[2:]):
                 raise ValueError('diff paths must use a/<path> and b/<path>')
-            paths[name[2:]] = creates_file
+            name = name[2:]
+            paths[name] = paths.get(name, False) or creates_file
     if not paths:
         raise ValueError('expected a unified diff with a/<path> and b/<path> headers')
     return paths
@@ -176,6 +177,10 @@ def manifest_path(value):
 def fault_patch_paths(model, root):
     for _, fault in Validator(root).array(model['faults'], 'faults'):
         yield manifest_path(fault['patch'])
+
+
+def nearest_existing_parent(root, path):
+    return next(parent for parent in path.parents if (root / parent).is_dir())
 
 
 def validation_paths(model, root):
@@ -195,7 +200,7 @@ def validation_paths(model, root):
             path = Path(name)
             if creates_file and not (root / path).exists():
                 # The target does not exist until the patch is applied.
-                path = next(parent for parent in path.parents if (root / parent).is_dir())
+                path = nearest_existing_parent(root, path)
             yield path, 'fault patch target'
     for _, item in array(model['inputs'], 'inputs'):
         yield manifest_path(item['path']), 'input path'
@@ -223,9 +228,14 @@ def model_manifest_reads(root, *, patches_only=False):
                 full = root / path
                 if full.is_file():
                     found.append((path.as_posix(), model_id, role))
-                elif not patches_only and full.is_dir():
+                else:
+                    if not full.exists():
+                        # A deletion or rename can leave the manifest pointing at the old path.
+                        path = nearest_existing_parent(root, path)
+                    elif patches_only or not full.is_dir():
+                        continue
                     found.append(((path / '**').as_posix(), model_id, role))
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         # The manifest check reports malformed input. Do not stop CI filter generation.
         return []
     return found
@@ -491,7 +501,7 @@ class Validator:
 def read_manifest(root):
     try:
         data = json.loads((root / MANIFEST).read_text())
-    except (OSError, ValueError) as err:
+    except (OSError, ValueError, RecursionError) as err:
         raise UsageError(f'manifest: {err}') from err
     top = Validator(root)
     top.fields(data, '', 'schema models')

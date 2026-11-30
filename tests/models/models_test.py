@@ -3,6 +3,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+from fnmatch import fnmatchcase
 import io
 import json
 import os
@@ -409,7 +410,9 @@ class ManifestTest(unittest.TestCase):
         (parent / 'README.md').touch()
         target = 'packages/example/new/subdir/file'
         patch_file = self.root / self.model['faults'][0]['patch']
-        patch_file.write_text(f'--- /dev/null\n+++ b/{target}\n@@ -0,0 +1 @@\n+new\n')
+        patch_file.write_text(f'--- /dev/null\n+++ b/{target}\n@@ -0,0 +1 @@\n+new\n'
+                              f'--- a/{target}\n+++ b/{target}\n@@ -1 +1 @@\n-new\n+updated\n')
+        self.assertTrue(models.patch_paths(patch_file)[target])
         self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
         reads = models.model_manifest_reads(self.root)
         self.assertIn(('packages/example/**', 'fixture', 'fault patch target'), reads)
@@ -419,6 +422,12 @@ class ManifestTest(unittest.TestCase):
         self.assert_no_derived_reads()
         self.manifest.write_text('{not JSON')
         self.assert_no_derived_reads()
+
+    def test_derived_reads_are_empty_when_manifest_is_too_deep(self):
+        self.manifest.write_text('[' * 100000)
+        for patches_only in (False, True):
+            with self.subTest(patches_only=patches_only):
+                self.assert_no_derived_reads(patches_only=patches_only)
 
     def test_derived_reads_are_empty_when_an_entry_has_the_wrong_shape(self):
         for invalid in ({'id': None}, {'faults': None}, {'code': 'not-a-list'}, {'faults': {}}):
@@ -432,19 +441,44 @@ class ManifestTest(unittest.TestCase):
                 self.manifest.write_text(json.dumps(dict(self.data, models=[self.model, second])))
                 self.assert_no_derived_reads()
 
-    def assert_no_derived_reads(self):
+    def assert_no_derived_reads(self, *, patches_only=False):
         with redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()) as stdout:
-            self.assertEqual(models.model_manifest_reads(self.root), [])
+            self.assertEqual(models.model_manifest_reads(self.root, patches_only=patches_only), [])
         self.assertEqual((stdout.getvalue(), stderr.getvalue()), ('', ''))
 
-    def test_derived_reads_omit_nonexistent_paths(self):
+    def test_derived_reads_use_parent_for_nonexistent_paths(self):
         existing = self.fixture + '/fixture.qnt'
-        missing = self.fixture + '/mistyped.qnt'
+        missing = self.fixture + '/missing/subdir/mistyped.qnt'
         self.model['code'] = [existing, missing]
         self.manifest.write_text(json.dumps(self.data))
-        reads = {glob for glob, _, _ in models.model_manifest_reads(self.root)}
-        self.assertIn(existing, reads)
-        self.assertNotIn(missing, reads)
+        reads = models.model_manifest_reads(self.root)
+        self.assertIn((existing, 'fixture', 'modelled code path'), reads)
+        self.assertIn((self.fixture + '/**', 'fixture', 'modelled code path'), reads)
+        self.assertNotIn(missing, {glob for glob, _, _ in reads})
+
+    def test_derived_reads_use_parent_for_nonexistent_fault_patch_in_both_modes(self):
+        parent = self.root / 'packages/example'
+        parent.mkdir(parents=True)
+        (parent / 'README.md').touch()
+        self.model['faults'][0]['patch'] = 'packages/example/faults/missing.patch'
+        self.manifest.write_text(json.dumps(self.data))
+        for patches_only in (False, True):
+            with self.subTest(patches_only=patches_only):
+                reads = models.model_manifest_reads(self.root, patches_only=patches_only)
+                self.assertIn(('packages/example/**', 'fixture', 'fault patch'), reads)
+
+    def test_derived_reads_match_code_path_after_rename(self):
+        old = 'packages/example/original.go'
+        source = self.root / old
+        source.parent.mkdir(parents=True)
+        source.touch()
+        self.model['code'] = [old]
+        self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
+        source.rename(source.with_name('renamed.go'))
+        reads = models.model_manifest_reads(self.root)
+        self.assertTrue(any(fnmatchcase(old, glob) for glob, _, role in reads if role == 'modelled code path'),
+                        reads)
+        self.assert_refused('code[0]', 'path does not exist')
 
 
 class TlcRunCountTest(unittest.TestCase):
