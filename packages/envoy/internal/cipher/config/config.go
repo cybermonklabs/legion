@@ -2700,7 +2700,8 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	// callerKinds is each kind of account BROKER_API_ACCOUNTS and BROKER_NATS_SERVICES name.
+	// callerKinds is each kind of account BROKER_API_ACCOUNTS and the edge-listener entries of
+	// BROKER_NATS_SERVICES name.
 	callerKinds := map[identity.Kind]bool{}
 	for _, entry := range callers {
 		// A caller's name is an authority and not a label — it decides which of the broker's

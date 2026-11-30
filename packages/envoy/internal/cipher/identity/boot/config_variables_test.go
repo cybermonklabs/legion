@@ -600,19 +600,6 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 		// broker reads after its NATS services: a Google audience with no Google caller beside a
 		// lease out of range, and beside a BROKER_POD_OPERATORS entry of no form, is refused for
 		// the audience.
-		// A Google service of the NATS auth service that is no edge listener is no caller of the API,
-		// so it does not count as the Google caller an audience needs.
-		{
-			path: "BROKER_GOOGLE_OIDC_AUDIENCE/a-nats-service-is-no-caller",
-			site: "config.go:3733",
-			env: map[string]string{
-				"BROKER_GOOGLE_OIDC_AUDIENCE": "example-aud",
-				"BROKER_NATS_GOOGLE_AUDIENCE": "envoy-nats-google",
-				"BROKER_NATS_SERVICES":        "jsread/-/*=google:example-fleet@example-project.iam.gserviceaccount.com",
-			},
-			nats:    true,
-			refusal: "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted",
-		},
 		{
 			path:    "BROKER_GOOGLE_OIDC_AUDIENCE/no-caller-before-the-lease",
 			site:    "config.go:3733",
@@ -625,6 +612,19 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 			site:    "config.go:3733",
 			env:     map[string]string{"BROKER_GOOGLE_OIDC_AUDIENCE": "example-aud", "BROKER_POD_OPERATORS": "not-an-entry"},
 			nats:    false,
+			refusal: "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted",
+		},
+		// A Google service of the NATS auth service that is no edge listener is no caller of the API,
+		// so it does not count as the Google caller an audience needs.
+		{
+			path: "BROKER_GOOGLE_OIDC_AUDIENCE/a-nats-service-is-no-caller",
+			site: "config.go:3733",
+			env: map[string]string{
+				"BROKER_GOOGLE_OIDC_AUDIENCE": "example-aud",
+				"BROKER_NATS_GOOGLE_AUDIENCE": "envoy-nats-google",
+				"BROKER_NATS_SERVICES":        "jsread/-/*=google:example-fleet@example-project.iam.gserviceaccount.com",
+			},
+			nats:    true,
 			refusal: "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted",
 		},
 		{

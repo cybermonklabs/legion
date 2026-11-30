@@ -211,7 +211,7 @@ func (p *Provider) Listings() []exchange.Listing {
 	return append([]exchange.Listing(nil), p.listings...)
 }
 
-// Decide answers a pod's trade (Pod).
+// Decide answers a pod's trade (pod).
 func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	if trade.TokenType != SubjectTokenType {
 		return exchange.Claims{}, fmt.Errorf("kubernetes: the %s token type is not one this provider decides", trade.TokenType)
