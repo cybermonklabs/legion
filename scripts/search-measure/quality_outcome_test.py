@@ -123,6 +123,19 @@ class OutcomeTest(unittest.TestCase):
         self.assertIn(f"{BAR} first later full-search result: 2", keywords)
         self.assertIn(f"Judge {SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}: 0 judge calls", keywords)
 
+    def test_outcome_refuses_a_later_run_with_missing_queries(self):
+        missing = {"A02", "C01"}
+        write_saved_run(self.later["full"], {"mode": "full", "set_version": 1},
+                        [line for line in self.clean if line["id"] not in missing])
+        with patch("score_set.ReadOnlyDispatch", return_value=self.client):
+            out, err = self.invoke(["outcome", "--set-issue", ISSUE, "--set-file", str(self.set_file),
+                                    "--baseline", str(self.baseline), "--later-full", str(self.later["full"]),
+                                    "--later-keywords", str(self.later["keywords_only"]), "--no-judge",
+                                    "--judgments", str(self.grades)], expected=1)
+        self.assertEqual(out, "")
+        for qid in missing:
+            self.assertRegex(err, rf"\b{qid}\b")
+
     def test_a_later_query_that_failed_on_both_tries_is_named_with_its_error_and_counted(self):
         # SC2 and SC4 of INFRA-6680's spec v11 and cs-production of its Verification v10: a later
         # search that answered 503 on both tries is scored as an empty answer, named with the error

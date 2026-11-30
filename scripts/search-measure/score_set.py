@@ -25,7 +25,7 @@ from quality_judge import (add_judge_arguments, check_judge_family, grade_runs, 
 from quality_outcome import baseline_label, date_exclusions, later_label, report_outcome
 from quality_run import MODES, RunRefused, read_baseline_answers, read_saved_run, run_set, standing_request
 from quality_score import (TOP, ScoreRefused, UngradedItems, failure_summary, format_failed_counts, group_failure_counts,
-                           merge_candidate, paired_differences, prepare_rankings, score_runs)
+                           merge_candidate, paired_differences, prepare_rankings, score_runs, validate_run_queries)
 from quality_set import CLASSES, REFERENCE_SET_ISSUE, SetRefused, item_key, read_set
 
 
@@ -190,6 +190,7 @@ def _score(args):
         version = runs[label].header["set_version"]
         if version != query_set.version:
             raise ScoreRefused(f"{label}: set version {version} does not match {query_set.version}")
+    validate_run_queries(query_set, runs)
     items = _item_reads(client, args)
     options = {"removed_owners": reference_tree(client), "owner_of": items.owner, "seed": args.seed}
     selected = {label: runs[label] for label in args.compare or ()}
@@ -264,11 +265,12 @@ def _report_outcome(args, query_set, later, artifacts, client, scratch):
             replace(query, pool=original.get(query.id, {}) | query.pool) for query in query_set.queries
         ])
 
+    groups = [{baseline_label(mode): baseline[mode], later_label(mode): later[mode]} for mode in MODES]
+    runs = {label: run for group in groups for label, run in group.items()}
+    validate_run_queries(query_set, runs)
     items = _item_reads(client, args)
     removed_owners = reference_tree(client)
     late, unknown = date_exclusions(later, items, removed_owners)
-    groups = [{baseline_label(mode): baseline[mode], later_label(mode): later[mode]} for mode in MODES]
-    runs = {label: run for group in groups for label, run in group.items()}
     remove_items = {later_label(mode): late for mode in MODES}
     offline = args.set_file and args.no_judge and not args.judge_model
     computed = _grade_runs(args, grading_set, None if offline else artifacts, items, runs,
@@ -404,6 +406,7 @@ def _gate(args):
     whole = {mode: read_pair(mode, pair, "whole change") for mode, pair in whole.items()}
     steps = {name: {mode: read_pair(mode, pair, f"step {name}") for mode, pair in modes.items()}
              for name, modes in steps.items()}
+    validate_run_queries(query_set, {f"{mode} run {path}": run for (mode, path), run in runs.items()})
     items = _item_reads(client, args)
     removed_owners = reference_tree(client)
     # A scratch set can score with its stored grades without a prompt or gateway.

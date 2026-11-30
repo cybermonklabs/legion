@@ -136,12 +136,31 @@ class PreparedRankings:
         return pairs
 
 
+def validate_run_queries(query_set, runs):
+    """Require every run, including each baseline mode, to cover the scored set."""
+    query_ids = {query.id for query in query_set.queries}
+    errors = []
+    for label, run in runs.items():
+        answer_ids = {line["id"] for line in run.lines}
+        for qid in sorted(answer_ids - query_ids):
+            errors.append(f"{label}: answer for query {qid} not in the set")
+        missing = sorted(query_ids - answer_ids)
+        if missing:
+            details = ", ".join(missing[:20])
+            if len(missing) > 20:
+                details += f" (and {len(missing) - 20} more)"
+            errors.append(f"{label}: missing queries: {details}")
+    if errors:
+        raise ScoreRefused("\n".join(errors))
+
+
 def prepare_rankings(query_set, runs, *, removed_owners=(), remove_items=(), owner_of=None):
     """Apply exclusions before selecting the exact result rows to grade and score.
 
     A mapping in remove_items filters only the named runs, not the stored pool.
     An iterable filters every run and the stored pool.
     """
+    validate_run_queries(query_set, runs)
     if isinstance(remove_items, Mapping):
         run_removals, remove_items = remove_items, ()
     else:
@@ -151,9 +170,7 @@ def prepare_rankings(query_set, runs, *, removed_owners=(), remove_items=(), own
     queries = {query.id: query for query in query_set.queries}
     owners = {}
     for by_id in lines.values():
-        for qid, line in by_id.items():
-            if qid not in queries:
-                raise ScoreRefused(f"answer for query {qid} not in the set")
+        for line in by_id.values():
             for result in line["results"]:
                 if result.get("owner"):
                     owners[item_key(result["kind"], result["id"])] = result["owner"]
@@ -177,8 +194,8 @@ def prepare_rankings(query_set, runs, *, removed_owners=(), remove_items=(), own
     for qid, query in queries.items():
         stored[qid] = [key for key in query.pool if kept(key)]
         for label, by_id in lines.items():
-            line = by_id.get(qid)
-            results = line["results"] if line and standing_request(line) is not None else []
+            line = by_id[qid]
+            results = line["results"] if standing_request(line) is not None else []
             keyed = ((item_key(result["kind"], result["id"]), result) for result in results)
             excluded = run_removals.get(label, ())
             ranked[label][qid] = list(islice((row for row in keyed if row[0] not in excluded and kept(row[0])), TOP))
@@ -229,9 +246,9 @@ def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(), remov
         per_query, ranks, failed_queries = {}, {}, {}
         degraded = 0
         for qid in queries:
-            line = lines[label].get(qid)
-            request = standing_request(line) if line else None
-            if line is not None and request is None:
+            line = lines[label][qid]
+            request = standing_request(line)
+            if request is None:
                 failed_queries[qid] = line["requests"]
             degraded += run.mode == "full" and request is not None and bool(request.get("degraded"))
             keys = [key for key, _ in ranked[label][qid] if key in pools[qid]]

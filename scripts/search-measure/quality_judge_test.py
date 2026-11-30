@@ -189,11 +189,17 @@ class JudgeTest(unittest.TestCase):
                 self.assertNotIn(self.key.encode(), path.read_bytes(), str(path))
         return completed.stdout, completed.stderr
 
+    def write_run(self, path, line):
+        set_path = self.directory / f"{ISSUE}.1.set-v1.jsonl.gz"
+        queries = read_set(set_path.read_bytes(), ISSUE).queries
+        lines = [line, *(answer(query.id) for query in queries if query.id != line["id"])]
+        write_saved_run(path, {"mode": "full", "set_version": 1}, lines)
+
     def score(self, *args, expected=0, line=None):
         path = self.directory / "run.gz"
         if line is None:
             line = answer("A001", EXTRA_A, EXTRA_B)
-        write_saved_run(path, {"mode": "full", "set_version": 1}, [line])
+        self.write_run(path, line)
         return self.command("score", "--set-issue", ISSUE, "--run", f"trial={path}", "--cache",
                             str(self.directory / "cache"), "--gateway-key-env", KEY_ENV, "--no-save", *args,
                             expected=expected)
@@ -277,9 +283,10 @@ class JudgeTest(unittest.TestCase):
         baseline = self.directory / "baseline.gz"
         full = [f"issue:ACME-{index}" for index in range(1, 12)]
         baseline.write_bytes(gzip.compress(json_lines(*(
-            {"id": "A001", "mode": mode, "ts": STAMP, "status": 200, "took_ms": 4,
+            {"id": qid, "mode": mode, "ts": STAMP, "status": 200, "took_ms": 4,
              "degraded": None, "results": [[key, key[6:]] for key in keys]}
-            for mode, keys in (("full", full), ("keywords_only", ["issue:ACME-12"]))
+            for mode, hits in (("full", full), ("keywords_only", ["issue:ACME-12"]))
+            for qid, keys in (("A001", hits), ("A002", []), ("P001", []))
         ))))
 
         def reply(payload):
@@ -348,7 +355,7 @@ class JudgeTest(unittest.TestCase):
 
         self.reply = reply
         path = self.directory / "held-run.gz"
-        write_saved_run(path, {"mode": "full", "set_version": 1}, [answer("A001", EXTRA_B, ITEM)])
+        self.write_run(path, answer("A001", EXTRA_B, ITEM))
         options = ["--run", f"held={path}"]
         line = answer("A003", EXTRA_A, ITEM)
         out, _ = self.score(*options, line=line)
@@ -474,7 +481,7 @@ class JudgeTest(unittest.TestCase):
         line["results"][0]["block_id"] = "first"
         other["results"][0]["block_id"] = "later"
         other_path = self.directory / "other.gz"
-        write_saved_run(other_path, {"mode": "full", "set_version": 1}, [other])
+        self.write_run(other_path, other)
         self.score("--run", f"other={other_path}", line=line)
         self.assertEqual(len(self.calls), 1)
         self.assertIn(first, self.calls[0]["messages"][1]["content"])

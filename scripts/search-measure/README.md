@@ -135,7 +135,12 @@ The set's Dispatch issue holds `set-v<N>.jsonl.gz`, `judge-prompt.md`, and `judg
 `score` normally uploads those answers as `answers-<label>.jsonl.gz` to the set's issue, where `production` also saves its runs.
 The set's issue also holds `baseline-answers.jsonl.gz`.
 
-A search with no successful request scores as an empty answer.
+Each saved run and each baseline mode must have one answer line per query in the scored set.
+`score`, `outcome`, and `gate` (including a dry run) refuse a run with missing or extra queries.
+They print the offending query IDs to stderr, exit non-zero, and report no scores or verdict.
+A saved run's last request for each query must be HTTP 200 or 5xx.
+Otherwise, the reader refuses the run and reports each affected query ID with its last status or transport error class.
+A final HTTP 5xx with no successful request scores as an empty answer.
 Each measure line gives the failed-query count for its group.
 `score` and `gate` list failed tuning query IDs and give only the count for held-out queries.
 `production` and `outcome` list all failed queries and the error or HTTP status of each attempt.

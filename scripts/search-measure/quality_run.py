@@ -38,6 +38,10 @@ def standing_request(line):
     return next((request for request in reversed(line["requests"]) if request["status"] == 200), None)
 
 
+def _valid_last_status(status):
+    return type(status) is int and (status == 200 or 500 <= status < 600)
+
+
 def _gzip_rows(path, label):
     try:
         with gzip.open(path, "rt", encoding="utf-8") as stream:
@@ -67,6 +71,7 @@ def read_saved_run(path) -> SavedRun:
         raise RunRefused("saved run header: expected a saved_run object with a mode and set_version")
     lines = []
     seen = set()
+    invalid_statuses = []
     for number, line in enumerate(rows, 2):
         qid = line.get("id")
         if not isinstance(qid, str) or not qid or qid in seen:
@@ -75,6 +80,16 @@ def read_saved_run(path) -> SavedRun:
         if (not isinstance(requests, list) or not 1 <= len(requests) <= 2
                 or any(not isinstance(row, dict) or 'status' not in row for row in requests)):
             raise RunRefused(f"saved run query {qid}: expected one or two requests with statuses")
+        seen.add(qid)
+        last = requests[-1]
+        status = last["status"]
+        if not _valid_last_status(status):
+            if status is None:
+                failure = last.get("error") or "transport error (null status)"
+            else:
+                failure = f"HTTP status {status}"
+            invalid_statuses.append(f"saved run query {qid}: last try {failure}")
+            continue
         if (not isinstance(results, list) or any(
                 not isinstance(row, dict) or not isinstance(row.get("id"), str)
                 or not isinstance(row.get("kind"), str) or row.get("rank") != rank
@@ -82,8 +97,9 @@ def read_saved_run(path) -> SavedRun:
             raise RunRefused(f"saved run query {qid}: expected results in rank order")
         if results and standing_request(line) is None:
             raise RunRefused(f"saved run query {qid}: results without a 200 answer")
-        seen.add(qid)
         lines.append(line)
+    if invalid_statuses:
+        raise RunRefused("\n".join(invalid_statuses))
     return SavedRun(header, lines)
 
 
@@ -240,7 +256,7 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
             if request["status"] == 200:
                 break
         status = request["status"]
-        if status != 200 and not (status is not None and 500 <= status < 600):
+        if not _valid_last_status(status):
             failure = request["error"] or f"HTTP status {status}"
             raise RunRefused(f"query {qid}: last try {failure}")
         lines.append({"id": qid, "requests": requests, "results": results})
