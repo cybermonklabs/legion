@@ -783,9 +783,7 @@ func TestSignInTakesEffectAfterAMachineCache(t *testing.T) {
 	t.Setenv(cipherclient.BrokerURLVar, signInBroker.server.URL)
 	t.Setenv(cipherclient.SessionVar, "")
 	forceMetadataMachine(t)
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	signInForTest(t, issuer)
 	signIn := signInBroker.liveEnrollment()
 
 	r.mustUse()

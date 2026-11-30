@@ -6,9 +6,7 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,13 +39,11 @@ func TestATypedWriteOnALapsedSignInRegistersItAgainAndIsChecked(t *testing.T) {
 				t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
 				t.Setenv(cipherclient.SessionVar, "")
 				forceMetadataMachine(t)
-				if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-					t.Fatalf("login: %v", err)
-				}
+				signInForTest(t, issuer)
 				store := cipherclient.SignIns(os.Getenv)
 				first, err := store.Choose("")
 				if err != nil {
-					t.Fatalf("the sign-in login kept: %v", err)
+					t.Fatalf("the sign-in setup kept: %v", err)
 				}
 				broker.lapse()
 

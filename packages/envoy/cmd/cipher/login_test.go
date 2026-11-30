@@ -31,9 +31,11 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // loginBroker is the token, enrollment and session endpoints `agent-secrets login` and the
@@ -315,13 +317,11 @@ func TestASignInWhoseLeaseLapsedRegistersItselfAgain(t *testing.T) {
 	forceMetadataMachine(t)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
 
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	signInForTest(t, issuer)
 	store := cipherclient.SignIns(os.Getenv)
 	first, err := store.Choose("")
 	if err != nil {
-		t.Fatalf("the sign-in login kept: %v", err)
+		t.Fatalf("the sign-in setup kept: %v", err)
 	}
 	broker.lapse()
 
@@ -355,6 +355,7 @@ func TestASignInWhoseLeaseLapsedRegistersItselfAgain(t *testing.T) {
 // stderr as it did for the first: two lines here, one for each enrollment, since the renewal
 // directory's place is taken by a file.
 func TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	const person = "ada@example.com"
 	broker := newLoginBroker(t)
 	issuer := loginIssuer(t, person)
@@ -365,9 +366,7 @@ func TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed(t *testing.T) {
 	t.Setenv(cipherclient.SessionVar, "")
 	forceMetadataMachine(t)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	signInForTest(t, issuer)
 	store := cipherclient.SignIns(os.Getenv)
 	if err := os.WriteFile(store.RenewalDir(person), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -394,6 +393,7 @@ func TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed(t *testing.T) {
 // person's own session name, answered the credential's expiry. A machine told of no sign-in
 // client trades nothing and answers errSignInUnrenewable, which the renewer stops trading on.
 func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	const person = "ada@example.com"
 	broker := newLoginBroker(t)
 	issuer := loginIssuer(t, person)
@@ -402,9 +402,7 @@ func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
 	t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
 	t.Setenv(cipherclient.SessionVar, "")
 	forceMetadataMachine(t)
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	signInForTest(t, issuer)
 	record, err := cipherclient.SignIns(os.Getenv).Choose("")
 	if err != nil {
 		t.Fatal(err)
@@ -420,7 +418,7 @@ func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
 	}
 	want := cipherclient.SessionFor(record)
 	if traded := broker.tradedSessions(); len(traded) != 2 || traded[1] != want {
-		t.Fatalf("the broker was traded under %q; want login's trade and the renewer's, both under %q", traded, want)
+		t.Fatalf("the broker was traded under %q; want the registration's trade and the renewer's, with the latter under %q", traded, want)
 	}
 
 	t.Setenv(cipherclient.SignInClientIDVar, "")
@@ -439,6 +437,7 @@ func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
 // reads the file the command read and goes through, as the command's own did. Kept as it came,
 // the path names a file under / that is not there, and every trade of the renewer fails.
 func TestARenewerTradesWithTheFilesItsCommandNamedRelatively(t *testing.T) {
+	// Not parallel: it changes the working directory and environment of the whole process.
 	const person = "ada@example.com"
 	broker := newLoginBroker(t)
 	issuer := loginIssuer(t, person)
@@ -447,9 +446,7 @@ func TestARenewerTradesWithTheFilesItsCommandNamedRelatively(t *testing.T) {
 	t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
 	t.Setenv(cipherclient.SessionVar, "")
 	forceMetadataMachine(t)
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	signInForTest(t, issuer)
 	record, err := cipherclient.SignIns(os.Getenv).Choose("")
 	if err != nil {
 		t.Fatal(err)
@@ -492,6 +489,80 @@ func loginIssuer(t *testing.T, person string) *oidctest.Issuer {
 	t.Setenv(cipherclient.SignInClientIDVar, clientID)
 	t.Setenv(cipherclient.SignInClientSecretFileVar, writeLoginFile(t, "client-secret", clientSecret))
 	return issuer
+}
+
+// signInForTest sets up a sign-in without waiting the device-code poll's minimum interval.
+// It uses cipherclient.SignInFlow and DeviceFlow.Start, redeems the test issuer's approved code
+// once, then uses cipherclient.PersonOf and registerSignInSession to keep the sign-in.
+// Tests of the login itself must call login instead.
+func signInForTest(t *testing.T, issuer *oidctest.Issuer) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	flow, err := cipherclient.SignInFlow(clientGetenv)
+	if err != nil {
+		t.Fatalf("read the sign-in client: %v", err)
+	}
+	if flow == nil || flow.Issuer != issuer.URL() {
+		t.Fatal("the sign-in client must be configured for the test issuer")
+	}
+	authorization, err := flow.Start(ctx)
+	if err != nil {
+		t.Fatalf("start the device sign-in: %v", err)
+	}
+	if err := issuer.ApproveDeviceCode(authorization.UserCode); err != nil {
+		t.Fatalf("approve the device sign-in: %v", err)
+	}
+
+	form := url.Values{
+		"grant_type":    {"urn:ietf:params:oauth:grant-type:device_code"},
+		"device_code":   {authorization.DeviceCode},
+		"client_id":     {flow.ClientID},
+		"client_secret": {flow.ClientSecret},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, issuer.URL()+"/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatalf("make the device token request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := flow.HTTP.Do(req)
+	if err != nil {
+		t.Fatalf("redeem the approved device code: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("redeem the approved device code: HTTP %d, want 200", resp.StatusCode)
+	}
+	var token struct {
+		IDToken      string `json:"id_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&token); err != nil {
+		t.Fatalf("read the device token answer: %v", err)
+	}
+	if token.IDToken == "" || token.RefreshToken == "" {
+		t.Fatal("the device token answer must carry both an ID token and a refresh token")
+	}
+	person, err := cipherclient.PersonOf(token.IDToken)
+	if err != nil {
+		t.Fatalf("read the person from the ID token: %v", err)
+	}
+
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatalf("make the sign-in box key: %v", err)
+	}
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatalf("read the sign-in box key's thumbprint: %v", err)
+	}
+	record := cipherclient.SignInRecord{
+		Person: person, Issuer: flow.Issuer, ClientID: flow.ClientID,
+		RefreshToken: token.RefreshToken, BoxKey: string(keyPEM(key)), Thumbprint: thumbprint,
+		SignedInAt: time.Now().UTC(),
+	}
+	if _, err := registerSignInSession(ctx, record, key); err != nil {
+		t.Fatalf("register the sign-in session: %v", err)
+	}
 }
 
 // writeLoginFile writes content into a file of the test's own directory and answers its path.
@@ -558,9 +629,7 @@ func TestASignInsFailedTradeNamesOnlyTheCureOfItsClass(t *testing.T) {
 			t.Setenv(cipherclient.SessionVar, "")
 			forceMetadataMachine(t)
 			t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
-			if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-				t.Fatalf("login: %v", err)
-			}
+			signInForTest(t, issuer)
 			broker.lapse()
 			broker.refuseTrades(tc.status, tc.body)
 
