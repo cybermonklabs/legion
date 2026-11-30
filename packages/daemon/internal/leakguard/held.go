@@ -41,8 +41,9 @@ var readsNoConfigFile = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/de
 // id (isObjectID) holds nothing. One cat-file --batch-check in dir, fetching nothing, is handed
 // each remaining sha as "<sha> <sha>" and prints the object it resolves to, then the asked sha;
 // a sha holds only where git resolved it to itself as a commit. A sha dir lacks prints
-// "<sha> missing", and a full-length id of the other hash, which git reads as a ref name,
-// resolves to another id, so neither holds.
+// "<sha> missing", and a full-length id of the other hash resolves to another id, so neither
+// holds: git reads 64 digits in a SHA-1 repository as a ref name, and 40 digits in a SHA-256
+// repository as a ref name or an abbreviated id.
 func (g *Guard) advertised(ctx context.Context, dir, url string) (not string, err error) {
 	if url == "" {
 		return "", errors.New("the hook was handed no URL, so there is no destination to read")
@@ -131,9 +132,11 @@ func againstDir(dir, url string) string {
 }
 
 // isObjectID accepts 40 or 64 lower-case hex digits, a full SHA-1 or SHA-256 as Git prints it, so
-// cat-file never reads the destination's output as a revision name, a revision expression, an
-// abbreviated sha or a sha in capitals. It cannot tell the two hashes apart: advertised's echo
-// comparison keeps out a full-length id of the other hash, which git would read as a ref name.
+// a revision name, a revision expression, a sha in capitals and a sha shorter than 40 digits hold
+// nothing. It cannot tell the two hashes apart, and cat-file reads a full-length id of the other
+// hash as something else: 64 digits in a SHA-1 repository as a ref name, and 40 digits in a
+// SHA-256 repository as a ref name or an abbreviated id. advertised's echo comparison keeps both
+// out.
 func isObjectID(id string) bool {
 	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
 }
