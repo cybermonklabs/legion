@@ -398,11 +398,18 @@ func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
 // xact_start with the start time of the session's last finished client statement. Census must not
 // count such an idle session as a long transaction, while still reporting a genuine open one.
 //
-// The test triggers the exact PostgreSQL behaviour deterministically with LISTEN/NOTIFY: listener
-// runs LISTEN, sits idle past the bound, and stops reading its socket (with a small receive buffer
-// so TCP flow control backpressures quickly even on kernels with large autotuned receive buffers);
-// notifier floods the channel until ProcessIncomingNotify blocks on ClientWrite and pg_stat_activity
-// shows listener as idle with xact_start past the bound.
+// The test triggers the exact PostgreSQL behaviour with LISTEN/NOTIFY: listener runs LISTEN, sits
+// idle past the bound, and stops reading its socket (with a small receive buffer so TCP flow
+// control backpressures quickly even on kernels with large autotuned receive buffers); notifier
+// floods the channel until ProcessIncomingNotify blocks on ClientWrite and pg_stat_activity shows
+// listener as idle with xact_start past the bound. A round of ProcessIncomingNotify sends the
+// notifications the queue held when it began, and a transaction's notifications join the queue
+// together at its commit, so each flood is one statement of about 7 MB: far more than the socket
+// buffers between the backend and listener take, a userland proxy's among them. A proxy's buffers
+// can still drain while the census runs and let the round end, and a census that read listener in
+// no transaction proves nothing, so the census counts only when listener reads blocked on
+// ClientWrite, idle and stale past the bound both before and after it; a census it did not hold
+// across is run again, after another flood.
 func TestCensusDoesNotReportAnIdleSessionShowingAStaleTransactionStart(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -481,7 +488,9 @@ func TestCensusDoesNotReportAnIdleSessionShowingAStaleTransactionStart(t *testin
 	}
 
 	notifier := connect(t, ctx, dbURL)
-	readListener := func() (string, *time.Duration, string) {
+	// readListener says what listener's activity reads, its xact_start's age, and whether it is
+	// blocked on ClientWrite, idle with an xact_start past the bound.
+	readListener := func() (string, time.Duration, bool) {
 		t.Helper()
 		var st, wait string
 		var age *time.Duration
@@ -491,38 +500,45 @@ func TestCensusDoesNotReportAnIdleSessionShowingAStaleTransactionStart(t *testin
 		).Scan(&st, &age, &wait); err != nil {
 			t.Fatalf("read listener activity: %v", err)
 		}
-		return st, age, wait
+		if age == nil {
+			return fmt.Sprintf("listener pid %d reads state=%q age=<nil> wait_event=%q", listenerPID, st, wait), 0, false
+		}
+		reading := fmt.Sprintf("listener pid %d reads state=%q age=%v wait_event=%q", listenerPID, st, *age, wait)
+		return reading, *age, st == idleState && *age >= bound && wait == "ClientWrite"
 	}
 	// The listener shows idle with a stale xact_start for as long as ProcessIncomingNotify runs, which
 	// is only a moment while its socket still takes the notifications. Only a listener blocked on its
-	// full socket (wait_event ClientWrite) keeps that state until its client reads, which it never
-	// does here, so the census below reads the same state.
-	testwait.Until(t, "listener to block on ClientWrite, idle with a stale xact_start past the bound", func() (string, bool) {
-		if _, err := notifier.Exec(ctx,
-			"select pg_notify('idle_xact_probe', repeat('x', 7000) || g::text) from generate_series(1, 200) g",
-		); err != nil {
-			t.Fatalf("send notify batch: %v", err)
+	// full socket (wait_event ClientWrite) keeps that state, until the buffers between it and its
+	// client, which reads nothing here, take the rest of its round; so each attempt runs the census
+	// only between two reads that find it blocked.
+	var report *Report
+	var staleAge time.Duration
+	testwait.Until(t, "a census that listener reads blocked on ClientWrite, idle with a stale xact_start past the bound, both before and after", func() (string, bool) {
+		reading, _, blocked := readListener()
+		if !blocked {
+			if _, err := notifier.Exec(ctx,
+				"select pg_notify('idle_xact_probe', repeat('x', 7000) || g::text) from generate_series(1, 1000) g",
+			); err != nil {
+				t.Fatalf("send notify flood: %v", err)
+			}
+			if reading, _, blocked = readListener(); !blocked {
+				return "before Census " + reading, false
+			}
 		}
-		st, age, wait := readListener()
-		if st == idleState && age != nil && *age >= bound && wait == "ClientWrite" {
-			return fmt.Sprintf("state=%q age=%v wait_event=%q", st, *age, wait), true
+		censused, err := Census(ctx, censusConn, nil, "schema_migrations", CensusOptions{LongTransaction: bound})
+		if err != nil {
+			t.Fatalf("Census: %v", err)
 		}
-		return fmt.Sprintf("state=%q age=%v wait_event=%q", st, age, wait), false
+		reading, age, blocked := readListener()
+		if !blocked {
+			return "after Census " + reading, false
+		}
+		report, staleAge = censused, age
+		return "after Census " + reading, true
 	})
-
-	report, err := Census(ctx, censusConn, nil, "schema_migrations", CensusOptions{LongTransaction: bound})
-	if err != nil {
-		t.Fatalf("Census: %v", err)
-	}
-
-	// Confirm the idle backend still carried its stale xact_start across the whole census read.
-	st, age, wait := readListener()
-	if st != idleState || age == nil || *age < bound {
-		t.Fatalf("after Census listener pid %d reads state=%q age=%v wait_event=%q; the stale xact_start did not hold across the census", listenerPID, st, age, wait)
-	}
 
 	if len(report.LongTransactions) != 1 || report.LongTransactions[0].PID != holderPID {
 		t.Fatalf("LongTransactions = %v, want only holder pid %d (idle listener pid %d had stale xact_start age %v)",
-			report.LongTransactions, holderPID, listenerPID, *age)
+			report.LongTransactions, holderPID, listenerPID, staleAge)
 	}
 }
