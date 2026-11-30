@@ -1549,17 +1549,26 @@ interface LaidPayload {
  * catch-up's kept decision says it in its row (texts.DecisionMark), so its answer's block does
  * not. The row is where every decision says it, also one whose words the event left out, which
  * no block draws. What the holders name is read once for each holder, however many words it
- * holds. A `role` that names the reader (the card's topic ends in `-<role>`) is not shown: the
- * reader knows its own role. A payload with no `words` object, as a daemon before that object
- * writes, shows every field, and so does a payload whose `words` object has a key that is no
- * path, or whose path names a list's item or a field that holds no string: the daemon writes no
- * such key, and its words have no block to go in.
+ * holds. A `role` that names the reader itself is not shown, for the reader knows its own role:
+ * the card's topic is the role topic of the payload's own issue, which ends in
+ * `-<issue lower-cased>-<role>` (`roleToken`, packages/contracts/src/legion-roles.ts), or, for a
+ * payload that names no issue as a daemon before that field writes, in `-<role>`. A `role` on any
+ * other topic stays: a notice about a child's own architect reaches the architect above it, and
+ * its `role: architect` says which of the child's roles it is about. A payload with no `words`
+ * object, as a daemon before that object writes, shows every field, and so does a payload whose
+ * `words` object has a key that is no path, or whose path names a list's item or a field that
+ * holds no string: the daemon writes no such key, and its words have no block to go in.
  */
 function daemonFields(
   payload: Readonly<Record<string, unknown>>,
   topics: readonly (string | undefined)[]
 ): LaidPayload {
   const named = payload["words"];
+  const issue = payload["issue"];
+  // The end of the card's topic that names the reader's own role: `-<role>` for a payload that
+  // names no issue, else the role topic of that issue's own role.
+  const ownRoleEnd = (role: string): string =>
+    typeof issue === "string" && issue !== "" ? `-${issue.toLowerCase()}-${role}` : `-${role}`;
   const paths = isObject(named) && !Array.isArray(named) ? named : undefined;
   // `Object.fromEntries` defines each key as an own field, `__proto__` too: JSON.parse makes it an
   // own key, and an assignment would take it as the object's prototype.
@@ -1569,7 +1578,7 @@ function daemonFields(
         !(
           key === "role" &&
           typeof value === "string" &&
-          topics.some((topic) => topic?.endsWith(`-${value}`) === true)
+          topics.some((topic) => topic?.endsWith(ownRoleEnd(value)) === true)
         )
     )
   );

@@ -3925,7 +3925,7 @@ describe("what a card carries", () => {
 
   test("a daemon card shows its fields as lines and keeps its summary", () => {
     // A checks-red to the architect, as a daemon before this change wrote it: its role names the
-    // reader, whose topic ends in that role.
+    // reader, and the topic is the role topic of its own issue.
     const checksRed = {
       kind: "checks-red",
       role: "architect",
@@ -3957,36 +3957,56 @@ describe("what a card carries", () => {
       passed: 12,
       list_passed: "gh pr checks 4211 --repo example-org/example-repo",
     };
-    const cards = [
+    // A notice about a child's own architect reaches the architect above it (the daemon's owner
+    // walk starts at the parent for it): `issue` is the child, and `role: architect` names the
+    // child's role that died, not the reader's own session. The reader is the architect of
+    // INFRA-3686, on that issue's role topic, so the card keeps the role.
+    const ownerRestart = {
+      kind: "worker-died",
+      role: "architect",
+      phase: "accepting",
+      issue: "INFRA-3691",
+      failure: { cause: "launch_failures", launchFailures: { count: 3, limit: 4 } },
+      owner_restart: "now",
+    };
+    const cards: {
+      readonly topic: string;
+      readonly summary: string;
+      readonly payload: Readonly<Record<string, unknown>>;
+      readonly shown: Readonly<Record<string, unknown>>;
+    }[] = [
       {
         topic: `notifications.role.${architectRole}`,
         summary: "checks-red on INFRA-3686",
         payload: checksRed,
         shown: { ...checksRed, role: undefined },
-        readerRole: "architect",
       },
       {
         topic: `notifications.role.${architectRole}`,
         summary: "phase-finished on INFRA-3686",
         payload: unkeyed,
         shown: unkeyed,
-        readerRole: "architect",
       },
       {
         topic: "notifications.role.legion-infra-infra-3686-implementer",
         summary: "ci-settled on INFRA-3686",
         payload: settled,
         shown: settled,
-        readerRole: "implementer",
+      },
+      {
+        topic: `notifications.role.${architectRole}`,
+        summary: "worker-died on INFRA-3691",
+        payload: ownerRestart,
+        shown: ownerRestart,
       },
     ];
 
-    for (const { topic, summary, payload, shown, readerRole } of cards) {
+    for (const { topic, summary, payload, shown } of cards) {
       const content = renderInbound(daemonMessage(topic, summary, payload), reader, topic).content;
       const card = cardOf<Record<string, unknown>>(content);
 
       expect(card.envoy.from, summary).toBe("agent");
-      expect(card.envoy.summary, summary).toBe(`${payload.kind} on INFRA-3686`);
+      expect(card.envoy.summary, summary).toBe(summary);
       expect(card.envoy.message, summary).toEqual(JSON.parse(JSON.stringify(shown)));
       // Each field is a line of the encoder's form under `message:`, and no value is one quoted
       // string with its new lines escaped.
@@ -3997,8 +4017,9 @@ describe("what a card carries", () => {
       expect(content, summary).toContain(lines);
       expect(content, summary).not.toContain("\\n");
       expect(card.blocks, summary).toEqual([]);
-      // No field names the reader's own role.
-      expect(content, summary).not.toMatch(new RegExp(`^ +role: ${readerRole}$`, "m"));
+      // A `role` is a line of the fields only where the card keeps it: not where it names the
+      // reader itself, on its own issue's role topic.
+      expect<unknown>(/^ {4}role: (.+)$/m.exec(content)?.[1], summary).toBe(shown["role"]);
     }
     const settledCard = renderInbound(
       daemonMessage(
@@ -4243,11 +4264,21 @@ describe("what a card carries", () => {
       }
 
       // A payload published as an object: its fields as lines under `message:`, less `words` and
-      // less each field whose words `words` names, which is drawn in a block after the fields.
+      // less each field whose words `words` names, which is drawn in a block after the fields, and
+      // less a `role` that names the reader itself on its own issue's role topic (`topic`): the
+      // reader knows its own role. A payload that names no issue has its topic end in the role.
       if (sample.payload === undefined) throw new Error(`${label}: the sample has no payload`);
       const named = sample.payload.words ?? {};
       const paths = Object.keys(named);
-      const shown = without(sample.payload, new Set(["words", ...paths]));
+      const { role, issue } = sample.payload;
+      const readerOwn =
+        isLegionRole(sample.reader) &&
+        role === sample.reader &&
+        (issue === undefined || issue === sample.issue);
+      const shown = without(
+        sample.payload,
+        new Set(["words", ...paths, ...(readerOwn ? ["role"] : [])])
+      );
       expect(envoy.message, label).toEqual(shown);
       const lines = head.split("\n");
       const opens = lines.indexOf("  message:");

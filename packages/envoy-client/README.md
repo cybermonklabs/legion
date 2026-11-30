@@ -57,9 +57,13 @@ command: the `envoy_send` and `envoy_publish` descriptions say how to reply from
 message's words follow the fields whole in a `<message>` block, JSON text too, so no key of the
 message reads as a field of the card. A notice or role message of the Legion daemon
 (`from: agent`) keeps its `<kind> on <KEY>` summary and shows its payload's fields as lines under
-`message`, in the payload's order. It leaves out a `role` that names the reader, whose topic ends
-in `-<role>`. Each field that the payload's `words` object names, by its path in the payload
-(`summary`, or `kept[1].answer` for a field inside a list), is drawn in a block with the author
+`message`, in the payload's order. It leaves out a `role` that names the reader itself, where the
+card's topic is the role topic of the payload's own issue (it ends in `-<issue>-<role>`, the issue
+lower-cased; for a payload that names no issue, in `-<role>`). It keeps a `role` that names another
+session of the reader's role, such as the `role: architect` of a notice about a child's own
+architect, which reaches the architect above it. Each field that the payload's `words` object
+names, by its path in the payload (`summary`, or `kept[1].answer` for a field inside a list), is
+drawn in a block with the author
 and the time `words` gives, and `words` itself is not shown. The block's name is the field's name
 with each character other than an ASCII letter, a digit or `_` written as `_`, and `_` before a
 leading digit, and its `field` attribute gives the path where that name is not the path. A path

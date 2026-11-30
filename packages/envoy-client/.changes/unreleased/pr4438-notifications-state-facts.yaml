@@ -55,3 +55,6 @@ body: |-
   The notices that Envoy's inbound path is unavailable or restored state their fields alone
   (`outage`, and `error` while it is unavailable), and `envoy_inbox`'s description gives the step
   for each kind of outage.
+  A daemon card leaves out a `role` only where it names the reader itself, on its own issue's role
+  topic, and keeps a `role` that names another session of the reader's role, such as the
+  `role: architect` of a notice about a child's own architect, which reaches the architect above it.
