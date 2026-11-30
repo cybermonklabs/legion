@@ -194,7 +194,8 @@ func seedPierAndQuay(t *testing.T, r *refresherRig) time.Time {
 	if err := delivery.UpsertPullRequest(ctx, pool, delivery.DeliveryPullRequest{
 		Repo: quayRepo, Number: 1, Title: "PIER-1: change the pier", URL: "https://github.com/" + quayRepo + "/pull/1", Author: "dev-ana",
 		CreatedAt: new(at(8)), MergedAt: new(at(9)), Sessions: []string{},
-		Attribution: &delivery.AttributionInputs{TitleKeys: []string{"PIER-1"}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{}},
+		Attribution: &delivery.AttributionInputs{TitleKeys: []string{"PIER-1"}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{},
+			BodyTrailerKeys: []string{}, CommitTrailerKeys: []string{}},
 	}); err != nil {
 		t.Fatalf("write %s#1: %v", quayRepo, err)
 	}
