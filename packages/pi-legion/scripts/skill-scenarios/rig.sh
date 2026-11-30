@@ -2658,7 +2658,7 @@ label_tree_text() {
 # each direction. A difference fails, naming what differs.
 cmd_unpatch_holds() {
   [ $# = 2 ] || fail "usage: rig.sh unpatch-holds <name> <patch>"
-  local dir=$work/label-trees/$1 patch want got commit staged index why differ status
+  local dir=$work/label-trees/$1 patch want got commit staged index why differ
   patch=$(realpath -e -- "$2") || fail "the patch $2 does not exist"
   [ -f "$dir/label-tree" ] || fail "no label tree $1 under $work/label-trees"
   want=$(git -C "$dir/tree" apply --numstat "$patch" | awk -F'\t' '{ print $2 "\t" $1 "\t" $3 }')
@@ -2673,10 +2673,11 @@ cmd_unpatch_holds() {
     rm -f "$index"
     fail "cannot put $patch back on the label tree $1: ${why//$'\n'/ }"
   }
-  differ=$(GIT_INDEX_FILE=$index git -C "$dir/tree" diff --cached --name-only "$commit")
-  status=$?
+  differ=$(GIT_INDEX_FILE=$index git -C "$dir/tree" diff --cached --name-only "$commit") || {
+    rm -f "$index"
+    fail "git diff of the label tree $1, with $patch put back, against its commit $commit failed"
+  }
   rm -f "$index"
-  [ "$status" = 0 ] || fail "git diff of the label tree $1, with $patch put back, against its commit $commit failed"
   [ -z "$differ" ] ||
     fail "the label tree $1 with $patch put back is not its commit $commit: they differ in ${differ//$'\n'/, }"
   printf 'the label tree %s differs from its commit in the lines of %s alone: %s\n' "$1" "${patch##*/}" "${got//$'\t'/ }"
