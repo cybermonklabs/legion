@@ -748,6 +748,77 @@ test("writing: answered another refusal, the question shows it, writes nothing m
   }
 });
 
+// INFRA-5613 R1: a chosen write the browser cannot send keeps trying under its key, and the shell's
+// Pending changes offers Stop trying for it, behind this question. The question must not keep the
+// reader from it, as this pull request's Decline dialog no longer does: Escape, Keep as it is and
+// Cancel close the question while the write is out, the write goes on, and a refusal it gets once
+// the question has closed is still shown, outside any dialog. At 36ff372f each of them does
+// nothing while the write is out, so the question stays over the Stop trying it hides.
+test("writing: while the chosen write is out, Escape closes the question, the write goes on, and its later refusal is still shown", async () => {
+  const refusal = fixtureRefusal("browser-only");
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerBy({
+    "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+    "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+    "dry run of done with unlink_children": never,
+    "write of done with include_children": () => write.promise,
+  });
+  const user = userEvent.setup();
+  const surface = renderSurface();
+  try {
+    await surface.start(closeAcme4());
+    await user.click(choice("Move them with it"));
+    await waitFor(() =>
+      expect(requests(statusChanges)).toContain("write of done with include_children")
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(
+      () =>
+        expect(
+          screen.queryByRole("dialog"),
+          "the question stays open while the write is out"
+        ).not.toBeInTheDocument(),
+      { timeout: 2000 }
+    );
+    await act(async () => {
+      write.reject(refusal);
+      await settle();
+    });
+    const shown = await screen.findByRole("alert");
+    expect(shown.closest('[role="dialog"]')).toBeNull();
+    expect(shown).toHaveTextContent(refusal.message);
+    expect(requests(statusChanges).filter((request) => request.startsWith("write"))).toEqual([
+      "write of done with include_children",
+    ]);
+  } finally {
+    surface.unmount();
+  }
+});
+
+test("writing: while the chosen write is out, Keep as it is and Cancel can be pressed and close the question", async () => {
+  const statusChanges = answerBy({
+    "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+    "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+    "dry run of done with unlink_children": never,
+    "write of done with include_children": never,
+  });
+  const user = userEvent.setup();
+  const surface = renderSurface();
+  try {
+    await surface.start(closeAcme4());
+    await user.click(choice("Move them with it"));
+    await waitFor(() =>
+      expect(requests(statusChanges)).toContain("write of done with include_children")
+    );
+    expect(choice("Keep as it is"), "Keep as it is is held while the write is out").toBeEnabled();
+    expect(choice("Cancel"), "Cancel is held while the write is out").toBeEnabled();
+    await user.click(choice("Cancel"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  } finally {
+    surface.unmount();
+  }
+});
+
 test("idle: a PATCH answered 409 PARENT_STATUS_CONFLICT opens the question as a 409 dry run does", async () => {
   const statusChanges = answerBy({
     "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
