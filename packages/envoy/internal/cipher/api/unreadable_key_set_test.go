@@ -43,6 +43,7 @@ const unreadableRetryAfter = "5"
 // newTestServer with a token of its Kubernetes issuer, the operator rows on newHoldRig with the
 // operator's platform token.
 func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
+	t.Parallel()
 	unreadable, refused := newTestServer(t), newTestServer(t)
 	unreadable.podIssuer.FailKeys(http.StatusServiceUnavailable)
 	unreadableHold, refusedHold := newHoldRig(t), newHoldRig(t)
@@ -130,6 +131,7 @@ type bodyTokenRow struct {
 // runs on one server, as TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503's refused
 // rows do: each sets up what it sends itself, and the set stays readable.
 func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
+	t.Parallel()
 	shared := newTestServer(t)
 	for _, row := range []bodyTokenRow{
 		{
@@ -238,6 +240,7 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 // "refused": a token signed by a key the issuer never published, the set readable, is 401
 // ACCOUNT_TOKEN_INVALID with no Retry-After.
 func TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name       string
 		spacing    time.Duration
@@ -272,6 +275,7 @@ func TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp(t *testin
 // never published while the set reads, and the route refuses it 401 ACCOUNT_TOKEN_INVALID, as
 // today.
 func TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
+	t.Parallel()
 	t.Run("POST /v1/oauth/introspect", func(t *testing.T) {
 		t.Run("unreadable", func(t *testing.T) {
 			g := newGoogleCallerServer(t)
@@ -318,6 +322,7 @@ func TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503(t *testing.T)
 // key the issuer never published, the set readable, is 401 TOKEN_INVALID and keeps its address
 // request as it did: once the bucket's ten are spent, the eleventh such login is 429.
 func TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest(t *testing.T) {
+	t.Parallel()
 	burst := api.DefaultLauncherLimits.PerAddress.Burst
 	t.Run("unreadable", func(t *testing.T) {
 		const spacing = 300 * time.Millisecond

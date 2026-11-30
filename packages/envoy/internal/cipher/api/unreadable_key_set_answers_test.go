@@ -31,6 +31,7 @@ const unreadableKeySetAnswersComment = "Each member but this one is the secrets 
 // it writes the file from the server's answers instead, each first held to its shape's assertion
 // (503, Retry-After 5, its code), so no capture records an answer of another kind.
 func TestTheUnreadableKeySetAnswersAreTheFixture(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	ts.podIssuer.FailKeys(http.StatusServiceUnavailable)
 	hold := newHoldRig(t)
