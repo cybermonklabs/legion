@@ -1169,7 +1169,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 			return
 		}
 		if ctx.Err() != nil {
-			m.handOver(ctx, run, run.lost, relayCancelledFor(ctx))
+			m.handOver(run, run.lost, relayCancelledFor(ctx))
 		} else {
 			m.forget(run)
 			run.lost.Stop()
@@ -1229,7 +1229,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 			// run that returned with no hand-over would leave every message it holds to its ack
 			// wait. So it hands them over now, naming the reason the lookup gave.
 			if run.lost != nil && ctx.Err() == nil {
-				m.handOver(ctx, run, run.lost, why)
+				m.handOver(run, run.lost, why)
 				run.lost = nil
 			}
 			return
@@ -1700,7 +1700,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			pull.Stop()
 			return
 		}
-		m.handOver(ctx, run, pull, relayCancelledFor(ctx))
+		m.handOver(run, pull, relayCancelledFor(ctx))
 	}()
 	if start.StreamID == "" {
 		m.logger.Warn("session relay could not read the stream's identity; retrying", slog.String("session_id", sessionID), slog.String("error", bus.ErrNoStreamID.Error()))
@@ -1858,7 +1858,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 // (relayRun.lost). A run the term's end stopped settles its frames first and hands back
 // what the settle leaves unanswered (endFrames, settleStoppedFrames); any other loss returns them
 // at once.
-func (m *sessionRelays) handOver(ctx context.Context, run *relayRun, pull *bus.SessionPull, reason relayCancelReason) {
+func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason relayCancelReason) {
 	sessionID := run.sessionID
 	// The pull is detached before anything is naked. A pull the run gives up can still have a
 	// pull request standing at the server, so a nak sent while that pull is subscribed can be
@@ -1875,7 +1875,7 @@ func (m *sessionRelays) handOver(ctx context.Context, run *relayRun, pull *bus.S
 	// (endFrames, settleStoppedFrames). Every frame the run published was read from the pull's
 	// queue before anything still in it, so the frames are naked first and the queue after, each
 	// in the order it was sent or queued.
-	dropped := m.endFrames(ctx, run)
+	dropped := m.endFrames(run)
 	returned, err := m.release(sessionID, dropped)
 	fromPull, pullErr := pull.Release()
 	returned += fromPull

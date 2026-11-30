@@ -6,7 +6,6 @@ package main
 // read on its own.
 
 import (
-	"context"
 	"log/slog"
 	"time"
 )
@@ -36,10 +35,11 @@ const (
 // its caller, which returns them to the server with a nak (handOver, release). A run that lost its
 // session to the term's end settles them first and hands back what the settle leaves unanswered
 // (settleStoppedFrames, whose doc has that rule); any other loss forgets them at once. The rule
-// reads the term alone, not ctx, the run's context: a run whose own lookup finds the term ended
-// hands its kept pull over while ctx is still live, before the loop cancels it (relay, wanted),
-// and its frames are owed the settle as much as those of a run the term's end cancelled.
-func (m *sessionRelays) endFrames(ctx context.Context, run *relayRun) []*relayFrame {
+// reads the term alone, so the settle holds whenever the term has ended, even while the run's
+// context is still live: a run whose own lookup finds the term ended hands its kept pull over
+// before the loop cancels it (relay, wanted), and its frames are owed the settle as much as those
+// of a run the term's end cancelled.
+func (m *sessionRelays) endFrames(run *relayRun) []*relayFrame {
 	if !m.owned.Load() {
 		return m.settleStoppedFrames(run)
 	}
