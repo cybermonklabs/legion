@@ -73,11 +73,12 @@ interface TaskFrameInput {
   readonly task?: number;
   readonly payload?: string;
   readonly epoch?: string;
+  /** A reply subject, which the listener never gives a task frame; none unless set. */
   readonly reply?: string;
 }
 
 /** A task frame as the listener's task relay publishes one: the four task headers, the value's
- *  bytes as data (none for a delete), and a reply subject under the relay's reply prefix. */
+ *  bytes as data (none for a delete), and no reply subject, since the relay asks nothing. */
 function taskFrame(input: TaskFrameInput): RelayMessage {
   const op = input.op ?? "put";
   const headers: Record<string, string> = {
@@ -91,7 +92,7 @@ function taskFrame(input: TaskFrameInput): RelayMessage {
       input.payload ?? (op === "put" ? JSON.stringify({ task: input.task ?? 4 }) : "")
     ),
     headers: { get: (name) => headers[name] ?? "" },
-    reply: input.reply ?? `_INBOX.relay.task.frame`,
+    ...(input.reply === undefined ? {} : { reply: input.reply }),
   };
 }
 
@@ -367,6 +368,8 @@ describe("task frames", () => {
   test("a task frame reaches onTaskValue and not the host's deliver, and is never answered", () => {
     const { delivery, replies, handed, taskValues, persisted } = setup();
 
+    // Even a frame that carried a reply subject, which the listener never gives one, is answered
+    // nothing.
     delivery.receive(taskFrame({ revision: 12, task: 4, reply: "_INBOX.task-12" }));
     delivery.receive(taskFrame({ revision: 13, op: "delete", reply: "_INBOX.task-13" }));
 

@@ -11,10 +11,12 @@ body: |-
     edge listener (`ENVOY_EDGE_PROJECTS`) runs no task relay, and its user's grant holds none of the
     bucket's reads, so a session at the edge is relayed no task value. No Legion daemon of this
     release writes the bucket.
-    Roll out the envoy-infra release before this listener. Applying the envoy-infra release replaces
-    the VM of a `gcp:NatsHub` that has a `listener`, a `listenerMachineId` or a `daemon: true` user,
-    once, with NATS down while it is replaced, since those users' rendered grants change; a hub with
-    none of them keeps its VM.
+    Roll out the envoy-infra release and the broker's release (`cmd/cipherd`) before this listener:
+    a listener that the broker's NATS auth service admits takes its grant from the broker
+    (`natsgrant.Listener`), and every other listener from envoy-infra's render. Applying the
+    envoy-infra release replaces the VM of a `gcp:NatsHub` that has a `listener`, a
+    `listenerMachineId` or a `daemon: true` user, once, with NATS down while it is replaced, since
+    those users' rendered grants change; a hub with none of them keeps its VM.
 time: 2026-11-30T19:11:41.000000000Z
 custom:
     Issue: pr6554

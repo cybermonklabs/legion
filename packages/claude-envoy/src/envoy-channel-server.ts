@@ -478,19 +478,17 @@ export interface ChannelSessionOptions {
    */
   readonly pluginName: string
   /**
-   * Where the claim's task values go (`ChannelTaskValues`). No caller of this release sets it:
-   * the Legion pane's claim that takes them is dispatch://INFRA-2811's. Left out, a task frame
-   * reaching the session is dropped.
+   * Where the claim's task values go (`ChannelTaskValues`). No caller of this release sets it: the
+   * Legion pane's claim is to take them. Left out, a task frame reaching the session is dropped.
    */
   readonly taskValues?: ChannelTaskValues
 }
 
 /**
- * What the session's relay tells the taker of a claim's task value, if one is set
- * (dispatch://INFRA-2811): each value a task frame relays (`relayed`, the relay's `onTaskValue`),
- * and the relay beginning a new epoch (`epoch`, the first registration answer of each), after
- * which a frame the listener relayed while the session was not subscribed is lost, so the taker is
- * to read its claim's value again.
+ * What the session's relay tells the taker of a claim's task value, if one is set: each value a
+ * task frame relays (`relayed`, the relay's `onTaskValue`), and the relay beginning a new epoch
+ * (`epoch`, the first registration answer of each), after which a frame the listener relayed while
+ * the session was not subscribed is lost, so the taker is to read its claim's value again.
  */
 export interface ChannelTaskValues {
   readonly relayed: (value: RelayTaskValue) => void

@@ -863,9 +863,9 @@ describe("while the start-turn mark names the session", () => {
 });
 
 // A Legion worker's task is a value it takes from the daemon once its host is idle, and the take's
-// turn comes before any card's, the lane kept for the role included. The Legion entry's take
-// (dispatch://INFRA-2811) names the session in the task-turn mark until that task's turn starts
-// or the take is refused or dropped.
+// turn comes before any card's, the lane kept for the role included. The Legion entry's take names
+// the session in the task-turn mark until that task's turn starts or the take is refused or
+// dropped.
 describe("while the task-turn mark names the session", () => {
   for (const mode of ["tui", "rpc"] as const) {
     test(`holds an idle card after the startup phase as a follow-up that starts no turn (${mode}), and wakes for none while the mark holds, reading it again at each poll`, async () => {

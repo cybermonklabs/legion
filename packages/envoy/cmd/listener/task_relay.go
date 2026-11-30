@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -22,8 +21,12 @@ import (
 // of it, and repairs a watch that stopped or no longer follows the bucket: a bucket the Legion
 // daemons have not created yet is looked up once an interval, and a grant that refuses the reads
 // is reported once an interval. Thirty seconds is the self-health monitor's own interval and the
-// session relays' prune interval, so a bucket a daemon creates is relayed from within that long,
-// and a listener whose grant lacks the reads costs one STREAM.INFO and one ERROR line each.
+// session relays' prune interval, so a bucket a daemon creates is relayed from within that long.
+// A listener whose grant lacks the reads pays for each interval with the lookup (one STREAM.INFO),
+// the relay's ERROR line, the bus's "envoy nats async error" line, also at ERROR, for the server's
+// permissions violation (internal/bus's connect.go), and one count in the hub's AuthErrors, which
+// an aws:NatsService's auth-error metric filter takes from the server's Publish Violation line
+// (infra/aws/rendering's metricfilters.go).
 const taskRelayInterval = 30 * time.Second
 
 // taskRelayReadInterval is how long after each whole read of the task bucket that completed the
@@ -112,8 +115,8 @@ type taskRelayed struct {
 // socket (relay_socket.go): no listener publishes one on its relay subject, since the edge runs no
 // task relay and every other listener relays only the sessions whose consumer it relays
 // (sessionRelays.wanted), which an edge session's entry does not name; and the socket forwards only
-// a frame whose reply is a relay receipt naming its session (relayReceiptOf), which a task frame's
-// reply, under a shared listener's own reply inbox (taskFrameReplyToken), is not.
+// a frame whose reply is a relay receipt naming its session (relayReceiptOf), and a task frame
+// carries no reply (sessionRelays.publishTaskFrame).
 //
 // It opens the bucket and never creates it (bus.OpenKeyValue): the Legion daemons create it. A
 // bucket that does not exist yet is waited for quietly, looked up again every interval, with one
@@ -245,15 +248,12 @@ func (r *taskRelay) run() {
 // current connection when the watcher ended, its copy needs a read nothing is making
 // (kvwatch.Watcher.NeedsRead), or reconnected says a reconnect brought a new connection. Both are
 // made under run's context, which stop ends (bus.OpenKeyValue, kvwatch.Watcher.Rewatch). A failure
-// is logged as its kind is (failed), and the next interval or reconnect tries again. The
-// connection's last error is read before the call, so that a refusal an earlier call drew is not
-// read as this one's (newViolation).
+// is logged as its kind is (failed), and the next interval or reconnect tries again.
 func (r *taskRelay) repair(reconnected bool) {
 	conn := r.client.Connection()
 	r.mu.Lock()
 	w := r.watcher
 	r.mu.Unlock()
-	before := conn.LastError()
 	var err error
 	switch {
 	case w == nil:
@@ -264,7 +264,7 @@ func (r *taskRelay) repair(reconnected bool) {
 		return
 	}
 	if err != nil {
-		r.failed(conn, before, err)
+		r.failed(err)
 		return
 	}
 	r.waitLogged, r.failLogged = false, false
@@ -297,12 +297,16 @@ func (r *taskRelay) open(conn *nats.Conn) error {
 	return nil
 }
 
-// failed logs err, a failed open or watch of the bucket on conn, as its kind is logged: a bucket
-// that does not exist yet with one INFO line until the watch is up, a refusal under the listener's
-// grant with one ERROR an interval naming the subject refused, anything else with one WARN until
-// the watch is up. before is conn's last error as it stood before the call (refusedTaskSubject).
+// failed logs err, a failed open or watch of the bucket, as its kind is logged: a bucket that does
+// not exist yet with one INFO line until the watch is up, a refusal under the listener's grant with
+// one ERROR an interval naming the subject refused, anything else with one WARN until the watch is
+// up. The refusal is read from err alone: each request of an open or a watch that the server can
+// refuse ends at once with bus.ErrPublishDenied naming the subject refused, the bucket's lookup
+// (bus.OpenKeyValue), the watch's stream read (bus.KeyValue.ReadStreamState) and its consumer
+// create (bus.KeyValue.WatchKeys) alike, so err names a subject of the task bucket exactly when
+// the server refused the call that failed.
 // A failure an open still in flight at stop brings back is logged by nobody.
-func (r *taskRelay) failed(conn *nats.Conn, before, err error) {
+func (r *taskRelay) failed(err error) {
 	if r.ctx.Err() != nil {
 		return
 	}
@@ -315,7 +319,7 @@ func (r *taskRelay) failed(conn *nats.Conn, before, err error) {
 		}
 		return
 	}
-	if subject, refused := refusedTaskSubject(err, conn, before); refused {
+	if subject, refused := bus.RefusedPublishSubject(err); refused && taskBucketSubject(subject) {
 		if !r.refusalLogged {
 			r.refusalLogged = true
 			r.logger.Error(taskRelayRefusedLine,
@@ -333,39 +337,6 @@ func (r *taskRelay) failed(conn *nats.Conn, before, err error) {
 			slog.String("interval", r.interval.String()),
 			slog.String("error", err.Error()))
 	}
-}
-
-// refusedTaskSubject is the subject of the task bucket the server refused this listener's user,
-// and whether err, a failed open or watch on conn, came of such a refusal. The open's lookup names
-// its refusal itself (bus.OpenKeyValue answers bus.ErrPublishDenied with the subject); a watch's
-// consumer create, whose subject carries a name nats.go makes, draws only silence, so the
-// connection's last error is read for it when the server reported it since before, the last error
-// as it stood before the call (newViolation): the server's violation, which counts when it names a
-// subject of the task bucket, since no other part of the listener sends one.
-func refusedTaskSubject(err error, conn *nats.Conn, before error) (string, bool) {
-	for _, refusal := range []error{err, newViolation(conn, before)} {
-		if refusal == nil {
-			continue
-		}
-		if subject, ok := bus.RefusedPublishSubject(refusal); ok && taskBucketSubject(subject) {
-			return subject, true
-		}
-	}
-	return "", false
-}
-
-// newViolation is conn's last error when it is the server's permissions violation and is not
-// before, the last error as it stood before the call that failed, and nil otherwise. nats.go keeps
-// a connection's last error until a reconnect, and a reload of the server's configuration that
-// grants the bucket's reads changes the grant without one, so a refusal an earlier open or watch
-// drew stays the last error through every later failure on that connection. nats.go records each
-// violation as a new error value, so a refusal this call drew is never before (bus.SameError).
-func newViolation(conn *nats.Conn, before error) error {
-	last := conn.LastError()
-	if !errors.Is(last, nats.ErrPermissionViolation) || bus.SameError(last, before) {
-		return nil
-	}
-	return last
 }
 
 // taskBucketSubject reports whether subject is one a call on the task bucket sends: an API call on
@@ -473,8 +444,8 @@ func (r *taskRelay) relayedTo(key string, sent taskRelayed) {
 
 // publish publishes record, key's record of epoch, to holder as a task frame
 // (sessionRelays.publishTaskFrame): a core message on the holder's relay subject carrying the four
-// legiontasks headers and the value's bytes as the bucket holds them, empty for a delete. No answer
-// the session gives acknowledges anything.
+// legiontasks headers and the value's bytes as the bucket holds them, empty for a delete, and no
+// reply subject, since the relay asks nothing of the session.
 func (r *taskRelay) publish(key, holder, epoch string, record taskRecord) error {
 	header := nats.Header{}
 	header.Set(legiontasks.HeaderClaim, key)

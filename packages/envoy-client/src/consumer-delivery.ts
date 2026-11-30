@@ -544,8 +544,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   }
 
   // A task frame is the claim's task value and nothing of the consumer (`onTaskValue`): it is
-  // handed over and nothing else, not even answered. Its reply subject is the listener's, which
-  // reads no answer to it.
+  // handed over and nothing else, not even answered. The listener sends it with no reply subject,
+  // since it asks nothing of the session.
   const receiveTaskValue = (message: RelayMessage) => {
     if (closed) return;
     const decoded = decodeTaskFrame(message);

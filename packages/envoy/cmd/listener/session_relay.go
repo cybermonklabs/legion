@@ -1776,24 +1776,17 @@ func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, stre
 	return true
 }
 
-// taskFrameReplyToken is the token of every task frame's reply subject under the listener's reply
-// inbox (publishTaskFrame). The task relay asks nothing of the session, and a client that knows
-// task frames answers none; one that does not refuses a frame without the session relay's headers
-// by answering it done (packages/envoy-client's consumer delivery). That answer reaches onReply,
-// which cuts the subject after the reply prefix at its first dot, and so reads session "task" and
-// token "frame". It acts on a token only when a session frame awaits it, and no session frame's
-// token is "frame" (publishFrame's are 26 base32 characters from crypto/rand.Text), so the answer
-// finds no frame and is ignored: it acks no message of the session's consumer.
-const taskFrameReplyToken = "task.frame"
-
 // publishTaskFrame publishes a frame of the task relay (taskRelay.publish), header and data as
 // that relay built them, on sessionID's relay subject, on the session-consumer connection the
-// session's own frames go out on (publishFrame), with a reply subject under the listener's reply
-// inbox whose answers are ignored (taskFrameReplyToken).
+// session's own frames go out on (publishFrame). The frame carries no reply subject, since the
+// task relay asks nothing of the session. A client that does not know task frames (an envoy-client
+// release older than them) answers done to a frame without the session relay's headers when the
+// frame has a reply: under the listener's reply inbox that answer would go where a session's grant
+// admits no publish (natsgrant.Session admits replies only under bus.SessionReplies), and the
+// server would refuse it as a permissions violation.
 func (m *sessionRelays) publishTaskFrame(ctx context.Context, sessionID string, header nats.Header, data []byte) error {
 	return m.delivery.consumers.Publish(ctx, &nats.Msg{
 		Subject: bus.DeliverSubject(sessionID),
-		Reply:   m.replyPrefix + taskFrameReplyToken,
 		Header:  header,
 		Data:    data,
 	})

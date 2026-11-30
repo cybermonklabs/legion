@@ -48,10 +48,10 @@ export type EnvoyTaskSignal =
 export interface EnvoyTaskValues {
   /**
    * The Legion entry's taker of each signal (`src/task-values.ts`), which no plugin of this
-   * release sets: the take is dispatch://INFRA-2811's. One slot, as `roleClaim.regained` is: only
-   * the claim boot that establishes this process's Legion identity is to write it, never an
-   * extension factory, so a `task` subagent's re-bound instance cannot replace the pane's taker.
-   * Undefined until a claim boot sets it; a signal then reaches nobody.
+   * release sets. One slot, as `roleClaim.regained` is: only the claim boot that establishes this
+   * process's Legion identity is to write it, never an extension factory, so a `task` subagent's
+   * re-bound instance cannot replace the pane's taker. Undefined until a claim boot sets it; a
+   * signal then reaches nobody.
    */
   taker: ((signal: EnvoyTaskSignal) => void) | undefined;
 }
@@ -91,12 +91,12 @@ export interface EnvoyPluginInterface {
   readonly taskValues: EnvoyTaskValues;
   /**
    * The session whose task's turn is pending, undefined while none is. No plugin of this release
-   * sets it: the Legion entry's take of a claim's task value (dispatch://INFRA-2811) is to set it
-   * while it holds a value it will ask the daemon to take, until the task's turn starts or the take
-   * is refused or dropped. The Envoy entry reads it (`packages/pi-envoy/src/card-wake.ts`): while
-   * it names the Envoy entry's own live session, a card that finds the session idle starts no
-   * turn, and the wake for it waits, so neither a card nor the lane kept for the role is the turn
-   * the task's take goes into.
+   * sets it: the Legion entry's take of a claim's task value is to set it while it holds a value
+   * it will ask the daemon to take, until the task's turn starts or the take is refused or
+   * dropped. The Envoy entry reads it (`packages/pi-envoy/src/card-wake.ts`): while it names the
+   * Envoy entry's own live session, a card that finds the session idle starts no turn, and the
+   * wake for it waits, so neither a card nor the lane kept for the role is the turn the task's
+   * take goes into.
    */
   taskTurnPending: { readonly session: string } | undefined;
 }

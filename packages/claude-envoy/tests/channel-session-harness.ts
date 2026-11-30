@@ -336,7 +336,7 @@ export class FakeNats implements ChannelConnection {
   /**
    * The owning listener relays a write of the task bucket's key `claim` to `sessionID`'s relay
    * subject: a put of task `task`, or, with none, a delete, at `revision` of the bucket's `epoch`,
-   * with a reply subject of the listener's that reads no answer.
+   * with no reply subject, since the listener's task relay asks nothing of the session.
    */
   emitTaskFrame(
     sessionID: string,
@@ -359,7 +359,6 @@ export class FakeNats implements ChannelConnection {
       data: new TextEncoder().encode(
         frame.task === undefined ? "" : JSON.stringify({ task: frame.task }),
       ),
-      reply: `_INBOX.task.${frame.revision}`,
       headers: { get: (name) => headers.get(name) },
     })
   }

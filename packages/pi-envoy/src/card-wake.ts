@@ -187,18 +187,17 @@ import type {
  * idle, and the turn the take's text starts must come before any card's, the lane the listener
  * kept for the role and handed over at the role's claim included. The plugin interface's
  * task-turn mark (`EnvoyPluginInterface.taskTurnPending`) names the session while the task's turn
- * is pending. No plugin of this release sets it: the Legion entry's take of that value
- * (dispatch://INFRA-2811) is to set it, and to clear it once that turn starts or with no turn,
- * when the take is refused or dropped. While the mark names this session, whatever the startup
- * phase and `ctx.mode`, a card that finds the host idle goes as the startup phase's cards go, a
- * follow-up with no `triggerTurn`, and is owed its wake as a startup card seen while the
- * start-turn mark holds is: a check that finds the host idle sends no wake and reads the mark
- * again every `TASK_TURN_POLL_MS`, since no event tells this module that the mark was cleared
- * with no turn. The task's turn's `agent_end` checks again, which wakes for every held card the
- * task's turn did not read; after a mark cleared with no turn, the next poll wakes for them. The
- * mark has no cap: a take sent again while the daemon is unreachable would hold the cards back for
- * as long as it is, since a card's turn started meanwhile would be the turn the task's take, once
- * answered, is refused for.
+ * is pending. No plugin of this release sets it: the Legion entry's take of that value is to set
+ * it, and to clear it once that turn starts or with no turn, when the take is refused or dropped.
+ * While the mark names this session, whatever the startup phase and `ctx.mode`, a card that finds
+ * the host idle goes as the startup phase's cards go, a follow-up with no `triggerTurn`, and is
+ * owed its wake as a startup card seen while the start-turn mark holds is: a check that finds the
+ * host idle sends no wake and reads the mark again every `TASK_TURN_POLL_MS`, since no event tells
+ * this module that the mark was cleared with no turn. The task's turn's `agent_end` checks again,
+ * which wakes for every held card the task's turn did not read; after a mark cleared with no turn,
+ * the next poll wakes for them. The mark has no cap: a take sent again while the daemon is
+ * unreachable would hold the cards back for as long as it is, since a card's turn started
+ * meanwhile would be the turn the task's take, once answered, is refused for.
  */
 
 /** How long a card sent in the startup phase may go without its `message_end` before the wake's

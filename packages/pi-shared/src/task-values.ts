@@ -10,10 +10,9 @@ import {
 // share no import: the Envoy entry publishes each value and each new epoch of that relay into the
 // interface (`publishTaskSignal`), for the one taker a Legion claim is to set there
 // (`takeTaskSignals`). No plugin of this release sets that taker or the task-turn mark: the Legion
-// entry's take of the value (dispatch://INFRA-2811) is to set both, saying through the interface
-// when a task's turn is pending (`markTaskTurnPending`, `clearTaskTurnPending`), which the Envoy
-// entry's card wake reads, so a card that finds the session idle does not start the turn the task
-// goes into.
+// entry's take of the value is to set both, saying through the interface when a task's turn is
+// pending (`markTaskTurnPending`, `clearTaskTurnPending`), which the Envoy entry's card wake reads,
+// so a card that finds the session idle does not start the turn the task goes into.
 
 /**
  * Hands `signal` to the Legion entry's taker, if one is set, on `iface`, the interface the Envoy

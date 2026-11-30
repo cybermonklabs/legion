@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/legiontasks"
@@ -294,8 +293,8 @@ func (s *taskStandIn) none(t *testing.T, window time.Duration) {
 			return
 		}
 	}
-	t.Fatalf("the session received a task frame within %s, want none: claim %q op %q revision %d from %s",
-		window, frame.claim, frame.op, frame.revision, frame.reply)
+	t.Fatalf("the session received a task frame within %s, want none: claim %q op %q revision %d",
+		window, frame.claim, frame.op, frame.revision)
 }
 
 // message is the next frame of the session's own consumer, failing the test when none arrives
@@ -367,13 +366,13 @@ func TestTaskRelayRelaysTheCurrentValueWhenTheRoleIsClaimed(t *testing.T) {
 // An edge listener runs no task relay, since its grant holds none of the task bucket's reads
 // (natsgrant.Edge): a session of its own that holds a claim's role, with the claim's value written,
 // is relayed no task value, and the listener logs nothing of the task relay. The session's relay
-// socket (relay_socket.go, cybermonklabs/legion#4819), which an edge replica serves on the same
-// server and the session's client subscribes to its relay subject, is sent no frame either, and
-// nothing at all is published on that subject for it to pass over. The same steps through a
-// listener without the edge's grant relay the value, which shows the rig sees a relay when one is
-// made: the session's stand-in takes the task frame, and the socket, offered that frame on the
-// relay subject, passes it over, since its reply is no relay receipt naming the session
-// (relayReceiptOf), and sends its client nothing.
+// socket (relay_socket.go), which an edge replica serves on the same server and the session's
+// client subscribes to its relay subject, is sent no frame either, and nothing at all is published
+// on that subject for it to pass over. The same steps through a listener without the edge's grant
+// relay the value, which shows the rig sees a relay when one is made: the session's stand-in takes
+// the task frame, and the socket, offered that frame on the relay subject, passes it over, since it
+// carries no reply and so no relay receipt naming the session (relayReceiptOf), and sends its
+// client nothing.
 func TestTaskRelayDoesNotRunAtTheEdge(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_task_edge"
@@ -398,7 +397,7 @@ func TestTaskRelayDoesNotRunAtTheEdge(t *testing.T) {
 		claimTaskRole(t, rig.sessionConsumerRig, sessionID, claim)
 		return rig, session, replica, socket, taskEpoch(t, js), revision
 	}
-	const passedOver = "the relay socket passed over a message on its relay subject"
+	const passedOver = "listener: the relay socket passed over a message on its relay subject whose reply is no receipt of its session"
 	t.Run("at the edge", func(t *testing.T) {
 		rig, session, replica, socket, _, _ := start(t, testEdgeGrant(t, metrics.New()))
 		session.none(t, 2*time.Second)
@@ -413,8 +412,10 @@ func TestTaskRelayDoesNotRunAtTheEdge(t *testing.T) {
 	t.Run("without the edge's grant", func(t *testing.T) {
 		_, session, replica, socket, epoch, revision := start(t, nil)
 		session.next(t, 5*time.Second).require(t, claim, legiontasks.OpPut, epoch, revision, encodedTask(t, 3))
-		waitFor(t, "the socket replica passing over the task frame", func() bool {
-			return strings.Contains(replica.logs.String(), passedOver) && strings.Contains(replica.logs.String(), taskFrameReplyToken)
+		waitFor(t, "the socket replica passing over the task frame, which carries no reply", func() bool {
+			return logRecords(replica.logs.String(), passedOver, func(record map[string]any) bool {
+				return record["reply"] == ""
+			}) > 0
 		})
 		socket.none(500*time.Millisecond, "the relay socket offered a task frame")
 	})
@@ -515,10 +516,9 @@ func TestTaskRelayRelaysToTheSessionTheClaimRecordNames(t *testing.T) {
 }
 
 // A task frame names the key's revision and the bucket's epoch, the RFC 3339 creation time of the
-// bucket's stream, and its reply subject is under the relay's own reply inbox, where an answer
-// goes nowhere: a client that cannot read the frame answers it done, and that answer acks nothing
-// of the session's consumer. A bucket deleted and created again is a new epoch, whose revisions
-// count from 1 again, and its frames say so.
+// bucket's stream, and carries no reply subject: the relay asks nothing of the session, so a client
+// has no subject to answer it on, and no answer of a client reaches the listener. A bucket deleted
+// and created again is a new epoch, whose revisions count from 1 again, and its frames say so.
 func TestTaskRelayFrameNamesTheRevisionAndEpoch(t *testing.T) {
 	t.Parallel()
 	rig := newTaskRig(t)
@@ -536,46 +536,13 @@ func TestTaskRelayFrameNamesTheRevisionAndEpoch(t *testing.T) {
 	if epoch, err := time.Parse(time.RFC3339Nano, frame.epoch); err != nil || !epoch.Equal(created) {
 		t.Fatalf("the frame's epoch %q reads as %v (%v), want the stream's creation time %v", frame.epoch, epoch, err, created)
 	}
-	if !strings.HasPrefix(frame.reply, rig.relays.replyPrefix) {
-		t.Fatalf("the frame's reply subject %q is not under the relay's reply inbox %q", frame.reply, rig.relays.replyPrefix)
+	if frame.reply != "" {
+		t.Fatalf("the task frame carries reply subject %q, want none", frame.reply)
 	}
-
-	// A message of the session's own consumer, received and not yet done, awaits its ack.
-	_, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	held := session.message(t, 5*time.Second)
-	if err := session.conn.Publish(held.Reply, []byte(relayReplyReceived)); err != nil {
-		t.Fatalf("answer the session's frame received: %v", err)
-	}
-	if err := session.conn.Flush(); err != nil {
-		t.Fatalf("flush the answer: %v", err)
-	}
-	awaitAckState(t, rig.consumers, sessionID, 1, 0)
-	// An old client's answer to the task frame.
-	if err := session.conn.Publish(frame.reply, []byte(relayReplyDone)); err != nil {
-		t.Fatalf("answer the task frame done: %v", err)
-	}
-	if err := session.conn.Flush(); err != nil {
-		t.Fatalf("flush the answer: %v", err)
-	}
-	time.Sleep(300 * time.Millisecond)
-	info, err := rig.consumers.Info(context.Background(), sessionID)
-	if err != nil {
-		t.Fatalf("read the session's consumer: %v", err)
-	}
-	if info.NumAckPending != 1 {
-		t.Fatalf("the session's consumer awaits %d acks after the task frame was answered done, want the 1 its own frame holds", info.NumAckPending)
-	}
-	if err := session.conn.Publish(held.Reply, []byte(relayReplyDone)); err != nil {
-		t.Fatalf("answer the session's frame done: %v", err)
-	}
-	if err := session.conn.Flush(); err != nil {
-		t.Fatalf("flush the answer: %v", err)
-	}
-	awaitAcked(t, rig.consumers, sessionID, seq)
 
 	// The daemons create the bucket again: a new epoch, its revisions from 1.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err = js.DeleteKeyValue(ctx, legiontasks.Bucket)
+	err := js.DeleteKeyValue(ctx, legiontasks.Bucket)
 	cancel()
 	if err != nil {
 		t.Fatalf("delete the task bucket: %v", err)
@@ -721,12 +688,13 @@ func TestTaskRelayOnlyTheOwningListenerPublishes(t *testing.T) {
 	awaitTaskRead(t, owner, 0)
 	awaitTaskRead(t, elsewhere, 0)
 
-	putTask(t, kv, claim, 1)
-	if frame := session.next(t, 5*time.Second); !strings.HasPrefix(frame.reply, owner.relays.replyPrefix) {
-		t.Fatalf("the task frame came from the listener whose reply inbox is %q, want the owner's %q (another machine's is %q, the waiting task's %q)",
-			frame.reply, owner.relays.replyPrefix, elsewhere.relays.replyPrefix, successor.relays.replyPrefix)
-	}
+	first := putTask(t, kv, claim, 1)
+	session.next(t, 5*time.Second)
 	session.none(t, time.Second)
+	if owned, other, waiting := relayedRevisions(owner, claim), relayedRevisions(elsewhere, claim), relayedRevisions(successor, claim); !slices.Equal(owned, []uint64{first}) || len(other) != 0 || len(waiting) != 0 {
+		t.Fatalf("the task relays logged relaying revisions %v (the owner), %v (another machine's listener) and %v (the waiting task), want the owner's %d alone",
+			owned, other, waiting, first)
+	}
 
 	owner.relays.setOwned(false)
 	successor.relays.setOwned(true)
@@ -735,16 +703,34 @@ func TestTaskRelayOnlyTheOwningListenerPublishes(t *testing.T) {
 	// The successor relays from here: the value written now, and the one it read at its open,
 	// which the session already holds and takes once for its revision, when it relays that too.
 	for {
-		frame := session.next(t, 5*time.Second)
-		if !strings.HasPrefix(frame.reply, successor.relays.replyPrefix) {
-			t.Fatalf("a task frame after the binding moved came from the listener whose reply inbox is %q, want the successor's %q",
-				frame.reply, successor.relays.replyPrefix)
-		}
-		if frame.revision == revision {
+		if frame := session.next(t, 5*time.Second); frame.revision == revision {
 			break
 		}
 	}
 	session.none(t, time.Second)
+	owned, other, taken := relayedRevisions(owner, claim), relayedRevisions(elsewhere, claim), relayedRevisions(successor, claim)
+	if !slices.Equal(owned, []uint64{first}) || len(other) != 0 || len(taken) == 0 || taken[len(taken)-1] != revision {
+		t.Fatalf("after the binding moved the task relays logged relaying revisions %v (the owner), %v (another machine's listener) and %v (the successor), want the successor alone to relay more, revision %d last",
+			owned, other, taken, revision)
+	}
+}
+
+// relayedRevisions is the revision of each record of claim that rig's task relay logged relaying
+// (taskRelayRelayedLine), in the order it relayed them. The relay writes that line once the frame
+// is published, so the lines tell which listener published each frame a session received.
+func relayedRevisions(rig *taskRig, claim string) []uint64 {
+	var revisions []uint64
+	for line := range strings.SplitSeq(rig.harness.logs.String(), "\n") {
+		var record struct {
+			Msg      string `json:"msg"`
+			Claim    string `json:"claim"`
+			Revision uint64 `json:"revision"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Msg == taskRelayRelayedLine && record.Claim == claim {
+			revisions = append(revisions, record.Revision)
+		}
+	}
+	return revisions
 }
 
 // listenerGrantWithoutTaskBucket is a publish grant of a listener of machine machineID that gives
@@ -884,54 +870,6 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 			t.Fatalf("the refused lookup was also logged as another failure %d times", lines)
 		}
 	})
-}
-
-// A refusal is read off the connection only when the server reported it since the open or watch
-// that failed began. nats.go keeps a connection's last error until a reconnect, and a reload that
-// grants the bucket's reads keeps the connection, so the violation an earlier watch drew is still
-// the last error when a later one fails for another reason: that failure is any other failure's
-// WARN, not the refusal's ERROR naming a subject the grant may hold by now. The violation the
-// failed call drew itself is the refusal, an ERROR naming the subject.
-func TestTaskRelayReadsARefusalOnlyOfTheCallThatFailed(t *testing.T) {
-	t.Parallel()
-	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, natsgo.InboxPrefix+">")
-	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
-	if err != nil {
-		t.Fatalf("connect as the listener's user: %v", err)
-	}
-	t.Cleanup(conn.Close)
-	var logs bytes.Buffer
-	relay := &taskRelay{ctx: context.Background(), logger: logging.NewWithWriter("test-machine", &logs), interval: taskTestInterval}
-	// A watch's consumer create, which the server refuses with no answer, so the watch times out.
-	refused := "$JS.API.CONSUMER.CREATE." + legiontasks.Stream + ".watch.$KV." + legiontasks.Bucket + ".>"
-
-	before := conn.LastError()
-	if err := conn.Publish(refused, nil); err != nil {
-		t.Fatalf("send the watch's consumer create: %v", err)
-	}
-	if err := conn.Flush(); err != nil {
-		t.Fatalf("flush the consumer create: %v", err)
-	}
-	if last := conn.LastError(); !errors.Is(last, natsgo.ErrPermissionViolation) {
-		t.Fatalf("the refused consumer create left the last error %v, want the server's permissions violation", last)
-	}
-	relay.failed(conn, before, natsgo.ErrTimeout)
-
-	// The next interval's watch fails for another reason, and the server reports nothing of it.
-	relay.refusalLogged = false
-	relay.failed(conn, conn.LastError(), natsgo.ErrTimeout)
-
-	refusals := logRecords(logs.String(), taskRelayRefusedLine, func(record map[string]any) bool {
-		return record["level"] == "ERROR" && record["missing_subject"] == refused
-	})
-	failures := logRecords(logs.String(), taskRelayFailedLine, func(record map[string]any) bool {
-		return record["level"] == "WARN"
-	})
-	if refusals != 1 || failures != 1 {
-		t.Fatalf("the refused watch and the later failure were logged as %d refusals and %d other failures, want one of each:\n%s",
-			refusals, failures, logs.String())
-	}
 }
 
 // A bucket the Legion daemons have not created yet is waited for quietly: one INFO line, no

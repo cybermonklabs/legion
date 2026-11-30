@@ -14477,7 +14477,9 @@ console.log(JSON.stringify(args));
       expect(signals).toEqual([{ kind: "epoch", session: "ses_delivery" }]);
 
       const relay = natsState.controls.get(deliverSubject("ses_delivery"));
-      relay?.push(JSON.stringify({ task: 4 }), "_INBOX.relay.task.frame", {
+      const publishedBefore = natsState.published.length;
+      // The listener sends a task frame with no reply subject.
+      relay?.push(JSON.stringify({ task: 4 }), "", {
         [TaskHeader.claim]: "legion-legion-legion-208-implementer",
         [TaskHeader.epoch]: "2026-11-13T16:21:44.123456789Z",
         [TaskHeader.revision]: "12",
@@ -14495,9 +14497,7 @@ console.log(JSON.stringify(args));
           task: 4,
         },
       });
-      expect(
-        natsState.published.filter(({ subject }) => subject === "_INBOX.relay.task.frame")
-      ).toEqual([]);
+      expect(natsState.published.slice(publishedBefore)).toEqual([]);
       expect(sends).toEqual([]);
 
       // A NATS reconnect begins a new epoch, which tells the claim once the listener answered it.
