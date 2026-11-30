@@ -45,17 +45,9 @@ func legionHead(reviews ...Review) Inputs {
 	return Inputs{Head: h, Legion: true, CIReviewer: ciReviewer, Reviews: reviews}
 }
 
-// Decide is R4's table and refusals as this release reads them. On a head no Legion issue owns, the
-// ci_reviewer's last review, the side reviewer's verdict where the entry takes side reviews, or a
-// person's approval is the verdict; and on every head a refusal - the CI reviewer's request for
-// changes, the side reviewer's changes, or a person's last review at the head asking for changes -
-// beats every approval. On a head a Legion issue owns, no approval of anyone's is a verdict: only
-// the steps of its task's plan can pass it, and this release reads none of them, so such a head
-// concludes failure where a refusal stands and nothing otherwise. A head that holds no verdict
-// and no refusal gets no conclusion, so nothing is written on it. On a Legion head the daemon reads
-// an author's write access for a request for changes alone (intake's resolveReviewPermission), so
-// an approval there is given here as it arrives: with Person false.
-func TestDecideIsR4sTable(t *testing.T) {
+// Decide answers the rule the package comment writes out, case by case: each kind of head, each
+// kind of reviewer, the refusals, the order of an author's reviews, and dismissals.
+func TestDecideFollowsThePackagesRule(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		in   Inputs

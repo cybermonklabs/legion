@@ -27,7 +27,7 @@ import (
 // verdictSweepInterval is how often the writers' sweep runs after the one at boot
 // (tickVerdictSweep). It repairs what a lost event or a lost write left, so it has only to come
 // well inside the merge queue's 180-minute timeout, and each run costs a read of every open pull
-// request of each verdict repository (spec, "The writers' sweep").
+// request of each verdict repository.
 const verdictSweepInterval = 10 * time.Minute
 
 // verdictSwept is the line the sweep logs of each pass over a verdict repository: the pull
@@ -48,13 +48,12 @@ const verdictSweptNull = "verdict: GitHub answered a pull request of the open li
 // The page sizes of openPullRequestsQuery, written into its text once each: the pull requests of
 // a page, the check suites of the implement App on a head, and the legion-verdict runs of a suite.
 // GitHub makes one check suite of an App for each commit it makes check runs on, and a run that is
-// rerun counts as another, so a head that fills either page is read over REST (sweptPullRequest.view). A
-// page is 50 pull requests, not 100: on 2026-11-30, two of five reads of a page of 100 with the
-// head checks failed on GitHub's side (a 504 after 11.5 seconds, and an error page), and a failed
-// page fails the repository's pass, while 24 pages of 50 over two whole passes of 563 open pull
-// requests all answered, in 0.6 to 4.4 seconds each. GitHub charges by the nodes a query could
-// answer, so 50 a page costs about what 100 does: 2 points a page without reviews and 3 with them,
-// against 4 and 5.
+// rerun counts as another, so a head that fills either page is read over REST
+// (sweptPullRequest.view). A page is 50 pull requests, not 100: GitHub fails a read of a page of 100
+// with the head checks on its own side often enough (a timeout, or an error page) to fail passes,
+// since a failed page fails the repository's pass, and pages of 50 answer. GitHub charges by the
+// nodes a query could answer, so 50 a page costs about what 100 does: 2 points a page without
+// reviews and 3 with them, against 4 and 5.
 const (
 	sweptPullsPerPage  = 50
 	sweptSuitesPerHead = 2
@@ -70,7 +69,7 @@ const (
 // fullDatabaseId, a string, which GitHub's schema gives in place of the deprecated databaseId.
 // GraphQL names a bot by its login without the [bot] REST ends it with, and by its type.
 //
-// It also reads what spec R19 has each writer list at each open head: the head commit (the last of
+// It also reads what each writer lists at each open head: the head commit (the last of
 // the pull request's commits, as Dispatch's reconcile pass reads it) with the check runs named
 // $check, legion-verdict, of every attempt (checkType ALL, as the REST listing's filter=all), in
 // the check suites of the App $app; and the newest status of that name, as the commit's combined
@@ -332,7 +331,7 @@ func (w *workflowRuntime) verdictLimit(owner string, budget githubrest.Budget) e
 	return nil
 }
 
-// sweepRepository sweeps one verdict repository (spec R6, R19, "The writers' sweep"). It reads the
+// sweepRepository sweeps one verdict repository. It reads the
 // repository's open pull requests with one GraphQL query for each 50, with each author's last
 // opinionated review where the entry names a ci_reviewer and each head's legion-verdict runs of the
 // App and newest legion-verdict status, and records what a webhook may have lost of a pull request
@@ -344,7 +343,7 @@ func (w *workflowRuntime) verdictLimit(owner string, budget githubrest.Budget) e
 // write left unwritten, turns each run of the App there to the head's conclusion, and writes that
 // conclusion - failure where none stands - over each status of the App its record does not hold. A
 // head where nothing is owed costs no REST call. A Legion head (legionHead) is swept too, of this
-// project's issue or another's, as a head no success stands at (spec R4, R19). Each head is decided,
+// project's issue or another's, as a head no success stands at. Each head is decided,
 // and written, over one list of its open pull requests (sweptAtHead), which the write decides it
 // over too, reading GitHub for none of them (pullRequestsAt).
 // Last, it reads the merge queue of the repository's default branch from GitHub (queueEntries) and
@@ -657,7 +656,7 @@ func refusedNode(path []any) (int, bool) {
 // none, and the CI reviewer's listed review of that head (ciReviewerReview), once. A listed review
 // whose id does not read is logged and counts for nothing. A person's listed review is recorded
 // nowhere: GitHub lists a review at the pull request's current head whatever head it read, so only
-// a webhook's delivery tells which head a person approved (spec R4).
+// a webhook's delivery tells which head a person approved.
 func (w *workflowRuntime) recordSwept(ctx context.Context, entry config.VerdictRepository, pull sweptPullRequest) error {
 	now := w.clockNow().UTC()
 	review, counted, err := ciReviewerReview(entry, pull)
@@ -696,7 +695,7 @@ func (w *workflowRuntime) recordSwept(ctx context.Context, entry config.VerdictR
 
 // ciReviewerReview is the last opinionated review of pull by entry's ci_reviewer, as a verdict
 // reads it, and whether one counts: an approval or a request for changes whose body's
-// ci-review-head line names the pull request's current head (spec R4). Its id is GitHub's
+// ci-review-head line names the pull request's current head. Its id is GitHub's
 // fullDatabaseId read whole (strconv.ParseInt); one that does not read counts for nothing, and the
 // error says why. The review is recorded as no person's, which the CI reviewer, a bot, is not.
 func ciReviewerReview(entry config.VerdictRepository, pull sweptPullRequest) (store.VerdictReview, bool, error) {

@@ -319,8 +319,8 @@ func (rig *sideRig) recordedLines() []string {
 	return rig.serverLog.lines("api: recorded a pull request verdict")
 }
 
-// C30. The controller names session S the reviewer of pull request 7 at its current head; then
-// the verdict it relays from S at that head is taken, recorded as a verdict of no issue, logged,
+// The controller names session S the reviewer of pull request 7 at its current head; then
+// the verdict it relays from S at that head is taken, recorded, logged,
 // and asks the writer for legion-verdict on that head. The same verdict relayed from session T,
 // which the controller did not name, is refused VERDICT_REVIEWER_NOT_NAMED: it records nothing,
 // asks for no write and logs no such line. Once a push moves the pull request to another head,

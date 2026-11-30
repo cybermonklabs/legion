@@ -49,8 +49,8 @@ func verdictTokensOf(source appauth.Tokens) verdictTokens {
 	return mint
 }
 
-// verdictWriter is the state of the daemon's writer of the required check legion-verdict (spec
-// R4, R6, R19): the repositories its configuration names under verdict_repositories, the id of the
+// verdictWriter is the state of the daemon's writer of the required check legion-verdict: the
+// repositories its configuration names under verdict_repositories, the id of the
 // implement App, by which it tells that App's check runs from every other App's, the minter of its
 // token, the heads a fact asked it to write on that it has not written yet, and what the
 // merge-state reads of an issue wait on. A fact that can change a head's verdict asks for the write
@@ -63,8 +63,7 @@ type verdictWriter struct {
 	entries []config.VerdictRepository
 	// appID is the implement App's id (github_apps.implement.app_id), 0 where the configuration
 	// names none a number reads from, which tells no run as the App's, so the writer writes nothing
-	// (writeDecided). A rename of the App changes its slug and its bot's login, never its id (spec
-	// R16, R19).
+	// (writeDecided). A rename of the App changes its slug and its bot's login, never its id.
 	appID int64
 	// mint is the token source's verdict token, nil for a source that mints none.
 	mint verdictTokens
@@ -329,7 +328,7 @@ func (v *verdictWriter) done(target verdictTarget) {
 // ctx ends. The merge-state reads call it before each read, of one issue's pull request
 // (readMergeState) and of the pull requests of a base (readBase): GitHub answers `blocked` until
 // the required check exists, so a read made before the write that a verdict asked for on the same
-// commit would hold the round on a check about to be written (spec R4). The one writer makes every
+// commit would hold the round on a check about to be written. The one writer makes every
 // head's writes in turn, so a slow GitHub or a long queue before the issue's write would hold its
 // reads with no end: after the bound the read goes on, as it did before there was a writer. An
 // issue whose every pending write is queued on an owner GitHub's limit holds (heldAlone, ownerOf

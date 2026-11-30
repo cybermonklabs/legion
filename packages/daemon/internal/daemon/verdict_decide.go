@@ -286,8 +286,8 @@ func (w *workflowRuntime) decideListed(ctx context.Context, entry config.Verdict
 
 // otherProjectsHead is the decision of head of pull request number of repository, whose head branch
 // is issue's, another project's: a Legion head where no verdict stands, since this daemon holds no
-// step of that issue (spec R4), so the writer writes no success there and failure over each run and
-// status of the App it did not write (R19). It is logged once per pull request.
+// step of that issue, so the writer writes no success there and failure over each run and status of
+// the App it did not write. It is logged once per pull request.
 func (w *workflowRuntime) otherProjectsHead(repository ghrepo.Repository, number int, issue, head string) verdictDecision {
 	w.noteOtherProject(repository.String(), number, issue)
 	return verdictDecision{head: head, kind: headLegion}
@@ -295,7 +295,7 @@ func (w *workflowRuntime) otherProjectsHead(repository ghrepo.Repository, number
 
 // legionInputs is what the record holds of head of a Legion issue's pull request pr: every review of
 // the pull request delivered by webhook (store.VerdictReview), with entry's ci_reviewer, whose
-// request for changes refuses a Legion head as a person's does (spec R4). The steps of the task's
+// request for changes refuses a Legion head as a person's does. The steps of the task's
 // plan are not read, so no approval passes the head. Each review is read at head alone.
 func legionInputs(ctx context.Context, tx pgx.Tx, entry config.VerdictRepository, pr record.PullRequest, head string) (verdict.Inputs, error) {
 	repository, err := ghrepo.Parse("the repository of "+pr.Issue+"'s pull request", pr.Repo)
@@ -336,7 +336,7 @@ func outsideInputs(ctx context.Context, tx pgx.Tx, entry config.VerdictRepositor
 // as a verdict reads them: each with GitHub's id and submission time, by which verdict.Decide takes
 // each author's last. Its author is a person where GitHub gave it write access and it is no App's
 // bot (isBotLogin): an App's token is one an agent can hold, so a bot's review is no person's
-// whatever access GitHub gives it (spec R4).
+// whatever access GitHub gives it.
 func reviewsOf(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository, number int) ([]verdict.Review, error) {
 	recorded, err := store.VerdictReviewsTx(ctx, tx, repository, number)
 	if err != nil {

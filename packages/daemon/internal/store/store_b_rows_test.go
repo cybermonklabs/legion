@@ -19,11 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// The one-App cutover and the daemon's legion-verdict check (B) land in parts, and each part
-// writes rows a build before B must read: a revert of B's rollout puts each daemon back on its
-// build before B, on the database B migrated and wrote (spec R15), and each part meets that rule
-// on its own when it merges. This test is the first half of the pair that shows the build before B
-// can. It migrates a database, writes there through this build's own code each kind of row it
+// The verdict tables and the daemon's writer of legion-verdict (B, as this pair of tests names them)
+// land in parts, and each part writes rows a build before B must read: a revert of B's rollout puts
+// each daemon back on its build before B, on the database B migrated and wrote, so each part must
+// leave such a database readable to that build when it merges. This test is the first half of the
+// pair that shows the build before B can. It migrates a database, writes there through this build's
+// own code each kind of row it
 // writes, and commits them. store_before_b_test.go's TestTheBuildBeforeBReadsBsStore is the second
 // half: it is copied into a checkout of a build before B and run there against the same database.
 //

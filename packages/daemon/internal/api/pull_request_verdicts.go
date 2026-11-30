@@ -33,7 +33,7 @@ func (e PullRequestMintError) Unwrap() error { return e.Err }
 // controller names a running Legion reviewer whose tree did not write the change and is on the
 // reviewed repository, for that pull request at its head (pull_request_reviewer), and relays the
 // verdict that reviewer sends it (pull_request_verdict). The daemon's writer of legion-verdict reads
-// that verdict, a store.Verdict of no issue, as the verdict on the head (the daemon's
+// that verdict, a store.Verdict, as the verdict on the head (the daemon's
 // outsideInputs). One caller the daemon knows, the controller, stands between a reviewer session
 // and the merge check, and the daemon itself refuses a verdict from a session the controller did not
 // name for that pull request and head.

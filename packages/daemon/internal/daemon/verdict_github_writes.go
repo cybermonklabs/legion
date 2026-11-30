@@ -249,7 +249,7 @@ func (w *workflowRuntime) writeDecided(ctx context.Context, target verdictTarget
 // the check runs the App made there, of every attempt (GET /commits/{sha}/check-runs), told by the
 // App's id; and the newest legion-verdict status its bot created there (GET /commits/{sha}/statuses,
 // newest first), told by bot, the bot user's id the verdict lease's identity names
-// (appauth.BotUserID), the creator.id C56 reads. A rename of the App changes neither id. bot 0 tells
+// (appauth.BotUserID), the creator.id a status names. A rename of the App changes neither id. bot 0 tells
 // no status. Where the newest legion-verdict status there is another account's, the writer keeps
 // what lies beneath it (verdictWriter.see), which the writers' sweep's listing cannot show.
 func (w *workflowRuntime) restHeadView(ctx context.Context, client githubrest.Client, repository ghrepo.Repository, head string, bot int64) (headView, error) {
@@ -360,7 +360,7 @@ func (w *workflowRuntime) createVerdictStatus(ctx context.Context, client github
 // in the store: the repository, the pull request, the head and its kind, what was written, its
 // GitHub id and, for a status, its node id, the conclusion, and the id of another writer's run or
 // status it went over (0 for none), which is what a read of the App's runs at a head matches each
-// one against (spec R19). The line comes first, so a write the store fails to record is still
+// one against. The line comes first, so a write the store fails to record is still
 // named; the store's failure is the write's, and the next sweep writes over the run its record does
 // not hold.
 func (w *workflowRuntime) recordVerdictWrite(ctx context.Context, target verdictTarget, kind string, written store.VerdictWriteKind, id int64, nodeID string,

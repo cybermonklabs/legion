@@ -1,15 +1,15 @@
 // Package verdict decides what the required check legion-verdict concludes on one head, from what
-// the daemon recorded of that head: R4's table and its refusals. It reads nothing and writes
-// nothing, so the writer (the daemon's writeVerdictOver), the merge-group write and the sweep all
-// decide a head by this one rule.
+// the daemon recorded of that head. It reads nothing and writes nothing, so the writer (the
+// daemon's writeVerdictOver), the merge-group write and the sweep all decide a head by this one
+// rule, and this comment is the one place the rule is written out.
 //
 // On a head no Legion issue owns, the verdict is the last review at the head of the entry's
 // ci_reviewer, the side reviewer's verdict where the entry takes side reviews, or a person's
 // approval. A person is an account of type User with write access to the repository.
 //
 // On a head a Legion issue owns, only the steps of the task's plan can pass the head, and no
-// approval of anyone's is a verdict there; this release reads no step yet, so such a head never
-// concludes success. A refusal still holds on it.
+// approval of anyone's is a verdict there. No step is read, so such a head never concludes
+// success. A refusal still holds on it.
 //
 // A refusal at a head beats every approval there: the CI reviewer's request for changes, the side
 // reviewer's changes, or a person's last review at the head asking for changes. A person's refusal
@@ -97,8 +97,8 @@ func Decide(in Inputs) Conclusion {
 	ci := ciReviewerAt(in)
 	refused = refused || ci == StateChangesRequested
 	if in.Legion {
-		// No approval is a verdict on a Legion head: only the steps of its task's plan are, and
-		// this release reads none of them.
+		// No approval is a verdict on a Legion head: only the steps of its task's plan are, and none
+		// of them is read.
 		approved = false
 	} else {
 		approved = approved || ci == StateApproved

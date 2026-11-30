@@ -80,7 +80,7 @@ func (w *workflowRuntime) recordOutsideReview(ctx context.Context, tx pgx.Tx, fa
 // repository that a verdict reads, under the repository the pull request's record keeps, and asks,
 // on the commit, for a write on the commit it read: a person's or the CI reviewer's request for
 // changes refuses that head until the same author approves it, whatever phase the issue has
-// reached (spec R4), which the round's decision, cleared when the round ends, cannot hold. A review
+// reached, which the round's decision, cleared when the round ends, cannot hold. A review
 // the review App wrote is no person's and the CI reviewer's never, so it is not recorded. A review
 // of another project's Legion head is that project's, and logged once.
 func (w *workflowRuntime) recordLegionReview(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReview) error {

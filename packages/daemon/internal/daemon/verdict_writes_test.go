@@ -130,8 +130,8 @@ func (status fakeStatus) creatorID() int64 {
 }
 
 // nodeID is status's global node id, which REST gives as node_id and GraphQL as a StatusContext's
-// id: one value for one status (read on a public repository on 2026-11-30, where REST's node_id of
-// status 60160222679 and GraphQL's id of the same context were both SC_kwDOAToIks8AAAAOAdQl1w).
+// id: one value for one status, as GitHub answers both (REST's node_id of a status and GraphQL's id
+// of the same context are one string).
 func (status fakeStatus) nodeID() string {
 	return "SC_" + strconv.FormatInt(status.ID, 10)
 }
@@ -592,7 +592,7 @@ func captureReview(id int64, author, state string) intake.PullRequestReview {
 		Author: author, SubmittedAt: time.Date(2026, 11, 21, 6, 0, int(id), 0, time.UTC)}
 }
 
-// C2: on a head no Legion issue owns, of a verdict repository whose entry names a ci_reviewer, the
+// On a head no Legion issue owns, of a verdict repository whose entry names a ci_reviewer, the
 // CI reviewer's APPROVED at H writes success and its CHANGES_REQUESTED failure, and a person's
 // CHANGES_REQUESTED after the CI reviewer's approval writes failure, turning that run over. A review
 // by an App's bot that is not the CI reviewer writes nothing, whatever access GitHub gives it, and
@@ -641,7 +641,7 @@ func TestLegionVerdictOnAnOutsideHead(t *testing.T) {
 	}
 }
 
-// C2: a pull request on a branch that is no issue's branch is recorded with its head and its
+// A pull request on a branch that is no issue's branch is recorded with its head and its
 // reviews.
 func TestLegionVerdictRecordsAnOutsidePullRequestWithItsHeadAndReviews(t *testing.T) {
 	t.Parallel()
@@ -726,7 +726,7 @@ func TestLegionVerdictAnotherProjectsIssueHeadIsLoggedNotWritten(t *testing.T) {
 	}
 }
 
-// R4, and the part's own rule: a daemon whose configuration names no verdict repository writes
+// A daemon whose configuration names no verdict repository writes
 // legion-verdict nowhere, mints no verdict token, records nothing of an outside pull request, a
 // review or a merge group, and makes no GitHub call for any of them, whatever facts reach it: an
 // outside pull request and its approvals, a person's request for changes of a Legion head, and a
@@ -789,7 +789,7 @@ func TestLegionVerdictTokenModeWritesNothingAndSaysWhyOnce(t *testing.T) {
 	}
 }
 
-// R19: a legion-verdict check run and a commit status of the implement App at a head, which the
+// A legion-verdict check run and a commit status of the implement App at a head, which the
 // daemon's record does not hold, get the daemon's own conclusion over them: the run updated to it,
 // and a status of the daemon's own with the same state set over the status. Each write is in the
 // record and in a legion_verdict_write line naming the foreign id. A run of another App is left
@@ -827,10 +827,10 @@ func TestLegionVerdictWritesItsConclusionOverAForeignRunAndStatus(t *testing.T) 
 	}
 }
 
-// Until the steps of a task's plan are read (spec R4, R5), no approval passes a head a Legion issue
+// Until the steps of a task's plan are read, no approval passes a head a Legion issue
 // owns: a person's approval and the CI reviewer's approval of CAPTURE-1's head code write nothing
 // there, and a run of the App that shows success there is turned to failure by the writers' sweep,
-// since no verdict stands there (R19). A person's request for changes of the head still refuses it,
+// since no verdict stands there. A person's request for changes of the head still refuses it,
 // and writes failure. The merge queue's group of that pull request gets failure too.
 func TestALegionHeadGetsNoSuccessBeforeTheStepVerdicts(t *testing.T) {
 	t.Parallel()
@@ -902,7 +902,7 @@ func TestLegionVerdictATaskBranchIsALegionHead(t *testing.T) {
 	})
 }
 
-// R4: a refusal at a head beats every approval at that head, and a check run belongs to a commit,
+// A refusal at a head beats every approval at that head, and a check run belongs to a commit,
 // so two open pull requests at one commit share one legion-verdict. Outside pull requests 90 and
 // 93 stand at out-1: the CI reviewer's approval of 90 writes success, and a person's request for
 // changes of 93 at the same commit turns that run to failure, however 90's own verdict is decided

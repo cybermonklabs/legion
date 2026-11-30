@@ -467,7 +467,7 @@ func groupConcluded(t *testing.T, github *verdictGitHub, pool *store.Pool, group
 	}
 }
 
-// C2's sweep cases: at boot and every 10 minutes the sweep lists the open pull requests of a verdict
+// At boot and every 10 minutes the sweep lists the open pull requests of a verdict
 // repository whose entry names a ci_reviewer, with each author's last approval or request for
 // changes, and counts the CI reviewer's listed review only where its body's ci-review-head line
 // names the pull request's current head: an approval there writes success and a request for
@@ -601,15 +601,15 @@ func TestLegionVerdictAFactsWriteGoesBeforeTheSweepsWrites(t *testing.T) {
 	}
 }
 
-// C56: the sweep writes the daemon's own conclusion over each legion-verdict run and status of the
+// The sweep writes the daemon's own conclusion over each legion-verdict run and status of the
 // implement App at an open head that its record does not hold: a run is updated to failure where no
-// verdict stands and to success where R4's verdict stands, with no run of its own beside it; a
+// verdict stands and to success where the head's verdict stands, with no run of its own beside it; a
 // status the App's bot created gets a newer status of the daemon's own with that state. Each such
 // write is in the record and in a legion_verdict_write line naming the foreign id. A run the record
 // holds is left as it is where it shows the head's conclusion and output, and gets the head's
 // output again where it does not; a run or a status another account made is left as it is. The
 // same holds on a merge group's commit, and on a legion/<KEY> head of another project's issue,
-// where this daemon holds no step of that issue, so no verdict stands (R4).
+// where this daemon holds no step of that issue, so no verdict stands.
 func TestTheSweepWritesOverAForeignLegionVerdict(t *testing.T) {
 	t.Parallel()
 	foreignWrite := func(t *testing.T, rig *sweepRig, head string, kind store.VerdictWriteKind, foreign int64, conclusion string) {
@@ -637,7 +637,7 @@ func TestTheSweepWritesOverAForeignLegionVerdict(t *testing.T) {
 		}
 		foreignWrite(t, rig, "out-1", store.VerdictWriteCheckRun, 500, "failure")
 	})
-	t.Run("a run at a head R4's verdict stands at turns to success", func(t *testing.T) {
+	t.Run("a run at a head the verdict stands at turns to success", func(t *testing.T) {
 		rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(true), openOutside)
 		rig.foreign([]fakeRun{{ID: 500, Head: "out-1", Name: verdict.CheckName, Conclusion: "failure", App: verdictAppSlug}}, nil)
 		rig.swept(t)
@@ -712,7 +712,7 @@ func TestTheSweepWritesOverAForeignLegionVerdict(t *testing.T) {
 	})
 }
 
-// R19: the sweep compares each run of the App, as GitHub shows it now, with what the head should
+// The sweep compares each run of the App, as GitHub shows it now, with what the head should
 // show, the runs its record holds included, and updates the run where the two differ. A token of
 // the App that turns a run back to success, on a head where no verdict stands, sees it turned to
 // failure again at the next sweep: a run the sweep once wrote failure over, at an outside head, and
@@ -791,7 +791,7 @@ func TestLegionVerdictSweepReadsAReviewsFullDatabaseID(t *testing.T) {
 	}
 }
 
-// C4's two halves (R6): the sweep reads acme/widgets' merge queue from GitHub and writes
+// The sweep reads acme/widgets' merge queue from GitHub and writes
 // legion-verdict on each entry's group commit, for that entry's pull request, and on nothing else.
 //
 // The merge_group event of pull request 90's group never reached the daemon, as a lost delivery or a
@@ -868,7 +868,7 @@ func TestTheBootSweepTakesItsOwnUnrecordedRunToTheRightConclusion(t *testing.T) 
 	}
 }
 
-// C4's restart case: a merge group of pull request 90 stands in the queue with no legion-verdict
+// After a restart: a merge group of pull request 90 stands in the queue with no legion-verdict
 // run on its commit, as after a restart lost the write its event asked for, while the record holds
 // the CI reviewer's approval at the pull request's head. The sweep the runtime runs at boot writes
 // the missing check on the group's commit, which the queue's entry names, without waiting out its
@@ -1017,7 +1017,7 @@ func restCalls(calls []string) []string {
 // sweptLine is what the sweep logs of each pass over a verdict repository.
 const sweptLine = "verdict: the writers' sweep read a verdict repository"
 
-// R19 and "The writers' sweep": the sweep reads each open head's legion-verdict runs of the App and
+// The sweep reads each open head's legion-verdict runs of the App and
 // its newest legion-verdict status in the GraphQL query that lists the open pull requests, and calls
 // GitHub's REST API for a head only where that listing shows something to write. A pass over 10 and
 // over 200 open pull requests where nothing is owed - half of them at the daemon's own success, which
@@ -1058,7 +1058,7 @@ func TestTheSweepMakesNoCallForAHeadWhereNothingIsOwed(t *testing.T) {
 	}
 }
 
-// R19 among many heads: of 200 open heads where nothing is owed, one shows a legion-verdict run of
+// Among many heads: of 200 open heads where nothing is owed, one shows a legion-verdict run of
 // the App that the record does not hold, and another a legion-verdict status of the App's bot that
 // the record does not hold. The pass reads and writes those two heads over REST and no other: the run
 // turns to failure, since no verdict stands there, and the status gets a newer status of the
@@ -1111,7 +1111,7 @@ const rateLimitHeld = "verdict: GitHub refused a call for its rate limit; legion
 
 // GitHub's rate limit stops the writer: GitHub warns that calls made through a limit can get an
 // integration banned, so a write GitHub refuses for its limit holds the limit for the wait GitHub
-// asks (holdRateLimit), goes back to the front of its queue, and the writer calls GitHub for nothing
+// asks (heldVerdictLimit), goes back to the front of its queue, and the writer calls GitHub for nothing
 // until that wait has passed; then it makes that write, and the next. Here a call of out-1's write is
 // refused with a wait of one second, while writes of out-1 and out-3, each at the CI reviewer's
 // review, are queued: the listing of out-1's check runs, and the read of the pull requests at out-1,
@@ -1349,10 +1349,10 @@ func TestTheSweepFailsAPassWhosePageGitHubAnsweredWithANullList(t *testing.T) {
 	}
 }
 
-// R19 at a status whose state is already the head's: the newest legion-verdict status at a head with
+// At a status whose state is already the head's: the newest legion-verdict status at a head with
 // no verdict is one of the App's bot at failure, which the record does not hold. The listing shows
 // the state the head should show, and the sweep still writes the daemon's own failure over it, since
-// only a status the record holds stands (spec R19); the record keeps the new status by the node id
+// only a status the record holds stands; the record keeps the new status by the node id
 // GitHub gives it, and the next pass, which finds that status newest and held, makes no REST call
 // for the head.
 func TestTheSweepWritesOverTheBotsStatusAtTheHeadsOwnConclusion(t *testing.T) {

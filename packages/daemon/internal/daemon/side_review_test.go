@@ -95,7 +95,7 @@ var sideEntry = config.VerdictRepository{Repository: ghrepo.MustParse("acme/widg
 // sidePull is pull request 95 of acme/widgets, no Legion issue's, as GitHub answers it at side-1.
 const sidePull = `{"number":95,"state":"open","base":{"ref":"main"},"head":{"ref":"fix/parser","sha":"side-1","repo":{"full_name":"acme/widgets"}}}`
 
-// C30 through the real writer: on acme/widgets, whose verdict entry takes side reviews, the
+// Through the real writer: on acme/widgets, whose verdict entry takes side reviews, the
 // controller names ses_s the reviewer of pull request 95, which no Legion issue owns, at its head
 // side-1. A verdict relayed from ses_t, whom it did not name, is refused and writes no
 // legion-verdict; ses_s's approve writes success on side-1 with the daemon's verdict token, and its
