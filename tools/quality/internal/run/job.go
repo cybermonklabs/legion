@@ -88,7 +88,6 @@ func (e *executor) runJob(ctx context.Context, n *node, local, ci Contexts) {
 	js := &jobState{n: n, local: local, ci: ci, env: map[string]string{}, tools: map[string]string{}, temp: filepath.Join(dir, "temp"), logs: filepath.Join(dir, "logs")}
 	for _, d := range []string{js.temp, js.logs} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
-			n.result, n.reason = ResultCancelled, err.Error()
 			e.incompleteJob(n, err.Error())
 			return
 		}
@@ -100,8 +99,7 @@ func (e *executor) runJob(ctx context.Context, n *node, local, ci Contexts) {
 			minutes, err = strconv.ParseFloat(v, 64)
 		}
 		if err != nil {
-			n.result, n.reason = ResultCancelled, "its timeout-minutes cannot be read: "+fmt.Sprint(err)
-			e.incompleteJob(n, n.reason)
+			e.incompleteJob(n, "its timeout-minutes cannot be read: "+fmt.Sprint(err))
 			return
 		}
 	}
@@ -126,8 +124,7 @@ func (e *executor) runJob(ctx context.Context, n *node, local, ci Contexts) {
 		for k, raw := range layer {
 			v, err := Interpolate(raw, js.local)
 			if err != nil {
-				n.result, n.reason = ResultCancelled, fmt.Sprintf("its env %s cannot be read: %v", k, err)
-				e.incompleteJob(n, n.reason)
+				e.incompleteJob(n, fmt.Sprintf("its env %s cannot be read: %v", k, err))
 				return
 			}
 			js.env[k] = v
@@ -428,10 +425,7 @@ func (e *executor) step(js *jobState, s *Step, index int) {
 	if s.ID != "" && effect.unread {
 		js.local.Unread[s.ID], js.ci.Unread[s.ID] = "a select-only run did not run it", "a select-only run did not run it"
 	} else if s.ID != "" {
-		st := StepState{Outputs: effect.outputs, Outcome: effect.outcome, Conclusion: effect.outcome}
-		if res.Advisory && effect.outcome == ResultFailure {
-			st.Conclusion = ResultSuccess
-		}
+		st := stepState(effect, res.Advisory)
 		js.local.Steps[s.ID], js.ci.Steps[s.ID] = st, st
 	}
 	maps.Copy(js.env, effect.env)
@@ -448,46 +442,63 @@ func (e *executor) step(js *jobState, s *Step, index int) {
 	}
 }
 
-// runStep decides and runs one step, filling res, and returns its effect.
-func (e *executor) runStep(js *jobState, s *Step, index int, local, ci Contexts, res *StepResult) stepEffect {
-	run, err := Condition(s.If, local)
+// decideStep is the decision a job's loop and a composite action's loop make alike before a step
+// runs, into res. c is the step's contexts, whose job status is failure when failed names the
+// preparation before it that failed; alsoRuns is whether another view (CI's, beside the lane
+// rewrite) runs it; continueOnError are the values that make its failure advisory. A condition or
+// a continue-on-error that cannot be read makes the step incomplete, its outcome failure; a false
+// condition makes it not applicable, or incomplete when a healthy job would run it. decided is
+// false for a step that runs.
+func decideStep(s *Step, c Contexts, failed string, alsoRuns bool, res *StepResult, continueOnError ...string) (effect stepEffect, decided bool) {
+	run, err := Condition(s.If, c)
 	if err != nil {
 		res.Status, res.Reason = StepIncomplete, "its condition cannot be judged: "+err.Error()
-		return stepEffect{outcome: ResultFailure, reason: res.Reason}
+		return stepEffect{outcome: ResultFailure, reason: res.Reason}, true
 	}
+	if !run && !alsoRuns {
+		healthy := c
+		healthy.JobStatus = ResultSuccess
+		if would, _ := Condition(s.If, healthy); would && failed != "" {
+			res.Status, res.Reason = StepIncomplete, "a preparation before it failed: "+failed
+		} else {
+			res.Status, res.Reason = StepNotApplicable, fmt.Sprintf("its condition %q is false", s.If)
+		}
+		return stepEffect{outcome: ResultSkipped}, true
+	}
+	for _, raw := range continueOnError {
+		if raw == "" {
+			continue
+		}
+		v, err := Interpolate(raw, c)
+		if err != nil {
+			res.Status, res.Reason = StepIncomplete, "its continue-on-error cannot be read: "+err.Error()
+			return stepEffect{outcome: ResultFailure, reason: res.Reason}, true
+		}
+		res.Advisory = res.Advisory || v == "true"
+	}
+	return stepEffect{}, false
+}
+
+// stepState is the state a step's effect leaves for later steps' expressions: an advisory step's
+// failure concludes as a success.
+func stepState(effect stepEffect, advisory bool) StepState {
+	st := StepState{Outputs: effect.outputs, Outcome: effect.outcome, Conclusion: effect.outcome}
+	if advisory && effect.outcome == ResultFailure {
+		st.Conclusion = ResultSuccess
+	}
+	return st
+}
+
+// runStep decides and runs one step, filling res, and returns its effect.
+func (e *executor) runStep(js *jobState, s *Step, index int, local, ci Contexts, res *StepResult) stepEffect {
 	ciRun, ciErr := Condition(s.If, ci)
 	ciRun = ciErr == nil && ciRun && js.n.selectedCI
 	if !ciRun {
 		res.SelectedBy = "lane"
 	}
-	if !run && ciRun {
-		run = true
+	if effect, decided := decideStep(s, local, js.failed, ciRun, res, js.n.job.ContinueOnError, s.ContinueOnError); decided {
+		return effect
 	}
-	if !run {
-		healthy := local
-		healthy.JobStatus = ResultSuccess
-		if would, _ := Condition(s.If, healthy); would && local.JobStatus != ResultSuccess {
-			res.Status, res.Reason = StepIncomplete, "a preparation before it failed: "+js.failed
-			return stepEffect{outcome: ResultSkipped}
-		}
-		res.Status, res.Reason = StepNotApplicable, fmt.Sprintf("its condition %q is false", s.If)
-		return stepEffect{outcome: ResultSkipped}
-	}
-	advisory := false
-	for _, raw := range []string{js.n.job.ContinueOnError, s.ContinueOnError} {
-		if raw == "" {
-			continue
-		}
-		v, err := Interpolate(raw, local)
-		if err != nil {
-			res.Status, res.Reason = StepIncomplete, "its continue-on-error cannot be read: "+err.Error()
-			return stepEffect{outcome: ResultFailure}
-		}
-		if v == "true" {
-			advisory = true
-		}
-	}
-	res.Advisory = advisory
 	if e.opts.SelectOnly && js.n != e.router {
 		res.Status, res.Reason = StepSelected, "its conditions select it; a select-only run runs no step outside the router"
 		return stepEffect{outcome: ResultSuccess, unread: true}
@@ -990,48 +1001,18 @@ func (e *executor) composite(js *jobState, call *Step, caller Contexts, res *Ste
 			c.JobStatus = ResultFailure
 		}
 		child := StepResult{Identity: js.n.key + "/" + stepKey(call) + ">" + a.File + "#" + stepKey(s), Index: -1, File: s.File, Line: s.Line, Job: js.n.display, Name: s.Display(), Class: string(s.Marker.Class), SelectedBy: res.SelectedBy, Advisory: res.Advisory}
-		run, err := Condition(s.If, c)
-		var effect stepEffect
+		effect, decided := decideStep(s, c, prepFailed, false, &child, s.ContinueOnError)
 		switch {
-		case err != nil:
-			child.Status, child.Reason = StepIncomplete, "its condition cannot be judged: "+err.Error()
-			effect.outcome = ResultCancelled
-		case !run && prepFailed != "":
-			healthy := c
-			healthy.JobStatus = ResultSuccess
-			if would, _ := Condition(s.If, healthy); would {
-				child.Status, child.Reason = StepIncomplete, "a preparation before it failed: "+prepFailed
-			} else {
-				child.Status, child.Reason = StepNotApplicable, fmt.Sprintf("its condition %q is false", s.If)
-			}
-			effect.outcome = ResultSkipped
-		case !run:
-			child.Status, child.Reason = StepNotApplicable, fmt.Sprintf("its condition %q is false", s.If)
-			effect.outcome = ResultSkipped
+		case decided:
+		case s.Uses != "":
+			effect = e.remoteIn(js, s, c, &child, total.path)
 		default:
-			if s.ContinueOnError != "" {
-				v, err := Interpolate(s.ContinueOnError, c)
-				if err != nil {
-					child.Status, child.Reason = StepIncomplete, "its continue-on-error cannot be read: "+err.Error()
-					effect.outcome = ResultCancelled
-					break
-				}
-				child.Advisory = child.Advisory || v == "true"
-			}
-			if s.Uses != "" {
-				effect = e.remoteIn(js, s, c, &child, total.path)
-				break
-			}
 			extra := maps.Clone(callEnv)
 			maps.Copy(extra, total.env)
 			effect = e.script(js, s, c, extra, total.path, actionPath, &child)
 		}
 		if s.ID != "" {
-			st := StepState{Outputs: effect.outputs, Outcome: effect.outcome, Conclusion: effect.outcome}
-			if child.Advisory && effect.outcome == ResultFailure {
-				st.Conclusion = ResultSuccess
-			}
-			c.Steps[s.ID] = st
+			c.Steps[s.ID] = stepState(effect, child.Advisory)
 		}
 		maps.Copy(total.env, effect.env)
 		total.path = append(slices.Clone(effect.path), total.path...)

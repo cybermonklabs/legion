@@ -230,16 +230,17 @@ func (c Contexts) environment() (*exprparser.EvaluationEnvironment, error) {
 }
 
 // setStepStatus writes a step's outcome and conclusion into act's step result, whose status type
-// act does not export; success is the zero value.
+// act does not export; success is the zero value. act's status holds no cancelled, so a step
+// that did not finish reads as a failure, never a success.
 func setStepStatus(r *model.StepResult, outcome, conclusion string) {
 	switch outcome {
-	case ResultFailure:
+	case ResultFailure, ResultCancelled:
 		r.Outcome = model.StepStatusFailure
 	case ResultSkipped:
 		r.Outcome = model.StepStatusSkipped
 	}
 	switch conclusion {
-	case ResultFailure:
+	case ResultFailure, ResultCancelled:
 		r.Conclusion = model.StepStatusFailure
 	case ResultSkipped:
 		r.Conclusion = model.StepStatusSkipped

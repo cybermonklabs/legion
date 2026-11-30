@@ -160,3 +160,15 @@ func TestSecretsAreNeverReadIntoExpressions(t *testing.T) {
 		t.Fatalf("a secret written into text = %v, want refused", err)
 	}
 }
+
+// A step that did not finish (cancelled) never reads as a success to a later condition. act's
+// step status holds no cancelled, so it reads as a failure.
+func TestACancelledStepIsNoSuccess(t *testing.T) {
+	c := prContexts()
+	c.Steps = map[string]StepState{"x": {Outcome: ResultCancelled, Conclusion: ResultCancelled}}
+	for expr, want := range map[string]bool{"steps.x.outcome == 'success'": false, "steps.x.conclusion == 'success'": false, "steps.x.outcome == 'failure'": true} {
+		if got, err := Condition(expr, c); err != nil || got != want {
+			t.Errorf("%s is %v, %v; want %v", expr, got, err, want)
+		}
+	}
+}

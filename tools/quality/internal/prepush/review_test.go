@@ -221,3 +221,69 @@ func TestJobEndFindsOnlyItsOwnGroups(t *testing.T) {
 		}
 	}
 }
+
+// A call whose inputs cannot be read makes each called check incomplete once: one row for each
+// step, never a second one that says not applicable.
+func TestAnUnreadCallRecordsEachCalledCheckOnce(t *testing.T) {
+	workflow := routerWorkflow + `  call:
+    needs: changes
+    uses: ./.github/workflows/called.yaml
+    with:
+      undeclared: x
+`
+	called := "on:\n  workflow_call:\njobs:\n  checks:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Called check\n        run: echo ok\n"
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow, ".github/workflows/called.yaml": called})
+	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 2)
+	seen := map[string]string{}
+	for _, r := range res.Steps {
+		if prev, ok := seen[r.Identity]; ok {
+			t.Errorf("%s has two rows: %s and %s", r.Identity, prev, r.Status)
+		}
+		seen[r.Identity] = r.Status
+	}
+	if r := result(t, res, "Called check"); r.Status != run.StepIncomplete || res.Verdict != run.StepIncomplete {
+		t.Fatalf("the called check is %+v and the verdict %s, want both incomplete", r, res.Verdict)
+	}
+}
+
+// A step whose condition or continue-on-error cannot be read is decided alike in a job and in a
+// local action: incomplete, with the outcome failure, which a later step's condition reads.
+func TestUnreadStepsAreDecidedAlikeInAJobAndAnAction(t *testing.T) {
+	steps := `      # prepush: check
+      - id: cond
+        if: ${{ nosuch.value }}
+        name: Unjudged condition
+        run: echo ran
+      # prepush: check
+      - id: coe
+        name: Unread continue-on-error
+        continue-on-error: ${{ nosuch.value }}
+        run: echo ran
+      # prepush: check
+      - name: Reads the outcomes
+        if: always() && steps.cond.outcome == 'failure' && steps.coe.outcome == 'failure'
+        run: echo read
+`
+	inJob := routerWorkflow + "  rules:\n    needs: changes\n    runs-on: x\n    steps:\n" + steps
+	inAction := routerWorkflow + "  rules:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - uses: ./.github/actions/local\n"
+	action := "name: local\nruns:\n  using: composite\n  steps:\n" + strings.ReplaceAll(steps, "\n      ", "\n    ")[2:]
+	action = strings.ReplaceAll(action, "        run:", "      shell: bash\n      run:")
+	action = strings.ReplaceAll(action, "        if:", "      if:")
+	action = strings.ReplaceAll(action, "        name:", "      name:")
+	action = strings.ReplaceAll(action, "        continue-on-error:", "      continue-on-error:")
+	for name, files := range map[string]map[string]string{
+		"in a job":     {".github/workflows/ci.yaml": inJob},
+		"in an action": {".github/workflows/ci.yaml": inAction, ".github/actions/local/action.yml": action},
+	} {
+		root, plan := fixture(t, files)
+		res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 2)
+		for _, step := range []string{"Unjudged condition", "Unread continue-on-error"} {
+			if r := result(t, res, step); r.Status != run.StepIncomplete {
+				t.Errorf("%s: %s is %+v, want incomplete", name, step, r)
+			}
+		}
+		if r := result(t, res, "Reads the outcomes"); r.Status != run.StepPassed {
+			t.Errorf("%s: the step that reads the outcomes is %+v, want passed", name, r)
+		}
+	}
+}

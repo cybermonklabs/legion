@@ -184,6 +184,9 @@ type node struct {
 	ciInputs   map[string]any
 	secrets    map[string]string
 	selectedCI bool
+	// recorded is set, before its caller is decided, on a called job whose steps the caller's
+	// incompleteJob recorded already.
+	recorded bool
 }
 
 // graph is the run's job graph: every job of every workflow the event starts, each reusable
@@ -352,7 +355,9 @@ func (e *executor) runNode(ctx context.Context, n *node) {
 		}
 		if n.caller.result != ResultSuccess {
 			n.result, n.reason = ResultSkipped, "the job that calls its workflow did not run: "+n.caller.reason
-			e.notRun(n, n.reason)
+			if !n.recorded {
+				e.notRun(n, n.reason)
+			}
 			return
 		}
 	}
@@ -365,20 +370,17 @@ func (e *executor) runNode(ctx context.Context, n *node) {
 		}
 	}
 	if err := e.awaitReads(ctx, n, n.job.If); err != nil {
-		n.result, n.reason = ResultCancelled, err.Error()
-		e.incompleteJob(n, n.reason)
+		e.incompleteJob(n, err.Error())
 		return
 	}
 	c, ci, err := e.jobContexts(n)
 	if err != nil {
-		n.result, n.reason = ResultCancelled, err.Error()
 		e.incompleteJob(n, err.Error())
 		return
 	}
 	run, err := Condition(n.job.If, c)
 	if err != nil {
-		n.result, n.reason = ResultCancelled, "its condition cannot be judged: "+err.Error()
-		e.incompleteJob(n, n.reason)
+		e.incompleteJob(n, "its condition cannot be judged: "+err.Error())
 		return
 	}
 	n.selectedCI, _ = Condition(n.job.If, ci)
@@ -394,7 +396,6 @@ func (e *executor) runNode(ctx context.Context, n *node) {
 	}
 	if n.job.Called != nil {
 		if err := e.callInputs(n, c, ci); err != nil {
-			n.result, n.reason = ResultCancelled, err.Error()
 			e.incompleteJob(n, err.Error())
 			return
 		}
@@ -404,13 +405,11 @@ func (e *executor) runNode(ctx context.Context, n *node) {
 		return
 	}
 	if n.job.Strategy != nil {
-		n.result, n.reason = ResultCancelled, "UNKNOWN: a job with a strategy matrix is not expanded by this command"
-		e.incompleteJob(n, n.reason)
+		e.incompleteJob(n, "UNKNOWN: a job with a strategy matrix is not expanded by this command")
 		return
 	}
 	if n.job.Container != "" {
-		n.result, n.reason = ResultCancelled, "UNKNOWN: the job runs in the container "+n.job.Container+", which this command does not start"
-		e.incompleteJob(n, n.reason)
+		e.incompleteJob(n, "UNKNOWN: the job runs in the container "+n.job.Container+", which this command does not start")
 		return
 	}
 	e.runJob(ctx, n, c, ci)
@@ -665,13 +664,17 @@ func (e *executor) notRun(n *node, reason string) {
 	e.record(n, n.job.Steps, StepNotApplicable, reason)
 }
 
-// incompleteJob records every verdict step of a job that should run but cannot as incomplete.
+// incompleteJob makes a job that should run but cannot incomplete: its result is cancelled, with
+// the reason, and every verdict step of it and of the jobs it calls is recorded incomplete, once:
+// a called job of it records nothing more.
 func (e *executor) incompleteJob(n *node, reason string) {
+	n.result, n.reason = ResultCancelled, reason
 	e.mu.Lock()
 	e.reasons = append(e.reasons, n.display+": "+reason)
 	e.mu.Unlock()
 	var walk func(*node)
 	walk = func(m *node) {
+		m.recorded = true
 		if m.job.Called == nil {
 			e.record(m, m.job.Steps, StepIncomplete, reason)
 		}

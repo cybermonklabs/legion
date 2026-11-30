@@ -36,3 +36,14 @@ func TestJobKeepsOnlyGroupsStillRunning(t *testing.T) {
 		t.Fatal("a group that has ended since is still kept")
 	}
 }
+
+// A job made incomplete reads as cancelled to the jobs that read its result: incompleteJob sets
+// the result itself, so no caller can leave it empty.
+func TestIncompleteJobSetsTheResult(t *testing.T) {
+	e := &executor{}
+	n := &node{display: "job", job: &Job{ID: "job"}}
+	e.incompleteJob(n, "its inputs cannot be read")
+	if n.result != ResultCancelled || n.reason != "its inputs cannot be read" {
+		t.Fatalf("the job's result is %q (%q), want cancelled with the reason", n.result, n.reason)
+	}
+}
