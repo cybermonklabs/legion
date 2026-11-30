@@ -24,9 +24,8 @@
 -- to start it, then a claim, a phases row or an idle release of a role outside the six (the
 -- controller's claim and an unowned release pass). First, with the issue's project's daemon
 -- running, finish each issue whose plan names a role of the deployment, or take it out of the
--- workflow with a person's Dispatch status, such as backlog, which that daemon writes done (a
--- status a session writes on a running tree is set back): a stop_task holds the issue from step,
--- which the way back refuses. Wait until its record reads done, then stop every daemon of the
+-- workflow with a person's Dispatch status, such as backlog, which that daemon writes done: a
+-- stop_task holds the issue from step, which the way back refuses. Wait until its record reads done, then stop every daemon of the
 -- database. Its rows of that role stay after the issue is done, so delete each row the way back
 -- names once its issue is done
 -- (delete from claims where token = '<token>'; delete from phases where issue = '<issue>' and
@@ -44,7 +43,7 @@
 --     select key into found_key from issues
 --       where phase = 'step' or held_from = 'step' or children_wait_start = 'step' order by key limit 1;
 --     if found then
---       raise exception 'issue % stands at step, is held from it or waits on its children to start it, which the earlier release cannot read: with its project''s daemon running, finish it, or take it out of the workflow with a person''s Dispatch status, such as backlog, which that daemon writes done (a status a session writes on a running tree is set back); once its record reads done, stop every daemon of the database and run this again. A stop_task holds it from step, which this refuses', found_key;
+--       raise exception 'issue % stands at step, is held from it or waits on its children to start it, which the earlier release cannot read: with its project''s daemon running, finish it, or take it out of the workflow with a person''s Dispatch status, such as backlog, which that daemon writes done; once its record reads done, stop every daemon of the database and run this again. A stop_task holds it from step, which this refuses', found_key;
 --     end if;
 --     select token, role into found_key, found_role from claims
 --       where role not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger', 'controller')

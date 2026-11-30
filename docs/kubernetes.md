@@ -3421,7 +3421,7 @@ The role checks of `claims`, `phases` and `issue_releases` take a name of the ro
 `issues_phase_check` keeps `awaiting_children`, which `20261114232555_awaiting_children` wrote before it, and so does the check the way back writes.
 An earlier release has no role of the deployment and no phase `step`, and the checks it wrote refuse a row of either; written again over such a row, a check refuses the whole statement, naming the check and no row, since `alter table … add constraint … check` reads every row the table holds.
 Before a rollback past this release, and with each project's daemon still running, finish each issue whose plan names a role of the deployment, or take it out of the workflow with a person's Dispatch status such as `backlog`, which that project's daemon writes done; wait until its record reads `done`, then stop the daemons.
-A status a session writes on a running tree, the controller's included, is set back, so the issue stays where it stands.
+A status an agent session writes is not always taken: on any issue of a tree whose claim the session holds, and on the root of a running tree, the daemon sets it back, except the owning architect's move of a child out of the workflow (workflow's `sessionStatusWrite`).
 The way back in the migration's header refuses while such an issue stands at step, is held from it, waits on its open children to start it (`children_wait_start` is `step`) or one claim of such a role remains, and names it.
 A `stop_task` is no way out: it holds the issue from `step` (`held_from` is `step`), which the way back refuses.
 It also refuses, naming the row, while a phases row or an idle release of such a role remains.

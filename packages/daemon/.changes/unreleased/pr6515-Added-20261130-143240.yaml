@@ -4,8 +4,8 @@ body: |-
     earlier release cannot read a row at `step` or of a role the deployment defines. Before a
     rollback past this release, with the daemon still running, finish each issue whose plan names
     such a role, or take it out of the workflow with a person's Dispatch status such as `backlog`,
-    which the daemon writes done (a status a session writes on a running tree is set back): a
-    `stop_task` holds the issue from `step`, which the way back refuses.
+    which the daemon writes done: a `stop_task` holds the issue from `step`, which the way back
+    refuses.
     `docs/kubernetes.md`, "Rolling back the release whose deployment defines roles", gives the way
     back. The migration `20261130141611_observed_step_role` adds `issues.observed_step_role`, which
     each write of an issue at `step` records the role of its step in, and its header gives its way

@@ -151,9 +151,9 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. Its last column is no column of issues: it is the role
 // of the step the issue's task stands at (Issue.StepRole, pods.StepRoleSQL over the issue's key
-// and generation). So issueColumns is no constant, and each statement that selects it, or that
-// embeds pods.StepRoleSQL as putIssueSQL and store's idleIssueSQL do, is a package variable built
-// once (issueByKeySQL and those beside each reader below), never text built again at every call.
+// and generation). So issueColumns is no constant, and each statement that selects it is a package
+// variable built once (issueByKeySQL and those beside each reader below), never text built again
+// at every call.
 var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, claim_left, ` +
 	pods.StepRoleSQL("issues.key", "issues.generation")
 
@@ -463,7 +463,6 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 	if issue.Resolved.Known {
 		resolvedLevel = issue.Resolved.Priority.Level()
 	}
-	// Whether the issue stands at step (StandsAt) is the last argument, putIssueSQL's $46.
 	args := []any{issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation), issue.Status,
 		issue.Rank, issue.HandedOver, issue.TakenBack, issue.LingerUntil, heldFrom, issue.LastDispatchSeq, string(holdReason), issue.DispatchStatus,
 		issue.Repo, issue.DefaultBranch, issue.GitHubRepo, awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, string(answeredBy), answeredDetail,
@@ -618,7 +617,6 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return issues, nil
 }
 
-// handedOffSQL is HandedOffWithoutOpenOrMergedPullRequest's statement.
 var handedOffSQL = "select " + issueColumns + ", implementer.handoff_commit from issues" +
 	" join (select issue, handoff_commit from phases where role = '" + string(claim.RoleImplementer) + "' and handoff_commit <> '')" +
 	" implementer (implementer_issue, handoff_commit) on implementer.implementer_issue = issues.key" +
@@ -4638,7 +4636,6 @@ func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow,
 	return tag.RowsAffected() > 0, nil
 }
 
-// treeIssuesSQL is TreeIssues' statement.
 var treeIssuesSQL = "select " + issueColumns + " from issues where tree = $1 order by key"
 
 func (s *Postgres) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error) {
