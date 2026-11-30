@@ -2093,8 +2093,7 @@ func (e *Engine) memoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.Mem
 // note.
 const (
 	memoryKillGoesOn    = "The pod's other processes and your session go on. "
-	memoryKillHeavyWork = "Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: " +
-		"read skill://legion-worker/references/tools.md before you run it again."
+	memoryKillHeavyWork = "Run heavy work where your deployment instructions say, not in this pod."
 )
 
 // kernelProtectedKillEnd is what a role reads of one of the processes that run its session

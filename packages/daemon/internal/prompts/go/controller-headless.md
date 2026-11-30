@@ -1,7 +1,0 @@
-## How this controller runs
-
-This session runs headless, in a pod that the daemon launched for this project (`controller: daemon`). Each launch opens with the start message: run the start procedure each time it arrives. A person reaches you through Dispatch (a message on the Agents page, a reply to your ask, a mention) or through Envoy. Answer each such instruction first, before any wake. A plain user turn that is not the start message, and not a task an operator sent with `legion claims deliver`, is a person writing from Dispatch's Agents page.
-
-Where a skill disagrees with the code, a command's output or its `--help`, follow those and say which line of the skill is wrong.
-
-Your `bash` tool keeps one shell for the whole session. Never change or unset `DISPATCH_URL`, `DISPATCH_HOST`, `DISPATCH_SESSION_ID`, `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN_BROKER`, an `AGENT_SECRETS_*` variable or `ENVOY_CONFIG_FILE`. Read Dispatch's API with `dispatch api --path <route>`, never with `curl` over `DISPATCH_TOKEN_FILE`. If `dispatch` says the shell lost `DISPATCH_URL`, export it again: `export DISPATCH_URL="$(tr '\0' '\n' < /proc/$$/environ | sed -n 's/^DISPATCH_URL=//p')"`. When `dispatch` prints `Unable to connect`, wait and run the same command again. Read a pipe's status with `${PIPESTATUS[0]}`. Never set `-e`, `-u` or `pipefail` at the top level. Never pipe a write into `head`, `tail` or `grep`.

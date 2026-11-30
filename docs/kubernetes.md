@@ -58,7 +58,8 @@ It carries:
 - `@bopstack/pi-codegraph`, installed at `/opt/omp-plugins` from the committed lockfile at `packages/daemon/docker/omp-plugins` (its `package.json` is the pin;
   the build resolves nothing from npm), the one plugin linked into the OMP profile `legion` (`OMP_PROFILE=legion`;
   plugins resolve to `/home/legion/.omp/profiles/legion/plugins/node_modules`), backed by the CodeGraph CLI (`@colbymchenry/codegraph`, installed at `/opt/codegraph` from the committed lockfile at `packages/daemon/docker/codegraph`) at `/opt/codegraph/bin` (`PATH`)
-  — the `codegraph` tool each role's prompt says when to query. The worker guidance for a missing or incomplete answer is in `packages/daemon/internal/prompts/roles/mechanics/headless.md`, and the architect guidance is in `packages/daemon/internal/prompts/go/architect-common.md`.
+  — the `codegraph` tool each role's prompt says when to query.
+  The shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what to do if the tool cannot answer.
   A pod's agent has that tool because its launch loads profile plugins (dispatch://LEGION-629), which the capability report's `codegraph` row says ([The deployment's capability report](#the-deployments-capability-report));
 
 - OMP's native module, extracted at build into `/home/legion/.omp/natives/<version>-<digest prefix>/` (the version and the first 12 hexadecimal digits of the embedded addons' digest):

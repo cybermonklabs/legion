@@ -417,9 +417,8 @@ export function legionToolDescription(host: {
     "4. CHECK_LOOK_NOT_OPEN: the `look_id` is not the id of the current look. " +
     "Then the daemon refuses a wake on a pass, a fail or the last look (CHECK_WAKE_UNEXPECTED). " +
     "It refuses a pending on any other look without a wake (CHECK_WAKE_REQUIRED). A report ends no phase. " +
-    `The completion that ends the retro carries \`plan_rating\` (${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`, as ` +
-    "skill://legion-retro says, and the daemon refuses a completion that breaks that skill's rating rule " +
-    "(PLAN_RATING_REQUIRED, PLAN_RATING_UNEXPECTED or PLAN_RATING_INPUT). " +
+    `The completion that ends the retro carries \`plan_rating\` (a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`. ` +
+    "The daemon refuses missing or invalid ratings (PLAN_RATING_REQUIRED, PLAN_RATING_INPUT), and ratings outside retro (PLAN_RATING_UNEXPECTED). " +
     "The report of a retro that Legion runs after the issue's close carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
     "it needs no handoff and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
     "The daemon refuses " +

@@ -27,14 +27,14 @@
 // heading of a part may change and the proof still passes. It holds each role's composition: the
 // parts of the composer's snapshot that prompts.Composer.Compose gives that role, in that order,
 // named by their paths below the state directory's prompts/ (composedParts, in
-// live_proof_test.go; at boot prompts.New writes shared/ from the role prompts the daemon embeds,
-// and go/ from the daemon's own parts). It reads the bytes of those parts from the snapshot once
+// live_proof_test.go; at boot prompts.New writes roles/ from the role prompt parts the daemon
+// embeds). It reads the bytes of those parts from the snapshot once
 // the panes run. A part left out of a role's composition, or one added to it, fails the proof for
 // that role. A marker planted in the snapshot would need a write between the boot's New and the
 // launch's read of the parts, and this rig has no such moment: New rewrites every snapshot file
 // that does not hold its embedded bytes, and the boot relaunches the three seeded claims at once.
 // The unit tests of internal/prompts compose each role's parts (prompts_test.go's composition
-// table and common_part_test.go's planted markers), but none of them starts a process, so none
+// table), but none of them starts a process, so none
 // says a role process was ever launched with them, and that is what this proof is for.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
@@ -444,8 +444,8 @@ func (r *rolePromptRuleLive) carriesItsComposition(seeded ruleRole) int {
 // ---- what a step reads --------------------------------------------------------------------------
 
 // snapshotDir is the composer's snapshot below the daemon's state directory: prompts.New writes
-// shared/ from the role prompts the daemon embeds and go/ from the daemon's own parts at boot, and
-// a launch's composition names files of it (prompts.Composer.Compose).
+// roles/ from the role prompt parts the daemon embeds at boot, and a launch's composition names
+// files of it (prompts.Composer.Compose).
 func (r *rolePromptRuleLive) snapshotDir() string {
 	return filepath.Join(r.cfg.StateDir, "prompts")
 }

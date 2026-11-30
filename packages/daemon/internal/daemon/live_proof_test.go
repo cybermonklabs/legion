@@ -68,16 +68,15 @@ type composedRole struct {
 
 // composedParts is, for each role a live proof holds a launch's role prompt to, the parts of the
 // composer's snapshot that prompts.Composer.Compose gives that role, in its order, as paths below
-// the state directory's prompts/: at boot prompts.New writes shared/ from the role prompts the
-// daemon embeds, and go/ from the daemon's own parts. It is this package's one copy of the
-// composer's lists. role_prompt_rule_live_test.go reads its three roles from it, and
-// conflict_merger_live_test.go its merger; the unit tests of internal/prompts hold the composer to
-// their own.
+// the state directory's prompts/: at boot prompts.New writes roles/ from the role prompt parts the
+// daemon embeds. It is this package's one copy of the composer's lists.
+// role_prompt_rule_live_test.go reads its three roles from it, and conflict_merger_live_test.go its
+// merger; the unit tests of internal/prompts hold the composer to their own.
 var composedParts = map[composedRole][]string{
-	{claim.RoleArchitect, true}:  {"shared/architect-root.md", "go/architect-root.md", "go/architect-common.md"},
-	{claim.RoleArchitect, false}: {"shared/architect.md", "go/architect.md", "go/architect-common.md"},
-	{claim.RolePlanner, false}:   {"shared/core/common.md", "shared/core/planner.md", "shared/mechanics/headless.md", "shared/planner.md", "go/planner.md", "go/worker-common.md"},
-	{claim.RoleMerger, false}:    {"shared/mechanics/headless.md", "shared/merger.md", "go/merger.md", "go/worker-common.md"},
+	{claim.RoleArchitect, true}:  {"roles/architect.md", "roles/architect-root.md", "roles/pod.md", "roles/common.md"},
+	{claim.RoleArchitect, false}: {"roles/architect.md", "roles/architect-child.md", "roles/pod.md", "roles/common.md"},
+	{claim.RolePlanner, false}:   {"roles/planner.md", "roles/pod.md", "roles/common.md"},
+	{claim.RoleMerger, false}:    {"roles/merger.md", "roles/pod.md", "roles/common.md"},
 }
 
 // liveProof is what a run of a live proof holds whatever it proves: the booted daemon, the

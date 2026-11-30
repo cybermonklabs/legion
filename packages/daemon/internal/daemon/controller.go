@@ -16,15 +16,16 @@ import (
 )
 
 // ControllerStartMessage is the controller's first prompt at every start, so every start and
-// restart runs the skill's start procedure with nothing typed, where the plugin alone would leave
-// the session idle until a wake. `legion controller start` carries it to the operator's Oh My Pi
-// as LEGION_CONTROLLER_START_MESSAGE, and pi-legion's ControllerStartCommand claims the controller
-// and sends it as the session's first turn, ahead of any Envoy card or Legion notice (LEGION-392:
-// that command, which runs after Oh My Pi's startup, sends it once the controller is registered,
-// right before the controller role's Envoy claim and the live Envoy subscription a wake could
-// arrive on). The daemon delivers it to its own controller (`controller: daemon`) as an RPC prompt
-// each time that controller reports ready, after its claims.
-const ControllerStartMessage = "Legion controller start: follow skill://legion-controller's start procedure now (\"What happened before you started\"), then end the turn."
+// restart runs the start step of the controller's role text with nothing typed, where the plugin
+// alone would leave the session idle until a wake. `legion controller start` carries it to the
+// operator's Oh My Pi as LEGION_CONTROLLER_START_MESSAGE, and pi-legion's ControllerStartCommand
+// claims the controller and sends it as the session's first turn, ahead of any Envoy card or
+// Legion notice (LEGION-392: that command, which runs after Oh My Pi's startup, sends it once the
+// controller is registered, right before the controller role's Envoy claim and the live Envoy
+// subscription a wake could arrive on). The daemon delivers it to its own controller
+// (`controller: daemon`) as an RPC prompt each time that controller reports ready, after its
+// claims.
+const ControllerStartMessage = "Legion controller start: read your request list and the live state, as step 1 of your role's Required workflow says. Then end the turn."
 
 // ControllerStartCommand is the positional word `legion controller start` passes to the operator's
 // Oh My Pi, which runs command-line words as prompts once its startup is over and its TUI listens.

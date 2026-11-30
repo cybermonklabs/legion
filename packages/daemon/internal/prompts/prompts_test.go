@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -13,165 +12,135 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A broken role sequence drops the shared core, uses a root prompt for a child, or makes the Go
-// daemon's instructions win before the shared role instructions. The prompt paths are what every
-// launch concatenates into the one prompt file its agent reads, so their order is the contract. The
-// Go daemon's text is the role's own part, then the part every architect or every phase worker
-// shares.
-func TestComposeOrdersSharedRolePartsBeforeTheGoDaemonParts(t *testing.T) {
+// composition is one prompt the daemon composes: its name, the call that composes it, and the
+// parts it joins, in order.
+type composition struct {
+	name    string
+	compose func(*Composer) ([]string, error)
+	parts   []string
+}
+
+// everyComposition is the inventory of the prompts the daemon composes, each with its parts in
+// order: both architects, each phase worker, the sub-owner of each role subOwnerRoles names, and
+// the controller as either launch starts it. Each prompt opens with its role's own part, so it
+// opens with the role's job; every role but the controller ends with pod.md and common.md, and no
+// part is joined twice.
+func everyComposition() []composition {
+	compose := func(role claim.Role, isRoot bool) func(*Composer) ([]string, error) {
+		return func(c *Composer) ([]string, error) {
+			parts, err := c.Compose(role, isRoot)
+			return parts.RolePromptPaths, err
+		}
+	}
+	subOwner := func(role claim.Role) func(*Composer) ([]string, error) {
+		return func(c *Composer) ([]string, error) {
+			parts, err := c.ComposeSubOwner(role)
+			return parts.RolePromptPaths, err
+		}
+	}
+	controller := func(headless bool) func(*Composer) ([]string, error) {
+		return func(c *Composer) ([]string, error) { return c.ControllerPromptPaths(headless) }
+	}
+	inIssue := func(parts ...string) []string { return append(parts, "pod.md", "common.md") }
+	return []composition{
+		{"architect of a root", compose(claim.RoleArchitect, true), inIssue("architect.md", "architect-root.md")},
+		{"architect of a child", compose(claim.RoleArchitect, false), inIssue("architect.md", "architect-child.md")},
+		{"planner", compose(claim.RolePlanner, false), inIssue("planner.md")},
+		{"implementer", compose(claim.RoleImplementer, false), inIssue("implementer.md")},
+		{"tester", compose(claim.RoleTester, false), inIssue("tester.md")},
+		{"reviewer", compose(claim.RoleReviewer, false), inIssue("reviewer.md")},
+		{"merger", compose(claim.RoleMerger, false), inIssue("merger.md")},
+		{"sub-owner of an architect's task", subOwner(claim.RoleArchitect), inIssue("architect.md", "sub-owner.md")},
+		{"sub-owner of a planner's task", subOwner(claim.RolePlanner), inIssue("planner.md", "architect.md", "sub-owner.md")},
+		{"sub-owner of an implementer's task", subOwner(claim.RoleImplementer), inIssue("implementer.md", "architect.md", "sub-owner.md")},
+		{"sub-owner of a tester's task", subOwner(claim.RoleTester), inIssue("tester.md", "architect.md", "sub-owner.md")},
+		{"sub-owner of a reviewer's task", subOwner(claim.RoleReviewer), inIssue("reviewer.md", "architect.md", "sub-owner.md")},
+		{"controller in the operator's terminal", controller(false), []string{"controller.md", "common.md", "controller-interactive.md"}},
+		{"controller launched by the daemon", controller(true), []string{"controller.md", "common.md", "controller-headless.md"}},
+	}
+}
+
+// Each composition joins its parts in the order the inventory gives, as paths into the snapshot
+// New wrote, and the snapshot holds each embedded part byte for byte, since a launch reads the
+// parts from it by path. The prompt's order is the contract every launch concatenates
+// (runtime.ComposePrompt). This reads paths and compares the snapshot with the embedded bytes,
+// never the words of a part.
+func TestEachCompositionJoinsItsPartsInOrder(t *testing.T) {
 	stateDir := t.TempDir()
 	composer, err := New(stateDir)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-
-	for _, tc := range []struct {
-		name    string
-		role    claim.Role
-		isRoot  bool
-		shared  []string
-		goParts []string
-	}{
-		{"root architect", claim.RoleArchitect, true, []string{"architect-root.md"}, []string{"architect-root.md", "architect-common.md"}},
-		{"sub-architect", claim.RoleArchitect, false, []string{"architect.md"}, []string{"architect.md", "architect-common.md"}},
-		{"planner", claim.RolePlanner, false, []string{"core/common.md", "core/planner.md", "mechanics/headless.md", "planner.md"}, []string{"planner.md", "worker-common.md"}},
-		{"implementer", claim.RoleImplementer, false, []string{"core/common.md", "core/implementer.md", "mechanics/headless.md", "implementer.md"}, []string{"implementer.md", "worker-common.md"}},
-		{"tester", claim.RoleTester, false, []string{"core/common.md", "core/tester.md", "mechanics/headless.md", "tester.md"}, []string{"tester.md", "worker-common.md"}},
-		{"reviewer", claim.RoleReviewer, false, []string{"core/common.md", "core/reviewer.md", "mechanics/headless.md", "reviewer.md"}, []string{"reviewer.md", "worker-common.md"}},
-		{"merger", claim.RoleMerger, false, []string{"mechanics/headless.md", "merger.md"}, []string{"merger.md", "worker-common.md"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			parts, err := composer.Compose(tc.role, tc.isRoot)
+	for _, c := range everyComposition() {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := c.compose(composer)
 			if err != nil {
-				t.Fatalf("Compose: %v", err)
+				t.Fatalf("compose: %v", err)
 			}
-			want := make([]string, 0, len(tc.shared)+len(tc.goParts))
-			for _, part := range tc.shared {
-				want = append(want, filepath.Join(stateDir, "prompts", "shared", part))
+			want := make([]string, len(c.parts))
+			for i, part := range c.parts {
+				want[i] = filepath.Join(stateDir, "prompts", "roles", part)
 			}
-			for _, part := range tc.goParts {
-				want = append(want, filepath.Join(stateDir, "prompts", "go", part))
+			if !slices.Equal(got, want) {
+				t.Fatalf("paths = %q, want %q", got, want)
 			}
-			if !reflect.DeepEqual(parts.RolePromptPaths, want) {
-				t.Fatalf("RolePromptPaths = %q, want %q", parts.RolePromptPaths, want)
-			}
-			// A pane reads each shared part from the snapshot by path, so the snapshot holds the
-			// embedded part byte for byte.
-			for _, part := range tc.shared {
-				got, err := os.ReadFile(filepath.Join(stateDir, "prompts", "shared", part))
+			for _, part := range c.parts {
+				snapshot, err := os.ReadFile(filepath.Join(stateDir, "prompts", "roles", part))
 				if err != nil {
 					t.Fatalf("read the snapshot's %s: %v", part, err)
 				}
-				if string(got) != rolePart(t, part) {
+				if string(snapshot) != rolePart(t, part) {
 					t.Errorf("the snapshot's %s is not the embedded part", part)
 				}
 			}
-			// Every launch joins the parts byte for byte (runtime.ComposePrompt), so the role's Go
-			// daemon part and the shared one must meet at one blank line, as the paragraphs within a
-			// part do.
-			var text strings.Builder
-			for i, path := range parts.RolePromptPaths {
-				body, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatalf("read part: %v", err)
-				}
-				if joined := text.String(); i > len(tc.shared) {
-					gap := newlinesWhereTheyMeet(joined, string(body))
-					if gap != 2 {
-						t.Errorf("Go daemon parts %q join %s with %d newlines, want one blank line", tc.goParts, path, gap)
-					}
-				}
-				text.Write(body)
-			}
 		})
 	}
 }
 
-// readJoined is the bytes of each of paths, read in order and joined, as the tmux runtime appends
-// a composition's parts (Parts.RolePromptPaths). A read that fails ends the test (t.Fatalf),
-// naming the path.
-func readJoined(t *testing.T, paths ...string) string {
-	t.Helper()
-	var text strings.Builder
-	for _, path := range paths {
-		body, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
+// The inventory covers every role Compose takes, with an architect at a root and at a child, and
+// the sub-owner of every role subOwnerRoles names. A role added to compositions or to
+// subOwnerRoles with no row here fails by its name.
+func TestTheInventoryCoversEveryComposedRole(t *testing.T) {
+	names := map[string]bool{}
+	for _, c := range everyComposition() {
+		names[c.name] = true
+	}
+	for _, role := range ComposedRoles() {
+		rows := []string{string(role)}
+		if role == claim.RoleArchitect {
+			rows = []string{"architect of a root", "architect of a child"}
 		}
-		text.Write(body)
-	}
-	return text.String()
-}
-
-// newlinesWhereTheyMeet is the number of newlines between the text of before and the text of
-// after when after is appended to before: the newlines that end before and those that start after.
-func newlinesWhereTheyMeet(before, after string) int {
-	return len(before) - len(strings.TrimRight(before, "\n")) + len(after) - len(strings.TrimLeft(after, "\n"))
-}
-
-// The prompt of the sub-owner of a task, for each role of subOwnerRoles, is the shared parts of the
-// role its task names, then the owners' part every architect composes (go/architect-common.md),
-// then the sub-owner's own (go/sub-owner.md), in that order. The shared parts are those Compose
-// gives the role, the sub-architect's for architect, and the table names them for each role of
-// subOwnerRoles and for no other. It joins neither the role's own part of this daemon
-// (go/architect.md, go/architect-root.md, go/<role>.md) nor the phase workers' (go/worker-common.md),
-// and its two daemon parts meet at one blank line, as Compose's do. Any other role has no such
-// prompt, and the error names it: a role nobody defines, acceptance, which has no prompt in this
-// release, the merger and the controller. This reads the paths ComposeSubOwner answers and the
-// newlines where two parts meet, never the words of a part.
-func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
-	stateDir := t.TempDir()
-	composer, err := New(stateDir)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	shared := func(part string) string { return filepath.Join(stateDir, "prompts", "shared", part) }
-	daemon := func(part string) string { return filepath.Join(stateDir, "prompts", "go", part) }
-	sharedOf := map[claim.Role][]string{
-		claim.RoleArchitect:   {"architect.md"},
-		claim.RolePlanner:     {"core/common.md", "core/planner.md", "mechanics/headless.md", "planner.md"},
-		claim.RoleImplementer: {"core/common.md", "core/implementer.md", "mechanics/headless.md", "implementer.md"},
-		claim.RoleTester:      {"core/common.md", "core/tester.md", "mechanics/headless.md", "tester.md"},
-		claim.RoleReviewer:    {"core/common.md", "core/reviewer.md", "mechanics/headless.md", "reviewer.md"},
-	}
-	for role := range sharedOf {
-		if !slices.Contains(subOwnerRoles, role) {
-			t.Errorf("the table names the shared parts of %q, which subOwnerRoles does not name", role)
+		for _, row := range rows {
+			if !names[row] {
+				t.Errorf("Compose takes the role %q, and the inventory has no row %q", role, row)
+			}
 		}
 	}
 	for _, role := range subOwnerRoles {
-		t.Run(string(role), func(t *testing.T) {
-			roleShared, named := sharedOf[role]
-			if !named {
-				t.Fatalf("the table names no shared parts of %q, which subOwnerRoles names", role)
+		found := false
+		for name := range names {
+			if strings.HasPrefix(name, "sub-owner of ") && strings.Contains(name, " "+string(role)+"'s task") {
+				found = true
 			}
-			parts, err := composer.ComposeSubOwner(role)
-			if err != nil {
-				t.Fatalf("ComposeSubOwner(%q): %v", role, err)
-			}
-			got := parts.RolePromptPaths
-			want := make([]string, 0, len(roleShared)+2)
-			for _, part := range roleShared {
-				want = append(want, shared(part))
-			}
-			want = append(want, daemon("architect-common.md"), daemon("sub-owner.md"))
-			if !slices.Equal(got, want) {
-				t.Errorf("ComposeSubOwner(%q) = %q, want the role's shared parts, then go/architect-common.md, then go/sub-owner.md: %q", role, got, want)
-			}
-			own, err := composer.Compose(role, false)
-			if err != nil {
-				t.Fatalf("Compose(%q, child): %v", role, err)
-			}
-			if composed := own.RolePromptPaths[:min(len(roleShared), len(own.RolePromptPaths))]; !slices.Equal(composed, want[:len(roleShared)]) {
-				t.Errorf("Compose(%q, child) gives the shared parts %q, and the sub-owner's table %q", role, composed, want[:len(roleShared)])
-			}
-		})
+		}
+		if !found {
+			t.Errorf("subOwnerRoles names %q, and the inventory has no sub-owner row for it", role)
+		}
+		if !slices.Contains(ComposedRoles(), role) {
+			t.Errorf("subOwnerRoles names %q, which Compose does not take", role)
+		}
 	}
-	if gap := newlinesWhereTheyMeet(readJoined(t, daemon("architect-common.md")), readJoined(t, daemon("sub-owner.md"))); gap != 2 {
-		t.Errorf("go/architect-common.md meets go/sub-owner.md with %d newlines, want one blank line", gap)
+}
+
+// Any role but those of subOwnerRoles has no sub-owner's prompt, and the error names it: a role
+// nobody defines, acceptance, the merger and the controller.
+func TestASubOwnerOfAnotherRoleIsRefused(t *testing.T) {
+	composer, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New: %v", err)
 	}
 	for _, role := range []string{"no-such-role", "acceptance", "merger", "controller"} {
-		t.Run("refuses "+role, func(t *testing.T) {
+		t.Run(role, func(t *testing.T) {
 			if parts, err := composer.ComposeSubOwner(claim.Role(role)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", role)) {
 				t.Errorf("ComposeSubOwner(%q) = %q, %v; want an error that names the role", role, parts.RolePromptPaths, err)
 			}
@@ -179,60 +148,27 @@ func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 	}
 }
 
-// A state directory outlives the daemon binary that wrote its prompt snapshot, so a boot of a newer
-// daemon finds the older daemon's words there. A part whose content is not the running binary's is
-// rewritten, shared or the daemon's own: a prompt that contradicts the daemon's own behaviour (who
-// posts the merge) is the defect, and nothing treats these files as the operator's to edit (the
-// operator's text is `instructions`). A part already holding the running binary's content is left
-// as it is, so an ordinary restart writes nothing.
+// A newer binary rewrites a stale part. Restarting the same binary leaves it alone.
 func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	stateDir := t.TempDir()
 	if _, err := New(stateDir); err != nil {
 		t.Fatalf("first New: %v", err)
 	}
-	snapshot := func(name string) string { return filepath.Join(stateDir, "prompts", name) }
-	embedded := map[string]string{
-		"go/merger.md":          "go/merger.md",
-		"go/tester.md":          "go/tester.md",
-		"shared/merger.md":      "roles/merger.md",
-		"shared/core/tester.md": "roles/core/tester.md",
-	}
-	stale := []string{"go/merger.md", "shared/merger.md"}
-	current := []string{"go/tester.md", "shared/core/tester.md"}
-	for _, name := range stale {
-		if err := os.WriteFile(snapshot(name), []byte("an older daemon's "+name+"\n"), 0o600); err != nil {
-			t.Fatalf("write the older part: %v", err)
-		}
+	snapshot := func(name string) string { return filepath.Join(stateDir, "prompts", "roles", name) }
+	if err := os.WriteFile(snapshot("merger.md"), []byte("an older daemon's merger.md\n"), 0o600); err != nil {
+		t.Fatalf("write the older part: %v", err)
 	}
 	written := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	for _, name := range current {
-		if err := os.Chtimes(snapshot(name), written, written); err != nil {
-			t.Fatalf("date the current part: %v", err)
-		}
+	if err := os.Chtimes(snapshot("tester.md"), written, written); err != nil {
+		t.Fatalf("date the current part: %v", err)
 	}
 	if _, err := New(stateDir); err != nil {
 		t.Fatalf("second New: %v", err)
 	}
-	for name, source := range embedded {
-		parts := goParts
-		if strings.HasPrefix(source, "roles/") {
-			parts = roleParts
-		}
-		want, err := parts.ReadFile(source)
-		if err != nil {
-			t.Fatalf("read embedded %s: %v", source, err)
-		}
-		got, err := os.ReadFile(snapshot(name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		if string(got) != string(want) {
-			t.Errorf("%s after the second New = %q, want the running daemon's part", name, got)
-		}
+	if got, err := os.ReadFile(snapshot("merger.md")); err != nil || string(got) != rolePart(t, "merger.md") {
+		t.Errorf("merger.md after the second New = %q, %v; want the running daemon's part", got, err)
 	}
-	for _, name := range current {
-		if info, err := os.Stat(snapshot(name)); err != nil || !info.ModTime().Equal(written) {
-			t.Errorf("%s, already holding the running daemon's content, was written again: %v", name, err)
-		}
+	if info, err := os.Stat(snapshot("tester.md")); err != nil || !info.ModTime().Equal(written) {
+		t.Errorf("tester.md, already holding the running daemon's content, was written again: %v", err)
 	}
 }

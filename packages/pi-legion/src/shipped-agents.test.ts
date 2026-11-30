@@ -75,7 +75,7 @@ test.each(agents)("%s declares no blocking field", (file) => {
 // deployment's model role for its job. They change no file: no edit or write tool. They carry
 // bash to check live state themselves.
 test.each([
-  ["plan-gap-analyst.md", "@oracle"],
+  ["spec-reviewer.md", "@oracle"],
   ["plan-reviewer.md", "@review"],
   ["goal-red-team.md", "@review"],
 ])("%s checks on %s and edits no file, with bash among its tools", (file, model) => {

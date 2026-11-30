@@ -283,15 +283,15 @@ func findingsClause(topic string) string {
 // retro task does (taskOpening: the working copy line, which every send writes again for the
 // process the task goes to, then the continue line), then the standing of its run's retro (for a
 // run with plan rows its task and its `Steps:` line), the pull request where the issue has one,
-// then what R2 says: the issue is closed, the retro moves it nowhere and the retro skill's steps
-// that move work back do not apply, and where a finding goes (findingsClause, the root architect's
-// topic), then how the retro is reported. The start that carries it names no phase.
+// then what R2 says: the issue is closed and the retro moves it nowhere, and where a finding goes
+// (findingsClause, the root architect's topic), then how the retro is reported. The start that
+// carries it names no phase.
 func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 	text := taskOpening(stood, at) + at.lines
 	if pr != nil && pr.Number != 0 {
 		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
 	}
-	text += " This issue is closed: the retro moves it nowhere, and the retro skill's steps that move work back do not apply to it." +
+	text += " This issue is closed: the retro moves it nowhere." +
 		findingsClause(topic) +
 		" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
 	return text + at.owners
