@@ -2,19 +2,21 @@
 
 import json
 import tempfile
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
-from urllib.parse import quote
 
-from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
-from quality_dispatch import write_artifact
-from quality_score import (Estimate, ScoreRefused, failure_summary, format_failed_counts, group_failure_counts,
-                           paired_differences, score_runs)
+from dispatch_read import ReadOnlyDispatch, SEARCH_USER_AGENT
+from quality_dispatch import SetArtifacts, write_artifact
+from quality_score import (Estimate, ScoreRefused, format_failed_counts, group_failure_counts, paired_differences,
+                           print_run_details, query_half_summary, score_runs)
 from quality_set import CLASSES
 
 GATE_RECORD = "search-gate-record.json"
 DRY_RECORD = "search-gate-dry-run.json"
 METRIC = "nDCG@10"
+AGENT_INTERVAL_FLOOR = -0.05
+MIN_HELD_OUT_CLASS_SIZE = 20
 NO_ESTIMATE = Estimate(0, None, None, None)
 
 
@@ -28,27 +30,25 @@ def aimed_classes(classes, *, required=True):
     return classes
 
 
-def _record_versions(client, issue, name):
-    slug = name.replace(".", "-")
-    path = f"/api/v1/issues/{quote(issue, safe='')}/artifacts/{slug}"
-    try:
-        artifact = client.get(path)
-    except DispatchRefused as error:
-        if error.status != 404:
-            raise
-        return path, []
-    return path, sorted(artifact["versions"], key=lambda version: version["number"])
-
-
-def gate_history(client, issue):
-    """Return the first aimed classes, count and latest version token."""
-    path, versions = _record_versions(client, issue, GATE_RECORD)
+def gate_history(artifacts):
+    """Return the first aimed classes and the number of completed gate runs."""
+    versions = artifacts.file_versions(GATE_RECORD)
     if not versions:
-        return [], 0, None
-    first = json.loads(client.get_bytes(f"{path}/versions/{versions[0]['number']}"))
+        return [], 0
+    first = json.loads(artifacts.read_file(artifacts.files[GATE_RECORD], versions[0]["number"]))
     if not isinstance(first, dict) or first.get("kind") != "gate" or not isinstance(first.get("aimed_classes"), list):
-        raise ScoreRefused(f"{issue}: invalid first {GATE_RECORD}")
-    return aimed_classes(first["aimed_classes"]), len(versions), versions[-1].get("token")
+        raise ScoreRefused(f"{artifacts.issue}: invalid first {GATE_RECORD}")
+    return aimed_classes(first["aimed_classes"]), len(versions)
+
+
+def build_record(*, dry_run, commit, named, first, count, query_set, judge, seed, modes, steps):
+    return {
+        "kind": "dry_run" if dry_run else "gate", "commit": commit, "aimed_classes": named,
+        "first_aimed_classes": first, "gate_runs": count + (not dry_run),
+        "verdict": "pass" if all(numbers["verdict"] == "pass" for numbers in modes.values()) else "fail",
+        "numbers": {"set_version": query_set.version, "judge": judge, "seed": seed,
+                    "modes": modes, "steps": steps},
+    }
 
 
 def print_aims(classes, count):
@@ -60,13 +60,13 @@ def start_check(issue, classes):
     """Read the kept classes and count before a build starts, without scoring or writing."""
     classes = aimed_classes(classes)
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
-    first, count, _ = gate_history(client, issue)
+    first, count = gate_history(SetArtifacts(issue, client=client))
     kept = first or classes
     print_aims(kept, count)
     return kept, count
 
 
-def mode_numbers(paired, aimed):
+def mode_numbers(paired, aimed, class_sizes):
     """Read the held-out verdict from the paired nDCG estimates for one mode."""
     def estimate(part, query_class=None):
         return paired.get((part, query_class, "held-out"), {}).get(METRIC, NO_ESTIMATE)
@@ -78,15 +78,16 @@ def mode_numbers(paired, aimed):
     else:
         if agents.mean < 0:
             reasons.append("Agent mean is below 0")
-        if agents.lo <= -0.05:
-            reasons.append("Agent interval lower end is not above -0.05")
+        if agents.lo <= AGENT_INTERVAL_FLOOR:
+            reasons.append(f"Agent interval lower end is not above {AGENT_INTERVAL_FLOOR:g}")
 
     agent_classes = {}
     for name in CLASSES:
         value = estimate("a", name)
-        if value.n >= 20 and value.hi < 0:
+        size = class_sizes.get(name, 0)
+        if size >= MIN_HELD_OUT_CLASS_SIZE and value.hi is not None and value.hi < 0:
             reasons.append(f"Agent class {name} interval is wholly below 0")
-        agent_classes[name] = asdict(value)
+        agent_classes[name] = {**asdict(value), "held_out_size": size}
 
     people = {}
     for part in ("b", "c"):
@@ -105,14 +106,15 @@ def compare(query_set, runs, judge_id, grades, aimed, **options):
     """Score a main/build pair and report rank losses without exposing held-out IDs."""
     sides = score_runs(query_set, runs, judge_id, grades, **options)
     main, change = sides["main"], sides["change"]
-    failures = {side: failure_summary(query_set, scored.failed_queries) for side, scored in sides.items()}
+    failures = {side: query_half_summary(query_set, scored.failed_queries.keys()) for side, scored in sides.items()}
     counts = {side: group_failure_counts(query_set, scored.failed_queries) for side, scored in sides.items()}
     failed_queries = main.failed_queries.keys() | change.failed_queries.keys()
+    class_sizes = Counter(query.query_class for query in query_set.queries if query.part == "a" and query.held_out)
     readings = {}
     for name, excluded in (("failed_as_misses", ()), ("failed_left_out", failed_queries)):
         paired = paired_differences(query_set, main, change, measures=(METRIC,), halves=(("held-out", True),),
                                     exclude_queries=excluded)
-        reading = mode_numbers(paired, aimed)
+        reading = mode_numbers(paired, aimed, class_sizes)
         for part, query_class, estimate in [
             ("a", None, reading["agents"]),
             *(("a", name, value) for name, value in reading["agent_classes"].items()),
@@ -121,17 +123,15 @@ def compare(query_set, runs, judge_id, grades, aimed, **options):
             estimate["failed"] = {side: groups[part, query_class, "held-out"] for side, groups in counts.items()}
         readings[name] = reading
     passed = all(reading["verdict"] == "pass" for reading in readings.values())
-    tuning, held_out = [], 0
-    for query in query_set.queries:
-        before = main.first_relevant_rank[query.id]
-        after = change.first_relevant_rank[query.id]
+    lost = set()
+    for qid, before in main.first_relevant_rank.items():
+        after = change.first_relevant_rank[qid]
         if before is not None and (after is None or after > before):
-            if query.held_out:
-                held_out += 1
-            else:
-                tuning.append(query.id)
+            lost.add(qid)
     return {"verdict": "pass" if passed else "fail", "readings": readings, "failed_queries": failures,
-            "lost_first_relevant_hit": {"tuning": tuning, "held_out": held_out}}
+            "degraded": {label: side.degraded for label, side in sides.items()},
+            "agreement": {label: side.agreement for label, side in sides.items()},
+            "lost_first_relevant_hit": query_half_summary(query_set, lost)}
 
 
 def print_comparison(numbers):
@@ -139,12 +139,14 @@ def print_comparison(numbers):
         interval = ("n/a" if value["mean"] is None else
                     f"{value['mean']:+.3f} [95% CI {value['lo']:+.3f}, {value['hi']:+.3f}]")
         failed = format_failed_counts(value["failed"].items())
-        print(f"  {label}: {interval} (n={value['n']}); {failed}")
+        size = f"; set version held-out size={value['held_out_size']}" if "held_out_size" in value else ""
+        print(f"  {label}: {interval} (n={value['n']}{size}); {failed}")
 
     failures = numbers["failed_queries"]
     totals = format_failed_counts((side, len(value["tuning"]) + value["held_out"])
                                   for side, value in failures.items())
     for side, value in failures.items():
+        print_run_details(side, numbers["degraded"][side], numbers["agreement"][side])
         print(f"  {side} failed queries, tuning: {', '.join(value['tuning']) or 'none'}")
         print(f"  {side} failed queries, held-out: {value['held_out']}")
     for key, label in (("failed_as_misses", "failed queries as misses"), ("failed_left_out", "failed queries left out")):
@@ -153,10 +155,10 @@ def print_comparison(numbers):
         print(f"  Held-out {METRIC} paired difference (change minus main):")
         show("Agents", reading["agents"])
         for name, value in reading["agent_classes"].items():
-            if value["n"] or name in reading["aimed_classes"]:
+            if value["held_out_size"] or name in reading["aimed_classes"]:
                 note = " (aimed)" if name in reading["aimed_classes"] else ""
-                if value["n"] < 20:
-                    note += " (reported only: fewer than 20 scored queries)"
+                if value["held_out_size"] < MIN_HELD_OUT_CLASS_SIZE:
+                    note += f" (reported only: fewer than {MIN_HELD_OUT_CLASS_SIZE} held-out queries in the set version)"
                 show(f"Agent class {name}{note}", value)
         for part, value in reading["people"].items():
             show(f"People's part ({part})", value)
@@ -167,13 +169,9 @@ def print_comparison(numbers):
     print(f"  Lost first relevant hit, held-out: {losses['held_out']}")
 
 
-def save_record(client, issue, record, *, token=None, omit_env=None):
-    name = GATE_RECORD
-    if record["kind"] == "dry_run":
-        name = DRY_RECORD
-        _, versions = _record_versions(client, issue, name)
-        token = versions[-1].get("token") if versions else None
+def save_record(artifacts, record, *, omit_env=None):
+    name = DRY_RECORD if record["kind"] == "dry_run" else GATE_RECORD
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / name
         path.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-        write_artifact(issue, name, path, token=token, omit_env=omit_env)
+        write_artifact(artifacts.issue, name, path, token=artifacts.file_token(name), omit_env=omit_env)

@@ -64,14 +64,15 @@ import (
 )
 
 const (
-	// bootTimeout bounds each stretch of the work between the plugin gate passing and the API
-	// listening, so a dependency that takes a connection and never answers does not leave the
-	// daemon hanging with nothing on stderr. The gate is not bounded by it — it waits out host
-	// load for as long as that lasts (pluginGate) — nor are the store's open, the GitHub Apps'
-	// logins and key proof, and the image probe, which wait out a connection error the next attempt
-	// can clear, GitHub's transient trouble and the cluster's within retries of their own
-	// (storeOpenRetry, appCallBounds.retry, imageProbeRetry); the work after each has a budget anew.
+	// bootTimeout bounds ordinary stretches of boot work so a dependency that accepts a
+	// connection and never answers cannot hang the daemon. The admission reconcile uses
+	// admissionReconcileBound. The plugin gate waits out host load, and the store open,
+	// GitHub App logins and key proof, and image probe have retries of their own
+	// (storeOpenRetry, appCallBounds.retry, imageProbeRetry).
 	bootTimeout = 30 * time.Second
+	// admissionReconcileBound gives the transaction that reconciles the whole project room to
+	// finish on large projects, without waiting forever for a database that stops answering.
+	admissionReconcileBound = 5 * time.Minute
 	// storeOpenAttempt bounds one attempt to open the store (storeOpenRetry). With no
 	// connect_timeout in the DSN, pgxpool bounds a connection it opens at two minutes, so without
 	// this bound a connection the database takes and never answers would hold the attempt that long.
@@ -289,6 +290,13 @@ type overrides struct {
 	// has done what it needs done before them, and releases them by answering false. nil, in
 	// production, holds nothing.
 	holdOutbox func(record.OutboxRow) bool
+	// beforeStartTask runs on a start row's lane once the start has asked the claim's machine to
+	// bring the claim back and before it hands the claim the task the row carries (the outbox's
+	// supervise, its start), naming the row and its payload, on a context that ends with the lane;
+	// nil, in production, is nothing. An agent that registers between the two finds its claim
+	// still holding an earlier task, and a test holds the hand-over here to put every run in that
+	// order.
+	beforeStartTask func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	// gateRegistrationRead is api.Options.GateRegistrationRead: told of each register_gate call
 	// once its Dispatch reads are made and before its fact is applied, on the route's goroutine,
 	// so a test can act on Dispatch between the two and release the call by returning. nil, in
@@ -604,10 +612,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// built from this plan holds it however it was built: a relaunched one of a test's rig
 		// copies the plan and would otherwise read no drift at all.
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
-		// Everything that writes on a Dispatch issue outside the workflow itself reads this one
-		// field: supervision's own writes, which read it through the plan it holds
-		// (plan.writeOnIssue).
-		plan.enqueue = workflow.enqueueOutbox
+		// Supervision's outbox writes use the workflow's transaction and project scope.
+		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.owner = workflow.owningArchitect
 		// The arms a launch runs in are read from the daemon's own store (launchVariants), not
@@ -831,7 +837,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		if err == nil {
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-				readinessAttempt(workflow.reconcile, bootTimeout, dispatch.Unreachable))
+				readinessAttempt(workflow.reconcile, admissionReconcileBound, dispatch.Unreachable))
 		}
 		// The catch-up of the roots that run or wait on a person is its own probe, after the
 		// reconcile that held them (holdForCatchUp). It reads Dispatch once or twice per root (the
@@ -1510,8 +1516,7 @@ type plan struct {
 	// enqueue writes outbox rows of an issue, all of them in one transaction, the workflow's own
 	// enqueue (workflowRuntime.enqueueOutbox); nil in a deployment with no workflow, which has no
 	// outbox to write to and no Dispatch issue to write on. run fills it beside repository, before
-	// the workflow attaches, because it is the one enqueue outside the workflow: every write
-	// supervision makes on an issue reads it, through the plan it holds: the update-round sweep's
+	// the workflow attaches. Supervision reads it through the plan it holds: the update-round sweep's
 	// notices, asks and issue message (reconcilePodUpdates) and the stall backstop's owner notices
 	// (tellStallBackstopped). Rows that must land together go in one call, since a stall told the
 	// controller but not the issue would be told again at every tick (tellUpdateStalled). It
@@ -1519,9 +1524,12 @@ type plan struct {
 	// rows only that project's daemon runs, and each caller says so rather than report a row it
 	// did not write.
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	// holdOutbox, gateRegistrationRead and dropConsumedEvent are the overrides of those names;
-	// nil holds, tells and drops nothing.
+	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
+	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
+	// holdOutbox, beforeStartTask, gateRegistrationRead and dropConsumedEvent are the overrides of
+	// those names; nil holds, runs, tells and drops nothing.
 	holdOutbox           func(record.OutboxRow) bool
+	beforeStartTask      func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead func(ctx context.Context, issue string)
 	dropConsumedEvent    func(intake.Fact) bool
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
@@ -1612,6 +1620,25 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 	return p.enqueue(ctx, issue, post)
 }
 
+// adoptionBackgroundStalled queues an architect notice for the running report holding adoption.
+// The holding claim need not own the phase or be owed a prompt.
+func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
+	if p.enqueueOnce == nil {
+		return false, nil
+	}
+	work := "background work"
+	if len(stall.Kinds) > 0 {
+		work += " (" + strings.Join(stall.Kinds, ", ") + ")"
+	}
+	id := fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
+		stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
+	return p.enqueueOnce(ctx, waiting.Issue, id, record.Notice{
+		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,
+		Reason: fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
+			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second)),
+	})
+}
+
 // prepare is every refusal that needs nothing but the configuration and the machine (readBoot's,
 // then what writes or runs something: the state directory, the instructions copy, and what the
 // runtime needs) — all before the plugin gate runs and before any agent can launch. It logs the
@@ -1683,7 +1710,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
-		holdOutbox: o.holdOutbox, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		totalsClock: totalsClock,
 	}
@@ -2160,6 +2187,12 @@ type supervision struct {
 	// transaction each. The workflow sets it where it attaches, before supervision restores or
 	// launches any claim, as it sets the supervisor's durable-state callback there.
 	applySweepFacts func(ctx context.Context, facts []sweptFact) error
+	// openRuns reads, for each of issues, the latest run of a step that started and has not ended
+	// (workflowRuntime.openRuns), in one read-only transaction; nil in a deployment with no
+	// workflow. The silence sweep reads it for the issues of the architects it finds idle, so the
+	// fact it mints for such an owner is keyed on the run it is silent over (ownerSilentEventID):
+	// a run that starts later is a new fact, and a run that has not started mints none.
+	openRuns func(ctx context.Context, issues []string) (map[string]record.IssueStepRun, error)
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
 	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records
@@ -2376,31 +2409,34 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			backend: cfg.BackendFor, hostWorkspaces: !rt.ProvisionsWorkspaces(), ensureWorkspace: p.ensureWorkspace,
 			variants: launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir),
 		},
-		Identity:                adoptIdentity(p.identity, p.repository),
-		IssueInTurn:             sup.claimInTurn,
-		Secrets:                 p.secretsEnroller,
-		Registrar:               p.secretsRegistrar,
-		PhaseHolds:              p.phaseHolds,
-		LookHolds:               p.lookHolds,
-		RetroWakeHolds:          p.retroWakeHolds,
-		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
-		PhaseRole:               p.phaseRole,
-		RootHears:               p.rootHears,
-		RootTask:                p.rootTask,
-		DesignNews:              p.designNews,
-		TaskText:                p.taskText,
-		WorkingCopy:             p.workingCopy,
-		TreeClosable:            p.treeClosable,
-		ClaimActivity:           st.ClaimActivity,
-		TaskConfirmed:           p.taskConfirmed,
-		SessionLost:             p.sessionLost,
-		SessionStoreFault:       p.sessionStoreFault,
-		ProviderErrorRunReached: p.providerErrorRunReached,
-		ClaimWriteRefused:       p.claimWriteRefused,
-		SessionGone:             cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"], log),
-		RoleHolder:              roleHolderLookup(cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"]),
-		Clock:                   p.clock,
-		Log:                     log,
+		Identity:                  adoptIdentity(p.identity, p.repository),
+		IssueInTurn:               sup.claimInTurn,
+		IssueBackgroundWork:       sup.claimBackgroundWork,
+		AdoptionBackgroundLimit:   cfg.WorkerBackground,
+		AdoptionBackgroundStalled: p.adoptionBackgroundStalled,
+		Secrets:                   p.secretsEnroller,
+		Registrar:                 p.secretsRegistrar,
+		PhaseHolds:                p.phaseHolds,
+		LookHolds:                 p.lookHolds,
+		RetroWakeHolds:            p.retroWakeHolds,
+		RetroAfterCloseHolds:      p.retroAfterCloseHolds,
+		PhaseRole:                 p.phaseRole,
+		RootHears:                 p.rootHears,
+		RootTask:                  p.rootTask,
+		DesignNews:                p.designNews,
+		TaskText:                  p.taskText,
+		WorkingCopy:               p.workingCopy,
+		TreeClosable:              p.treeClosable,
+		ClaimActivity:             st.ClaimActivity,
+		TaskConfirmed:             p.taskConfirmed,
+		SessionLost:               p.sessionLost,
+		SessionStoreFault:         p.sessionStoreFault,
+		ProviderErrorRunReached:   p.providerErrorRunReached,
+		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"], log),
+		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"]),
+		Clock:                     p.clock,
+		Log:                       log,
+		ClaimWriteRefused:         p.claimWriteRefused,
 		// A timer that fires and a prompt's send each apply their decision on a goroutine of
 		// their own, beside the machine's feeding goroutine, so each takes a hold mark of its own.
 		Worker: store.ForConcurrentWorker,

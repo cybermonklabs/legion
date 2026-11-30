@@ -26,14 +26,45 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _origin(url):
+    parts = urllib.parse.urlsplit(url)
+    if not parts.hostname or parts.username is not None or parts.password is not None:
+        raise ValueError("expected a host without user information")
+    default_port = {"http": 80, "https": 443}.get(parts.scheme)
+    if default_port is None:
+        raise ValueError("expected an HTTP(S) origin")
+    port = parts.port
+    return parts.scheme, parts.hostname, default_port if port is None else port
+
+
+class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            same_origin = _origin(req.full_url) == _origin(newurl)
+        except ValueError:
+            same_origin = False
+        if not same_origin:
+            fp.close()
+            raise DispatchRefused(code, "redirect to another origin")
+        redirect = super().redirect_request(req, fp, code, msg, headers, newurl)
+        bearer = req.get_header("Authorization")
+        if redirect is not None and bearer is not None:
+            redirect.add_unredirected_header("Authorization", bearer)
+        return redirect
+
+
 class ReadOnlyDispatch:
     """GET-only client of one Dispatch server."""
 
     def __init__(self, base=None, token=None, timeout=120.0, user_agent=None):
-        self.base = (base or os.environ["DISPATCH_URL"]).rstrip("/")
+        base = base or os.environ.get("DISPATCH_URL")
+        if not base:
+            raise RuntimeError("DISPATCH_URL is required")
+        self.base = base.rstrip("/")
         self.token = token or _token()
         self.timeout = timeout
         self.user_agent = user_agent
+        self.opener = urllib.request.build_opener(_SameOriginRedirect())
 
     def get(self, path, tries=5):
         """GET path and decode its JSON, retrying a transport error or a 5xx."""
@@ -46,16 +77,20 @@ class ReadOnlyDispatch:
     def _get(self, path, tries, decode):
         url = self.base + path
         last, status = None, None
-        headers = {"Authorization": "Bearer " + self.token}
+        headers = {}
         if self.user_agent is not None:
             headers["User-Agent"] = self.user_agent
         for attempt in range(tries):
             if attempt:
                 time.sleep(1.0 * attempt)
             request = urllib.request.Request(url, headers=headers, method="GET")
+            # urllib does not copy unredirected headers into a new request.
+            request.add_unredirected_header("Authorization", "Bearer " + self.token)
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout) as answer:
+                with self.opener.open(request, timeout=self.timeout) as answer:
                     return decode(answer)
+            except DispatchRefused:
+                raise
             except urllib.error.HTTPError as error:
                 body = error.read()[:400].decode("utf-8", "replace")
                 last, status = f"{error.code} {body}", error.code
@@ -79,7 +114,7 @@ class ReadOnlyDispatch:
 
 
 class DispatchRefused(Exception):
-    """A 4xx: the route or the item is not there, and another try would not help."""
+    """An HTTP response that the client will not retry."""
 
     def __init__(self, status, body):
         super().__init__(f"{status}: {body}")
@@ -103,8 +138,14 @@ def _token():
     path = os.environ.get("DISPATCH_TOKEN_FILE")
     if path:
         with open(path) as handle:
-            return handle.read().strip()
-    return os.environ["DISPATCH_TOKEN"].strip()
+            token = handle.read().strip()
+        if not token:
+            raise RuntimeError("DISPATCH_TOKEN_FILE is empty")
+        return token
+    token = os.environ.get("DISPATCH_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("DISPATCH_TOKEN is required when DISPATCH_TOKEN_FILE is not set")
+    return token
 
 
 def pmap(function, items, workers=12, label=None, every=200):

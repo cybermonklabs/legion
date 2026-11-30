@@ -63,7 +63,7 @@ func fakeJJ(t *testing.T, dir, version string) string {
 // runs the jj .github/ci-tools.yaml pins for this machine (fixturegit.PinnedJJ), the binary whose
 // sha256 is that row's digest, which on CI is the one the install-jj action installs at ARG
 // JJ_TOOL of packages/daemon/docker/worker.Dockerfile; a machine without it fails the test by name.
-func TestPinnedJJKeepsWhatEverySideOfAMergeHolds(t *testing.T) {
+func TestPinnedJJKeepsWhatEverySideOfAMergeCarries(t *testing.T) {
 	t.Parallel()
 	jj := fixturegit.PinnedJJ(t)
 	git := fixturegit.CompiledGit(t)

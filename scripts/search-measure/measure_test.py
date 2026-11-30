@@ -7,11 +7,15 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import Mock, patch
+
+import run_search
+from dispatch_read import DispatchRefused, ReadOnlyDispatch
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -26,12 +30,22 @@ QUESTION = "When is the parcel from ACME-1 due?"
 ASK_QUERY = "When is the parcel from due?"
 
 
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
 class StandInDispatch(BaseHTTPRequestHandler):
     def do_GET(self):
-        started = time.monotonic()
         url = urlsplit(self.path)
         self.server.requests.append((url.path, parse_qs(url.query, keep_blank_values=True),
-                                     self.headers.get("User-Agent"), started))
+                                     self.headers.get("User-Agent")))
         if self.headers.get("Authorization") != "Bearer stand-in-token":
             status, answer = 401, {"error": "missing bearer"}
         elif url.path == SEARCH_PATH and self.server.search_answers:
@@ -42,6 +56,8 @@ class StandInDispatch(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        if status == 302:
+            self.send_header("Location", answer["location"])
         self.end_headers()
         self.wfile.write(body)
 
@@ -68,39 +84,65 @@ def case(case_id, *, question=False, query=None, **source_changes):
 class MeasureTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), StandInDispatch)
-        self.addCleanup(self.server.server_close)
-        self.server.requests = []
-        self.server.search_answers = []
-        self.server.routes = {
+        self.server = self.start_server({
             DOCUMENT_PATH: (200, {"markdown": MARKDOWN}),
             ASK_PATH: (200, {"ask": {"question": QUESTION}}),
             SEARCH_PATH: (200, {"results": [{"kind": "issue", "id": "ACME-1"},
                                             {"kind": "ask", "id": ASK}],
                                 "total": 2, "took_ms": 120}),
-        }
-        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02})
+        })
+
+    def start_server(self, routes):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), StandInDispatch)
+        self.addCleanup(server.server_close)
+        server.requests, server.search_answers, server.routes = [], [], routes
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
         thread.start()
         self.addCleanup(thread.join)
-        self.addCleanup(self.server.shutdown)
+        self.addCleanup(server.shutdown)
+        return server
 
-    def run_search(self, cases, *arguments):
+    def command(self, cases, *arguments):
         inputs, output = self.directory / "cases.json", self.directory / "run.jsonl"
         inputs.write_text(json.dumps(cases))
         output.unlink(missing_ok=True)
         env = {**os.environ, "DISPATCH_TOKEN": "stand-in-token", "no_proxy": "127.0.0.1"}
         for name in ("FIXTURE_DATABASE_URL", "DISPATCH_TOKEN_FILE"):
             env.pop(name, None)
-        return subprocess.run(
-            [sys.executable, "-B", str(SCRIPTS / "run_search.py"), "--cases", str(inputs),
-             "--url", f"http://127.0.0.1:{self.server.server_port}", "--out", str(output), *arguments],
-            env=env, capture_output=True, text=True, timeout=15,
-        )
+        args = ["--cases", str(inputs), "--url", f"http://127.0.0.1:{self.server.server_port}",
+                "--out", str(output), *arguments]
+        return args, env
+
+    def run_search(self, cases, *arguments):
+        args, env = self.command(cases, *arguments)
+        return subprocess.run([sys.executable, "-B", str(SCRIPTS / "run_search.py"), *args],
+                              env=env, capture_output=True, text=True, timeout=15)
 
     def measure(self, cases, *arguments):
         result = self.run_search(cases, *arguments)
         self.assertEqual(result.returncode, 0, result.stderr)
+        return self.rows()
+
+    def rows(self):
         return {row["case_id"]: row for row in map(json.loads, (self.directory / "run.jsonl").read_text().splitlines())}
+
+    def paced_measure(self, cases, *arguments):
+        args, env = self.command(cases, *arguments, "--pace", "0.3")
+        starts = []
+        measure = run_search.measure
+
+        def record(dispatch, case, query, limit, mode, start_search):
+            def start():
+                recorded = start_search()
+                starts.append(recorded)
+                return recorded
+
+            return measure(dispatch, case, query, limit, mode, start)
+
+        with (patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["run_search.py", *args]),
+              patch("run_search.time", FakeClock()), patch("run_search.measure", side_effect=record)):
+            run_search.main()
+        return self.rows(), sorted(starts)
 
     def test_full_omits_keywords_only_and_the_default_sends_true(self):
         for mode, arguments, extra_query in (
@@ -112,7 +154,7 @@ class MeasureTest(unittest.TestCase):
                 row = self.measure([case("document")], *arguments, "--limit", "17")["document"]
                 self.assertEqual(row["mode"], mode)
                 self.assertEqual(row["rank"], 1)
-                searches = [query for path, query, _, _ in self.server.requests if path == SEARCH_PATH]
+                searches = [query for path, query, _ in self.server.requests if path == SEARCH_PATH]
                 self.assertEqual(searches, [{"q": [DOCUMENT_QUERY], "limit": ["17"], **extra_query}])
 
     def test_reads_case_texts_once_checks_hashes_and_identifies_every_request(self):
@@ -128,7 +170,7 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(rows["document"]["rank"], 1)
         self.assertEqual(rows["ask"]["rank"], 2)
         reads, searches = [], []
-        for path, query, user_agent, _ in self.server.requests:
+        for path, query, user_agent in self.server.requests:
             self.assertEqual(user_agent, "dispatch-search-quality/1", path)
             if path == SEARCH_PATH:
                 searches.append(query["q"][0])
@@ -176,26 +218,45 @@ class MeasureTest(unittest.TestCase):
                 self.assertEqual([path for path, *_ in self.server.requests].count(SEARCH_PATH), searches)
 
     def test_pace_spaces_search_starts_across_workers_and_warmup(self):
-        rows = self.measure([case("document"), case("ask", question=True)],
-                            "--workers", "2", "--warmup", "--pace", "0.3")
+        rows, starts = self.paced_measure([case("document"), case("ask", question=True)],
+                                          "--workers", "2", "--warmup")
         self.assertEqual(len(rows), 2)
-        starts = sorted(start for path, _, _, start in self.server.requests if path == SEARCH_PATH)
         self.assertEqual(len(starts), 4)
         for before, after in zip(starts, starts[1:]):
-            # Allow 10 ms for jitter between the client starting and the handler seeing the GET.
-            self.assertGreaterEqual(after - before + 0.01, 0.3)
+            self.assertAlmostEqual(after - before, 0.3)
 
     def test_pace_spaces_retry_and_next_search(self):
         self.server.search_answers = [(500, {"error": "try again"})]
-        rows = self.measure([case("document"), case("ask", question=True)], "--workers", "1", "--pace", "0.3")
+        rows, starts = self.paced_measure([case("document"), case("ask", question=True)], "--workers", "1")
         self.assertEqual([rows[key]["rank"] for key in ("document", "ask")], [1, 2])
-        searches = [(query["q"][0], start) for path, query, _, start in self.server.requests if path == SEARCH_PATH]
-        self.assertEqual([query for query, _ in searches], [DOCUMENT_QUERY, DOCUMENT_QUERY, ASK_QUERY])
-        first, retry, next_search = (start for _, start in searches)
-        # The server sees the GET after the client starts it. Allow 10 ms for that jitter.
-        self.assertGreaterEqual(retry - first + 0.01, 0.3)
-        self.assertGreaterEqual(next_search - retry + 0.01, 0.3)
-        self.assertGreaterEqual(rows["document"]["wall_ms"], 290)
+        searches = [query["q"][0] for path, query, _ in self.server.requests if path == SEARCH_PATH]
+        self.assertEqual(searches, [DOCUMENT_QUERY, DOCUMENT_QUERY, ASK_QUERY])
+        first, retry, next_search = starts
+        self.assertAlmostEqual(retry - first, 0.3)
+        self.assertAlmostEqual(next_search - retry, 0.3)
+
+    def test_retry_wall_time_excludes_the_first_try_and_wait(self):
+        dispatch = Mock()
+        dispatch.get.side_effect = [RuntimeError("unanswered"), {"results": [], "took_ms": 8}]
+        start_search = Mock(side_effect=[1, 5])
+        with patch("run_search.time", SimpleNamespace(monotonic=lambda: 5.025)):
+            row = run_search.measure(dispatch, case("document"), DOCUMENT_QUERY, 50, "full", start_search)
+        self.assertEqual(row["wall_ms"], 25.0)
+        self.assertEqual(row["took_ms"], 8)
+
+    def test_authenticated_reads_follow_only_same_origin_redirects(self):
+        other = self.start_server({})
+        self.server.routes["/same"] = (302, {"location": DOCUMENT_PATH})
+        self.server.routes["/other"] = (302, {"location": f"http://127.0.0.1:{other.server_port}/parcel"})
+        with patch.dict(os.environ, no_proxy="127.0.0.1"):
+            client = ReadOnlyDispatch(f"http://127.0.0.1:{self.server.server_port}", token="stand-in-token")
+            self.assertEqual(client.get("/same"), {"markdown": MARKDOWN})
+            self.assertEqual(json.loads(client.get_bytes("/same")), {"markdown": MARKDOWN})
+            for read in (client.get, client.get_bytes):
+                with self.assertRaisesRegex(DispatchRefused, "^302: redirect to another origin$") as refusal:
+                    read("/other")
+                self.assertEqual(refusal.exception.status, 302)
+        self.assertEqual(other.requests, [])
 
 
 class AnalyzeTest(unittest.TestCase):

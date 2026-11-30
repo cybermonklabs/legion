@@ -3,6 +3,7 @@
 import io
 import itertools
 import json
+import math
 import os
 import subprocess
 import tempfile
@@ -13,15 +14,17 @@ from unittest.mock import patch
 
 from dispatch_read import DispatchRefused
 from quality_gate import DRY_RECORD, GATE_RECORD, METRIC, mode_numbers, start_check
+from quality_judge import Judge, JudgePrompt
+from quality_judge_test import OTHER_MODEL, PROMPT
 from quality_run import MODES, write_saved_run
-from quality_score import Estimate, boot_ci
+from quality_score import BOOTSTRAP_RESAMPLES, Estimate, boot_ci
 from quality_score_test import answer, request
 from quality_set import REFERENCE_SET_ISSUE
-from quality_set_test import ISSUE, ITEM, agent, context, data, header, held_out
+from quality_set_test import ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person
 from score_set import main
 
-CHANGE = "BETA-2"
-DRY_ISSUE = "BETA-3"
+CHANGE = "ACME-100"
+DRY_ISSUE = "ACME-101"
 BAD = "issue:ACME-2"
 
 
@@ -38,24 +41,24 @@ class VerdictTest(unittest.TestCase):
             ([-.01], -.01, -.01, "fail", ["Agent mean is below 0"]),
         ):
             with self.subTest(values=values):
-                numbers = mode_numbers(paired(values), [])
+                numbers = mode_numbers(paired(values), [], {})
                 self.assertAlmostEqual(numbers["agents"]["mean"], mean)
                 self.assertAlmostEqual(numbers["agents"]["lo"], lower)
                 self.assertEqual(numbers["verdict"], verdict)
                 self.assertEqual(numbers["reasons"], reasons)
 
-    def test_agent_class_uses_twenty_scored_queries_and_people_have_no_minimum(self):
+    def test_agent_class_minimum_and_people_have_no_minimum(self):
         for count in (19, 20):
             with self.subTest(count=count):
                 groups = paired([-.01] * count + [.03] * 20) | paired([-.01] * count, query_class="short")
-                numbers = mode_numbers(groups, ["short"])
+                numbers = mode_numbers(groups, ["short"], {"short": count})
                 self.assertEqual(numbers["verdict"], "pass" if count == 19 else "fail")
                 self.assertEqual(numbers["aimed_classes"]["short"]["n"], count)
                 self.assertLess(numbers["agent_classes"]["short"]["hi"], 0)
-        numbers = mode_numbers(paired([.01]) | paired([-.02], part="b"), [])
+        numbers = mode_numbers(paired([.01]) | paired([-.02], part="b"), [], {})
         self.assertEqual(numbers["verdict"], "fail")
         self.assertEqual(numbers["reasons"], ["People's part (b) interval is wholly below 0"])
-        self.assertEqual(mode_numbers(paired([.01]) | paired([-.02, 0], part="b"), [])["verdict"], "pass")
+        self.assertEqual(mode_numbers(paired([.01]) | paired([-.02, 0], part="b"), [], {})["verdict"], "pass")
 
 
 def artifact_path(issue, name):
@@ -63,9 +66,16 @@ def artifact_path(issue, name):
 
 
 class DispatchFixture:
+    base = "https://example.invalid"
+
     def __init__(self, rows):
         self.records = {}
         self.reads = []
+        self.slugs = {}
+        self.names = {}
+        self.set_rows(rows)
+
+    def set_rows(self, rows):
         self.routes = {f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []},
                        f"/api/v1/issues/{ISSUE}/artifacts": [
                            {"kind": "file", "slug": f"set-v{n}-jsonl-gz", "versions": [{"number": 1}]}
@@ -77,16 +87,29 @@ class DispatchFixture:
 
     def get(self, path):
         self.reads.append(path)
-        if path in self.routes:
+        if path in self.routes and not path.endswith("/artifacts"):
             return self.routes[path]
+        if path.endswith("/artifacts"):
+            return [*self.routes.get(path, []), *(
+                {"kind": "file", "slug": root.rsplit("/", 1)[1], "name": self.names[root],
+                 "versions": self.versions(versions)}
+                for root, versions in self.records.items() if root.rsplit("/", 1)[0] == path
+            )]
         root, sep, number = path.partition("/versions/")
         if root in self.records:
             versions = self.records[root]
             if sep:
                 return versions[int(number) - 1]
-            return {"versions": [{"number": n, "token": f"token-{n}"}
-                                 for n in range(len(versions), 0, -1)]}
+            return {"versions": self.versions(versions)}
         raise DispatchRefused(404, "not found")
+
+    @staticmethod
+    def versions(contents):
+        return [{"number": n, "token": f"token-{n}"} for n in range(len(contents), 0, -1)]
+
+    def record_path(self, issue, name):
+        slug = self.slugs.get(name)
+        return f"/api/v1/issues/{issue}/artifacts/{slug}" if slug else artifact_path(issue, name)
 
     def get_bytes(self, path):
         return self.get(path)
@@ -97,7 +120,8 @@ class DispatchFixture:
             raise AssertionError(command)
         flags.remove("--force")
         values = dict(zip(flags[::2], flags[1::2]))
-        path = artifact_path(values["--issue"], values["--name"])
+        path = self.record_path(values["--issue"], values["--name"])
+        self.names[path] = values["--name"]
         versions = self.records.setdefault(path, [])
         expected = {"document": f"token-{len(versions)}"} if versions else None
         if json.loads(values.get("--precondition-json", "null")) != expected:
@@ -106,7 +130,7 @@ class DispatchFixture:
         return subprocess.CompletedProcess(command, 0)
 
     def history(self, issue, name):
-        return list(map(json.loads, self.records.get(artifact_path(issue, name), [])))
+        return list(map(json.loads, self.records.get(self.record_path(issue, name), [])))
 
 
 class GateCommandTest(unittest.TestCase):
@@ -126,11 +150,12 @@ class GateCommandTest(unittest.TestCase):
             for side in ("main", "change"):
                 self.options[f"--{side}-{suffix}"] = self.write_run(f"{side}-{suffix}", mode)
 
-    def write_run(self, label, mode, hits=None, version=2):
+    def write_run(self, label, mode, hits=None, version=2, requests=None):
         path = self.root / f"{label}.jsonl.gz"
         hits = hits or {}
-        write_saved_run(path, {"mode": mode, "set_version": version},
-                        [answer(qid, *hits.get(qid, (ITEM,))) for qid in self.ids])
+        requests = requests or {}
+        write_saved_run(path, {"label": label, "mode": mode, "set_version": version},
+                        [answer(qid, *hits.get(qid, (ITEM,)), requests=requests.get(qid)) for qid in self.ids])
         return str(path)
 
     def invoke(self, args, status=0):
@@ -140,13 +165,160 @@ class GateCommandTest(unittest.TestCase):
         self.assertEqual(result, status, err.getvalue() + out.getvalue())
         return out.getvalue(), err.getvalue()
 
-    def gate(self, *extras, status=0, aim="short", options=None):
+    def gate(self, *extras, status=0, aim="short", options=None, model_under_test="none", judge=False):
         options = self.options if options is None else options
         args = ["gate", "--issue", CHANGE, "--commit", "deadbeef", "--set-issue", ISSUE,
-                "--cache", str(self.root / "cache"), "--no-judge"]
+                "--cache", str(self.root / "cache"), "--model-under-test", model_under_test]
+        if not judge:
+            args.append("--no-judge")
         if aim is not None:
             args.extend(["--aim", aim])
         return self.invoke([*args, *(word for pair in options.items() for word in pair), *extras], status)
+
+    def test_class_size_uses_held_out_set_queries_without_ndcg(self):
+        for size in (19, 20):
+            with self.subTest(size=size):
+                undefined = set(self.held[:2])
+                losses = self.held[2:size]
+                gains = self.held[size:]
+                self.client.set_rows([
+                    agent(qid, pool={ITEM: 0 if qid in undefined else 3, BAD: 0},
+                          **({"class": "long", "text": "find my missing parcel label"} if qid in gains else {}))
+                    for qid in self.ids
+                ])
+                main_full = self.write_run("main-class", "full", {qid: (BAD, ITEM) for qid in gains})
+                change_full = self.write_run("change-class", "full", {qid: (BAD, ITEM) for qid in losses})
+                verdict = "pass" if size == 19 else "fail"
+                out, err = self.gate(status=int(size == 20), options=self.options | {
+                    "--main-full": main_full, "--change-full": change_full})
+                self.assertEqual(err, "")
+                self.assertEqual(out.splitlines()[-1], f"Gate verdict: {verdict}")
+                full = out.split("Whole change: full\n")[1].split("Whole change: keywords_only\n")[0]
+                self.assertIn(f"n={size - 2}; set version held-out size={size}", full)
+                self.assertEqual("fewer than 20 held-out queries in the set version" in full, size == 19)
+                record = self.client.history(CHANGE, GATE_RECORD)[-1]
+                for reading in record["numbers"]["modes"]["full"]["readings"].values():
+                    short = reading["agent_classes"]["short"]
+                    self.assertEqual((short["held_out_size"], short["n"]), (size, size - 2))
+                    self.assertLess(short["hi"], 0)
+                    self.assertEqual(reading["aimed_classes"]["short"], short)
+                    self.assertEqual(reading["verdict"], verdict)
+
+    def test_mode_and_step_reports_record_fallbacks_and_agreement_for_each_side(self):
+        self.client.set_rows([
+            agent(qid, pool={ITEM: 3, BAD: 1}, opened=[ITEM, BAD]) for qid in self.ids
+        ] + [dict(person("P001"), named=[ITEM, BAD], pool={ITEM: 2, BAD: 1})])
+        self.ids.append("P001")
+        modes = {}
+        for mode, suffix in zip(MODES, ("full", "keywords")):
+            for side in ("main", "change"):
+                count = 1 if side == "main" else 2
+                requests = {qid: [request(degraded="meaning unavailable")] for qid in self.held[:count]}
+                modes[f"--{side}-{suffix}"] = self.write_run(f"{side}-{suffix}", mode, requests=requests)
+        step_paths = [self.write_run(f"step-{mode}", mode) for mode in MODES]
+        out, _ = self.gate("--step", f"parcels={','.join(step_paths)}", options=modes)
+        record, = self.client.history(CHANGE, GATE_RECORD)
+        for label, entries in (("Whole change", record["numbers"]["modes"]),
+                               ("parcels", record["numbers"]["steps"]["parcels"])):
+            for mode, numbers in entries.items():
+                with self.subTest(label=label, mode=mode):
+                    main_degraded = int(mode == "full")
+                    change_degraded = 2 * int(mode == "full" and label == "Whole change")
+                    block = out.split(f"{label}: {mode}\n")[1].split("  Verdict", 1)[0]
+                    self.assertIn(f"  main: degraded {main_degraded}\n", block)
+                    self.assertIn(f"  change: degraded {change_degraded}\n", block)
+                    self.assertEqual(numbers["degraded"], {"main": main_degraded, "change": change_degraded})
+                    for side in ("main", "change"):
+                        self.assertIn(f"{side} opened items graded 2 or 3: 101 of 202 graded", block)
+                        self.assertIn(f"{side} named items graded 2 or 3: 1 of 2 graded", block)
+                        self.assertEqual(numbers["agreement"][side], {"opened": [101, 202], "named": [1, 2]})
+
+    def test_gate_constants_control_verdict_and_printed_limits(self):
+        # Ten of 100 queries improve from rank 2 to rank 1.
+        main_full = self.write_run("main-resampled", "full", {qid: (BAD, ITEM) for qid in self.held[:10]})
+        with (patch("quality_score.BOOTSTRAP_RESAMPLES", 2),
+              patch("quality_gate.AGENT_INTERVAL_FLOOR", 0.01),
+              patch("quality_gate.MIN_HELD_OUT_CLASS_SIZE", 101)):
+            out, err = self.gate(status=1, options=self.options | {"--main-full": main_full})
+        self.assertEqual(err, "")
+        self.assertIn("2 resamples", out)
+        self.assertIn("Agent interval lower end is not above 0.01", out)
+        self.assertIn("fewer than 101 held-out queries in the set version", out)
+        self.assertEqual(out.splitlines()[-1], "Gate verdict: fail")
+        values = [1 - 1 / math.log2(3)] * 10 + [0] * 90
+        _, lo, hi = boot_ci(values, n=2)
+        self.assertNotEqual((lo, hi), boot_ci(values, n=BOOTSTRAP_RESAMPLES)[1:])
+        record, = self.client.history(CHANGE, GATE_RECORD)
+        estimate = record["numbers"]["modes"]["full"]["readings"]["failed_as_misses"]["agents"]
+        self.assertAlmostEqual(estimate["lo"], lo)
+        self.assertAlmostEqual(estimate["hi"], hi)
+
+    def test_gate_uploads_each_input_before_grading_and_scoring(self):
+        from score_set import _grade_runs, compare_gate
+
+        steps = [self.write_run(f"step-{mode}", mode) for mode in MODES]
+        expected = {
+            artifact_path(ISSUE, f"answers-{Path(path).name}"): Path(path).read_bytes()
+            for path in [*self.options.values(), *steps]
+        }
+        # Artifact names come from the saved label, not the local filename.
+        steps[0] = str(Path(steps[0]).rename(self.root / "download.gz"))
+
+        def check_before(function, versions, *args, **kwargs):
+            self.assertEqual({path: self.client.records.get(path) for path in expected},
+                             {path: [content] * versions for path, content in expected.items()})
+            return function(*args, **kwargs)
+
+        extra = ["--step", f"parcels={','.join(steps)}"]
+        for versions, args in (
+            (1, extra), (2, [*extra, "--dry-run", "--record-issue", DRY_ISSUE]),
+        ):
+            with (patch("score_set._grade_runs",
+                        side_effect=lambda *a, **kw: check_before(_grade_runs, versions, *a, **kw)),
+                  patch("score_set.compare_gate",
+                        side_effect=lambda *a, **kw: check_before(compare_gate, versions, *a, **kw))):
+                out, _ = self.gate(*args)
+            self.assertIn("verdict: pass", out.splitlines()[-1])
+
+    def test_refuses_model_family_clash_before_any_write(self):
+        out, err = self.gate(model_under_test="claude-sonnet", status=1)
+        self.assertEqual(out, "")
+        self.assertEqual(err, "judge claude-opus-5-5 shares the anthropic family with a model under test\n")
+        self.assertEqual(list(self.client.records), [])
+
+    def test_refuses_stored_second_judge_family_clash_before_any_write(self):
+        slug = "judge2-sample-v2-jsonl"
+        artifacts = f"/api/v1/issues/{ISSUE}/artifacts"
+        self.client.routes[artifacts].extend([
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
+            {"kind": "file", "slug": slug, "versions": [{"number": 1}]},
+        ])
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        self.client.routes[f"{artifacts}/{slug}/versions/1"] = json_lines(
+            {"pair": f"{self.held[0]}|{ITEM}", "score": 3, "model": "gemini-pro"})
+        out, err = self.gate(model_under_test="gemini-flash", status=1)
+        self.assertEqual(out, "")
+        self.assertEqual(err, "second judge gemini-pro shares the google family with a model under test\n")
+        self.assertEqual(self.client.records, {})
+
+    def test_refuses_invalid_judging_options_before_any_write(self):
+        for judge, option, value, message in (
+            (True, "--judge-workers", "0", "--judge-workers must be positive"),
+            (False, "--judge-model", OTHER_MODEL, "--no-judge without the set's prompt requires the set's judge"),
+        ):
+            with self.subTest(option=option):
+                out, err = self.gate(option, value, judge=judge, status=1)
+                self.assertEqual(out, "")
+                self.assertEqual(err, message + "\n")
+                self.assertEqual(self.client.records, {})
+
+    def test_refused_step_with_bad_last_try_writes_nothing(self):
+        path = self.write_run("bad-step", "full", {self.tuning: ()},
+                              requests={self.tuning: [request(503), request(401)]})
+        out, err = self.gate("--step", f"parcels={path},{self.options['--change-keywords']}", status=1)
+        self.assertIn(f"saved run query {self.tuning}: last try HTTP status 401", err)
+        self.assertEqual(out, "")
+        self.assertEqual(self.client.records, {})
 
     def test_both_modes_decide_independently_and_losses_only_name_tuning_queries(self):
         held = self.held[0]
@@ -168,15 +340,35 @@ class GateCommandTest(unittest.TestCase):
         self.assertEqual(scores["keywords_only"]["verdict"], "fail")
         self.assertEqual(scores["keywords_only"]["lost_first_relevant_hit"], {"tuning": [self.tuning], "held_out": 1})
 
+    def test_new_judge_does_not_grade_excluded_hits_from_main(self):
+        excluded = "issue:ACME-4"
+        self.client.routes[f"/api/v1/issues/{REFERENCE_SET_ISSUE}"]["children"] = [{"key": "ACME-4"}]
+        for key in (ITEM, BAD, excluded):
+            issue = key.split(":", 1)[1]
+            self.client.routes[f"/api/v1/issues/{issue}"] = {
+                "children": [], "status": "todo", "title": f"Parcel {issue}",
+            }
+        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts"].append(
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        options = self.options | {
+            "--main-full": self.write_run("main-with-excluded", "full", {self.held[0]: (excluded, ITEM)}),
+        }
+        args = ["gate", "--issue", CHANGE, "--commit", "deadbeef", "--set-issue", ISSUE, "--aim", "short",
+                "--cache", str(self.root / "cache"), "--model-under-test", "none", "--judge-model", OTHER_MODEL]
+        with patch("quality_judge._gateway_grade", return_value=({"grade": 2}, 1)):
+            out, _ = self.invoke([*args, *(word for pair in options.items() for word in pair)])
+        self.assertIn("Gate verdict: pass", out)
+        judge = Judge(OTHER_MODEL, JudgePrompt.parse(PROMPT))
+        [artifact] = self.client.records[artifact_path(ISSUE, judge.filename)]
+        self.assertEqual({json.loads(line)["item"] for line in artifact.splitlines()}, {ITEM, BAD})
+
     def test_the_verdict_holds_only_both_with_failed_queries_as_misses_and_left_out(self):
-        # SC2 and SC7 of INFRA-6680's spec v11 and cs-gate of its Verification v10. main's full search
-        # failed 20 held-out queries on both tries. Scored as misses, the change gains 1.0 on each of
-        # them, loses 0.37 on 10 others and passes. With each query that failed on either side left
-        # out of both sides, only the 10 losses remain and it fails. The verdict passes only when it
-        # holds both ways, so the gate fails and prints both verdicts with each side's count.
+        # Main failed 20 held-out queries. Scoring them as misses adds 20 gains of 1.0
+        # to the change's 10 losses of 0.37 each. Leaving them out leaves only the losses.
         failed, worse = self.held[:20], self.held[20:30]
         main_full = self.root / "main-full-failed.jsonl.gz"
-        write_saved_run(main_full, {"mode": "full", "set_version": 2}, [
+        write_saved_run(main_full, {"label": "main-full-failed", "mode": "full", "set_version": 2}, [
             answer(qid, requests=[request(503), request(503)]) if qid in failed else answer(qid, ITEM)
             for qid in self.ids])
         change_full = self.write_run("change-full-worse", "full", {qid: (BAD, ITEM) for qid in worse})
@@ -194,7 +386,7 @@ class GateCommandTest(unittest.TestCase):
     def test_failed_queries_name_only_tuning_and_record_both_readings(self):
         held = self.held[0]
         path = self.root / "main-full-failed.jsonl.gz"
-        write_saved_run(path, {"mode": "full", "set_version": 2}, [
+        write_saved_run(path, {"label": "main-full-failed", "mode": "full", "set_version": 2}, [
             answer(qid, requests=[request(503), request(503)]) if qid in (held, self.tuning)
             else answer(qid, ITEM) for qid in self.ids
         ])
@@ -209,6 +401,20 @@ class GateCommandTest(unittest.TestCase):
         self.assertEqual(full["failed_queries"]["main"], {"tuning": [self.tuning], "held_out": 1})
         self.assertEqual(full["readings"]["failed_as_misses"]["agents"]["n"], 100)
         self.assertEqual(full["readings"]["failed_left_out"]["agents"]["n"], 99)
+
+    def test_a_main_run_with_no_answer_for_some_queries_does_not_pass_the_gate(self):
+        # Missing lines are not empty answers. Refuse before publishing the valid runs.
+        absent, worse = set(self.held[:20]), self.held[20:30]
+        main_full = self.root / "main-full-missing.jsonl.gz"
+        write_saved_run(main_full, {"label": "main-full-missing", "mode": "full", "set_version": 2},
+                        [answer(qid, ITEM) for qid in self.ids if qid not in absent])
+        change_full = self.write_run("change-full-worse", "full", {qid: (BAD, ITEM) for qid in worse})
+        out, err = self.gate(status=1, options=self.options | {"--main-full": str(main_full),
+                                                              "--change-full": change_full})
+        self.assertEqual(out, "")
+        for qid in absent:
+            self.assertIn(qid, err)
+        self.assertEqual(self.client.records, {})
 
     def test_missing_gate_mode_is_named_and_only_paired_modes_count_for_a_dry_run(self):
         for flag, reason in (("--main-full", "main's full-search run"),
@@ -234,6 +440,7 @@ class GateCommandTest(unittest.TestCase):
         self.assertIn("at least one mode", err)
 
     def test_versions_keep_first_aims_and_dry_run_does_not_write_to_change(self):
+        self.client.slugs.update({GATE_RECORD: "retained-gate-log", DRY_RECORD: "retained-dry-log"})
         out, _ = self.invoke(["gate-check", "--issue", CHANGE, "--aim", "short"])
         self.assertEqual(out, "First aimed classes: short\nGate runs: 0\n")
         _, err = self.gate(aim=None, status=1)
@@ -257,6 +464,8 @@ class GateCommandTest(unittest.TestCase):
         self.assertEqual(self.client.history(DRY_ISSUE, GATE_RECORD), [])
         dry, = self.client.history(DRY_ISSUE, DRY_RECORD)
         self.assertEqual((dry["kind"], dry["aimed_classes"], dry["gate_runs"]), ("dry_run", ["long"], 1))
+        self.gate("--dry-run", "--record-issue", DRY_ISSUE, aim="key")
+        self.assertEqual(len(self.client.history(DRY_ISSUE, DRY_RECORD)), 2)
         second, _ = self.gate(aim="exact")
         self.assertIn("First aimed classes: short\nGate runs: 2", second)
         _, last = self.client.history(CHANGE, GATE_RECORD)
