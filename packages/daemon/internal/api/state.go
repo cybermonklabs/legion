@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/controller"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -142,6 +143,20 @@ type State struct {
 	// with no workflow has none, and a body served a caller below intakeGiveUpsContract carries no
 	// such key (shaping.go's withoutIntakeGiveUps, contract 228).
 	IntakeGiveUps IntakeGiveUpsView `json:"intakeGiveUps"`
+	// MergeWaits is the merge window's receipt of each issue of the project that has a merge_after
+	// link or a receipt (IssueMergeWaitsView), by issue key, as Dispatch reads them
+	// (dispatch://INFRA-6597). They are Dispatch's facts and not the daemon's: the state shows them
+	// for display, and nothing of the daemon reads them. The state route reads them from Dispatch
+	// after the state's transaction commits, under mergeWaitsBound (stateRoute), and only for the
+	// whole state. A read that answered writes the list, `[]` for a project with no such issue; a
+	// read that did not leaves it nil, which writes no key, and says why in MergeWaitsUnread. A
+	// body served a caller below the entry that added the two keys carries neither
+	// (contract_20261130042026_merge-window-waits.go's band, withoutMergeWindowWaits).
+	MergeWaits []IssueMergeWaitsView `json:"mergeWaits,omitzero"`
+	// MergeWaitsUnread is why the state carries no MergeWaits: no Dispatch client, a read that
+	// outran its bound, or Dispatch's refusal or failure. Empty, and no key, beside a read that
+	// answered. A reader takes a missing list as unknown, never as issues that wait on nothing.
+	MergeWaitsUnread string `json:"mergeWaitsUnread,omitempty"`
 	// wakesWaitingHidden is set on the copy the state route serves a caller whose plugin is older
 	// than the contract that added WakesWaiting (api's withoutWakesWaiting, below shaping.go's
 	// wakesWaitingContract): that reader knows no `wakesWaiting` and refuses the key as surely
@@ -195,6 +210,57 @@ func ConsumerLagViewsOf(lags []intake.ConsumerLag) []ConsumerLagView {
 		if !lag.LastHandledAt.IsZero() {
 			handledAt := lag.LastHandledAt
 			view.LastHandledAt = &handledAt
+		}
+		views[i] = view
+	}
+	return views
+}
+
+// IssueMergeWaitsView is one issue's merge-window receipt as the state shows it
+// (dispatch.IssueMergeWaits): the issue; its state, `current` or `unknown`; why an unknown one is
+// unknown; the repository, head, check run, receipt sequence and posting time of the receipt it was
+// read from, each absent where Dispatch has none; what it waits on before it merges, never null and
+// empty for an unknown receipt; and the rank it inherited, null for none.
+type IssueMergeWaitsView struct {
+	Issue         string               `json:"issue"`
+	State         string               `json:"state"`
+	Unknown       string               `json:"unknown,omitempty"`
+	Repo          string               `json:"repo,omitempty"`
+	HeadSHA       string               `json:"headSha,omitempty"`
+	CheckRunID    int64                `json:"checkRunId,omitempty"`
+	ReceiptSeq    int64                `json:"receiptSeq,omitempty"`
+	PostedAt      *time.Time           `json:"postedAt,omitempty"`
+	Waits         []MergeOrderWaitView `json:"waits"`
+	InheritedRank *InheritedRankView   `json:"inheritedRank"`
+}
+
+// MergeOrderWaitView is one predecessor an issue waits on before it merges, and Dispatch's reason
+// (dispatch.MergeWait), as Dispatch writes it.
+type MergeOrderWaitView struct {
+	Predecessor string `json:"predecessor"`
+	Reason      string `json:"reason"`
+}
+
+// InheritedRankView is the merge rank an issue holds from other issues (dispatch.InheritedRank):
+// the ranks, and the issues that lent them.
+type InheritedRankView struct {
+	Ranks  []string `json:"ranks"`
+	LentBy []string `json:"lentBy"`
+}
+
+// MergeWaitsViewsOf is the issues of a merge-window read as the state shows them, issue for issue;
+// no issue is an empty list, never nil, since a nil list is a read that did not answer.
+func MergeWaitsViewsOf(issues []dispatch.IssueMergeWaits) []IssueMergeWaitsView {
+	views := make([]IssueMergeWaitsView, len(issues))
+	for i, issue := range issues {
+		waits := make([]MergeOrderWaitView, len(issue.Waits))
+		for j, wait := range issue.Waits {
+			waits[j] = MergeOrderWaitView(wait)
+		}
+		view := IssueMergeWaitsView{Issue: issue.Issue, State: issue.State, Unknown: issue.Unknown, Repo: issue.Repo,
+			HeadSHA: issue.HeadSHA, CheckRunID: issue.CheckRunID, ReceiptSeq: issue.ReceiptSeq, PostedAt: issue.PostedAt, Waits: waits}
+		if rank := issue.InheritedRank; rank != nil {
+			view.InheritedRank = &InheritedRankView{Ranks: rank.Ranks, LentBy: rank.LentBy}
 		}
 		views[i] = view
 	}

@@ -1,7 +1,8 @@
 package api
 
-// This file holds the handler of `GET /legion/v1/state` (stateRoute) and the snapshot both of its
-// views read, the whole state and the observed view (readSnapshot).
+// This file holds the handler of `GET /legion/v1/state` (stateRoute), the snapshot both of its
+// views read, the whole state and the observed view (readSnapshot), and the whole state's one read
+// beyond that snapshot, the merge window's receipts (mergeWaitsOf).
 
 import (
 	"context"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -27,6 +29,12 @@ import (
 func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
 	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
 	defer cancel()
+	return s.projectStateWithin(w, r, reading)
+}
+
+// projectStateWithin is projectState under reading, the bound of the caller's own, which the
+// whole state shares with its read of the merge waits after the snapshot (stateRoute).
+func (s *server) projectStateWithin(w http.ResponseWriter, r *http.Request, reading context.Context) (State, []supervise.Claim, bool) {
 	var state State
 	var claims []supervise.Claim
 	read := func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -153,16 +161,70 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswerFrom(w, r, AnswerObservedState, http.StatusOK, view, claims)
 		return
 	}
-	state, claims, ok := s.projectState(w, r)
+	// The bound is the route's, laid here rather than in projectStateWithin, so the read of the
+	// merge waits after the snapshot ends within it too.
+	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
+	defer cancel()
+	state, claims, ok := s.projectStateWithin(w, r, reading)
 	if !ok {
 		return
 	}
+	s.mergeWaitsOf(reading, &state)
 	s.writeAnswerFrom(w, r, AnswerState, http.StatusOK, state, claims)
+}
+
+// mergeWaitsReader is the read of Dispatch the whole state shows the merge window's receipts from
+// (dispatch.HTTPClient.ProjectMergeWaits). It is no method of dispatch.Client, the surface the
+// workflow needs, since nothing of the workflow reads it, so the route asks its client for it: a
+// client that has no such read is a daemon with none (mergeWaitsNoClient).
+type mergeWaitsReader interface {
+	ProjectMergeWaits(ctx context.Context, project string) (dispatch.ProjectMergeWaits, error)
+}
+
+// The client the daemon serves with has the read: one that lost it would show every state's waits
+// unread rather than fail a build.
+var _ mergeWaitsReader = (*dispatch.HTTPClient)(nil)
+
+// mergeWaitsOf sets state's merge waits (State.MergeWaits) from one read of Dispatch, or why it has
+// none (State.MergeWaitsUnread). The read starts after the snapshot commits, so a slow Dispatch
+// holds no transaction open, and it runs under mergeWaitsBound inside reading, the route's own
+// bound, so it never holds the answer past either. A request its caller gave up on ends the read
+// with it, since reading is the request's context. Nothing of this read can fail the state: the
+// waits are display only, and an unread read is a reason, never an empty list.
+func (s *server) mergeWaitsOf(reading context.Context, state *State) {
+	reader, ok := s.dispatch.(mergeWaitsReader)
+	if !ok {
+		state.MergeWaitsUnread = mergeWaitsNoClient
+		return
+	}
+	bounded, cancel := context.WithTimeout(reading, mergeWaitsBound)
+	defer cancel()
+	waits, err := reader.ProjectMergeWaits(bounded, s.dispatchProject)
+	switch {
+	case err == nil:
+		state.MergeWaits = MergeWaitsViewsOf(waits.Issues)
+	case reading.Err() != nil:
+		state.MergeWaitsUnread = "the state's request or its own bound ended before Dispatch answered the merge window's issue waits: " + err.Error()
+	case bounded.Err() != nil:
+		state.MergeWaitsUnread = "Dispatch did not answer the merge window's issue waits within " + mergeWaitsBound.String() + ": " + err.Error()
+	default:
+		state.MergeWaitsUnread = "the read of the merge window's issue waits from Dispatch failed: " + err.Error()
+	}
 }
 
 // observedView is the one value of the state route's `view` parameter: the observed view
 // (ObservedState).
 const observedView = "observed"
+
+// mergeWaitsBound is the longest the whole state waits on Dispatch's read of the merge window's
+// receipts (mergeWaitsOf), inside the route's own bound. The waits are display only, so a slow
+// Dispatch costs the state its waits and never its answer: without this bound the read would
+// wait out the client's own ten seconds (internal/dispatch's requestTimeout) on every request.
+const mergeWaitsBound = 2 * time.Second
+
+// mergeWaitsNoClient is why a daemon with no Dispatch client that reads the merge window shows no
+// merge waits: one that runs no workflow, which has no `dispatch_url`.
+const mergeWaitsNoClient = "this daemon has no Dispatch client that reads the merge window"
 
 // stateViewOf answers which view of the state r asks the state route for. It reads r alone and
 // logs nothing. A request with the one `view` value observedView asks for the observed view:

@@ -42,9 +42,12 @@ func stateServer(t *testing.T, state State, claims []supervise.Claim) http.Handl
 }
 
 // stateOptions is what that daemon answers from, apart so a test that reads the daemon's own
-// log takes them and adds its logger (narrowing_test.go's stateNarrowed).
+// log takes them and adds its logger (narrowing_test.go's stateNarrowed). A state that carries
+// merge waits is served them from a Dispatch that answers them, since the route writes the
+// waits of its own read over the source's (fixtureMergeWaits); every other state is served from
+// a daemon with no Dispatch, whose waits the route shows unread (mergeWaitsNoClient).
 func stateOptions(state State, claims []supervise.Claim) Options {
-	return Options{
+	opts := Options{
 		Steps: config.DesignGateRootIssues.Steps(),
 		State: fakeSource{state: state, claims: claims}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
 		CallerPod: func(addr netip.Addr) (string, bool) {
@@ -54,6 +57,10 @@ func stateOptions(state State, claims []supervise.Claim) Options {
 			return "", false
 		},
 	}
+	if state.MergeWaits != nil {
+		opts.Dispatch = fixtureMergeWaits{shown: state.MergeWaits}
+	}
+	return opts
 }
 
 // asked is a GET of target on handler, asked from remote with no credential of any kind, and
@@ -1290,13 +1297,19 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // stateMachineContract is served the issue without the seven keys that contract added
 // (withoutStateMachineFields); and a caller below causeTimesContract is served each claim view
 // without `lastDeathAt` and `lastStartFailureAt` (withoutCauseTimes), and a caller below
-// p0BoundContract the admission without `p0Holders` and `p0Bound` (withoutP0Start): every row of
-// those tables but the three served this daemon's own body is below both. Every other key of the settings block is
+// p0BoundContract the admission without `p0Holders` and `p0Bound` (withoutP0Start), and a caller
+// below mergeWindowWaitsContract the state without `mergeWaits` and `mergeWaitsUnread`
+// (withoutMergeWindowWaits): every row of those tables but the three served this daemon's own
+// body is below both. Every other key of the settings block is
 // served as this contract writes it, since no reader types it (answers.go's typedSettings). One
 // contract decides the stand-ins, because the two sides of a caller's shaping part only below
 // ServingFloor, which is below fixAttemptsContract as every number this is called with is.
 func servedShape(want map[string]any, contract int) {
 	settings := want["settings"].(map[string]any)
+	if contract < entryNumber(mergeWindowWaitsContract) {
+		delete(want, "mergeWaits")
+		delete(want, "mergeWaitsUnread")
+	}
 	if contract < entryNumber(p0BoundContract) {
 		if admission, carries := want["admission"].(map[string]any); carries {
 			delete(admission, "p0Holders")

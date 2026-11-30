@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    The whole state of `GET /legion/v1/state` carries `mergeWaits`, the merge window's receipt
+    of each issue that holds a merge order, read from Dispatch after the state's snapshot within two
+    seconds, or `mergeWaitsUnread` with why (contract entry 20261130042026 merge-window-waits). The
+    observed view reads nothing of it, and nothing of the daemon decides on it.
+time: 2026-11-30T05:50:40Z
+custom:
+    Issue: INFRA-6597
