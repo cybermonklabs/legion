@@ -685,7 +685,7 @@ test("k-bar: each page on the bar's slots draws its design's controls and no oth
   for (const size of widthsOf(page, testInfo)) {
     if (!phone) await page.setViewportSize(size);
     for (const name of STUBBABLE_SURFACES) {
-      if (phone && name === "Inbox") continue; // Its controls are in Options, read below.
+      if (phone && name === "Inbox") continue; // New message and Options are read below.
       await expectBarDesign(page, name, scene, size, phone);
     }
   }

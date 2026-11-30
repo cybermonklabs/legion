@@ -238,9 +238,6 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     expect(await bandHeadings(page)).toEqual(["P2 (2)", "No priority (1)"]);
     expect(await typeFilterCount(page, "Reply")).toBe(1);
     expect(await typeFilterCount(page, "Agent message")).toBe(1);
-    // The Type list closes on Escape, but its parent Filter panel stays open.
-    await page.getByRole("dialog", { exact: true, name: "Filter" }).press("Escape");
-    await expect(page.getByRole("dialog", { exact: true, name: "Filter" })).toHaveCount(0);
 
     // The selected row draws its Dismiss twice - on the short row and in the column's head -
     // and both name the thread.

@@ -314,6 +314,45 @@ alone, which is also what the address `/replies` opens.
 In the drawer each thread row is a card, with **Open**, which goes to the thread's own page,
 **Mark read** and **Dismiss**.
 
+## Writing to agents
+
+You can write to one or more agent sessions from the Inbox, as you can from the Agents page.
+Press `n`, or **New message**, the filled button at the end of the bar (its ✎ alone on a phone
+or where the bar is narrower than 640 px). The Inbox drawer has both too. The dialog sends
+through the same requests as the Agents page.
+
+Pick the recipients in **Recipients**. The list holds the live sessions, and its box narrows
+them as you type. Under the list, each recipient shows its state before you send:
+
+- **Running**: the session is live.
+- **Unresponsive**: the session has missed its heartbeats. It has not ended, and messages sent to
+  it are stored until it answers, as the Agents page says of such a session.
+- **Running state unknown**: the page has not read the list of live sessions yet, or its last
+  read of the list failed.
+- **Not listed**: the live list does not hold the session. It may be stopped, and then the Envoy
+  listener knows it and the message is stored for it. Or the listener may not know it at all,
+  and then a message to two or more leaves it out. Only the server can tell the two apart, so
+  the dialog says which happened once you send. A message to one session leaves nobody out, so
+  before you send the dialog only says the message is stored for it.
+
+To one recipient, the dialog shows the Agents page's own composer: its **Issue** picker above
+the message box. With no issue picked, the message goes to the session directly. With an issue
+picked, it is a comment on that issue that mentions the session. To two or more, the dialog shows
+the Agents page's broadcast composer: its **Delivery mode** and its message, with no **Issue**
+picker. That is one broadcast, and each session gets its own copy, so each one replies in its own
+thread, and each such thread is an **Agent message** row of its own. One send reaches at most 100
+sessions; the dialog refuses more before it sends anything. What you write stays when you add or
+remove a recipient. If you close the dialog with **Cancel**, `Escape` or a click outside it while
+it holds a message, it asks **Discard draft?** first, and **Keep** leaves the message as it was.
+While a message is on its way, the recipients cannot change.
+
+**Send** stays where you pressed it while the message is on its way, and takes no second press.
+If the server refuses the message, **Send** comes back with the error. Once the server answers,
+the dialog shows where the message went, for each recipient: sent, stored for later, failed with
+its error, or left out with its reason. It updates as each delivery settles. **Done** closes the
+dialog and puts the focus back where you were: the **New message** control, or the row you were
+on.
+
 ## Answering an ask
 
 An ask card holds the question and the answer. The Inbox page draws it in the right column, or
@@ -456,12 +495,13 @@ without losing your place. The page underneath keeps its state, a half-typed mes
 so a reply you were drafting is still there when you close the drawer.
 
 The drawer carries the same bar, with choices of its own. Its header holds the title, the search
-box and **Close**. Where its bar is narrower than 640 px, it holds the switch, **Filter** and
-**More** with **View** and **Mark all read**. It opens on your own work, and what you pick there
-changes the drawer alone: the address of the page underneath never moves. The **Search asks**
-box is the drawer's own in the same way: the drawer keeps what you type there, and it narrows
-the drawer alone. The two settings that are yours rather than the list's — the thread order and
-the bands you folded — are shared with the page, since they belong to your browser.
+box and **Close**. Where its bar is narrower than 640 px, it holds the switch, **Filter**,
+**More** with **View** and **Mark all read**, and **New message** as its ✎ alone. It opens on
+your own work, and what you pick there changes the drawer alone: the address of the page
+underneath never moves. The **Search asks** box is the drawer's own in the same way: the drawer
+keeps what you type there, and it narrows the drawer alone. The two settings that are yours
+rather than the list's — the thread order and the bands you folded — are shared with the page,
+since they belong to your browser.
 
 `Escape` closes the drawer before it closes anything else behind it, and returns focus to the
 button that opened it. Clicking outside the drawer closes it too. The button isn't offered on the
@@ -471,11 +511,12 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 On a phone the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
 the navigation, **Inbox** with its count, **Inbox search**, which opens the search box in the bar,
-and **Inbox options**, which opens **Answered by you**, the **All** / **Blocked on you** switch,
-**Filter**, **Mark all read** and **View** in a panel over the list, so the list does not move;
-`Escape` or a tap outside closes it. **Inbox options** shows the number of narrowings on its
-icon, and the chips are inside **Filter**. The first row starts right under the bar, and the
-first band has no heading over it, so it cannot be folded there; each row still shows its priority
+**Inbox options**, which opens **Answered by you**, the **All** / **Blocked on you** switch,
+**Filter**, **Mark all read** and **View** in a panel over the list, and **New message** last
+as its filled icon. The options panel does not move the list. `Escape` or a tap outside closes
+it. **Inbox options** shows the number of narrowings on its icon, and the chips are inside
+**Filter**. The first row starts right under the bar, and the first band has no heading over it,
+so it cannot be folded there; each row still shows its priority
 and its issue or document. While the Inbox loads, or if it fails to load, the Dispatch bar and its
 **Menu** stay at the top.
 

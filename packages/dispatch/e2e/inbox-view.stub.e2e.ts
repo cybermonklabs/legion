@@ -37,7 +37,7 @@ const test = stubbed(async () => {
   return { ...seeded, at: [...(await lastActivity())] };
 });
 
-test("a row wears its marks without overlap, shows its issue key whole, and the bar holds the switch, Filter, View and More @pr", async ({
+test("a row wears its marks without overlap, shows its issue key whole, and the bar holds the switch, Filter, View and More, with New message last @pr", async ({
   page,
   scene,
 }) => {
@@ -119,7 +119,7 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
   // The bar carries the page's own controls and no other control of this issue's, in its design's
   // order (`barDesign`): the switch, whose Blocked on you carries the count the blocked-on-you
   // banner carried (INFRA-3135, R7), Filter, View - an item of More where the bar is narrow -
-  // More, which holds Mark all read.
+  // More, which holds Mark all read, and New message, the bar's last control.
   await page.goto("/");
   await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
   const bar = controlRow(page);

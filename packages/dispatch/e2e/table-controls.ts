@@ -76,8 +76,8 @@ export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Deli
  * is drawn and that no other value of the vocabulary is.
  *
  * The Inbox's search box stands in its header line, beside the title, and the bar holds the
- * switch, **Filter**, the chips, **View**, **More** with **Mark all read**.
- * An issue's Artifacts tab draws its actions as `bar-action`s
+ * switch, **Filter**, the chips, **View**, **More** with **Mark all read**, and **New message**
+ * (a `bar-action`, drawn filled). An issue's Artifacts tab draws its actions as `bar-action`s
  * where its bar is 640 px wide or wider and as items of **More** below. The priorities page
  * draws the priorities table's bar, with no trigger, and the project List's bar above each issues
  * table; a priority's own page draws the project List's bar above its issues table.
@@ -97,6 +97,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.chip,
     CONTROL.displayMenu,
     CONTROL.moreMenu,
+    CONTROL.barAction,
     CONTROL.selectionBar,
   ],
   "Inbox drawer": [
@@ -107,6 +108,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.chip,
     CONTROL.displayMenu,
     CONTROL.moreMenu,
+    CONTROL.barAction,
     CONTROL.selectionBar,
   ],
   "project List": [
@@ -306,6 +308,11 @@ export const DESKTOP_WIDTHS: readonly { height: number; width: number }[] = [
   { height: 800, width: 1280 },
 ];
 
+/** The Inbox's own ceiling: the first item starts this far down the window or less, with no
+ *  narrowing on, with a panel open and with the display menu open. The New message control in its
+ *  control row adds no height under it (`e2e/inbox-compose.e2e.ts`). */
+export const INBOX_TOP = 203;
+
 /** Whether the row is running in one of the suite's phone projects (`iphone`, `stub-phone`),
  *  where R1's third width is that project's own and the row sets no viewport of its own. */
 export function isPhoneProject(testInfo: { project: { name: string } }): boolean {
@@ -443,6 +450,7 @@ export async function expectPhoneInboxOneRow(page: Page, scene: PhoneBarScene): 
   const search = bar.getByRole("button", { name: "Inbox search" });
   await expect(search).toBeVisible();
   await expect(bar.getByRole("button", { name: "Inbox options" })).toBeVisible();
+  await expectPhoneNewMessage(bar, where);
   await expectPhoneWords(rows.first(), `${where}: first row`);
   await expectPhoneFixedPart(page, `${where}: list`);
   await assertPageFits(page);
@@ -514,7 +522,17 @@ export async function expectPhoneInboxOneRow(page: Page, scene: PhoneBarScene): 
   await assertPageFits(page);
 }
 
-/** k-bar below 768px: the visible buttons stay quiet and the Inbox actions belong in Options. */
+/** The phone Inbox's last button: its filled icon, with its name for a screen reader. */
+async function expectPhoneNewMessage(bar: Locator, where: string): Promise<void> {
+  const last = bar.getByRole("button").last();
+  await expect(last, `${where}: the last button`).toHaveAccessibleName("New message");
+  await expect(last, `${where}: New message shows only its icon`).toHaveText("✎");
+  const fill = await last.evaluate((node) => getComputedStyle(node).backgroundColor);
+  expect(fill, `${where}: New message is not filled`).not.toMatch(NO_FILL);
+}
+
+/** k-bar below 768px: New message is filled and last, the other visible buttons stay quiet,
+ *  and the Inbox actions belong in Options. */
 export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Promise<void> {
   await page.goto("/?group=none");
   const rows = inboxList(page).locator("[data-inbox-row]");
@@ -525,8 +543,9 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   await expect(bar).toBeVisible();
   expectControlSizes((await readBar(row, true)).controls, where, true);
   const buttons = bar.getByRole("button");
-  const names = ["Open navigation", "Inbox search", "Inbox options"] as const;
+  const names = ["Open navigation", "Inbox search", "Inbox options", "New message"] as const;
   await expect(buttons).toHaveCount(names.length);
+  await expectPhoneNewMessage(bar, where);
   let right = 0;
   for (const [index, name] of names.entries()) {
     const button = buttons.nth(index);
@@ -543,8 +562,10 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
         ],
       };
     });
-    expect(style.background, `${where}: ${name}'s fill`).toMatch(NO_FILL);
-    expect(style.borders, `${where}: ${name}'s borders`).toEqual(["0px", "0px", "0px", "0px"]);
+    if (name !== "New message") {
+      expect(style.background, `${where}: ${name}'s fill`).toMatch(NO_FILL);
+      expect(style.borders, `${where}: ${name}'s borders`).toEqual(["0px", "0px", "0px", "0px"]);
+    }
     // The button's name and resting style were read, so its box must be drawn now.
     const box = await button.boundingBox();
     if (box === null) throw new Error(`${where}: no box for ${name}`);
@@ -577,6 +598,7 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   for (const name of ["Filter", "Mark all read", "View"]) {
     await expect(panel.getByRole("button", { exact: true, name })).toBeVisible();
   }
+  await expect(panel.getByRole("button", { exact: true, name: "New message" })).toHaveCount(0);
 
   await page.goto("/?group=none&priority=P0&urgency=high&type=question");
   await expect(rows).toHaveCount(scene.count);
@@ -1829,6 +1851,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'segmented-control "Blocked on you"',
             'panel-trigger "Filter"',
             'more-menu "More"',
+            'bar-action "New message"',
           ]
         : [
             'segmented-control "All"',
@@ -1836,6 +1859,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'panel-trigger "Filter"',
             'display-menu "View"',
             'more-menu "More"',
+            'bar-action "New message"',
           ];
     case "project Board":
       return ['search-box "Search issues"', 'panel-trigger "Filters"'];
@@ -1888,7 +1912,8 @@ export function designOf(reading: BarReading): string[] {
  * `k-bar`'s readings of the Inbox's bar, on the page and in the drawer, at rest (`rest`): the
  * switch's two parts by their accessible names, the same at every width, reading **All** and
  * **Blocked on you** in the wide layout and **All** and **You · N** in the narrow one, the chosen
- * part on a fill and in a heavier weight than the other; **Mark all read**
+ * part on a fill and in a heavier weight than the other; **New message** the bar's last control
+ * and its one filled action, its icon alone with its name in the narrow layout; **Mark all read**
  * an item of **More**, with **View** beside it in the narrow layout; at the phone width no item
  * outside the bar's box or over another's; and on the page, an agent narrowing counted by
  * **Filter** and listed at the top of its panel.
@@ -1915,6 +1940,10 @@ async function expectInboxBar(
     [all?.background !== blocked?.background, all?.weight !== blocked?.weight],
     `${said}, the chosen part does not differ in its fill and its weight`
   ).toEqual([true, true]);
+  const main = rest.controls.at(-1);
+  expect(main?.name, `${said}, New message is not the bar's last control`).toBe("New message");
+  expect(main?.background, `${said}, New message is not filled`).not.toMatch(NO_FILL);
+  if (narrow) expect(main?.shown, `${said}, New message shows words`).toBe("");
   await control(bar, CONTROL.moreMenu).click();
   const more = page.getByRole("menu", { name: "More" });
   for (const item of narrow ? ["View", "Mark all read"] : ["Mark all read"]) {
@@ -1923,6 +1952,7 @@ async function expectInboxBar(
       `${where}: More holds no ${item}`
     ).toBeVisible();
   }
+  await expect(more.getByRole("menuitem", { exact: true, name: "New message" })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(more, `${where}: Escape left More open`).toHaveCount(0);
   if (phone) {

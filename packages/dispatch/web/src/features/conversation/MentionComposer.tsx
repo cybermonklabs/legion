@@ -30,7 +30,8 @@ import {
 } from "../../api/client";
 import type { Agent, AskUrgency } from "../../api/types";
 import { Chip } from "../../components/Chip";
-import { heldPress } from "../../components/held-press";
+import { ARM_ON_PRESS } from "../../components/focus-place";
+import { heldPress, useHeldThroughAnswer, useHeldUntilRead } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -179,6 +180,32 @@ export function canSubmitComposer(
   pendingUploads: number
 ): boolean {
   return refusal === undefined && !isSaving && pendingUploads === 0;
+}
+
+/** The question Close and Escape raise over a draft the reader has not sent, with Discard and
+ *  Keep. The composer asks it over its own draft, and the Inbox's compose dialog over the message
+ *  it keeps, so both ask in the same words. */
+export function DiscardDraftPrompt({
+  onDiscard,
+  onKeep,
+}: {
+  onDiscard: () => void;
+  onKeep: () => void;
+}): ReactNode {
+  return (
+    <div
+      className={`flex items-center gap-3 rounded-lg border p-2 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+      role="alert"
+    >
+      <span>Discard draft?</span>
+      <button className="font-semibold underline" onClick={onDiscard} type="button">
+        Discard
+      </button>
+      <button className="underline" onClick={onKeep} type="button">
+        Keep
+      </button>
+    </div>
+  );
 }
 
 /**
@@ -681,6 +708,13 @@ function OutlineRefusal({
   );
 }
 
+/** A draft its host keeps (`MentionComposerProps.hostDraft`): the body the field starts from, and
+ *  where every body it holds is reported. */
+export interface HostDraft {
+  readonly starting: string;
+  readonly onChange: (body: string) => void;
+}
+
 interface MentionComposerProps {
   readonly agents?: readonly Agent[];
   /** How the quote of the post a reply answers names its author: `live`, as everywhere, or
@@ -717,6 +751,22 @@ interface MentionComposerProps {
    *  nothing of its own to show renders neither. */
   readonly frame?: string;
   readonly edit?: { readonly body: string; readonly id: string };
+  /** A host that keeps the draft itself, as the Inbox's compose dialog keeps the message across
+   *  its change from one recipient to several and back: the field starts from `starting`, with
+   *  the channel's own mentions written in front of it (`seededDraft`), even where a held send
+   *  has a draft of its own, since the host holds what the person wrote last; every body the
+   *  field holds is reported to `onChange`; and the composer keeps no draft of its own under its
+   *  send name for an address it leaves, so a remount shows the host's body and never an older
+   *  one. */
+  readonly hostDraft?: HostDraft;
+  /** Holds Send by `aria-disabled` while a send is out, as every composer's Send is held then,
+   *  with why on the line under it, and past the send: after it lands the hold goes on until the
+   *  read the send changes has come back - the one `onSent` answers - and it ends at the
+   *  latest at the write deadline (`SEND_DEADLINE_MS`) from the press. A refusal ends it at once,
+   *  and Send is given back with the refusal shown. While it holds the field is read-only, and the
+   *  hold is part of the reader's press (`useHeldThroughAnswer`), which a press inside the form
+   *  arms (`armOnPress`). */
+  readonly heldSend?: boolean;
   /** Where the host hands this composer a draft the reader carried from another one with that
    *  composer's own control: the phone thread composer's Cancel reply, whose draft goes to the
    *  docked composer at the issue's own address (`usePhoneThread`'s `cancelReply`). */
@@ -752,7 +802,12 @@ interface MentionComposerProps {
    *  when the thread opens again shows it, and the host decides where the reader goes. */
   readonly onCancelReply?: (draft: SentDraft) => void;
   readonly onClose: () => void;
-  readonly onSent: () => void;
+  /** Told that a send landed, with Dispatch's answer (`null` for a landing with none): the
+   *  message, the comment or the ask it made. A host whose composer holds Send (`heldSend`)
+   *  answers the read the send changes, which the hold waits for; a host that answers nothing
+   *  holds nothing past the send. */
+  // biome-ignore lint/suspicious/noConfusingVoidType: a host that answers nothing writes a handler that returns `void` (`() => {}`), which `undefined` in its place would refuse.
+  readonly onSent: (answer: unknown) => PromiseLike<unknown> | void;
   /** Draws the composer as the issue page's box at the foot of its outline (`OutlineLook`), in
    *  place of its own look. A send that lands then calls `onSent` alone, since the box stays
    *  where it is and its host places the focus, and Escape ends the target or leaves the box
@@ -841,6 +896,8 @@ export function MentionComposer({
   finishing = false,
   frame,
   edit,
+  heldSend = false,
+  hostDraft,
   seedMentions = [],
   inline = false,
   intake,
@@ -866,21 +923,35 @@ export function MentionComposer({
   // composer that mounts where a send is out, or was refused, shows that send and its draft.
   // `landed` and `replaceDraft` are declared below, and run only once a send settles.
   const outgoing = useComposerSend(mutationKey, {
-    landed: (sent) => landed(sent),
+    landed: (sent, answer) => landed(sent, answer),
     refused: (held) => replaceDraft(held.draft.draft),
   });
+  // A held Send's hold (`heldSend`): when the newest press was made (0 before any), and, once its
+  // send has landed, the read `onSent` answered, which the hold waits for (`useHeldUntilRead`).
+  const [sendPressedAt, setSendPressedAt] = useState(0);
+  const [landedRead, setLandedRead] = useState<PromiseLike<unknown> | null>(null);
+  const holdStands = useHeldUntilRead(
+    sendPressedAt,
+    landedRead !== null,
+    () => landedRead ?? Promise.resolve()
+  );
   const registerComposer = useComposerRegistry();
   /** This composer's send by name, which is what the margin looks it up by. */
   const composerName = mutationKey === undefined ? undefined : composerNameOf(mutationKey);
+  /** The name the reader's unsent drafts are kept under (`useKeptDrafts`): none where the host
+   *  keeps the draft itself (`hostDraft`). */
+  const keptName = hostDraft === undefined ? composerName : undefined;
   const unsent = useUnsentDrafts();
   /** The statement the issue page's box comments on: part of the address the composer shows, as
    *  its reply is. */
   const statement = outline?.anchor;
   // Only the mount reads it, so it is computed once rather than on every keystroke (`mountDraft`).
-  const [initial] = useState(() =>
-    mountDraft({
+  // A host that keeps the draft gives the field its body, over a held send's draft too: a refused
+  // or out send keeps its own request, and Send composes from the field as it stands.
+  const [initial] = useState(() => {
+    const mounted = mountDraft({
       anchor,
-      composerName,
+      composerName: keptName,
       edit,
       held: outgoing.held,
       inline,
@@ -890,8 +961,17 @@ export function MentionComposer({
       standing,
       statement,
       unsent,
-    })
-  );
+    });
+    return hostDraft === undefined
+      ? mounted
+      : {
+          ...mounted,
+          ask: undefined,
+          body: seededDraft(seedMentions, hostDraft.starting, owner),
+          replacement: "",
+          taken: false,
+        };
+  });
   /** The body field and, for a suggestion, the replacement field, each reached through the
    *  handle it hands back: the text as the reader left it, and the focus. */
   const field = useRef<MentionFieldHandle | null>(null);
@@ -920,6 +1000,10 @@ export function MentionComposer({
   // (`onBodyChange`), so a link the reader writes in its place is theirs.
   const replySeeds = useRef<readonly SeededMention[]>(heldSeeds(outgoing.held?.request));
   const [body, setBody] = useState(initial.body);
+  // Every body the field holds goes to a host that keeps the draft itself (`hostDraft`).
+  const reportBody = useRef(hostDraft?.onChange);
+  reportBody.current = hostDraft?.onChange;
+  useEffect(() => reportBody.current?.(body), [body]);
   const [replacement, setReplacement] = useState(initial.replacement);
   /** The edited comment's blocks as the field's edits moved them, while the blocks route has
    *  answered them; Save carries their ids (`carriedBlocks`). */
@@ -1097,14 +1181,22 @@ export function MentionComposer({
 
   /** A send the server took, while this composer is mounted: the store has refreshed what it
    *  wrote. The draft is the composer's own, so it clears to what the channel it addresses now
-   *  seeds. The issue page's line stays where it is, and its host moves the focus to what was
-   *  sent, so it is not closed. */
-  const landed = ({ edit: sentEdit }: SentRequest) => {
+   *  seeds. The host is told with Dispatch's answer, and a held Send waits for the read the host
+   *  answers (`heldSend`). The issue page's line stays where it is, and its host moves the focus
+   *  to what was sent, so it is not closed. */
+  const landed = ({ edit: sentEdit }: SentRequest, answer: unknown) => {
     clearDraft();
-    onSent();
+    const read = onSent(answer);
+    if (heldSend && read !== undefined) setLandedRead(read);
     if (!inline && sentEdit === undefined && !outlined) onClose();
   };
-  const { refusal, sending } = outgoing;
+  const { refusal, sending: writing } = outgoing;
+  // A held Send (`heldSend`) is refused while its send is out and, once it lands, until the read it
+  // waits for has come back, within the write deadline from the press; the field takes no typing
+  // meanwhile. The hold is part of the reader's press while it is on (`useHeldThroughAnswer`).
+  const holding = heldSend && (writing || landedRead !== null) && holdStands;
+  useHeldThroughAnswer(holding);
+  const sending = writing || holding;
   // The kind a closed issue refuses: a suggestion or an ask. Its composer only finishes a send of
   // its own.
   const refusedKind = closed && kind !== "comment";
@@ -1194,7 +1286,7 @@ export function MentionComposer({
     takeOffered,
   } = useKeptDrafts({
     anchor,
-    composerName,
+    composerName: keptName,
     discard: discardNow,
     edit,
     field: { askOptions, body, multiple, replacement, urgency },
@@ -1478,6 +1570,10 @@ export function MentionComposer({
   const send = () =>
     outgoing.send((refused) => {
       setConfirmingDiscard(false);
+      if (heldSend) {
+        setSendPressedAt(Date.now());
+        setLandedRead(null);
+      }
       field.current?.closePicker();
       forgetUnsent();
       return sentRequest(refused);
@@ -1490,12 +1586,12 @@ export function MentionComposer({
    *  composer's. The browser's own action for that key is cancelled only for a key the composer
    *  acts on or one that would type (`heldFromBrowser`). */
   const stopHeldComposerInput = (event: SyntheticEvent) => {
-    if (!outgoing.sendingNow()) return;
+    if (!holding && !outgoing.sendingNow()) return;
     event.preventDefault();
     event.stopPropagation();
   };
   const stopHeldComposerKey = (event: KeyboardEvent) => {
-    if (MOVING_KEYS[event.key] === true || !outgoing.sendingNow()) return;
+    if (MOVING_KEYS[event.key] === true || (!holding && !outgoing.sendingNow())) return;
     event.stopPropagation();
     if (heldFromBrowser(event)) event.preventDefault();
   };
@@ -1606,25 +1702,13 @@ export function MentionComposer({
   // draft is thrown away, the drafts kept beside the field, what a send to the mentioned sessions
   // would do, and the upload and the send's own state.
   const discardPrompt = confirmingDiscard ? (
-    <div
-      className={`flex items-center gap-3 rounded-lg border p-2 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
-      role="alert"
-    >
-      <span>Discard draft?</span>
-      <button className="font-semibold underline" onClick={discard} type="button">
-        Discard
-      </button>
-      <button
-        className="underline"
-        onClick={() => {
-          setConfirmingDiscard(false);
-          lastFocusedField.current?.focus();
-        }}
-        type="button"
-      >
-        Keep
-      </button>
-    </div>
+    <DiscardDraftPrompt
+      onDiscard={discard}
+      onKeep={() => {
+        setConfirmingDiscard(false);
+        lastFocusedField.current?.focus();
+      }}
+    />
   ) : null;
   // A kind the closed issue refuses can send nothing, and a margin compose of that kind ends once
   // it offers nothing (`useMarginSheet`), so a draft taken into its field would go with no word:
@@ -2319,6 +2403,7 @@ export function MentionComposer({
       aria-label={outline?.names?.form ?? "Comment composer"}
       className={outlined ? pageComposer.box : composerFormClass}
       data-issue-composer={outlined ? "" : undefined}
+      {...(heldSend ? ARM_ON_PRESS : undefined)}
       onSubmit={submit}
       ref={formRef}
     >

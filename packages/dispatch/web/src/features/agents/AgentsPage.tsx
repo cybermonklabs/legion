@@ -1,4 +1,3 @@
-import { DELIVERY_CAPABILITIES, dispatchWritingBox } from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -30,7 +29,7 @@ import type {
   MessageWithTrees,
   UserAgentStates,
 } from "../../api/types";
-import { CappedGroup, LAYOUT_GROUP_MAX, useOpenedGroups } from "../../components/CappedGroup";
+import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
 import { ControlRow } from "../../components/ControlRow";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
@@ -51,7 +50,6 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -65,7 +63,6 @@ import {
   dangerText,
   disclosureButtonText,
   focusVisibleRing,
-  inputClasses,
   linkHoverText,
   linkText,
   secondaryButtonBorder,
@@ -73,34 +70,20 @@ import {
   secondaryButtonText,
   textMutedHoverToSecondary,
   textMutedOnCanvas,
-  textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
-import {
-  broadcastDelivery,
-  capabilityLabel,
-  deliveryMode,
-  deliveryModesOf,
-  MODE_LABELS,
-} from "../conversation/delivery";
+import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
-import { MentionField } from "../conversation/MentionField";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
 import { useAgents } from "../conversation/useAgents";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { buildInboxPath } from "../inbox/inbox-route";
-import {
-  AgentName,
-  type AgentPart,
-  AgentParts,
-  AgentUnresponsiveNote,
-  useAgentText,
-} from "../refs/AgentName";
+import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
@@ -108,11 +91,7 @@ import { buildIssuePath, buildMachinePath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { closestMatching, focusOnDocument } from "../shell/roving";
-import {
-  MD_VIEWPORT_QUERY,
-  NARROW_OR_SHORT_VIEWPORT_QUERY,
-  useMediaQuery,
-} from "../shell/useDialog";
+import { MD_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentMessageComposer, type AgentReply, agentSendKey } from "./AgentMessageComposer";
@@ -127,10 +106,10 @@ import {
 } from "./agent-search";
 import { type NeedsYouBySession, tallyBySession } from "./ask-tally";
 import { deliveryAttempts } from "./attempts";
+import { BroadcastComposer } from "./BroadcastComposer";
 import { BroadcastSends, useBroadcastQueue } from "./BroadcastSends";
-import { useBroadcastComposition } from "./broadcast-composition";
-import { broadcastSendState, type ComposedBroadcast, composedBroadcast } from "./broadcast-plan";
-import type { BroadcastSend } from "./broadcast-queue";
+import { compositionDelivery, useBroadcastComposition } from "./broadcast-composition";
+import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import { agentReplyTo } from "./exchange-delivery";
 import { AGENT_ROW_SELECTOR, foldToggleOf, leaveAgentComposer, useAgentsKeymap } from "./keyboard";
@@ -138,18 +117,6 @@ import { orderAgents } from "./logic/agent-order";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { groupCountLabel, matchingSelection, selectionSummary, toggleMatching } from "./selection";
 import { storeAgentState, unreadRepliesLabel, useMarkRepliesRead, useUnreadAtOpen } from "./unread";
-
-/** The composer's one notice slot: the recipient limit, the exclusions, or the mode the selection
- *  sends in, one at a time. In the compact grid it sits between the mode and Send on a narrow
- *  screen, three lines high, and is the third and last row on a short one, one line high; a
- *  longer notice scrolls up and down inside that height rather than being cut, so the composer
- *  keeps its height budget and a touch reader, who has no hover, reads every word of it: Send's
- *  refusal and its remedy among them. It wraps and never scrolls sideways. Every exclusion is
- *  also on the excluded agent's own chip, which says its reason in words. A refusal or an
- *  exclusion reads as a warning; the Not confirmed line alone, and the mode alone, do not. */
-const composerLineLayout =
-  "mt-2 text-sm narrow-or-short:order-2 narrow-or-short:col-start-2 narrow-or-short:mt-0 narrow-or-short:max-h-12 narrow-or-short:min-w-0 narrow-or-short:overflow-y-auto narrow-or-short:text-xs narrow-or-short:[overflow-wrap:anywhere] short:order-3 short:col-span-4 short:col-start-1 short:max-h-4";
-const COMPACT_RECIPIENTS_SHOWN = 1;
 
 /**
  * Every listed session in its group (`agent-groups.ts`), each group in `orderAgents` order. The
@@ -1240,255 +1207,6 @@ function SelectionHeader({
 }
 
 /**
- * The broadcast a selection is waiting to become: one body, one mode, and one message per
- * recipient. Selection is what the human ticked, so a recipient that a later filter hides is
- * still listed here rather than silently dropped; every selected session is named, including
- * the ones this mode leaves out. It follows the list and sticks to the viewport's bottom, so
- * appearing costs no layout above the rows: the checkbox that summoned it stays under the
- * pointer. A long recipient list scrolls inside it rather than growing it past half the screen.
- * Send hands the request to the page's queue (`onSend`) at the press: `composed`, which
- * `composedBroadcast` decides - the restored request word for word while one is kept, else the
- * live plan under the composition's key - with the plan the composer shows for it, so a session
- * that has come back since a refused send is shown as not in the request being re-sent. A
- * selected session the agent list could not vouch for (`unchecked`: missing from a list that is
- * not current) keeps its place in the send, and its chip says its state is unknown, not gone.
- *
- * Its groups, in this order: Heading ("Broadcast to N of M selected"), Recipients (the chosen
- * agents: ten, then "+N"), Mode (the delivery picker), Message, Notice (the one line: the limit,
- * the Excluded line, the Not confirmed line) and Send. On a wide screen each is a line of its own.
- * On a narrow or short screen (`narrow-or-short`, styles.css) the composer is a compact grid, so
- * it takes about a third of a phone screen: the heading on one line, the recipients on one line
- * (the first chip, its name and reason on one line that ends in an ellipsis with the whole as its
- * title, then "+N" for the rest; the notice names every excluded and not confirmed recipient
- * whole), the message sized to its text (`field-sizing`) from two rows up to `max-h-32`, and Mode,
- * Notice and Send on one line. A short screen (a phone in landscape) folds that into three rows -
- * heading beside the recipients, then the message beside the mode and Send, then the Notice
- * alone, one line high - with the message held at two rows. `min-h-16` is important because
- * styles.css's unlayered below-1280 touch floor (`min-height: 44px`) would otherwise override it
- * and shrink the message box on its first character. Elsewhere none of these classes apply, and
- * the recipients show the first ten, wrapping, then "+N". Opening "+N" is the reader's, and the
- * page keeps it (`chosenOpen`), so a composer that an empty agent list takes away comes back as
- * the reader left it: the recipients then wrap onto as many lines as they need, and the composer
- * scrolls up and down inside its half of the screen.
- */
-function BroadcastComposer({
-  agents,
-  body,
-  composed,
-  chosenOpen,
-  defaulted,
-  delivery,
-  onBody,
-  onDelivery,
-  onChosenOpen,
-  onSend,
-  selected,
-  onDeselect,
-}: {
-  agents: readonly Agent[];
-  body: string;
-  composed: ComposedBroadcast;
-  /** Whether the reader opened the recipients past their "+N"; the page holds it. */
-  chosenOpen: boolean;
-  /** Whether `delivery` is the selection's own mode rather than one the sender picked. */
-  defaulted: boolean;
-  delivery: MessageDeliveryMode;
-  onBody: (body: string) => void;
-  onDelivery: (delivery: MessageDeliveryMode) => void;
-  onDeselect: (sessionID: string) => void;
-  onChosenOpen: (open: boolean) => void;
-  onSend: (send: BroadcastSend) => void;
-  selected: ReadonlySet<string>;
-}): ReactNode {
-  const { plan } = composed;
-  const { excluded, recipients, unchecked } = plan;
-  const [modeListOpen, setModeListOpen] = useState(false);
-  // The selection's own mode, named when it is not the broadcast's usual BTW, so the reader knows
-  // what their words become: an Aside, because a selected session takes Aside and not BTW.
-  const asideOnly =
-    defaulted && delivery === "aside"
-      ? agents.filter((agent) => {
-          const capabilities = agent.capabilities ?? [];
-          return (
-            selected.has(agent.session_id) &&
-            capabilities.includes("aside") &&
-            !capabilities.includes("btw")
-          );
-        })
-      : [];
-  const asideLine: AgentPart[] = [
-    "Sending as Aside: ",
-    ...asideOnly.flatMap((agent, index): AgentPart[] => [
-      ...(index === 0 ? [] : [" and "]),
-      { sessionId: agent.session_id, storedTitle: agent.title },
-    ]),
-    ` ${asideOnly.length > 1 ? "do" : "does"} not advertise BTW.`,
-  ];
-  const text = useAgentText();
-  // The server counts the `session_ids` it is sent - these recipients - against the shared limit
-  // and refuses a send over it; saying so before Send saves the round trip. The notice line is
-  // Send's reason when it refuses for the limit or for nobody to reach; otherwise it still bears
-  // on the send, so Send is described by it.
-  const sendState = broadcastSendState(plan, delivery, body);
-  // The button carries its refusal as text (its `title`, and its own hidden reason line where no
-  // line on screen shows it), so a refusal naming agents names them as `AgentName` does.
-  const refusal = sendState.refusal === null ? null : sendState.refusal.map(text.part).join("");
-  const noticeId = useId();
-  // On a narrow or short screen this section is what sticks to the foot of the page's scroll
-  // (`BroadcastFoot` has no box there), in the foot's page layer (`hooks/useFootInset.ts` lists
-  // the foot's layers and the elements in each). Elsewhere that wrapper holds it and sticks
-  // instead, and the wrapper's band holds the section's, so the section's band changes no inset
-  // and no ceiling there: it registers on every screen.
-  const sectionRef = useRef<HTMLElement>(null);
-  useFootInset(sectionRef, true, "page");
-  const compact = useMediaQuery(NARROW_OR_SHORT_VIEWPORT_QUERY);
-  // The notice is a warning when it refuses Send or names an excluded agent; a notice that is
-  // only the Not confirmed line is context, as the mode's own line is.
-  const noticeWarns = sendState.refusalOnNotice || excluded.length > 0;
-  const chipOnOneLine = compact && !chosenOpen;
-  // On a narrow or short screen the heading shares its line and ends in an ellipsis, so its
-  // whole words are its title too.
-  const heading = `Broadcast to ${recipients.length} of ${selected.size} selected`;
-
-  return (
-    <section
-      aria-label="Broadcast"
-      className={`max-h-[50vh] overflow-y-auto rounded-xl border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-10 narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[auto_minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto_auto] ${card} ${borderDefault}`}
-      ref={sectionRef}
-    >
-      <h2
-        className={`text-sm font-semibold narrow-or-short:col-span-full narrow-or-short:truncate short:col-span-1 ${textPrimaryOnCanvas}`}
-        title={heading}
-      >
-        {heading}
-      </h2>
-      <CappedGroup
-        className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-3 [&>li]:min-w-0 [&>li]:max-w-full"
-        label="agents"
-        list="Selected agents"
-        max={compact ? COMPACT_RECIPIENTS_SHOWN : LAYOUT_GROUP_MAX}
-        name="chosen-agents"
-        onOpenChange={onChosenOpen}
-        open={chosenOpen}
-      >
-        {[...selected].map((sessionID) => {
-          const agent = agents.find((candidate) => candidate.session_id === sessionID);
-          const left = excluded.find((item) => item.sessionID === sessionID);
-          const note = left ?? unchecked.find((item) => item.sessionID === sessionID);
-          const noteText = note === undefined ? "" : ` · ${note.reason}`;
-          return (
-            // The deselect button keeps the name; the agent's live link sits beside it.
-            <AgentName
-              className="flex min-w-0 max-w-full items-center"
-              control={(name) => (
-                <button
-                  className={`inline-flex min-h-8 min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-1 text-left text-xs narrow-or-short:min-h-11 narrow-or-short:max-w-40 ${secondaryButtonBorder} ${left === undefined ? secondaryButtonText : dangerText} ${secondaryButtonHoverBorder}`}
-                  onClick={() => onDeselect(sessionID)}
-                  title={`Remove ${text.sessionText(sessionID, agent?.title)} from this broadcast`}
-                  type="button"
-                >
-                  <span
-                    className={
-                      chipOnOneLine ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"
-                    }
-                    title={
-                      chipOnOneLine
-                        ? `${text.sessionText(sessionID, agent?.title)}${noteText}`
-                        : undefined
-                    }
-                  >
-                    {name}
-                    {/* not stored prose: the dashboard's own word for why it gets none */}
-                    {noteText}
-                  </span>{" "}
-                  ✕
-                </button>
-              )}
-              key={sessionID}
-              kind="control"
-              sessionId={sessionID}
-              storedTitle={agent?.title}
-            />
-          );
-        })}
-      </CappedGroup>
-      <div className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:order-2 narrow-or-short:mt-0">
-        {/* The shared list's single pick of the modes, whose text box narrows them as the reader
-            types; its trigger shows the mode the broadcast sends in. A pick of that mode changes
-            nothing, as a select set to the value it holds fires nothing: a restored broadcast
-            stays the one refused, and a mode the selection takes stays unpicked. */}
-        <MultiSelect
-          emptyMessage="No mode matches that."
-          label="Delivery mode"
-          mode="single"
-          onOpenChange={setModeListOpen}
-          onPick={(picked) => {
-            const mode = deliveryMode(picked);
-            if (mode !== undefined && mode !== delivery) onDelivery(mode);
-          }}
-          open={modeListOpen}
-          optionLabel={capabilityLabel}
-          options={DELIVERY_CAPABILITIES}
-          searchLabel="Search delivery modes"
-          size="comfortable"
-          triggerClassName={`rounded-lg border text-left text-sm ${inputClasses(true)}`}
-          value={delivery}
-        />
-      </div>
-      {/* The box is one grid cell of the short-screen layout, so the label the field wraps it
-          in carries that placement and the box itself only its own size. */}
-      <MentionField
-        body={body}
-        className="text-sm narrow-or-short:mt-0 narrow-or-short:max-h-32 narrow-or-short:min-h-16! narrow-or-short:field-sizing-content short:max-h-16"
-        label="Broadcast message"
-        labelClassName="mt-2 block w-full narrow-or-short:order-1 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-2"
-        labelHidden
-        onChange={(change) => onBody(change.body)}
-        placeholder="One message, sent to each selected agent"
-        rows={3}
-        writing={dispatchWritingBox("broadcast", "broadcast")}
-      />
-      {sendState.notice !== null ? (
-        <p
-          className={`${composerLineLayout} ${noticeWarns ? dangerText : textMutedOnSurface}`}
-          id={noticeId}
-        >
-          <AgentParts parts={sendState.notice} />
-          {/* A notice that is only the Not confirmed line leaves room for why the selection goes
-              as an Aside; the limit and the Excluded line take the slot themselves. */}
-          {!sendState.refusalOnNotice && excluded.length === 0 && asideOnly.length > 0 ? (
-            <>
-              {" "}
-              <AgentParts parts={asideLine} />
-            </>
-          ) : null}
-        </p>
-      ) : asideOnly.length > 0 ? (
-        <p className={`${composerLineLayout} ${textMutedOnSurface}`}>
-          <AgentParts parts={asideLine} />
-        </p>
-      ) : null}
-      <RefusableButton
-        className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"
-        describedBy={sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId}
-        onPress={() =>
-          onSend({
-            input: composed.input,
-            key: composed.key,
-            picked: !defaulted,
-            selected: [...selected],
-          })
-        }
-        refusal={refusal}
-        refusalShownBy={sendState.refusalOnNotice ? noticeId : undefined}
-      >
-        {sendState.label}
-      </RefusableButton>
-    </section>
-  );
-}
-
-/**
  * The page's sends and its broadcast composer, under the list and stuck to the foot of the
  * page's scroll, in the foot's page layer (`hooks/useFootInset.ts` lists the foot's layers and the
  * elements in each). On a narrow or short screen it has no box (`contents`), adds nothing, and the
@@ -1780,14 +1498,7 @@ export function AgentsPage(): ReactNode {
   // while another is begun.
   const composition = useBroadcastComposition();
   const { draft, selected, setSelected } = composition;
-  // Until the sender picks a mode, the broadcast goes in the one its selection takes: BTW, or
-  // Aside when a selected session takes Aside and not BTW.
-  const defaultDelivery = broadcastDelivery(
-    agents.flatMap((agent) => (selected.has(agent.session_id) ? [agent.capabilities ?? []] : []))
-  );
-  // A restored request is re-sent word for word until an edit drops it, so its own mode is the one
-  // the page shows and sends while it is held.
-  const delivery = composition.restored?.input.delivery ?? composition.delivery ?? defaultDelivery;
+  const delivery = compositionDelivery(composition, agents);
   const composing = draft.trim() !== "" || selected.size > 0;
   const queue = useBroadcastQueue(composing);
   const restoreRefusal = composing
@@ -2138,6 +1849,7 @@ export function AgentsPage(): ReactNode {
                 queue.enqueue(send);
                 composition.sent();
               }}
+              pageFoot
               selected={selected}
             />
           ) : null}

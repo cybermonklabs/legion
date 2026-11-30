@@ -7503,7 +7503,7 @@ test("the Inbox's range keys", async () => {
       .filter(
         (entry) =>
           entry.scope === scope &&
-          ["select-range", "next-in-range", "previous-in-range"].includes(entry.id)
+          ["select-range", "next-in-range", "previous-in-range", "compose"].includes(entry.id)
       )
       .map((entry) => [entry.id, entry.keys]);
   const page = renderInbox();
@@ -7513,6 +7513,7 @@ test("the Inbox's range keys", async () => {
     expect(status).toBeInTheDocument();
     expect(status).toBeEmptyDOMElement();
     expect(rangeKeys("inbox")).toEqual([
+      ["compose", ["n"]],
       ["select-range", ["Shift+X"]],
       ["next-in-range", ["Shift+J"]],
       ["previous-in-range", ["Shift+K"]],
@@ -7561,6 +7562,8 @@ test("the Inbox's range keys", async () => {
       .map((action) => action.id);
     expect(offered).toContain("search");
     expect(offered.filter((id) => rangeAndMark.includes(id))).toEqual([]);
+    // `n` is a palette row, as a single key is unless it says otherwise.
+    expect(offered).toContain("compose");
 
     await user.keyboard("{Shift>}X{/Shift}");
     expect(status).toHaveTextContent("3 rows selected");
@@ -7589,6 +7592,7 @@ test("the Inbox's range keys", async () => {
   try {
     await screen.findByText("Which owner?");
     expect(rangeKeys(DIALOG_SCOPE)).toEqual([
+      ["compose", ["n"]],
       ["select-range", ["Shift+X"]],
       ["next-in-range", ["Shift+J"]],
       ["previous-in-range", ["Shift+K"]],
@@ -10674,6 +10678,36 @@ async function renderPhoneInbox(): Promise<() => void> {
     getInbox.mockRestore();
   };
 }
+
+test("New message is the last control in the phone bar and returns focus on close", async () => {
+  const user = userEvent.setup();
+  const restore = await renderPhoneInbox();
+  try {
+    const action = screen.getByRole("button", { name: "New message" });
+    const bar = action.closest("[data-inbox-phone-bar]");
+    expect(bar).not.toBeNull();
+    if (!(bar instanceof HTMLElement)) throw new Error("New message is outside the phone bar");
+    expect(within(bar).getAllByRole("button").at(-1)).toBe(action);
+    expect(action).toHaveAttribute("aria-label", "New message");
+    await user.click(action);
+    expect(screen.getByRole("dialog", { name: "New message" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "New message" })).not.toBeInTheDocument();
+    await waitFor(() => expect(action).toHaveFocus());
+
+    await user.click(screen.getByRole("button", { name: "Inbox search" }));
+    const field = within(bar).getByRole("searchbox");
+    await user.type(field, "n");
+    expect(field).toHaveValue("n");
+    expect(screen.queryByRole("dialog", { name: "New message" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Close search" }));
+    await user.keyboard("n");
+    expect(screen.getByRole("dialog", { name: "New message" })).toBeInTheDocument();
+  } finally {
+    restore();
+  }
+});
 
 /** The page's own box around the list and what stands above it: the elements the page draws
  *  in its flow from the top of the page to the list's first row, each by its tag and its marks. */

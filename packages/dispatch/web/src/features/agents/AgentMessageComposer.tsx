@@ -13,9 +13,10 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/classes";
+import { seededDraft } from "../conversation/composer-draft";
 import type { ListedReplies, ReplyParent, ReplyTarget } from "../conversation/composer-model";
 import { useHeldSends } from "../conversation/held-sends";
-import { MentionComposer } from "../conversation/MentionComposer";
+import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { focusOnDocument } from "../shell/roving";
@@ -52,10 +53,13 @@ export function agentSendKey(sessionID: string): MutationKey {
  */
 export function AgentMessageComposer({
   agent,
+  heldSend,
   hold,
+  hostDraft,
   listed,
   onCancelReply,
   onClose,
+  onSent,
   replyParent,
   replyTo,
   sendKey,
@@ -63,10 +67,17 @@ export function AgentMessageComposer({
   thread,
 }: {
   agent: Agent;
+  /** Holds the composer's Send through the server's answer (`MentionComposer`'s `heldSend`). */
+  heldSend?: boolean;
   /** The row's hold on that send (`useSending(sendKey)`): while it is out the message is
    *  addressed, so the picker holds until it lands, from Send's own task on. The send's request is
    *  frozen at Send either way. */
   hold: Sending;
+  /** A host that keeps the message itself (`MentionComposer`'s `hostDraft`): the box starts from
+   *  `starting`, and every message it holds is reported to `onChange` as the person wrote it,
+   *  without the mention of this session an issue's channel writes in front of it. The Inbox's
+   *  compose dialog passes it, so the message stays when the person adds or removes a recipient. */
+  hostDraft?: HostDraft;
   /** The messages of the session's conversation the row lists (`MentionComposer`'s `listed`),
    *  or none where its host has not read them, or where the box answers only its own thread's
    *  newest message (`standing`), which leaves the page with the box. */
@@ -76,6 +87,10 @@ export function AgentMessageComposer({
    *  Escape from an untouched draft and on Discard - and also right after a successful send,
    *  which is NOT one level out; that case is filtered below. */
   onClose: () => void;
+  /** Told that a send landed, with Dispatch's answer: the message to the session, or the comment
+   *  on the issue picked that mentions it. A host that passes it draws what follows the send
+   *  itself, so a held Send waits for no read once the answer is in. */
+  onSent?: (answer: unknown) => void;
   /** The message `replyTo` quotes, as the host's read of the session's exchanges holds it now:
    *  its quote says the message is deleted or edited (`MentionComposer`'s `replyParent`). */
   replyParent?: ReplyParent;
@@ -231,6 +246,19 @@ export function AgentMessageComposer({
     ? { kind: "session" as const, sessionId: agent.session_id }
     : { issueKey: replyIssueKey ?? issueKey, kind: "issue" as const };
 
+  // The host keeps the message the person wrote; the mention of this session is the issue
+  // channel's, which the box writes in front of it again at its next mount.
+  const keptDraft =
+    hostDraft === undefined
+      ? undefined
+      : {
+          onChange: (body: string) =>
+            hostDraft.onChange(
+              seededDraft([], body, { kind: "session", sessionId: agent.session_id })
+            ),
+          starting: hostDraft.starting,
+        };
+
   return (
     <div className={`mt-3 border-t pt-3 ${borderDefault}`} ref={box}>
       {replyTo === null ? (
@@ -283,6 +311,8 @@ export function AgentMessageComposer({
             ? undefined
             : [{ target: `session:${agent.session_id}`, title: agent.title || agent.session_id }]
         }
+        heldSend={heldSend}
+        hostDraft={keptDraft}
         listed={listed}
         mutationKey={sendKey}
         onCancelReply={onCancelReply}
@@ -293,7 +323,7 @@ export function AgentMessageComposer({
           }
           onClose();
         }}
-        onSent={() => {
+        onSent={(answer) => {
           sentJustNow.current = true;
           onCancelReply();
           void queryClient.invalidateQueries({
@@ -301,6 +331,7 @@ export function AgentMessageComposer({
           });
           // A focus left on the document goes back to the field (`refocusComposer`).
           refocusComposer();
+          onSent?.(answer);
         }}
         owner={composerOwner}
         ownMoves={commits}

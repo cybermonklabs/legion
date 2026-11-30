@@ -83,7 +83,13 @@ import {
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { type KeymapScope, takesText, useKeymap, useKeymapScope } from "../shell/keymap";
+import {
+  type KeyBinding,
+  type KeymapScope,
+  takesText,
+  useKeymap,
+  useKeymapScope,
+} from "../shell/keymap";
 import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
@@ -103,6 +109,7 @@ import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 import { useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
+import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, RowDismissContext } from "./DismissControl";
 import {
   ALL_GROUP_KEY,
@@ -189,6 +196,10 @@ type InboxFilterPanel = InboxFilterField | "assignee";
 
 /** **Mark all read**'s glyph, drawn before its words where **More** lists it. */
 const MARK_ALL_GLYPH = textGlyph("✓");
+
+/** **New message**'s glyph, drawn before its words and alone below 640 px of the bar's width,
+ *  where its words stay its name. */
+const NEW_MESSAGE_GLYPH = textGlyph("✎");
 
 /** The size the Inbox draws its selection bar at, the comfortable one: the one value the bar
  *  takes (`SelectionBar`'s `size`) and its actions' chrome reads, so the two cannot drift apart. */
@@ -1078,7 +1089,9 @@ export interface InboxProps {
  * column beside the list from 1280 px, and below that width in a reading view that takes the
  * list's place (`ReadingView`). It draws under its own ask writes (`InboxAskWrites`): every
  * control it draws for an ask shows that ask's one write of its kind, which the Inbox holds,
- * whichever control pressed it.
+ * whichever control pressed it. The compose dialog that **New message** and `n` open stands here,
+ * over the list rather than in it, so neither the list's loading line nor its error takes the
+ * message the person is writing.
  */
 export function Inbox({
   filter,
@@ -1088,16 +1101,20 @@ export function Inbox({
   pane,
   scroller,
 }: InboxProps = {}): ReactNode {
+  const [composing, setComposing] = useState(false);
   return (
     <InboxAskWrites>
       <InboxBody
+        composing={composing}
         filter={filter}
         header={header}
         keymapScope={keymapScope}
+        onCompose={() => setComposing(true)}
         onFilterChange={onFilterChange}
         pane={pane}
         scroller={scroller}
       />
+      {composing ? <ComposeDialog onClose={() => setComposing(false)} /> : null}
     </InboxAskWrites>
   );
 }
@@ -1135,13 +1152,20 @@ function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
 }
 
 function InboxBody({
+  composing,
   filter: filterOverride,
   header = PAGE_HEADER,
   keymapScope = "inbox",
+  onCompose,
   onFilterChange,
   pane = true,
   scroller,
-}: InboxProps): ReactNode {
+}: InboxProps & {
+  /** Whether the compose dialog stands open (`ComposeDialog`). */
+  readonly composing: boolean;
+  /** Opens the compose dialog: **New message** and `n`. */
+  readonly onCompose: () => void;
+}): ReactNode {
   const [addressRoute, goToRoute] = useInboxRoute();
   const entryState = useNavigationState();
   const navigate = useAddressNavigate();
@@ -2024,7 +2048,7 @@ function InboxBody({
   // has no row to fall back through - is one level out rather than a dead end.
   const pickerOrigin = useRef<string | null>(null);
   useKeymapScope(keymapScope);
-  useKeymap(keymapScope, [
+  const inboxKeys: KeyBinding[] = [
     // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
     // With the reading column on, movement is the selection's: the column follows it, and the
     // focus stays where the reader left it in the list.
@@ -2139,6 +2163,14 @@ function InboxBody({
       },
       when: () =>
         inHand(COPY_REF_SELECTOR) !== null || (mode === "list" && handRow()?.kind === "ask"),
+    },
+    {
+      // A message to one or more agents, from the page and from the drawer alike. In a text field
+      // the key types the letter, as every single-key binding does.
+      id: "compose",
+      keys: "n",
+      label: "Write a message to one or more agents",
+      run: onCompose,
     },
     {
       id: "back",
@@ -2396,7 +2428,11 @@ function InboxBody({
       run: () => (paneSelection.selectedRow() ?? rows()[0])?.focus(),
       when: () => searchRef.current !== null && document.activeElement === searchRef.current,
     },
-  ]);
+  ];
+  // While the compose dialog is open, every key is the dialog's: in the drawer this list's keys
+  // stand in the dialog scope beside the dialog's, where `j` or Escape would act on the list
+  // under it, so the list lets its keys go until the dialog closes.
+  useKeymap(keymapScope, composing ? [] : inboxKeys);
 
   /** The rows a Snooze of this view is taking, by id, each with the reads the list drew while its
    *  write was out and the write that named it, the row's own or the bar's: from the pick until the
@@ -2965,7 +3001,7 @@ function InboxBody({
           value: blockedOnYou ? "needs-you" : "all",
         };
 
-  // The bar's one action, kept in **More** at every width on the desktop page and in the drawer:
+  // The action kept in **More** at every width on the desktop page and in the drawer:
   // only while the list holds an unread Reply or Agent row. It asks nothing first: the rows go,
   // and a refusal brings them back; a press the reader stopped may have marked them, so the list
   // is read again rather than brought back. What a refused or stopped press says stands under
@@ -3201,20 +3237,22 @@ function InboxBody({
   // the rows move.
   //
   // The header line holds the search box and one bar holds the switch, the sorting and the
-  // filtering, and **Mark all read** in its **More**; nothing else between the title and the first
-  // row draws a search box, a panel trigger or a chip. The credential requests stand under the
-  // bar, above the list they wait beside, and so does what a refused or stopped **Mark all read**
-  // says. Nothing the reader can press here makes the header taller: the bar is one line that
+  // filtering, **Mark all read** in its **More** and **New message** as its main action; nothing
+  // else between the title and the first row draws a search box, a panel trigger or a chip. The
+  // credential requests stand under the bar, above the list they wait beside, and so does what a
+  // refused or stopped **Mark all read** says. Nothing the reader can press here makes the
+  // header taller: the bar is one line that
   // never wraps, its chips in that line, and the filter panel, the display menu and **More** are
   // portalled over the page (`AnchoredPanel`), and the selection bar is drawn over the list. The
   // drawer is at most 28rem wide from 768 px, so in a window 768 px wide or wider its bar takes
   // the narrow layout by its own width.
   //
   // On a phone the head is one bar of 44 px (`PhoneInboxBar`): the shell's navigation, the
-  // page's name with its count, Inbox search, which opens the row's search box in the bar, and
-  // Inbox options. Inbox options opens the row's panel over the list, which holds Answered by
-  // you, the switch, Filter, Mark all read and View. Opening it moves no row. The chips of a
-  // narrowed list stand in Filter, and the Options badge counts them even with the panel closed.
+  // page's name with its count, Inbox search, which opens the row's search box in the bar,
+  // Inbox options, and **New message** last as its filled icon. Inbox options opens the row's
+  // panel over the list, which holds Answered by you, the switch, Filter, Mark all read and View.
+  // Opening it moves no row. The chips of a narrowed list stand in Filter, and the Options badge
+  // counts them even with the panel closed.
   const aboveList = (
     <div className={phonePage ? undefined : "space-y-4"}>
       <ControlRow
@@ -3222,15 +3260,17 @@ function InboxBody({
         chips={chips}
         clear={phonePage ? undefined : clearFilters}
         display={displayMenu}
+        main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
         narrowDisplayInMore
         phone={
           phonePage
             ? {
-                bar: ({ options, search }) => (
+                bar: ({ main, options, search }) => (
                   <PhoneInboxBar
                     // No number while a read it adds up has not answered (`useInboxCount`), as
                     // the navigation's badge draws none then.
                     count={inboxCount ?? 0}
+                    main={main}
                     narrowingCount={chips.length}
                     onCloseSearch={() => {
                       typeQuery("");

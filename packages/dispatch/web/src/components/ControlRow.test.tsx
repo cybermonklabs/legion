@@ -1900,12 +1900,13 @@ function PhoneRow({ main, names }: { main?: BarActionProps; names: readonly stri
       main={main}
       narrowDisplayInMore
       phone={{
-        bar: ({ options, search }) => (
+        bar: ({ main, options, search }) => (
           <header data-testid="bar">
             {search}
             <button {...options} aria-label="Options" type="button">
               Options
             </button>
+            {main}
           </header>
         ),
         label: "Options",

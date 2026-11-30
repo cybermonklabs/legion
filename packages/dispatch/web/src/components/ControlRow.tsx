@@ -282,6 +282,8 @@ const NO_ACTIONS: readonly BarActionProps[] = [];
 
 /** The parts of the row a phone's bar draws (`ControlRowPhone`'s `bar`). */
 export interface PhoneRowParts {
+  /** The row's main action as a filled icon, which the phone bar draws last. */
+  readonly main: ReactNode;
   /** What the bar spreads on its control that opens the panel the row's first line stands in,
    *  which is that panel's anchor: it names the panel it opens and says whether it is open, and
    *  a press opens it or shuts it. */
@@ -299,8 +301,8 @@ export interface PhoneRowParts {
 /** What a phone hands the row (`ControlRowProps`'s `phone`): the page's one bar, which the row
  *  draws in its first line's place, and what the panel the bar opens holds before that line. */
 export interface ControlRowPhone {
-  /** The page's bar, drawn from the parts the row hands it: its search box, and the props of the
-   *  control that opens the panel (#6159's `PhoneInboxBar` and its Inbox options). */
+  /** The page's bar, drawn from the parts the row hands it: its search box, its main action and
+   *  the props of the control that opens a panel (#6159's `PhoneInboxBar` and its Inbox options). */
   readonly bar: (parts: PhoneRowParts) => ReactNode;
   /** The panel's accessible name, which is the name of the bar's control that opens it. */
   readonly label: string;
@@ -865,6 +867,7 @@ export function ControlRow<TData = unknown>({
       </Slot>
     );
   const phoneBar = phone?.bar({
+    main: mainAction,
     options: {
       "aria-controls": optionsId,
       "aria-expanded": optionsOpen,
@@ -908,14 +911,8 @@ export function ControlRow<TData = unknown>({
           {chipsBox}
           <Slot>{end.length === 0 ? null : end}</Slot>
         </>
-      ) : mainAction === null ? (
-        phoneBar
       ) : (
-        // Give Options' 10 px overhang back before the main action's touch target starts.
-        <div className="flex min-w-0 items-center gap-2.5 -mr-2.5">
-          <div className="min-w-0 flex-1">{phoneBar}</div>
-          <Slot>{mainAction}</Slot>
-        </div>
+        phoneBar
       )}
       {phone !== undefined && optionsOpen ? (
         <AnchoredPanel

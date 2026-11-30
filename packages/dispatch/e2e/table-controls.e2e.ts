@@ -153,6 +153,7 @@ import {
   expectOneBarOn,
   expectPhoneInboxBar,
   expectPhoneInboxOneRow,
+  INBOX_TOP,
   isPhoneProject,
   MORE_CHIPS,
   openDisplay,
@@ -172,9 +173,6 @@ import {
 } from "./table-controls";
 import { expect, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
-
-/** The Inbox's ceiling with or without a narrowing, an open panel or a selection. */
-const INBOX_TOP = 203;
 
 /** The window the delivery fixture's two pull requests were merged in, with the list drawn. */
 const DELIVERY_WINDOW = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
@@ -229,7 +227,7 @@ test("k-one-row: on a phone one 44px bar leads to one 44px reading strip, replac
   await expectPhoneInboxOneRow(page, await seedPhoneBar(26));
 });
 
-// SLOW(>=2s): asks and an unread thread seeded, then the list's Options read twice.
+// SLOW(>=2s): asks and an unread thread seeded, then the list's New message and Options read.
 test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in Options, whose badge counts the narrowings @phone @phone-only", async ({
   page,
 }) => {

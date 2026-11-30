@@ -3,15 +3,17 @@
  * is out, while its step has no page to go to, or while it has nothing to do, as Rename with no
  * new name (`SessionGroupsEditor`) and Move with no epic staged (`IssueTableSelection`). It holds
  * by `aria-disabled` and a press that does nothing (`heldPress`), by a read-only text field
- * (`heldField`), and through the commit after the write's answer (`useHeldThroughAnswer`).
- * `StepButton`, `PanelTrigger`, `QueryError`'s Retry and the pages' own pressed controls use it,
- * and `RefusableButton`'s `busy` holds by the same rule. The hold through a write's answer keeps
- * the armed hand-off of the press that started the write live while it is on (`holdHandOff`). A
- * control held with nothing to do - since before its press, or still once what answers its press
- * has ended - keeps no press live (`armHandOff`).
+ * (`heldField`), through the commit after the write's answer (`useHeldThroughAnswer`), and past
+ * the write's landing until a read comes back (`useHeldUntilRead`). `StepButton`, `PanelTrigger`,
+ * `QueryError`'s Retry and the pages' own pressed controls use it, and `RefusableButton`'s `busy`
+ * holds by the same rule. The hold through a write's answer keeps the armed hand-off of the press
+ * that started the write live while it is on (`holdHandOff`). A control held with nothing to do -
+ * since before its press, or still once what answers its press has ended - keeps no press live
+ * (`armHandOff`).
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { holdHandOff } from "./focus-place";
 
 /**
@@ -71,4 +73,43 @@ export function useHeldThroughAnswer(pending: boolean): boolean {
   const held = pending || answering;
   useEffect(() => (held ? holdHandOff() : undefined), [held]);
   return held;
+}
+
+/**
+ * Whether a press's hold still stands, for a control held past its write's landing until a read
+ * comes back. The hold stands from the press, made at `pressedAt` (0 before any, which holds
+ * nothing), and once that press's write has `landed`, until the read `read` answers has come
+ * back. `read` is called once, at the landing. The hold ends at
+ * the latest at the write deadline from the press (`SEND_DEADLINE_MS`), whatever became of the
+ * write. The caller holds only while its write is out or has landed, so a refusal ends the hold at
+ * once.
+ */
+export function useHeldUntilRead(
+  pressedAt: number,
+  landed: boolean,
+  read: () => PromiseLike<unknown>
+): boolean {
+  const [pastDeadline, setPastDeadline] = useState(0);
+  const [readBackFor, setReadBackFor] = useState(0);
+  const readRef = useRef(read);
+  readRef.current = read;
+  useEffect(() => {
+    if (pressedAt === 0) return;
+    const bound = window.setTimeout(
+      () => setPastDeadline(pressedAt),
+      pressedAt + SEND_DEADLINE_MS - Date.now()
+    );
+    return () => window.clearTimeout(bound);
+  }, [pressedAt]);
+  // The landing whose read has come back: the hold runs from the landing's own render until then,
+  // with no render between them that lets go.
+  const landedAt = landed ? pressedAt : 0;
+  useEffect(() => {
+    if (landedAt === 0) return;
+    const back = () => setReadBackFor(landedAt);
+    readRef.current().then(back, back);
+  }, [landedAt]);
+  return (
+    pressedAt !== 0 && pressedAt !== pastDeadline && (landedAt === 0 || readBackFor !== landedAt)
+  );
 }

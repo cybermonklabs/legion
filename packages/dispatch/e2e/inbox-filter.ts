@@ -56,15 +56,16 @@ export async function openFilterFields(page: Page): Promise<Locator> {
 /** How many rows the **Type** filter counts for one of its values, read off that option's own
  *  accessible name. `within` is the surface whose row opens the panel - the page itself, or the
  *  drawer; on a phone the page's row is under Inbox options, which the caller opens first
- *  (`showPhoneOptions`). The popover is shut again before this answers, so the next read of the
- *  list is not made through it. The fields themselves are portalled to the body, so they are
- *  read off the page rather than through `within`. */
+ *  (`showPhoneOptions`). Before this answers, the popover and then the panel are shut again, one
+ *  Escape each, as `closeAssigneeFilter` shuts them. The panel can hang over the list's rows, so
+ *  the next press or read of the list is not made through it. The fields themselves are portalled
+ *  to the body, so they are read off the page rather than through `within`. */
 export async function typeFilterCount(
   page: Page,
   name: string,
   within: Locator | Page = page
 ): Promise<number> {
-  await openFilterPanel(page, within);
+  const panel = await openFilterPanel(page, within);
   const trigger = page.getByRole("button", { name: "Filter by type" });
   if ((await expandedState("the Type filter", trigger)) === "shut") await trigger.click();
   const options = page.getByRole("listbox", { name: "Type options" });
@@ -73,6 +74,9 @@ export async function typeFilterCount(
       .getByRole("option", { name: new RegExp(`^${name},`) })
       .getAttribute("aria-label")) ?? "";
   await page.keyboard.press("Escape");
+  await expect(options).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
   return Number(label.replace(`${name}, `, "").replace(" rows", ""));
 }
 

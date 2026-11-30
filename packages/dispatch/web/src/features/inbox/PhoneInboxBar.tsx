@@ -11,9 +11,10 @@ import { PhoneShape, phoneControl } from "./phone-controls";
  * The Inbox page's one bar on a phone, one line of 44 px that scrolls away with the list. In
  * this order: the shell's navigation (`ShellNavigationButton`, where the shell draws no bar of its
  * own), the page's name with its count in the navigation's own badge (`InboxCountBadge`), Inbox
- * search, and Inbox options. Inbox search opens the search box in the name's place with the focus
- * in it, and its close control empties the box, puts the name back and gives the focus back to
- * Inbox search. Whether the box is open is the Inbox's (`searching`): its `f` opens it too.
+ * search, Inbox options, and the main action as a filled icon. Inbox search opens the search box
+ * in the name's place with the focus in it, and its close control empties the box, puts the name
+ * back and gives the focus back to Inbox search. Whether the box is open is the Inbox's
+ * (`searching`): its `f` opens it too.
  *
  * The bar is the Inbox's control row's head on a phone (`ControlRow`'s `phone`): the row hands it
  * its search box (`searchBox`) and the props of Inbox options (`options`), which opens the row's
@@ -22,6 +23,7 @@ import { PhoneShape, phoneControl } from "./phone-controls";
  */
 export function PhoneInboxBar({
   count,
+  main,
   narrowingCount,
   onCloseSearch,
   onOpenSearch,
@@ -31,6 +33,8 @@ export function PhoneInboxBar({
 }: {
   /** The shell's one Inbox number. */
   count: number;
+  /** The control row's main action, drawn last. */
+  main: PhoneRowParts["main"];
   /** How many narrowings Filter lists, not counting the Inbox section switch. */
   narrowingCount: number;
   /** Empties the search and closes the box. */
@@ -87,11 +91,12 @@ export function PhoneInboxBar({
             ? undefined
             : `${narrowingCount} active ${narrowingCount === 1 ? "filter" : "filters"}`
         }
-        className={`-mr-2.5 ${phoneControl}`}
+        className={main == null ? `-mr-2.5 ${phoneControl}` : phoneControl}
         type="button"
       >
         {badged(<PhoneShape shape="options" />, narrowingCount)}
       </button>
+      {main == null ? null : <span className="-mr-2.5 flex shrink-0">{main}</span>}
     </header>
   );
 }
