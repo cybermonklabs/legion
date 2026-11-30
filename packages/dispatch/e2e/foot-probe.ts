@@ -1240,15 +1240,18 @@ export function watchFirstFootMeasure(corner: string): void {
   /** Every element of the first screen but `skip`'s own, with its box there. */
   const firstScreen = (skip: Element): [Element, readonly number[]][] =>
     [...document.body.querySelectorAll("*")].flatMap((element) => {
+      // One instant's box is the point: the first screen as it stands before the measure.
       const box = skip.contains(element) ? null : onScreen(element.getBoundingClientRect());
       return box === null ? [] : [[element, box] as [Element, readonly number[]]];
     });
   /** Each element of `before` whose box on the screen is not what it was, with both boxes. */
   const moved = (before: readonly [Element, readonly number[]][]): string[] =>
     before.flatMap(([element, was], index) => {
+      // One instant's box is the point: this element's box after the measure, to compare.
       const now = onScreen(element.getBoundingClientRect());
       if (now?.every((edge, side) => edge === was[side])) return [];
       const id = element.id === "" ? "" : `#${element.id}`;
+      // A label for the report alone: the element's test id, read once to name it.
       const testid = element.getAttribute("data-testid");
       const name = `${element.tagName.toLowerCase()}${id}${testid === null ? "" : `[data-testid="${testid}"]`}`;
       const to = now === null ? "off the screen" : `[${now.join(", ")}]`;
@@ -1288,10 +1291,10 @@ export function watchFirstFootMeasure(corner: string): void {
  * foot pass after it, and the page reported no "ResizeObserver loop". It waits for both readings.
  */
 export async function expectFirstFootMeasureMovesNothing(page: Page): Promise<void> {
-  const read = async () =>
+  const noticed = async () =>
     await page.evaluate(() => (window.__footFirstMeasure?.pass ?? null) !== null);
   await expect
-    .poll(read, { message: "the status corner's first notice, and the frame after it, came" })
+    .poll(noticed, { message: "the status corner's first notice, and the frame after it, came" })
     .toBe(true);
   const kept: FirstFootMeasure | null = await page.evaluate(
     () => window.__footFirstMeasure ?? null
