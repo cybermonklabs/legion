@@ -13,13 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The spec sources of a project (dispatch://INFRA-3577/artifact/work-units-plan-md): the
-// repositories whose approved spec the project holds, one row of spec_sources per project and
-// repository, with the branch The Spec of that repository is read from. A project names several,
-// as it names several architecture sources, and a source stays on until it is removed: every
-// write stores enabled true, as an architecture source's does. This file holds the setting alone;
-// a later change reads it, when the approval of a change request of an issue of a source writes
-// that repository's approved spec.
+// The spec sources of a project: the repositories whose approved spec the project holds, one row
+// of spec_sources per project and repository, with the branch The Spec of that repository is read
+// from. A project names several, as it names several architecture sources, and a source stays on
+// until it is removed: every write stores enabled true, as an architecture source's does. This
+// file holds the setting alone.
 //
 // Each write appends settings.spec_source.updated with the source and its writer, and the two
 // writes are not alike, on purpose, as the proven-sessions setting's are

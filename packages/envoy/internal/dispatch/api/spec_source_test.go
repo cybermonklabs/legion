@@ -88,13 +88,12 @@ func specSourceFake(repos ...string) *fakeGitHubApp {
 	return fake
 }
 
-// A project names the repositories whose approved spec it holds
-// (dispatch://INFRA-3577/artifact/work-units-plan-md): a PUT names a repository a source on a
-// branch and answers the source, a second PUT moves it to another branch and keeps one row, the
-// list answers each source by repository, and a DELETE takes it out. Each of those writes appends
-// settings.spec_source.updated naming the source and its writer. A blank branch, a project that
-// does not exist and the removal of a repository that is no source are refused, and none of them
-// writes a row or an event.
+// A project names the repositories whose approved spec it holds: a PUT names a repository a
+// source on a branch and answers the source, a second PUT moves it to another branch and keeps one
+// row, the list answers each source by repository, and a DELETE takes it out. Each of those writes
+// appends settings.spec_source.updated naming the source and its writer. A blank branch, a project
+// that does not exist and the removal of a repository that is no source are refused, and none of
+// them writes a row or an event.
 func TestAProjectNamesItsSpecSources(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, specSourceFake("acme/app", "acme/lib", "acme/web"))
