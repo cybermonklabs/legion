@@ -224,7 +224,8 @@ deletedRoot(
     const cut = await line.evaluate((element) => {
       const link = element.closest("a");
       if (link === null) throw new Error("the deleted line stands in no link");
-      const flex = getComputedStyle(link).display === "inline-flex";
+      // The floor's `inline-flex`, which the row's flex line blockifies to `flex`.
+      const flex = /^(inline-)?flex$/.test(getComputedStyle(link).display);
       const cutter = flex ? element : link;
       return {
         coarse: matchMedia("(any-pointer: coarse)").matches,
@@ -235,10 +236,9 @@ deletedRoot(
         title: cutter.getAttribute("title"),
       };
     });
-    expect(
-      cut.flex,
-      "the title's link is an inline-flex box exactly where a pointer is coarse"
-    ).toBe(cut.coarse);
+    expect(cut.flex, "the title's link is a flex box exactly where a pointer is coarse").toBe(
+      cut.coarse
+    );
     // The name is long enough to be cut, and it is cut inside the title, with its whole text as
     // the title of what cuts it.
     expect(cut.overflows, "the deleted line runs past its box").toBe(true);

@@ -155,17 +155,24 @@ test("with touch the floor holds @phone @pr", async ({ browser }, testInfo) => {
   const context = await aliceWith(browser, true);
   try {
     const page = await context.newPage();
+    // Soft, so a run reports every control under the floor, the menu's items after the toggle.
     const atLeast44 = (read: { height: number; width: number }, what: string) => {
-      expect(read.height, `${what} is under 44 px tall at ${width} px`).toBeGreaterThanOrEqual(44);
-      expect(read.width, `${what} is under 44 px wide at ${width} px`).toBeGreaterThanOrEqual(44);
+      expect
+        .soft(read.height, `${what} is under 44 px tall at ${width} px`)
+        .toBeGreaterThanOrEqual(44);
+      expect
+        .soft(read.width, `${what} is under 44 px wide at ${width} px`)
+        .toBeGreaterThanOrEqual(44);
     };
     atLeast44(await box(await focusToggle(page, seed.key, width), "Focus branch"), "Focus branch");
     if (width < 1024) await page.keyboard.press("Escape");
     for (const item of await (await menuItems(page)).all()) {
-      expect(
-        (await box(item, "a view menu item")).height,
-        `a view menu item is under 44 px at ${width} px`
-      ).toBeGreaterThanOrEqual(44);
+      expect
+        .soft(
+          (await box(item, "a view menu item")).height,
+          `a view menu item is under 44 px at ${width} px`
+        )
+        .toBeGreaterThanOrEqual(44);
     }
     await page.keyboard.press("Escape");
     atLeast44(

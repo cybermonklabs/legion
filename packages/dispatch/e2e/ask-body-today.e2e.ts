@@ -652,41 +652,69 @@ test("at 390 px an asker's name and the issue key in it never break @phone @phon
       await expect(body).toHaveCount(1);
       const asker = askerBesideTheTime(body);
       await expect(asker).toContainText(NAME_KEY);
-      const drawn = await asker.evaluate((node, key) => {
-        // The lines a range's text stands on: one per distinct top of its drawn rectangles.
-        const lines = (range: Range) =>
-          new Set(
-            [...range.getClientRects()]
-              .filter((rect) => rect.width > 0)
-              .map((rect) => Math.round(rect.top))
-          ).size;
-        const name = document.createRange();
-        name.selectNodeContents(node);
-        let keyLines = 0;
-        const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-        for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
-          const at = text.textContent?.indexOf(key) ?? -1;
-          if (at < 0) continue;
-          const range = document.createRange();
-          range.setStart(text, at);
-          range.setEnd(text, at + key.length);
-          keyLines = lines(range);
-        }
-        const own = node.getBoundingClientRect();
-        const time = node.parentElement?.querySelector("time")?.getBoundingClientRect();
-        return {
-          // An ellipsis or a clip cut it: an element of the name whose words run past its box.
-          cut: [node, ...node.querySelectorAll("*")].some(
-            (element) =>
+      // The asker's part holds more than the name, such as the live link's arrow beside it, so
+      // the name is read in the innermost element that holds its whole words.
+      const drawn = await asker.evaluate(
+        (node, { key, name }) => {
+          // The lines a range's text stands on: a rectangle that starts below every rectangle
+          // before it opens a line.
+          const lines = (range: Range) => {
+            let count = 0;
+            let bottom = Number.NEGATIVE_INFINITY;
+            const rects = [...range.getClientRects()].filter((one) => one.width > 0);
+            for (const rect of rects.sort((one, other) => one.top - other.top)) {
+              if (rect.top >= bottom - 1) count += 1;
+              bottom = Math.max(bottom, rect.bottom);
+            }
+            return count;
+          };
+          const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+          let keyText: Text | null = null;
+          for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+            if (text.textContent?.includes(key)) keyText = text as Text;
+          }
+          if (keyText === null) throw new Error(`the asker's part holds no ${key}`);
+          let holder = keyText.parentElement;
+          while (holder !== null && holder !== node && !holder.textContent?.includes(name)) {
+            holder = holder.parentElement;
+          }
+          if (holder === null || !holder.textContent?.includes(name)) {
+            throw new Error(`the asker's part holds no element with "${name}"`);
+          }
+          const words = document.createRange();
+          words.selectNodeContents(holder);
+          const at = keyText.textContent?.indexOf(key) ?? 0;
+          const keyRange = document.createRange();
+          keyRange.setStart(keyText, at);
+          keyRange.setEnd(keyText, at + key.length);
+          // An ellipsis or a clip cut it: the name's element, or one around it inside the part,
+          // whose words run past its box.
+          let cut = false;
+          for (
+            let element: Element | null = holder;
+            element !== null;
+            element = element.parentElement
+          ) {
+            if (
               element.scrollWidth > element.clientWidth + 1 &&
               getComputedStyle(element).overflowX !== "visible"
-          ),
-          keyLines,
-          lines: lines(name),
-          text: node.textContent ?? "",
-          timeBelow: time !== undefined && time.top >= own.bottom - 1,
-        };
-      }, NAME_KEY);
+            ) {
+              cut = true;
+            }
+            if (element === node) break;
+          }
+          const own = holder.getBoundingClientRect();
+          const time = node.parentElement?.querySelector("time")?.getBoundingClientRect();
+          return {
+            cut,
+            keyLines: lines(keyRange),
+            lines: lines(words),
+            text: holder.textContent ?? "",
+            timeBelow: time !== undefined && time.top >= own.bottom - 1,
+          };
+        },
+        { key: NAME_KEY, name: KEYED_NAME }
+      );
       expect(drawn.lines, `the name "${drawn.text}" breaks inside itself`).toBe(1);
       expect(drawn.keyLines, `the key ${NAME_KEY} in "${drawn.text}" breaks`).toBe(1);
       expect(drawn.cut, `the name "${drawn.text}" is cut`).toBe(false);
