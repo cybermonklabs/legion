@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,8 +161,9 @@ const bytesPerCharacter = 64 << 10
 // growthStep is the size ratio of the two counts of a counted row (full is growthStep times
 // small), and linearSlack how many times faster than its size a count may grow between them
 // (countGrowthVerdict): a count that grew with the square of its length grows growthStep² = 64
-// times, past linearSlack*growthStep = 24, where a linear one grows about 8. The timed rows of
-// linear_test.go measure at their own step (growthScale) and bound (growthBound).
+// times, past linearSlack*growthStep = 24, where a linear one grows about 8. The counted rows of
+// linear_test.go are held to the same step and slack; its timed rows measure at their own step
+// (growthScale) and bound (growthBound).
 const (
 	growthStep  = 8
 	linearSlack = 3
@@ -386,11 +388,10 @@ const countedLeftOut = "github.com/yuin/goldmark/extension"
 // countedPackages are the packages whose statements the rows count: this one and every package
 // outside the standard library it imports, directly or through another (go list -deps), but
 // countedLeftOut.
-func countedPackages(t *testing.T) []string {
-	t.Helper()
+func countedPackages() ([]string, error) {
 	out, err := exec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".").Output()
 	if err != nil {
-		t.Fatalf("listing the packages this one imports: %v", err)
+		return nil, fmt.Errorf("listing the packages this one imports: %w", err)
 	}
 	var packages []string
 	for _, line := range strings.Split(string(out), "\n") {
@@ -399,9 +400,9 @@ func countedPackages(t *testing.T) []string {
 		}
 	}
 	if len(packages) < 2 {
-		t.Fatalf("go list -deps named %d packages to count, %q: this one and the ones it imports, at least two, were wanted", len(packages), packages)
+		return nil, fmt.Errorf("go list -deps named %d packages to count, %q: this one and the ones it imports, at least two, were wanted", len(packages), packages)
 	}
-	return packages
+	return packages, nil
 }
 
 const (
@@ -413,25 +414,97 @@ const (
 	countedHelperRan = "counted op ran: "
 )
 
-// countedRun is a build of this package's tests with coverage counters in countedPackages
-// (`go test -c -cover`), made once for a test, and the statements a run of it executes before any
-// op (baseline): the package's initialisation, which every run repeats.
-type countedRun struct {
-	binary, dir string
-	baseline    uint64
+// countedBuild is the build of this package's tests with coverage counters in countedPackages
+// (`go test -c -cover`) that every counted row of this package runs its call in: made once for a
+// run of this binary, by the first test that asks for it (countedBinary), into a directory of its
+// own, which TestMain removes once every test has run.
+var countedBuild struct {
+	once        sync.Once
+	dir, binary string
+	err         error
 }
 
-// newCountedRun builds the counted binary into t's temporary directory and counts its baseline.
-// Its counters are atomic, the one mode a GOFLAGS of -race, which reaches this build, allows.
+// countedBinary is the path of the counted build, made the first time a test asks for it. Its
+// counters are plain counts, which cost a counted run far less than atomic ones, and atomic where
+// the race detector reaches the build, which allows no other mode: a race build of this package,
+// or a GOFLAGS that holds -race, which the build reads. A row's run has one goroutine, so the two
+// count alike.
+func countedBinary(t *testing.T) string {
+	t.Helper()
+	countedBuild.once.Do(func() {
+		packages, err := countedPackages()
+		if err != nil {
+			countedBuild.err = err
+			return
+		}
+		if countedBuild.dir, err = os.MkdirTemp("", "pmdoc-counted-"); err != nil {
+			countedBuild.err = err
+			return
+		}
+		mode := "count"
+		if raceEnabled || strings.Contains(os.Getenv("GOFLAGS"), "-race") {
+			mode = "atomic"
+		}
+		binary := filepath.Join(countedBuild.dir, "counted.test")
+		build := exec.Command("go", "test", "-c", "-o", binary, "-covermode="+mode, "-coverpkg="+strings.Join(packages, ","), ".")
+		if out, err := build.CombinedOutput(); err != nil {
+			countedBuild.err = fmt.Errorf("building this package's tests with coverage counters: %v\n%s", err, out)
+			return
+		}
+		countedBuild.binary = binary
+	})
+	if countedBuild.err != nil {
+		t.Fatal(countedBuild.err)
+	}
+	return countedBuild.binary
+}
+
+// TestMain removes the counted build, if a test made one, once every test has run.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if countedBuild.dir != "" {
+		_ = os.RemoveAll(countedBuild.dir)
+	}
+	os.Exit(code)
+}
+
+// countedChild runs test, a test of the counted build, with env added to this process's
+// environment and one processor for the program (GOMAXPROCS 1), which a count does not need more
+// of, and returns what it wrote and the statements its coverage profile counts: each block's
+// statements times the times it ran. The profile is written into dir. It fails t unless the run
+// wrote ran, the line the test writes once it has run its call.
+func countedChild(t *testing.T, dir, test, env, ran string) (output string, statements uint64) {
+	t.Helper()
+	profile, err := os.CreateTemp(dir, "profile-*.out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = profile.Close()
+	child := exec.Command(countedBinary(t), "-test.run", "^"+test+"$", "-test.count=1", "-test.v",
+		"-test.coverprofile="+profile.Name())
+	child.Env = append(os.Environ(), env, "GOMAXPROCS=1")
+	out, err := child.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), ran) {
+		t.Fatalf("the counted build did not run %s (%v):\n%s", env, err, out)
+	}
+	if statements, err = profileStatements(profile.Name()); err != nil {
+		t.Fatal(err)
+	}
+	return string(out), statements
+}
+
+// countedRun counts the statements of the heavy-bodies rows' calls in the counted build
+// (countedBinary), and the statements a run of it executes before any op (baseline): the
+// package's initialisation, which every run repeats. dir holds the runs' coverage profiles.
+type countedRun struct {
+	dir      string
+	baseline uint64
+}
+
+// newCountedRun makes the counted build, if no test has yet, and counts its baseline.
 func newCountedRun(t *testing.T) *countedRun {
 	t.Helper()
-	dir := t.TempDir()
-	run := &countedRun{binary: filepath.Join(dir, "counted.test"), dir: dir}
-	build := exec.Command("go", "test", "-c", "-o", run.binary, "-covermode=atomic",
-		"-coverpkg="+strings.Join(countedPackages(t), ","), ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("building this package's tests with coverage counters: %v\n%s", err, out)
-	}
+	run := &countedRun{dir: t.TempDir()}
 	run.baseline = run.statements(t, heavyOp{mode: "none"}, heavyOutcome{})
 	if run.baseline == 0 {
 		t.Fatal("the counted build executed no statement before any op: its counters count nothing, so no count from it says anything")
@@ -444,24 +517,9 @@ func newCountedRun(t *testing.T) *countedRun {
 // It fails t unless the run answered want, the outcome this build's own run of op gave.
 func (r *countedRun) statements(t *testing.T, op heavyOp, want heavyOutcome) uint64 {
 	t.Helper()
-	profile, err := os.CreateTemp(r.dir, "profile-*.out")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = profile.Close()
-	child := exec.Command(r.binary, "-test.run", "^TestHeavyBodiesCountedHelper$", "-test.count=1", "-test.v",
-		"-test.coverprofile="+profile.Name())
-	child.Env = append(os.Environ(), countedHelperEnv+"="+op.String())
-	out, err := child.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), countedHelperRan+op.String()) {
-		t.Fatalf("the counted build did not run %s (%v):\n%s", op, err, out)
-	}
-	if answered := countedHelperRan + op.String() + ": " + want.String(); !strings.Contains(string(out), answered) {
+	out, total := countedChild(t, r.dir, "TestHeavyBodiesCountedHelper", countedHelperEnv+"="+op.String(), countedHelperRan+op.String())
+	if answered := countedHelperRan + op.String() + ": " + want.String(); !strings.Contains(out, answered) {
 		t.Fatalf("the counted build answered %s otherwise than this build, %q: a counter changed what it reads, so its count is of another path:\n%s", op, want, out)
-	}
-	total, err := profileStatements(profile.Name())
-	if err != nil {
-		t.Fatal(err)
 	}
 	if op.mode == "none" {
 		return total
@@ -583,9 +641,9 @@ func cpuGrowsLinearly(t *testing.T, mode string, shape heavybodies.Shape) {
 // processor the program has free, add the time of no idle one: with 288 processors, a write's
 // time for each character was some five times its time on one.
 //
-// The time is the process's, so nothing else may run beside op: no test in this package calls
-// t.Parallel, and a timed call of linear_test.go still running past its deadline (leakedCallGuard)
-// fails t before op runs.
+// The time is the process's, so nothing else may run beside op: the tests that call it are serial,
+// go test starts the package's parallel tests only once every serial test has ended, and a timed
+// call still running past its deadline (leakedCallGuard) fails t before op runs.
 func cpuOf(t *testing.T, op heavyOp) (spent time.Duration, runs int, outcome heavyOutcome) {
 	t.Helper()
 	if leaking := leakedCallGuard(op.String()); leaking != "" {
@@ -715,9 +773,9 @@ type callWork struct {
 // sync.Pool hands back: a collection empties it, and a race build drops a quarter of what is put
 // back, so a pooled object is made again (bytesPerCharacter has the measure).
 //
-// The bytes are the process's, so nothing else may run beside op: no test in this package calls
-// t.Parallel, and a timed call of linear_test.go still running past its deadline (leakedCallGuard)
-// fails t before op runs.
+// The bytes are the process's, so nothing else may run beside op: the tests that call it are
+// serial, go test starts the package's parallel tests only once every serial test has ended, and a
+// timed call still running past its deadline (leakedCallGuard) fails t before op runs.
 func workOf(t *testing.T, what string, op func()) callWork {
 	t.Helper()
 	if leaking := leakedCallGuard(what); leaking != "" {
