@@ -432,9 +432,20 @@ const eventRefs = new Set(
 
 /** Whether this response schema answers a list of events. The three routes that answer one - an
  *  issue's feed, an artifact's and the project log - each declare it as an array of `$ref`s into
- *  `components`, which is how the generator writes a slice of a named type. */
+ *  `components`, which is how the generator writes a slice of a named type. A route with a
+ *  first-load option declares its own answer beside the option's as `anyOf`, the option's arm
+ *  marked `x-narrowed` (the issue feed's `fields=marks`, dispatch://INFRA-6679): the route's own
+ *  answer is the arm left once those are set aside, as `packages/contracts/scripts/gen-api.ts`
+ *  renders it, and a recording of the route answers that arm. */
 function isEventList(schema: unknown): boolean {
-  if (schema === null || typeof schema !== "object" || !("items" in schema)) return false;
+  if (schema === null || typeof schema !== "object") return false;
+  if ("anyOf" in schema && Array.isArray(schema.anyOf)) {
+    const own = schema.anyOf.filter(
+      (arm: unknown) => arm === null || typeof arm !== "object" || !("x-narrowed" in arm)
+    );
+    return own.length === 1 && own.length < schema.anyOf.length && isEventList(own[0]);
+  }
+  if (!("items" in schema)) return false;
   const items = schema.items;
   if (items === null || typeof items !== "object" || !("$ref" in items)) return false;
   return typeof items.$ref === "string" && eventRefs.has(items.$ref);
@@ -702,6 +713,7 @@ describe("every committed recording answers the display tree of every stored tex
       "AskOptionWithTrees.description",
       "AskOptionWithTrees.label",
       "AskResolutionWithTrees.reason",
+      "AskThreadHeadsRow.question",
       "AskThreadRow.question",
       "AskWithTrees.question",
       "BlockPinRead.text",
@@ -723,6 +735,7 @@ describe("every committed recording answers the display tree of every stored tex
       "MyAnswerReply.body",
       "MyAnswerRow.question",
       "MyReplyRow.subject",
+      "NarrowedCheckBlock.text",
       "Priority.description",
       "PriorityRow.description",
       "ReferenceLink.name",
