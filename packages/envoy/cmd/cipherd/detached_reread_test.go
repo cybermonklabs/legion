@@ -29,9 +29,8 @@ const (
 // answer, which srv.Shutdown does not wait for. With the store holding that reread, the stop
 // sequence shuts the server down and then waits: it does not end the serving context or close the
 // store while the reread is still held, and its wait spends the shutdown's own budget. Once the
-// store answers, the reread tells the other pods, and only then does the serving context end and
-// the store close. Before, Shutdown returned with the reread in flight, the store closed under it,
-// and the pods were never told.
+// store answers, the reread tells the other pods, and only then does the serving context end
+// and the store close.
 //
 // The named reverts: drop the WaitDetached call from stop; or hand it a budget of its own, a
 // shorter timeout or none, in place of the shutdown's.

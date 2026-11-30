@@ -298,21 +298,37 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 
 		// The first token lapses at this broker's own access-token lifetime, which it was
 		// started with: the row waits for the introspection that says so. Each introspection
-		// spends the listed caller's address bucket: at testwait's pace the wait sends about a
-		// hundred in the token's second, inside DefaultAccountLimit's burst of 200.
+		// spends the listed caller's address bucket, so an answer of 429 RATE_LIMITED reads as
+		// not yet: a refused request spends nothing, so the wait's pace still reads the broker
+		// once for each refill, and a token that never lapses fails the wait with its last
+		// introspection rather than with the bucket's refusal.
+		var lapseReading map[string]any
 		testwait.Until(t, "the first access token to lapse", func() (map[string]any, bool) {
 			status, body := renewal.introspect(t, first, apiToken)
+			if status == http.StatusTooManyRequests && body["code"] == "RATE_LIMITED" {
+				return lapseReading, false
+			}
 			if status != http.StatusOK {
 				t.Fatalf("introspection of the first token = %d %v, want 200", status, body)
 			}
+			lapseReading = body
 			return body, body["active"] == false
 		})
 
 		// The renewed token also lives one second. If it lapses before introspection, exchange
 		// again until an introspection reads a live token. The same principal can claim its own
 		// session name again even while its previous token is live (oauthstore.BindSession).
+		// Each exchange and each introspection spends a bucket of the address's, so an answer
+		// of 429 RATE_LIMITED to either reads as not yet, as in the wait above, and the wait's
+		// reading is the last introspection: a renewed token that never reads live fails it
+		// with what the broker said of it. The exchange's own answer is no reading, since it
+		// holds the token pair.
+		var renewalReading map[string]any
 		testwait.Until(t, "a renewed access token to introspect live under "+renewalSession, func() (map[string]any, bool) {
 			status, body := renewal.exchange(t, exchangeForm(podToken, renewalSession))
+			if status == http.StatusTooManyRequests && body["code"] == "RATE_LIMITED" {
+				return renewalReading, false
+			}
 			second, _ := body["access_token"].(string)
 			if status != http.StatusOK || second == "" {
 				t.Fatalf("the second exchange of the same standing pod token = %d %v, want 200: a pod's projected token is a standing credential its kubelet refreshes, so a role renewing under its own session name presents it again and is not refused as a replay", status, body)
@@ -321,10 +337,14 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 				t.Fatal("the renewal answered the very token that lapsed, want a token of its own")
 			}
 			status, body = renewal.introspect(t, second, apiToken)
+			if status == http.StatusTooManyRequests && body["code"] == "RATE_LIMITED" {
+				return renewalReading, false
+			}
 			live := body["active"] == true && body["session"] == renewalSession
 			if status != http.StatusOK || (!live && body["active"] != false) {
 				t.Fatalf("introspection of the renewed token = %d %v, want 200 and either inactive or live under the session %s", status, body, renewalSession)
 			}
+			renewalReading = body
 			return body, live
 		})
 	})

@@ -24,7 +24,6 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -528,23 +527,34 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		// second, and the session cookie leaves the browser's jar with it. So the row waits for
 		// an attempt whose sign-in set its cookie and whose page, read with it, offered the form,
 		// rather than holding the sign-in and the read to that second: an attempt a loaded
-		// machine slows past it signs in again on a browser of its own. A broker whose sign-in
-		// sets no cookie fails this wait with that reading.
+		// machine slows past it signs in again on a browser of its own. Each attempt spends the
+		// address's bucket (DefaultAccountLimit), so an answer of 429 reads as not yet: a refused
+		// request spends nothing, and a broker whose sign-in sets no cookie fails the wait with
+		// that reading rather than with the bucket's refusal.
 		var cookie, reading string
 		var form url.Values
-		var nextSignIn time.Time
+		path := "/approve/" + recordB
 		testwait.Until(t, "ada's decision form in a live short session", func() (string, bool) {
-			// Each attempt spends three requests of the address's bucket (DefaultAccountLimit),
-			// so the next one waits until the bucket has refilled them: attempts that fail at
-			// once fail the wait with their own reading, not with the bucket's refusal.
-			if time.Now().Before(nextSignIn) {
+			b := newBrowser(t)
+			start := b.Get(t, path)
+			if start.Status == http.StatusTooManyRequests {
 				return reading, false
 			}
-			b := newBrowser(t)
-			b.SignIn(t, recordB, ciphertest.Person(ada))
+			if start.Status != http.StatusFound {
+				t.Fatalf("GET %s = %d, want 302 to the provider:\n%s", path, start.Status, start.Body)
+			}
+			callback := b.Get(t, b.Authorize(t, start.Location(t), ciphertest.Person(ada)))
+			if callback.Status == http.StatusTooManyRequests {
+				return reading, false
+			}
+			if callback.Status != http.StatusSeeOther || callback.Header.Get("Location") != path {
+				t.Fatalf("callback = %d to %q, want 303 to %s:\n%s", callback.Status, callback.Header.Get("Location"), path, callback.Body)
+			}
 			cookie = b.Cookie(t, sessionCookieName)
-			page := b.Get(t, "/approve/"+recordB)
-			nextSignIn = time.Now().Add(3 * api.DefaultAccountLimit.Every)
+			page := b.Get(t, path)
+			if page.Status == http.StatusTooManyRequests {
+				return reading, false
+			}
 			form = nil
 			if page.Status == http.StatusOK {
 				form = ciphertest.DecisionForm(t, page.Body, recordB)
@@ -555,13 +565,18 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		old := &http.Cookie{Name: sessionCookieName, Value: cookie}
 		// The session's one-second absolute expiry is this broker's own setting, in a process of
 		// its own, so what the row waits for is the first read that shows the session gone — a
-		// GET answered with the sign-in redirect — rather than a span of its own. Each read is a
-		// page the address's bucket pays for: at testwait's pace a second of reads is about a
-		// hundred, inside DefaultAccountLimit's burst of 200.
+		// GET answered with the sign-in redirect — rather than a span of its own. A 429 from the
+		// address's bucket reads as not yet, as above, so a session that never ends fails the
+		// wait with the last page the broker answered.
 		expired := newBrowser(t)
+		var expiryReading string
 		testwait.Until(t, "the short-session broker's session to pass its expiry", func() (string, bool) {
-			res := expired.Get(t, "/approve/"+recordB, old)
-			return fmt.Sprintf("%d to %q", res.Status, res.Header.Get("Location")), res.Status == http.StatusFound
+			res := expired.Get(t, path, old)
+			if res.Status == http.StatusTooManyRequests {
+				return expiryReading, false
+			}
+			expiryReading = fmt.Sprintf("%d to %q", res.Status, res.Header.Get("Location"))
+			return expiryReading, res.Status == http.StatusFound
 		})
 		replay := newBrowser(t)
 		res := replay.Post(t, "/approve", ciphertest.Decision(form, "approve"), map[string]string{"Origin": base}, old)
