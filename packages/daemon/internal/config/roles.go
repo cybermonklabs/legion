@@ -396,9 +396,18 @@ func (c Config) Deployment() plan.Deployment {
 		roles[name] = role
 	}
 	for _, role := range c.Roles {
-		roles[string(role.Name)] = plan.RoleDef{Name: string(role.Name), Type: role.Type, Model: role.Model, Backend: string(c.BackendFor(role.Name))}
+		roles[string(role.Name)] = role.Def(c.BackendFor(role.Name))
 	}
 	return plan.Deployment{Roles: roles, Models: c.ListedModels()}
+}
+
+// Def is r's definition as a step of a plan reads it: its name, its type, its model, and backend,
+// the harness it runs on (BackendFor). It is the one conversion of a role of `roles` to a
+// plan.RoleDef: Deployment builds each role of the deployment with it, and so does a claim's
+// resolution of its role (internal/daemon's resolveClaimRole), so a field RoleDef gains is added
+// here once.
+func (r Role) Def(backend runtime.Backend) plan.RoleDef {
+	return plan.RoleDef{Name: string(r.Name), Type: r.Type, Model: r.Model, Backend: string(backend)}
 }
 
 // RoleOf is the role of the deployment named name, and whether `roles` defines one.
