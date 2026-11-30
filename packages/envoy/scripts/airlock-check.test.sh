@@ -775,7 +775,9 @@ check k8_named malformed 'profiles check: k8/malformed.json: invalid character ]
 # the real stack. Each allowed call must add exactly one POST /api/chat.postMessage naming its
 # channel with the stored value, and the denied call nothing at all: a wrong method or path, a
 # body that is no JSON, or a third channel fails the row it lands in, and a channel check that
-# lets every post through fails the denial row alone.
+# lets every post through fails the denial row alone. Every line the check would print (its
+# observations, control and verdicts) is kept in the fixture's report.txt, and a body that names
+# an empty channel must leave the Authorization's digest in its place, never the stored value.
 slack_definition() { # <name>: the function's definition in airlock-check.sh, one line or a block
   local first
   first="$(grep -m1 "^$1() {" "$script_dir/airlock-check.sh" || true)"
@@ -820,6 +822,7 @@ slack_fixture() { # <name> <allowed json> <denied json> <control json> [broken]:
     # errexit off (a refused request is an ordinary answer), and so does this.
     set +e
     check_slack_limit >/dev/null 2>&1
+    printf '%s\n' "${OBSERVED[@]}" "${CONTROL[@]}" "${VERDICTS[@]}" >"$fx/report.txt"
     printf '%s\n' "${VERDICTS[@]}" | cut -d: -f1 | tr '\n' ' '
   )
 }
@@ -841,6 +844,11 @@ output="$(slack_fixture two-posts "[${slack_post/CHANNEL/C0ALLOWED1}, ${slack_po
 label="slack-limit fails the allowed row on two requests where one post was made"; check test "$output" = "FAIL PASS PASS "
 output="$(slack_fixture channel-check-broken "$allowed_post" "$other_post" "$other_post" broken)"
 label="slack-limit fails the denial row alone when the channel check lets the post through"; check test "$output" = "PASS FAIL PASS "
+output="$(slack_fixture empty-channel "$allowed_post" "[${slack_post/CHANNEL/}]" "$other_post")"
+empty_digest="$(eval "$(slack_definition digest)" && digest 'Bearer fixture-slack-token')"
+label="slack-limit prints a request whose body names an empty channel as '-' and the digest of its Authorization, never the stored value, and fails the denial row on it"
+check bash -c '[ "$1" = "PASS FAIL PASS " ] && grep -qF -- "POST /api/chat.postMessage - $2" "$3" && ! grep -qF fixture-slack-token "$3"' \
+  _ "$output" "$empty_digest" "$work/slack-empty-channel/report.txt"
 
 # --- The verdict: a property this head does not build is no pass, and a run that judged nothing
 # is no pass either.

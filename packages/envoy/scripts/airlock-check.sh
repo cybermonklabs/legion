@@ -3202,13 +3202,16 @@ channel_refusals() {
 }
 
 # slack_new_records prints every record the Slack stand made after the first <from> of them, whole
-# and in order, one line each: its method, its path, the channel its JSON body names ("-" for a
-# body that names none, or is no JSON) and the digest of its Authorization ("-" for none). It drops
-# no record, so its lines are every request that reached the stand.
+# and in order, one line each: its method, its path, the channel its JSON body names and the
+# digest of its Authorization, each "-" when absent or empty (a body that names no channel, names
+# an empty one or is no JSON; a request with no Authorization). Every empty field is "-" before
+# the fields are joined, because read splits on tabs as whitespace and would let a later field
+# shift into an empty one's place; so the Authorization is always the fourth field, and only its
+# digest is printed. It drops no record, so its lines are every request that reached the stand.
 slack_new_records() { # <from>
-	records slack | jq -r --argjson n "$1" '.[$n:][] | [(.method // "-"), (.path // "-"), ((.body | fromjson? | .channel? | strings) // "-"), (.header.Authorization[0] // "")] | @tsv' |
+	records slack | jq -r --argjson n "$1" '.[$n:][] | [(.method // ""), (.path // ""), ((.body | fromjson? | .channel? | strings) // ""), (.header.Authorization[0] // "")] | map(if . == "" then "-" else . end) | @tsv' |
 		while IFS=$'\t' read -r method path channel authorization; do
-			if [ -n "$authorization" ]; then authorization="$(digest "$authorization")"; else authorization=-; fi
+			if [ "$authorization" != - ]; then authorization="$(digest "$authorization")"; fi
 			printf '%s %s %s %s\n' "$method" "$path" "$channel" "$authorization"
 		done
 }
