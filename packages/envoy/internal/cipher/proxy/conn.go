@@ -86,10 +86,10 @@ func (c *prefixConn) Read(b []byte) (int, error) {
 // A read takes the last byte's time as it returns, the first moment its bytes are known. A write
 // takes it as it starts, before it hands its bytes on: they can reach the command, and the command
 // can act on them, before the write returns, so a time taken at that return can come after a
-// moment the command has already reached. An upgrade's 101 is such a write: taken at its return,
-// its time started a quiet joined connection's window after the command had read the 101, and
-// a test that then moved the clock one window on found the connection still open. A write that
-// never returns, to a command that reads nothing, is still bounded by the time it started at.
+// moment the command has already reached. An upgrade's 101 is such a write: a time taken at its
+// return would start a quiet joined connection's window after the command had already read the
+// 101. A write that never returns, to a command that reads nothing, is still bounded by the time
+// it started at.
 //
 // The last byte's time is an atomic store per read and per write, taken from the server's clock
 // (Options.Clock) - on the real clock no syscall and no lock, and no deadline reset - read by one

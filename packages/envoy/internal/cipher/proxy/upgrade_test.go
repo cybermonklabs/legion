@@ -233,15 +233,8 @@ func TestNoProtocolSwitchIsCarriedOnADecryptedConnection(t *testing.T) {
 func TestTheIdleLimitEndsAQuietUpgradedConnection(t *testing.T) {
 	const idle = 400 * time.Millisecond
 	fake := fakeClock()
-	held := make(chan *heldConn, 1)
-	r := newRig(t, Options{Idle: idle, Clock: fake}, func(c net.Conn) net.Conn {
-		socket := newHeldConn(c)
-		select {
-		case held <- socket:
-		default:
-		}
-		return socket
-	})
+	wrap, held := firstHeld()
+	r := newRig(t, Options{Idle: idle, Clock: fake}, wrap)
 	upgradeStandIn(t, r)
 
 	conn := connectForUpgrade(t, r, workerPlaceholder)
@@ -713,10 +706,10 @@ func (c *blockedClose) Close() error {
 // for an alert nobody writes, until the shared wait gave up. cutJoined stops the reads before it
 // closes, so a close that has reached the socket is a cut that has been decided, either way.
 //
-// Write, once the row has asked for it (holdWrite or holdWriteUntil), hands its bytes on and
-// returns only once the socket's Close has been called, or once the channel the row gave has
-// closed: the bytes reach the command, and every write above them - the tls.Conn's and the idle
-// limit's - is still in flight, which is the loaded machine's order made certain.
+// Write, once the row has asked for it, hands its bytes on and returns only once the socket's
+// Close has been called (holdWrite) or once the channel the row gave has closed (holdWriteUntil):
+// the bytes reach the command, and every write above them - the tls.Conn's and the idle limit's -
+// is still in flight, which is the loaded machine's order made certain.
 type heldConn struct {
 	net.Conn
 	armed atomic.Bool
@@ -735,6 +728,23 @@ type heldConn struct {
 func newHeldConn(conn net.Conn) *heldConn {
 	closing := make(chan struct{})
 	return &heldConn{Conn: conn, closing: closing, closed: sync.OnceFunc(func() { close(closing) })}
+}
+
+// firstHeld is the wrap a row hands newRig to hold the connection the proxy's listener accepts,
+// and the channel that connection arrives on, as a heldConn over whatever the wraps before it
+// made of the socket. The send cannot wait, since it runs inside the listener's Accept: the row
+// opens the one connection and takes the first, and a second would be a connection this row
+// never meant.
+func firstHeld() (func(net.Conn) net.Conn, <-chan *heldConn) {
+	held := make(chan *heldConn, 1)
+	return func(c net.Conn) net.Conn {
+		socket := newHeldConn(c)
+		select {
+		case held <- socket:
+		default:
+		}
+		return socket
+	}, held
 }
 
 // arm makes every read deadline set from here on do nothing.
@@ -796,7 +806,8 @@ func (c *heldConn) Read(b []byte) (int, error) {
 }
 
 // waitReading waits until a read of the socket is in flight - the join's copy of the command's
-// side, parked with nothing to read, which is the one read the cut has to stop - and answers
+// side, parked with nothing to read: in the cut row the one read the cut has to stop, and in the
+// idle limit's row the sign that the 101's write has returned through the limit - and answers
 // which read that is.
 func (c *heldConn) waitReading(t *testing.T) int {
 	t.Helper()
@@ -1061,18 +1072,10 @@ func TestAJoinedConnectionIsClosedCarryingNoFrameWrittenAfterTheCut(t *testing.T
 			released := make(chan struct{})
 			release := sync.OnceFunc(func() { close(released) })
 
-			held := make(chan *heldConn, 1)
+			wrap, held := firstHeld()
 			r := newRig(t, Options{Clock: fakeClock()}, func(c net.Conn) net.Conn {
-				socket := newHeldConn(&blockedClose{Conn: c, release: released})
-				// The send cannot wait, since it runs inside the listener's Accept: the row
-				// opens the one connection and takes the first, and a second would be a
-				// connection this row never meant.
-				select {
-				case held <- socket:
-				default:
-				}
-				return socket
-			})
+				return &blockedClose{Conn: c, release: released}
+			}, wrap)
 			// After newRig and never before it: cleanups run last registered first, and newRig
 			// registers the proxy's own drain. A release registered before that drain would run
 			// after it, and the drain closes the connections it holds - so a row that failed
