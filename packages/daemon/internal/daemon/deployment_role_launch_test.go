@@ -24,10 +24,10 @@ const checkerWords = "You are the checker. Run the checks and report pass or fai
 // read its configuration and written its copies (prepare), for a deployment whose `roles` defines
 // checker, of the type testing and the model checker-model, whose prompt file holds checkerWords;
 // and the path of that prompt file. It still runs launchSpecs, the helper openSupervision calls,
-// but names no owner a role's App reaches (appOwners nil): appauth.AppRoleFor, which the boot's
-// appOwners asks, panics on a role of the deployment until cybermonklabs/legion#6516 (the launch
-// App slice, whose AppRoleFor takes the deployment's roles) lands, and at this head no production
-// path launches such a role: the operator's spawn refuses a role that is not built in
+// but names no owner a role's App reaches (appOwners nil): appauth.AppRoleFor, which the
+// boot's appOwners asks, panics on a role of the deployment at this head, and no
+// production path launches such a role here: the operator's spawn refuses a role that is
+// not built in
 // (api/operator.go:95, claim.IsBuiltin), and register_plan judges a plan against Legion's own
 // roles (api/plan.go:189).
 func bootedChecker(t *testing.T) (specs, string) {

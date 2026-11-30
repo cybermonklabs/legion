@@ -436,10 +436,10 @@ func RolePromptCopy(stateDir string, name claim.Role) string {
 // own. Boot writes the copy before the first pane opens, and the daemon writes it again whenever a
 // launch reads an edited file. The copy is replaced whole (writeAtomically), so a launch composing
 // its prompt while it is written reads the old copy or the new one, never half of one. A failure
-// names the role and the os error's cause alone (osCause): an os error repeats its path, and the
-// temporary file writeAtomically renames onto the copy has a new name at each try, whose random
-// digits can hold a token's run, so a refusal that stands would read as a new one at each launch
-// (internal/daemon's instructionsCopy.refused).
+// names the role and the os error's cause alone (osCause), as writeFailure's does: an os
+// error repeats its path, and the temporary file writeAtomically renames onto the copy has
+// a new name at each try, whose random digits can hold a token's run (writeFailure's
+// reason).
 func WriteRolePrompt(words []byte, stateDir string, name claim.Role) error {
 	target := RolePromptCopy(stateDir, name)
 	err := os.MkdirAll(filepath.Dir(target), 0o700)
