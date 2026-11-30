@@ -2,12 +2,11 @@
  * A wait of a row that starts a child process, which ends on what the child does and fails by name
  * when that never comes, before the row's hang guard does.
  *
- * `ROW_GUARD_MS` is `HANG_GUARD_MS` (120 s) from `@legion/test-fixtures/hang-guard`. It is the
- * default of the files that set `setDefaultTimeout(ROW_GUARD_MS)` and the default guard of
- * `untilTheGuard`, `beforeTheGuard` and `exitBeforeTheGuard`. The slowest measured row took 39.7 s
- * with its whole file on one CPU shared by 200 busy loops. The MCP dial row passes its own
- * `ROW_TIMEOUT_MS` to `untilTheGuard` instead, and the open-asks scan its row's `SCAN_ROW_LIMIT_MS`
- * (`./hook-wait-sites.ts`).
+ * `ROW_GUARD_MS` is the default of the files that set `setDefaultTimeout(ROW_GUARD_MS)` and the
+ * default guard of `untilTheGuard`, `beforeTheGuard` and `exitBeforeTheGuard`. The slowest measured
+ * row took 39.7 s with its whole file on one CPU shared by 200 busy loops. The MCP dial row passes
+ * its own `ROW_TIMEOUT_MS` to `untilTheGuard` instead, and the open-asks scan its row's
+ * `SCAN_ROW_LIMIT_MS` (`./hook-wait-sites.ts`).
  *
  * These waits give up `NAMED_BEFORE_GUARD_MS` before their guard, counted from `rowStarted`.
  * `beforeTheGuard` names the fact it waited for and what the child wrote. Rows on the command's

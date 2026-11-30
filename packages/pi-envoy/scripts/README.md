@@ -242,6 +242,10 @@ SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.s
   --listener-bin <scratch build that serves the drop route>   # the INFRA-2747 row's control
 ```
 
+`<dir>` holds `natsd` and the listener built from this checkout. Build both with
+`(cd packages/envoy && go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener)`, as the
+`envoy-session-stall` job does. The smoke checks only that the two files exist and are executable.
+If you edit `packages/envoy` after the build, the smoke runs the rows against the older binaries.
 The smoke refuses with exit 2 if `LEGION_ENVOY_STACK_BIN` names a relative path or a directory
 without both `natsd` and `listener` as executable files.
 
