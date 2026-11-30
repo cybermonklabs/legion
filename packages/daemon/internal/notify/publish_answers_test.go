@@ -2,10 +2,12 @@ package notify
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,10 +17,9 @@ import (
 	"testing"
 )
 
-// capturedAnswersDir holds the captured answers of the listener's publish route to a role publish
-// request, one <id>.json each (testdata/publish/README.md says the layout and how each fixture was
-// captured from a live listener; the script and program that captured them land in a later pull
-// request).
+// capturedAnswersDir holds the captured answers of the listener's publish route to the request
+// the owner-step publishes, one <id>.json each (testdata/publish/README.md says the layout and
+// how capture.sh made them).
 const capturedAnswersDir = "testdata/publish"
 
 // The listeners the answers were captured from: every answer of the listener at
@@ -44,14 +45,14 @@ type capturedAnswerRule struct {
 	errorHas   string
 }
 
-// capturedAnswerRules are the answers of the publish route to a role publish request, by id: each
+// capturedAnswerRules are the answers of the publish route to the owner-step's request, by id: each
 // answer the route's code can give that request, so that the daemon's reading of every one is
-// tested against what a listener sent, each as the listener at capturedListener writes it (packages/envoy/cmd/listener: apiauth.go's apiAuth and
-// refuseIdentityToken, starting_gate.go's refuse, body_limit.go's readAPIBody, api.go's
-// publishHandler and writeBusUnavailable, confirmed.go's roleSend, role_holder.go's
-// writeRoleHolderError and writeRoleClaimUnreadable), and the 504 receipt_timeout of the listener
-// at capturedReceiptListener. A change of the route's answers to this request is a change of this
-// list and of its fixtures.
+// tested against what a listener sent, each as the listener at capturedListener writes it (packages/envoy/cmd/listener:
+// apiauth.go's apiAuth and refuseIdentityToken, starting_gate.go's refuse, body_limit.go's
+// readAPIBody, api.go's publishHandler and writeBusUnavailable, confirmed.go's roleSend,
+// role_holder.go's writeRoleHolderError and writeRoleClaimUnreadable), and the 504 receipt_timeout
+// of the listener at capturedReceiptListener. A change of the route's answers to this request is a
+// change of this list and of its fixtures.
 //
 // The plan's 400-forward-refused, a forward to a live holder whose session id makes an invalid
 // agent subject, left the list as the plan provides, settled by the capture: no session can hold
@@ -83,7 +84,7 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 	"504-receipt-timeout": {status: 504, fields: map[string]any{"reason": ReasonReceiptTimeout}},
 }
 
-// capturedAnswer is one captured fixture of testdata/publish/<id>.json.
+// capturedAnswer is one fixture as publishcapture/main.go writes it.
 type capturedAnswer struct {
 	Answer   string `json:"answer"`
 	Listener string `json:"listener"`
@@ -105,14 +106,11 @@ type capturedAnswer struct {
 	} `json:"response"`
 }
 
-var (
-	capturedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	capturedSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
-)
+var capturedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // capturedAnswerProblems is every way the fixtures in dir fall short of the list: an answer with
 // no fixture, a fixture that names no answer of the list, and a fixture that is not the answer it
-// is named for, or not a role publish request, or names no capture that made it.
+// is named for, or not the owner-step's request, or names no capture that made it.
 func capturedAnswerProblems(dir string) []string {
 	var problems []string
 	entries, err := os.ReadDir(dir)
@@ -150,7 +148,7 @@ func capturedAnswerProblems(dir string) []string {
 	return problems
 }
 
-// capturedFixtureProblems is every way the fixture of id is not that answer to a role publish
+// capturedFixtureProblems is every way the fixture of id is not that answer to the owner-step's
 // request, or does not say where it came from.
 func capturedFixtureProblems(dir, id string) []string {
 	var problems []string
@@ -180,7 +178,7 @@ func capturedFixtureProblems(dir, id string) []string {
 	if !capturedCommit.MatchString(fixture.Base) || !strings.HasPrefix(fixture.Command, "capture.sh "+listener) || fixture.Run == "" {
 		fail("names no capture that made it: base %q, command %q, run %q", fixture.Base, fixture.Command, fixture.Run)
 	}
-	problems = append(problems, capturedRequestProblems(id, fixture)...)
+	problems = append(problems, capturedRequestProblems(dir, id, fixture)...)
 
 	rule := capturedAnswerRules[id]
 	if fixture.Response.Status != rule.status {
@@ -215,13 +213,11 @@ func capturedFixtureProblems(dir, id string) []string {
 	return problems
 }
 
-// capturedRequestProblems is every way the request saved with the fixture of id is not a captured
-// role publish request: POST /v1/messages/publish with the bearer and a JSON body naming a role's
-// topic, keep: false and handoff: false, and no source_session, whose inline bytes are the ones
-// body_sha256 names. The two oversized fixtures whose bodies live in .request.json.gz files have
-// their body_gzip reference and body_sha256 shape checked here; the gzipped request-body files
-// land in a later pull request.
-func capturedRequestProblems(id string, fixture capturedAnswer) []string {
+// capturedRequestProblems is every way the request saved with the fixture of id is not the one
+// the owner-step publishes: POST /v1/messages/publish with the bearer and a JSON body naming a
+// role's topic, keep: false and handoff: false, and no source_session, whose bytes are the ones
+// body_sha256 names.
+func capturedRequestProblems(dir, id string, fixture capturedAnswer) []string {
 	var problems []string
 	fail := func(format string, args ...any) {
 		problems = append(problems, id+": the request "+fmt.Sprintf(format, args...))
@@ -233,24 +229,33 @@ func capturedRequestProblems(id string, fixture capturedAnswer) []string {
 	if request.Headers["Content-Type"] != "application/json" || !strings.HasPrefix(request.Headers["Authorization"], "Bearer ") {
 		fail("carries Content-Type %q and Authorization %q", request.Headers["Content-Type"], request.Headers["Authorization"])
 	}
+	body := []byte(request.Body)
 	if request.BodyGzip != "" {
 		if request.BodyGzip != id+".request.json.gz" || len(request.Body) != 0 {
 			fail("names its body %q beside an inline one of %d bytes", request.BodyGzip, len(request.Body))
 			return problems
 		}
-		if !capturedSHA256.MatchString(request.BodySHA256) {
-			fail("names a body_sha256 %q that is no SHA-256 digest", request.BodySHA256)
+		zipped, err := os.ReadFile(filepath.Join(dir, request.BodyGzip))
+		if err == nil {
+			var reader *gzip.Reader
+			if reader, err = gzip.NewReader(bytes.NewReader(zipped)); err == nil {
+				body, err = io.ReadAll(reader)
+			}
 		}
-		return problems
+		if err != nil {
+			fail("body %s cannot be read: %v", request.BodyGzip, err)
+			return problems
+		}
+	} else {
+		// An inline body is the JSON sent, indented as the fixture is; compacted, it is the bytes
+		// sent.
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, body); err != nil {
+			fail("body is no JSON: %v", err)
+			return problems
+		}
+		body = compact.Bytes()
 	}
-	// An inline body is the JSON sent, indented as the fixture is; compacted, it is the bytes
-	// sent.
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, request.Body); err != nil {
-		fail("body is no JSON: %v", err)
-		return problems
-	}
-	body := compact.Bytes()
 	digest := sha256.Sum256(body)
 	if got := hex.EncodeToString(digest[:]); got != request.BodySHA256 {
 		fail("body is not the bytes sent: sha256 %s, not %s", got, request.BodySHA256)
@@ -276,16 +281,16 @@ func capturedRequestProblems(id string, fixture capturedAnswer) []string {
 }
 
 // TestEveryAnswerOfThePublishRouteHasACapturedFixture holds the fixtures of testdata/publish to
-// the list of the answers the listener's publish route gives a role publish request
-// (capturedAnswerRules): each answer has a fixture captured from the listener the list names,
-// holding that answer and a captured role publish request, and no fixture names any other.
+// the list of the answers the listener's publish route gives the owner-step's request
+// (capturedAnswerRules): each answer has a fixture that capture.sh captured from the listener the
+// list names, holding that answer and the owner-step's request, and no fixture names any other.
 func TestEveryAnswerOfThePublishRouteHasACapturedFixture(t *testing.T) {
 	t.Parallel()
 	for _, problem := range capturedAnswerProblems(capturedAnswersDir) {
 		t.Error(problem)
 	}
 	if t.Failed() {
-		t.Logf("%s/README.md describes the fixtures and how they were captured", capturedAnswersDir)
+		t.Logf("capture.sh beside the fixtures makes them; %s/README.md says how", capturedAnswersDir)
 	}
 	// Every id names its answer's status first, so a fixture is never filed under another status.
 	for id, rule := range capturedAnswerRules {
