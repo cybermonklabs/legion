@@ -304,14 +304,6 @@ type servedReview struct {
 	CarriesVersion *int            `json:"carries_version"`
 }
 
-// carriesVersionText is a decoded carries_version as its JSON reads: the version, or null.
-func carriesVersionText(carries *int) string {
-	if carries == nil {
-		return "null"
-	}
-	return fmt.Sprint(*carries)
-}
-
 // documentReviews is the document's reviews, newest first.
 func documentReviews(t *testing.T, handler http.Handler, artifactID string) []servedReview {
 	t.Helper()
@@ -356,7 +348,7 @@ func requireReviewCarriedWith(t *testing.T, handler http.Handler, artifactID str
 		t.Fatalf("carried review reason = %v, want %q", carried.Reason, reason)
 	}
 	if carried.CarriesVersion == nil || *carried.CarriesVersion != from {
-		t.Fatalf("carried review carries_version = %s, want %d, the version of the approval it carries", carriesVersionText(carried.CarriesVersion), from)
+		t.Fatalf("carried review carries_version = %s, want %d, the version of the approval it carries", showLegionValue(carried.CarriesVersion), from)
 	}
 	if !reflect.DeepEqual(carried.AskID, askID) {
 		t.Fatalf("carried review ask_id = %v, want %v", carried.AskID, askID)

@@ -447,11 +447,7 @@ func listenerSend(handler http.Handler, target, role, key, authorize string, con
 // refusedForRole fails the test unless response is the 403 naming the field role.
 func refusedForRole(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
-	var refusal listenerwire.APIError
-	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
-	if response.Code != http.StatusForbidden || len(refusal.Expected) != 1 || refusal.Expected[0] != "role" {
-		t.Fatalf("%s: status %d body %s, want 403 naming the field role", what, response.Code, response.Body.String())
-	}
+	requireRefusalNaming(t, what, response.Code, response.Body.String(), http.StatusForbidden, "role")
 }
 
 // Dispatch sends a mention and a message for a route to role R whose holder is past the live

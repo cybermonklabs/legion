@@ -73,11 +73,7 @@ func publishAs(handler http.Handler, body []byte, authorize string) *httptest.Re
 // refusedForDispatchPost fails the test unless response is the 403 naming the field dispatch_post.
 func refusedForDispatchPost(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
-	var refusal listenerwire.APIError
-	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
-	if response.Code != http.StatusForbidden || len(refusal.Expected) != 1 || refusal.Expected[0] != dispatchPostField {
-		t.Fatalf("%s: status %d body %s, want 403 naming the field %s", what, response.Code, response.Body.String(), dispatchPostField)
-	}
+	requireRefusalNaming(t, what, response.Code, response.Body.String(), http.StatusForbidden, dispatchPostField)
 }
 
 // Dispatch's delivery to a Legion role no session holds and the registry holds no entry for,

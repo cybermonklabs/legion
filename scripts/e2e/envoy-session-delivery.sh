@@ -353,13 +353,18 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 # Neither file reads a variable of this shell. This proof sources no rig: its await_port_file and
 # keep_port, written for the pid map below, are its own, and lib/rig.sh defines both of those
 # names and a start_held that calls its own await_port_file, so sourcing it for those DSN helpers
-# would leave which await_port_file runs to the order of the two files.
+# would leave which await_port_file runs to the order of the two files. lib/dispatch-identity.sh
+# gives the audience and principal of Dispatch's identity (dispatch_identity_audience and
+# dispatch_identity_principal); sourcing it only assigns its variables and defines
+# dispatch_identity_start, which this proof does not call: it starts the token's issuer itself.
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$repo_root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/port-file.sh
 . "$repo_root/scripts/e2e/lib/port-file.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$repo_root/scripts/e2e/lib/omp-home.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
+. "$repo_root/scripts/e2e/lib/dispatch-identity.sh"
 [ -f "$repo_root/node_modules/nats/package.json" ] || refuse "$repo_root/node_modules has no nats package: run bun install in the checkout"
 # The database's name is only this shell's pid and random bytes, so the run has it here, and the
 # one read of the DSN runs before the builds, the services and the `create database` further
@@ -375,10 +380,9 @@ work=$(cd -- "$work" && pwd -P)
 readonly work
 events="$work/events.jsonl"
 : >"$events"
-# Dispatch's identity at listener `dispatch` (the header): the audience and principal of the token
-# dev-oidc-issuer mints, lib/dispatch-identity.sh's own, and the file it keeps the token in, which
+# Dispatch's identity at listener `dispatch` (the header): the token dev-oidc-issuer mints, for
+# lib/dispatch-identity.sh's audience and principal, and the file it keeps the token in, which
 # cleanup removes.
-readonly identity_audience=envoy-listener-e2e identity_principal=system:serviceaccount:e2e:dispatch
 readonly identity_token_file="$work/dispatch-identity-token"
 
 # ---- processes and teardown -------------------------------------------------------------------
@@ -691,14 +695,14 @@ await natsd "$work/logs/natsd.log" 30 nats_ready
 # Dispatch's identity at listener `dispatch` (the header): the issuer runs for the whole run, since
 # its key lives in its memory alone, so listener `dispatch`'s restart in window d verifies against
 # it as its first start did. It binds a loopback port of its own and reports its URL.
-(isolated_exec "" -- "$work/bin/dev-oidc-issuer" --token "${identity_audience}=${identity_principal}=${identity_token_file}") \
+(isolated_exec "" -- "$work/bin/dev-oidc-issuer" --token "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}") \
   >>"$work/logs/dev-oidc-issuer.log" 2>&1 &
 pid[dev-oidc-issuer]=$!
 await dev-oidc-issuer "$work/logs/dev-oidc-issuer.log" 60 grep -q 'issuer listening url=' "$work/logs/dev-oidc-issuer.log"
 issuer_url=$(sed -n 's/.*issuer listening url=\([^ ]*\).*/\1/p' "$work/logs/dev-oidc-issuer.log" | head -n 1)
 [ -n "$issuer_url" ] || fail "dev-oidc-issuer reported no URL in $work/logs/dev-oidc-issuer.log"
 await dev-oidc-issuer "$work/logs/dev-oidc-issuer.log" 30 test -s "$identity_token_file"
-note "dev-oidc-issuer (pid ${pid[dev-oidc-issuer]}) at ${issuer_url}: Dispatch's token for ${identity_principal}, audience ${identity_audience}, in ${identity_token_file}"
+note "dev-oidc-issuer (pid ${pid[dev-oidc-issuer]}) at ${issuer_url}: Dispatch's token for ${dispatch_identity_principal}, audience ${dispatch_identity_audience}, in ${identity_token_file}"
 # The shared token of listener `dispatch`, for the script's own calls through it (listener_post).
 listener_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 
@@ -730,7 +734,7 @@ start_listener() {
     serve=(python3 "$held_port" exec --from "$work/ports/keep-listener-$name.sock" --fd-env ENVOY_LISTEN_FD -- "${serve[@]}")
   fi
   [[ "$name" != dispatch ]] || identity=(ENVOY_API_TOKEN="$listener_token" ENVOY_OIDC_ISSUER="$issuer_url"
-    ENVOY_OIDC_AUDIENCE="$identity_audience" ENVOY_DISPATCH_PRINCIPAL="$identity_principal")
+    ENVOY_OIDC_AUDIENCE="$dispatch_identity_audience" ENVOY_DISPATCH_PRINCIPAL="$dispatch_identity_principal")
   (isolated_exec "" HOME="$work/listener-$name-home" PORT="${listener_port[$name]}" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_MACHINE_ID="$name" NATS_URLS="$nats_url" "${identity[@]}" -- "${serve[@]}") \
     >>"$work/logs/listener-$name.log" 2>&1 &
@@ -740,7 +744,7 @@ start_listener() {
   if [[ "$name" == dispatch ]]; then
     marks=$(jq -rR 'fromjson? | select((.msg? // "") | startswith("listener role marks: ")) | .msg' \
       "$work/logs/listener-$name.log" | tail -n 1)
-    note "listener dispatch names Dispatch's principal ${identity_principal} (ENVOY_DISPATCH_PRINCIPAL); its start line: ${marks:-none}"
+    note "listener dispatch names Dispatch's principal ${dispatch_identity_principal} (ENVOY_DISPATCH_PRINCIPAL); its start line: ${marks:-none}"
   fi
 }
 start_listener shared
@@ -788,7 +792,7 @@ start_dispatch() {
     >>"$work/logs/dispatch.log" 2>&1 &
   pid[dispatch]=$!
   await dispatch "$work/logs/dispatch.log" 120 dispatch_ready
-  note "Dispatch (pid ${pid[dispatch]}) serving ${dispatch_url}, with NATS; it presents its identity to listener dispatch: ENVOY_ACCOUNT_TOKEN_FILE ${identity_token_file}, a token of $(wc -c <"$identity_token_file") bytes for ${identity_principal}"
+  note "Dispatch (pid ${pid[dispatch]}) serving ${dispatch_url}, with NATS; it presents its identity to listener dispatch: ENVOY_ACCOUNT_TOKEN_FILE ${identity_token_file}, a token of $(wc -c <"$identity_token_file") bytes for ${dispatch_identity_principal}"
 }
 start_proxy proxy-dispatch
 start_dispatch

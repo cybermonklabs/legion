@@ -98,7 +98,9 @@ func newDispatchRig(t *testing.T) *dispatchRig {
 	t.Cleanup(listener.Close)
 
 	rig := &dispatchRig{warm: warm, cold: cold, database: migratedDispatchDatabase(t), deliveryLog: deliveryLog}
-	rig.dispatch = queueingDispatchMux(t, rig.database, listener.URL, warm.client, tokenFile)
+	rig.dispatch = queueingDispatchMux(t, rig.database, listener.URL, warm.client, func(input *dispatchapi.DepsInput) {
+		presentAccountToken(input, tokenFile)
+	})
 	return rig
 }
 
@@ -232,15 +234,15 @@ func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {
 // under test as its ENVOY_URL, no identity of its own and no bus to queue a targeted message on.
 func dispatchMux(t *testing.T, database *dispatchstore.Store, envoyURL string) http.Handler {
 	t.Helper()
-	return queueingDispatchMux(t, database, envoyURL, nil, "")
+	return queueingDispatchMux(t, database, envoyURL, nil, nil)
 }
 
 // queueingDispatchMux is dispatchMux queueing a person's targeted message for a session no store
 // of the listener's holds through publisher, as cmd/dispatch queues it through its NATS client,
-// and presenting the identity accountTokenFile holds where it is set (presentAccountToken). A nil
+// and calling the listener with the credential configure gives it, where configure is set. A nil
 // publisher is the deployment with no NATS, which queues none.
 func queueingDispatchMux(
-	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, accountTokenFile string,
+	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, configure func(*dispatchapi.DepsInput),
 ) http.Handler {
 	t.Helper()
 	tokens, err := auth.ParseSharedAgentTokens(rigAgentToken)
@@ -279,8 +281,8 @@ func queueingDispatchMux(
 	if publisher != nil {
 		input.AgentPublisher = publisher
 	}
-	if accountTokenFile != "" {
-		presentAccountToken(&input, accountTokenFile)
+	if configure != nil {
+		configure(&input)
 	}
 	deps, err := dispatchapi.NewDeps(input)
 	if err != nil {

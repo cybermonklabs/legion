@@ -158,7 +158,7 @@ func TestAskAdviceCutsTheReviewsReasonAt500Characters(t *testing.T) {
 // approves version 1, the agent changes the spec and undoes the change, which carries her approval
 // to version 3 from version 1, and does it again, which carries that carry to version 5 from
 // version 3. The newest carry names version 3, and that is what the advice must carry.
-func TestAskAdviceNamesACarriedReviewAndTheVersionItsReasonGives(t *testing.T) {
+func TestAskAdviceNamesACarriedReviewAndTheVersionItCarries(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
 	issue := createInteractionIssue(t, handler, "STANDCARRY", "Carried twice", restoreSpec)
@@ -176,7 +176,7 @@ func TestAskAdviceNamesACarriedReviewAndTheVersionItsReasonGives(t *testing.T) {
 		t.Fatal("the question's advice named no review; want the approval carried to version 5")
 	}
 	if review.CarriedFromVersion != 3 {
-		t.Fatalf("standing review = %#v, want a carry naming version 3, the version the newest carry's reason gives", review)
+		t.Fatalf("standing review = %#v, want a carry naming version 3, the version the newest carry records", review)
 	}
 	if review.By != "alice" || review.State != "approved" || review.Version != 5 {
 		t.Fatalf("standing review = %#v, want alice's approval pinned to version 5", review)

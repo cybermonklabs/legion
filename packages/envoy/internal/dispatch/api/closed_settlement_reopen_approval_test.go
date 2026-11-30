@@ -883,7 +883,7 @@ func TestAReopenCarriesAnApprovalOfAClosedVersionAnotherRendererVersionStored(t 
 		t.Fatalf("the reopened issue's settlement left the spec at version %d reading:\n%s\nwant version %d showing the restored decision open", reopened, written, closed+1)
 	}
 	read := readApproval(t, handler, c.spec)
-	want := fmt.Sprintf("Carried forward from the approval of version %d: this version's text is that version's, with the questions it showed resolved open again.", closed)
+	want := reopenSentence(closed)
 	if carried := read.Approval; carried == nil || carried.State != "approved" || carried.LatestVersion != reopened || carried.Version == nil || *carried.Version != reopened ||
 		carried.By == nil || carried.By.ID != "alice" || carried.Reason == nil || *carried.Reason != want ||
 		carried.CarriesVersion == nil || *carried.CarriesVersion != closed {

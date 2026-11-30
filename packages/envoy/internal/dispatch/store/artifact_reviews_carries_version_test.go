@@ -97,8 +97,6 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 		bob          = `{"kind":"user","id":"bob"}`
 		aliceSession = `{"kind":"session","id":"alice"}`
 	)
-	text := func(s string) *string { return &s }
-	carries := func(version int) *int { return &version }
 	// review is one review a case seeds, and the carries_version it must hold after the migrations.
 	type review struct {
 		version int
@@ -129,47 +127,47 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 		reviews  []review
 	}{
 		{"the answer to a decision block (carryReason) naming a version the same person approved", 2, []review{
-			{1, "approved", alice, text("Approved."), nil},
-			{2, "approved", alice, text(answeredCarry(1)), carries(1)},
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new(answeredCarry(1)), new(1)},
 		}},
 		{"an unchanged text (restoreReason) naming a version the same person approved", 2, []review{
-			{1, "approved", alice, text("Approved."), nil},
-			{2, "approved", alice, text(unchangedCarry(1)), carries(1)},
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new(unchangedCarry(1)), new(1)},
 		}},
 		{"questions open again (reopenReason) naming a version the same person approved", 2, []review{
-			{1, "approved", alice, text("Approved."), nil},
-			{2, "approved", alice, text(reopenedCarry(1)), carries(1)},
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new(reopenedCarry(1)), new(1)},
 		}},
 		{"a carry of a carry: version 3 carries 2, which carries 1", 3, []review{
-			{1, "approved", alice, text("Approved."), nil},
-			{2, "approved", alice, text(answeredCarry(1)), carries(1)},
-			{3, "approved", alice, text(unchangedCarry(2)), carries(2)},
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new(answeredCarry(1)), new(1)},
+			{3, "approved", alice, new(unchangedCarry(2)), new(2)},
 		}},
 		{"a reason that only opens with the carry words", 3, []review{
-			{1, "approved", alice, text("Approved."), nil},
-			{2, "approved", alice, text("Carried forward from the approval of version 1"), nil},
-			{3, "approved", alice, text(answeredCarry(1) + " I read it again."), nil},
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new("Carried forward from the approval of version 1"), nil},
+			{3, "approved", alice, new(answeredCarry(1) + " I read it again."), nil},
 		}},
 		{"a whole sentence naming a version that only another actor approved", 2, []review{
-			{1, "approved", bob, text("Approved."), nil},
-			{1, "approved", aliceSession, text("Approved."), nil},
-			{2, "approved", alice, text(answeredCarry(1)), nil},
+			{1, "approved", bob, new("Approved."), nil},
+			{1, "approved", aliceSession, new("Approved."), nil},
+			{2, "approved", alice, new(answeredCarry(1)), nil},
 		}},
 		{"a whole sentence naming a version that the same person asked changes on", 2, []review{
-			{1, "changes_requested", alice, text("Name the rollback path."), nil},
-			{2, "approved", alice, text(unchangedCarry(1)), nil},
+			{1, "changes_requested", alice, new("Name the rollback path."), nil},
+			{2, "approved", alice, new(unchangedCarry(1)), nil},
 		}},
 		{"a request for changes whose reason is a whole carry sentence (D2)", 2, []review{
-			{1, "approved", alice, text("Approved."), nil},
-			{2, "changes_requested", alice, text(reopenedCarry(1)), nil},
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "changes_requested", alice, new(reopenedCarry(1)), nil},
 		}},
 		{"a plain approval", 2, []review{
-			{1, "approved", alice, text("Approved."), nil},
+			{1, "approved", alice, new("Approved."), nil},
 			{2, "approved", alice, nil, nil},
 		}},
 		{"a whole sentence whose number is past integer's range", 2, []review{
-			{1, "approved", alice, text("Approved."), nil},
-			{2, "approved", alice, text(answeredCarry("2147483648")), nil},
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new(answeredCarry("2147483648")), nil},
 		}},
 	} {
 		artifactID := document(fmt.Sprintf("case-%d", index+1), tc.versions)
@@ -224,14 +222,14 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 	// insert names the column, and a null it names stays null whatever the reason says.
 	after := document("after", 2)
 	write(previousReleaseReviewInsert, "after the migrations, the release before's plain approval of version 1", after,
-		review{1, "approved", alice, text("Approved."), nil})
+		review{1, "approved", alice, new("Approved."), nil})
 	write(previousReleaseReviewInsert, "after the migrations, the release before's carry of version 1", after,
-		review{2, "approved", alice, text(answeredCarry(1)), carries(1)})
+		review{2, "approved", alice, new(answeredCarry(1)), new(1)})
 	write(`
 		insert into artifact_reviews (id, artifact_id, version, state, kind, actor, reason, ask_id, carries_version)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, null)`,
 		"after the migrations, an insert naming carries_version null with a whole carry sentence", after,
-		review{2, "approved", alice, text(answeredCarry(1)), nil})
+		review{2, "approved", alice, new(answeredCarry(1)), nil})
 
 	held := map[string]*int{}
 	rows, err := store.Pool.Query(ctx, `

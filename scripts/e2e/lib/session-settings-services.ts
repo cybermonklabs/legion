@@ -108,12 +108,17 @@ export class Services {
     });
   }
 
-  async #listener(path: string, body?: object): Promise<unknown> {
+  /** `path` asked of the listener with its shared token: a GET, or a POST of `body`. */
+  async #listenerCall(path: string, body?: object): Promise<{ status: number; body: unknown }> {
     const token = readFileSync(this.#rig.envoyTokenFile, "utf8").trim();
-    const answer = await this.#json(`${this.#rig.envoyUrl}${path}`, {
+    return this.#json(`${this.#rig.envoyUrl}${path}`, {
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body), method: "POST" }),
     });
+  }
+
+  async #listener(path: string, body?: object): Promise<unknown> {
+    const answer = await this.#listenerCall(path, body);
     expect(
       answer.status === 200,
       `the listener answered ${path} with ${answer.status}: ${JSON.stringify(answer.body)}`
@@ -187,17 +192,12 @@ export class Services {
         type: "message.created",
       },
     });
-    const token = readFileSync(this.#rig.envoyTokenFile, "utf8").trim();
-    const refused = await this.#json(`${this.#rig.envoyUrl}/v1/messages/send`, {
-      body: JSON.stringify({
-        idempotency_key: key,
-        message: body,
-        payload,
-        source: "dispatch",
-        target_session: session,
-      }),
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      method: "POST",
+    const refused = await this.#listenerCall("/v1/messages/send", {
+      idempotency_key: key,
+      message: body,
+      payload,
+      source: "dispatch",
+      target_session: session,
     });
     const refusal = refused.body as { error?: string; expected?: unknown } | null;
     expect(

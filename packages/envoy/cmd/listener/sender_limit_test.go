@@ -1183,9 +1183,9 @@ func TestSenderLimitCost(t *testing.T) {
 // proves, else the request's source_session, and only for a message whose source is agent or
 // absent. A message with no sender takes nothing, and so does one from Dispatch, a person (source
 // human) or Envoy itself, with a secrets-broker token or without one. A session's token cannot
-// send under Dispatch's source at all: the route refuses that source from every caller but
-// Dispatch's own principal (publisherSourceRefusal), before the count is read, so the refusal takes
-// nothing either.
+// publish under Dispatch's source at all: the publish route refuses source dispatch from every
+// caller, Dispatch's own principal included, unless the publish carries Dispatch's post
+// (publisherSourceRefusal), before the count is read, so the refusal takes nothing either.
 func TestSenderLimitSenders(t *testing.T) {
 	t.Parallel()
 	t.Run("a sender a secrets-broker token proves is counted and named in the field sender", func(t *testing.T) {

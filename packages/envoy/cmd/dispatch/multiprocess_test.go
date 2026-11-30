@@ -7013,9 +7013,6 @@ func requireAbandoned(t *testing.T, held ...heldRequest) {
 // the send answer "no live session", the live list is empty - and after that it answers as before.
 type fakeListener struct {
 	server *httptest.Server
-	// accountTokenFile is the token file processEnv names as Dispatch's identity at this listener,
-	// which checks no bearer.
-	accountTokenFile string
 
 	mu       sync.Mutex
 	sessions []listenerSession
@@ -7042,7 +7039,6 @@ func startFakeListener(t *testing.T, sessions ...listenerSession) *fakeListener 
 	f := &fakeListener{
 		sessions: sessions, holds: map[listenerRoute]*listenerHold{},
 		takeOverReads: map[string]int{}, gatedSends: map[string]int{},
-		accountTokenFile: writeFile(t, "envoy-account-token", "dispatch-test-account-token\n"),
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(func() {
@@ -7057,13 +7053,14 @@ func startFakeListener(t *testing.T, sessions ...listenerSession) *fakeListener 
 }
 
 // processEnv is what a Dispatch process delivering through this listener is started with: the
-// listener's URL, and an identity of Dispatch's own there (ENVOY_ACCOUNT_TOKEN_FILE), without
-// which Dispatch refuses every send (envoy.ErrNoListenerIdentity). Nothing here shortens the
-// delivery sweep's period: it is a pass of the maintenance loop and runs at production's
+// listener's URL. Its identity of Dispatch's own there, without which Dispatch refuses every send
+// (envoy.ErrNoListenerIdentity), is startDispatchProcessWith's default: a process naming ENVOY_URL
+// and no identity is given an ENVOY_ACCOUNT_TOKEN_FILE. Nothing here shortens the delivery sweep's
+// period: it is a pass of the maintenance loop and runs at production's
 // api.MaintenanceSweepInterval (a minute). A row that waits for that pass takes quickSweepEnv
 // instead.
 func (f *fakeListener) processEnv() map[string]string {
-	return map[string]string{"ENVOY_URL": f.server.URL, "ENVOY_ACCOUNT_TOKEN_FILE": f.accountTokenFile}
+	return map[string]string{"ENVOY_URL": f.server.URL}
 }
 
 // quickMaintenanceSweep is the maintenance loop's period for a row that waits for the delivery

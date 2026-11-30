@@ -5,9 +5,10 @@
 -- version: the rule of 20261130181700 (artifact_review_carried_version), the one the trigger
 -- there gives a review the release before this one writes, so a carry reads the same whichever
 -- side of the migration it was written on. Every other review keeps null, which is what it
--- carries. It writes carries_version alone, a column no release before 20261130181700 reads, so
--- it changes no value any reader had. Its census answers 0, for the reason its census file
--- gives.
+-- carries. The update calls the rule only on an approval whose reason opens with a carry
+-- sentence's first words, the only rows it can answer a version for. It writes carries_version
+-- alone, a column no release before 20261130181700 reads, so it changes no value any reader had.
+-- Its census answers 0, for the reason its census file gives.
 --
 -- It is one statement in a migration of its own, as 20261125144002 is split from 20261125143901,
 -- so the ACCESS EXCLUSIVE lock that 20261130181700's ALTER takes does not stay held while this
@@ -34,4 +35,6 @@
 update artifact_reviews
 set carries_version = artifact_review_carried_version(id, artifact_id, state, actor, reason)
 where carries_version is null
+  and state = 'approved'
+  and reason like 'Carried forward from the approval of version %'
   and artifact_review_carried_version(id, artifact_id, state, actor, reason) is not null;

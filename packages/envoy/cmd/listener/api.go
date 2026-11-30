@@ -982,16 +982,20 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		// Source dispatch and source github are their publishers' own (publisherLanes): a session
 		// reads a message under either as that publisher's. Dispatch's sends carry dispatch, which
-		// is taken from its verified principal alone, as its role mark is; no send carries github.
-		switch strings.TrimSpace(body.Source) {
+		// is taken from its verified principal alone, as its role mark is; no send carries another
+		// publisher's source. Validate took only a source of the schema's, written exactly, so the
+		// source is read here as it stands.
+		switch item.Source {
 		case "dispatch":
 			if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "source"); refusal != "" {
 				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source")
 				return
 			}
-		case "github":
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, publisherSourceRefusal(body.Source), "source")
-			return
+		default:
+			if refusal := publisherSourceRefusal(item.Source); refusal != "" {
+				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
+				return
+			}
 		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
 		if !admitted {

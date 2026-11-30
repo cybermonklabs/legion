@@ -81,7 +81,7 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 			t.Fatalf("flush the probe: %v", err)
 		}
 		route := publishHandler(d, listenerRigLogger(t, "listener"))
-		// publish is one POST /v1/messages/publish of fields, from Dispatch's own verified principal
+		// publish is one POST /v1/messages/publish of body, from Dispatch's own verified principal
 		// where asDispatch is set, as the API auth hands such a request to the route.
 		publish := func(t *testing.T, asDispatch bool, body string) *httptest.ResponseRecorder {
 			t.Helper()
