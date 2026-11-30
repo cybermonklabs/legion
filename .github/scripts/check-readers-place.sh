@@ -80,11 +80,12 @@
 # editor's own focus scroll of a mark or a block (`focusMark` and `focusBlock`,
 # packages/proof-editor/src/lib.ts); and a scroll of a box no place-keeping of the page watches -
 # a popover's, a drawer's or an open panel's own scroll box (features/agent-view/
-# ReferenceTriggers.tsx, features/issue-page/identity-block.ts, components/AnchoredPanel.tsx's
-# `scrollToShow`), and the inline axis of a box, which is how far across it stands rather than
-# where a reader is (components/focus-place.ts's `scrollAcross`). Why each is not the page's
-# place-keeping is written above each site, and only there, since that line is what this check
-# reads.
+# ReferenceTriggers.tsx, features/issue-page/identity-block.ts,
+# `packages/dispatch/web/src/components/AnchoredPanel.tsx#scrollToShow`), and the inline axis of
+# a box, which is how far across it stands rather than where a reader is
+# (`packages/dispatch/web/src/components/focus-place.ts#scrollAcross`). Why each is not the
+# page's place-keeping is written above each site, and only there, since that line is what this
+# check reads.
 # The window is one line rather than the five the fireEvent gate allows, because each of these
 # sites is a statement of its own and the reason has to stand against the site it excuses: a
 # reason five lines up is a reason for whatever was there when it was written.
