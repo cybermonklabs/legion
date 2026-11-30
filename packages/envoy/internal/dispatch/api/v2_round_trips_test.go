@@ -24,6 +24,7 @@ var mintedBlockID = regexp.MustCompile(`#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 // /api/v1 route does. A text the
 // store takes is answered the markdown the /api/v1 route answers, a minted block id aside.
 func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	v2Code := map[string]string{}
 	for _, code := range apicode.All() {
@@ -83,6 +84,7 @@ func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
 // U+0000 (readJSONBodyAllowingNUL, requestBody.TextChecked) and ignores the member, so each answers
 // 200 with the same markdown, and a client that moves to /api/v2 is answered as /api/v1 answers it.
 func TestEachRoundTripIgnoresAU0000InAMemberItDoesNotDeclare(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	const text = "# Plan\n\nShip the **parser**.\n"
 	var first string

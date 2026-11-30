@@ -226,6 +226,51 @@ run_select "$root"
 check "an absent download directory is the same" "$(is "$status" 0)"
 check "and the output directories are written" "$(is "$(find "$root/out" -type d | wc -l)" 3)"
 
+echo "case: a failed listing is not an empty download"
+mkdir "$work/fail-bin"
+for tool in ls find; do
+  printf '#!/usr/bin/env bash\nexit 42\n' > "$work/fail-bin/$tool"
+  chmod +x "$work/fail-bin/$tool"
+  root=$(fixture "$tool-failed")
+  leg "$root" shard-1 1 present
+  set +e
+  stdout=$(PATH="$work/fail-bin:$PATH" "$select_script" "$root/down" "$root/out" "$caller" 2>"$root/err")
+  status=$?
+  set -e
+  check "$tool failure prints no selection (got $status|$stdout)" "$(is "$status|$stdout" '1|')"
+  check "$tool failure names the download directory" "$(contains "$(<"$root/err")" "could not list $root/down")"
+  rm "$work/fail-bin/$tool"
+done
+
+echo "case: each listing of a lone artifact must succeed"
+cat > "$work/fail-bin/find" <<'FIND'
+#!/usr/bin/env bash
+[ "$1" != "$FAIL_LIST" ] || exit 42
+exec "$REAL_FIND" "$@"
+FIND
+chmod +x "$work/fail-bin/find"
+for listing in down out; do
+  root=$(fixture "lone-$listing-failed")
+  lone_leg "$root" shard-1 present
+  if [ "$listing" = down ]; then
+    printf 'stray\n' > "$root/down/notes.txt"
+    fail_list="$root/down"
+  else
+    fail_list=blob-report
+  fi
+  set +e
+  stdout=$(REAL_FIND="$(type -P find)" FAIL_LIST="$fail_list" PATH="$work/fail-bin:$PATH" \
+    "$select_script" "$root/down" "$root/out" "$caller" 2>"$root/err")
+  status=$?
+  set -e
+  check "lone $listing failure prints no selection (got $status|$stdout)" "$(is "$status|$stdout" '1|')"
+  check "lone $listing failure names the unread directory" "$(contains "$(<"$root/err")" "could not list $root/$listing")"
+  if [ "$listing" = down ]; then
+    check "an unread download is not copied" "$(is "$(held "$root" notes.txt)" absent)"
+  fi
+done
+rm "$work/fail-bin/find"
+
 echo "case: the rows file travels with its blob"
 # A leg's rows are the count its log printed, which reading one holds against the merged report.
 # Taking one attempt's blob beside another's rows would report a mismatch that never happened.

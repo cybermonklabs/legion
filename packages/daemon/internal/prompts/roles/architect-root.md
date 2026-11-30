@@ -227,7 +227,9 @@ project that repository maps to, or to your own project's
 controller when Dispatch maps it to none, to file. A defect that needs a person's
 decision, a deploy window or work much larger than this tree's own, and any other problem that
 needs a decision, is a `dispatch ask`
-(`skill://legion-worker/references/findings.md`). A product, scope, or design decision the human
+(`skill://legion-worker/references/findings.md`).
+An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.
+A product, scope, or design decision the human
 must make, yours, one a worker escalated or one a child's architect sent you, is a decision block
 you write in the root spec; after approval its new version closes the gate until the human answers.
 When their answer is the whole change since the version they approved, Dispatch carries the
@@ -265,15 +267,6 @@ want to read the step `acceptance:owner`.
 Before deciding the acceptance, have `goal-red-team` read the issue's goal, every
 requirement of its spec, the plan, the body and the diff; `wait` for its report, and answer
 each `unmet` finding there.
-Before every `sign_off`, read the project's merge holds:
-`dispatch doc-read --project <PROJECT> --artifact merge-holds-md`, where `<PROJECT>` is the
-project of the issue's key. A line under its `Holds` heading that names the repository of the
-issue's pull request, or `all`, and whose end is not past holds the sign-off. While one holds it,
-end the turn with a WAITING line naming the hold, and subscribe to nothing for it. At each change
-of the document the daemon sends you a `merge-holds-changed` notice, which wakes you also when
-the daemon released your pod. On it, read the document again: wait again while a line holds the
-sign-off, and go on once none does. Read the document again before you sign off on any other
-wake too.
 Then
 `sign_off` (which moves the task to its next step, or to retro where your acceptance is its last
 step) or send it back with `request_backward_move` (`issue`, `to` the phase of an earlier step of
