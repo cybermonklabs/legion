@@ -1261,7 +1261,7 @@ export function ProofDocument({
   }, [highlightTerm, page]);
 
   return (
-    <section aria-label="Document editor" className="space-y-4" data-doc-read-only={blocksReadOnly}>
+    <section aria-label="Document editor" className="space-y-4">
       <NameVersionDialog
         error={nameVersion.error}
         onClose={() => {

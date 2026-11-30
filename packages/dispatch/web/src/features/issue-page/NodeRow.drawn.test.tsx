@@ -1487,9 +1487,6 @@ test("before the page's read answers, a chip names another issue's spec as a doc
     { published: publishedNames(new Map(), { asked: [other, own] }) }
   );
   try {
-    const words = view.container.querySelector("[data-node-words]");
-    expect(words).toHaveAttribute("data-trail-in-words");
-    expect(words?.querySelector(":scope > [data-node-trail]")).toBeInTheDocument();
     await waitFor(() => {
       expect(
         [other, own].map(

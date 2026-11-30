@@ -1550,7 +1550,6 @@ function Statement({
       <NodeEdges node={edged} />
     </span>
   ) : null;
-  const inlineTrail = editing === undefined ? trail : null;
   return (
     <div
       aria-level={1}
@@ -1591,7 +1590,6 @@ function Statement({
         <div
           className={`text-[15px] leading-6 ${context ? pageQuietText : pageWordsText}`}
           data-node-words=""
-          data-trail-in-words={inlineTrail === null ? undefined : ""}
           ref={words}
         >
           {editing !== undefined ? (
@@ -1600,7 +1598,7 @@ function Statement({
             <>
               <RowText markdown={node.text} source={node.source} tree={node.tree} />
               {/* A direct child, so the styles draw the trail after the last word. */}
-              {inlineTrail}
+              {trail}
             </>
           )}
         </div>

@@ -400,7 +400,6 @@ const RowCard = memo(function RowCard({
     </span>
   );
   const trailInWords = editing === undefined;
-  const inlineTrail = trailInWords ? trail : null;
   // The view a node's kind tag opens it in, at its own block (R9).
   const tagView = tagFilter(node);
   const tagTo = tagView === undefined ? undefined : presetNodePath(tagView, node);
@@ -473,7 +472,6 @@ const RowCard = memo(function RowCard({
               context ? pageQuietText : own ? pageInkText : pageWordsText
             }`}
             data-node-words=""
-            data-trail-in-words={inlineTrail === null ? undefined : ""}
           >
             {/* The field a new row of Graph takes the reader's typing in until the room's
                 editor is made, in the row's words where that editor will draw its block
@@ -511,7 +509,7 @@ const RowCard = memo(function RowCard({
                 <ChildIssueFacts child={node.child} tabStops={tabStops} />
               </p>
             )}
-            {inlineTrail}
+            {trailInWords ? trail : null}
           </div>
         )}
         {oneLine || trailInWords || trail === null ? null : (
