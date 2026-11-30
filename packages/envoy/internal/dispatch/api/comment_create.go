@@ -1242,7 +1242,7 @@ type issueComment struct {
 // (commentStored) and is never left out of the store: its node and its two base attributes are
 // written as every comment's are. An author graphstore.AuthorOf names nobody of, as Dispatch's
 // system actors are, writes no authored_by and no author's node (graphstore.QueueAuthored), which
-// is what the store census reads off such a row (graphcensus's commentAuthor). It has no
+// is what the store census reads off such a row (graphcensus's authorNode). It has no
 // suggestion, so its row stores no suggestion and no kind (queueCommentRow).
 //
 // The body takes the comment route's own checks (createCommentFor): its line endings become line
