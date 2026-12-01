@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // projectedTables are the tables migration 20261109022248 made projections of the node and
@@ -57,46 +59,55 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 // written is refused inside the statement that writes it, the real write paths leave every row
 // they insert with its node and its tuples from the transaction that inserted the row, and an
 // update of a column a tuple projects carries the transaction of the tuple it appended.
+//
+// The source scan, the read of the schema's migrations and the database half share nothing:
+// neither the scan nor the read opens a database, and the database run writes nothing either of
+// them reads. So each runs as a parallel subtest of its own, beside the other two, and the two
+// that need no database run where the database half skips (storetest.Open skips it without
+// DISPATCH_TEST_DATABASE_URL).
 func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	sources := readProjectionWriters(t)
 	t.Run("every write of a projected row or a projected column sits on the store writer's call path", func(t *testing.T) {
-		requireEveryWriteIsOnTheStorePath(t, sources)
+		t.Parallel()
+		requireEveryWriteIsOnTheStorePath(t, readProjectionWriters(t))
 	})
 	t.Run("no migration writes a projected table", func(t *testing.T) {
+		t.Parallel()
 		requireNoMigrationWritesAProjection(t)
 	})
-
-	run := newProjectionRun(t)
-	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
-		requireNoStoredFunctionWritesAProjection(t, ctx, run)
-	})
-	t.Run("no projected table carries a deferred check", func(t *testing.T) {
-		requireNoDeferredCheckOnAProjection(t, ctx, run)
-	})
-	t.Run("a row naming a node the store does not hold is refused inside the statement", func(t *testing.T) {
-		requireTheForeignKeyRefusesInsideTheStatement(t, ctx, run)
-	})
-	t.Run("every statement of a write runs in the node write's own transaction", func(t *testing.T) {
-		requireOneTransactionPerWrite(t, ctx, run)
-	})
-	t.Run("a failure between the two writes leaves neither side", func(t *testing.T) {
-		requireNeitherSideSurvivesAFailure(t, ctx, run)
-	})
-	// The rows are read before any step of the run updates one: an update moves a row's xmin to
-	// its own transaction, which the row's node need not share, so the reparent below comes after.
-	t.Run("the real write paths leave every row they insert with its node and its tuples", func(t *testing.T) {
-		requireEveryRowHasItsNodeAndTuples(t, ctx, run)
-	})
-	t.Run("a reparent's row carries the transaction of the part_of tuple it appended", func(t *testing.T) {
-		requireAReparentCarriesItsTuplesTransaction(t, ctx, run)
-	})
-	t.Run("no kind outside the list this change moves reached the store", func(t *testing.T) {
-		requireOnlyTheMovedKindsReachedTheStore(t, ctx, run)
-	})
-	t.Run("two writers over one node commit one after the other", func(t *testing.T) {
-		requireTwoWritersOverOneNodeCommitInTurn(t, ctx, run)
+	t.Run("on a database written through the real write paths", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		run := newProjectionRun(t)
+		t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
+			requireNoStoredFunctionWritesAProjection(t, ctx, run)
+		})
+		t.Run("no projected table carries a deferred check", func(t *testing.T) {
+			requireNoDeferredCheckOnAProjection(t, ctx, run)
+		})
+		t.Run("a row naming a node the store does not hold is refused inside the statement", func(t *testing.T) {
+			requireTheForeignKeyRefusesInsideTheStatement(t, ctx, run)
+		})
+		t.Run("every statement of a write runs in the node write's own transaction", func(t *testing.T) {
+			requireOneTransactionPerWrite(t, ctx, run)
+		})
+		t.Run("a failure between the two writes leaves neither side", func(t *testing.T) {
+			requireNeitherSideSurvivesAFailure(t, ctx, run)
+		})
+		// The rows are read before any step of the run updates one: an update moves a row's xmin to
+		// its own transaction, which the row's node need not share, so the reparent below comes after.
+		t.Run("the real write paths leave every row they insert with its node and its tuples", func(t *testing.T) {
+			requireEveryRowHasItsNodeAndTuples(t, ctx, run)
+		})
+		t.Run("a reparent's row carries the transaction of the part_of tuple it appended", func(t *testing.T) {
+			requireAReparentCarriesItsTuplesTransaction(t, ctx, run)
+		})
+		t.Run("no kind outside the list this change moves reached the store", func(t *testing.T) {
+			requireOnlyTheMovedKindsReachedTheStore(t, ctx, run)
+		})
+		t.Run("two writers over one node commit one after the other", func(t *testing.T) {
+			requireTwoWritersOverOneNodeCommitInTurn(t, ctx, run)
+		})
 	})
 }
 
@@ -196,14 +207,23 @@ type projectionSources struct {
 	files   int
 }
 
-// readProjectionWriters parses every non-test Go source of the repository and answers its call
-// graph with the projection writes in it.
+// readProjectionWriters parses every non-test Go source of the repository (repositoryRoot) and
+// answers its call graph with the projection writes in it. It fails t itself on a source it cannot
+// walk to, parse or name.
+//
+// The walk lists the files in its lexical order, and a pool of runtime.GOMAXPROCS(0) workers
+// parses them, each file on its own and without the object resolution nothing of the scan reads
+// (parser.SkipObjectResolution: read takes every name from the syntax itself). The files are
+// recorded one after another in the walk's order, so what the scan records - which of two
+// functions declared under one name takes the suffixed key, the order of its writes - does not
+// depend on the order the pool parsed them in. A file is handed to the pool at most twice the
+// pool's size ahead of the one being recorded, so the scan holds a few syntax trees at a time
+// rather than the repository's.
 func readProjectionWriters(t *testing.T) *projectionSources {
 	t.Helper()
 	root := repositoryRoot(t)
-	sources := &projectionSources{functions: map[string]*sourceFunction{}, byCall: map[string][]string{}}
-	fset := token.NewFileSet()
 	skipped := map[string]struct{}{"node_modules": {}, "vendor": {}, "testdata": {}, ".git": {}, ".jj": {}, "dist": {}, "build": {}}
+	var paths []string
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -217,16 +237,74 @@ func readProjectionWriters(t *testing.T) *projectionSources {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
-		file, err := parser.ParseFile(fset, path, nil, 0)
-		if err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
-		}
-		sources.files++
-		sources.read(fset, file, mustRelative(t, root, path))
+		paths = append(paths, path)
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("read the repository's Go sources: %v", err)
+	}
+
+	type parsedFile struct {
+		path string
+		file *ast.File
+		err  error
+	}
+	type parse struct {
+		path   string
+		parsed chan<- parsedFile
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	var group sync.WaitGroup
+	// The pool is stopped, and then waited for, however the scan ends: a t.Fatal ends it through
+	// runtime.Goexit, which runs these defers as a return does. stop ends the producer when the
+	// scan ends before it has recorded every file, and the producer's close of parses ends the
+	// workers.
+	defer group.Wait()
+	defer stop()
+	workers := runtime.GOMAXPROCS(0)
+	parses := make(chan parse)
+	// queued holds the answer of each file handed to the pool, in the walk's order; its capacity
+	// is how far ahead of the file being recorded the pool may parse.
+	queued := make(chan (<-chan parsedFile), 2*workers)
+	group.Go(func() {
+		defer close(queued)
+		defer close(parses)
+		for _, path := range paths {
+			answer := make(chan parsedFile, 1)
+			select {
+			case queued <- answer:
+			case <-ctx.Done():
+				return
+			}
+			select {
+			case parses <- parse{path, answer}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	})
+	fset := token.NewFileSet()
+	for range workers {
+		group.Go(func() {
+			for next := range parses {
+				file, err := parser.ParseFile(fset, next.path, nil, parser.SkipObjectResolution)
+				next.parsed <- parsedFile{next.path, file, err}
+			}
+		})
+	}
+
+	sources := &projectionSources{functions: map[string]*sourceFunction{}, byCall: map[string][]string{}}
+	for answer := range queued {
+		parsed := <-answer
+		if parsed.err != nil {
+			t.Fatalf("read the repository's Go sources: parse %s: %v", parsed.path, parsed.err)
+		}
+		name, err := filepath.Rel(root, parsed.path)
+		if err != nil {
+			t.Fatalf("read the repository's Go sources: name %s under %s: %v", parsed.path, root, err)
+		}
+		sources.files++
+		sources.read(fset, parsed.file, name)
 	}
 	if sources.files < 100 {
 		t.Fatalf("the scan read %d Go source, which is no repository: it is looking in the wrong place", sources.files)
@@ -1015,7 +1093,8 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 // projectionRun is one database the real write paths wrote: an issue with its spec document, a
 // plain comment, a comment anchored to that document, a comment on a project document, a
 // session's reply to a mention, which is the delivery path's own write, and a project document
-// holding a quote, one of whose paragraphs the run later moves out of that quote.
+// holding a quote, one of whose paragraphs the run later moves out of that quote. Every
+// settlement those writes owed has run, on the run's document clock, before the run is answered.
 type projectionRun struct {
 	handler  http.Handler
 	database *store.Store
@@ -1029,6 +1108,9 @@ type projectionRun struct {
 	projectID string
 	// moverID is the document requireAReparentCarriesItsTuplesTransaction reparents a block of.
 	moverID string
+	// documentClock is the server's document clock, a fake that only a wait for a settlement
+	// moves (awaitSettledOn), so each settlement runs in such a wait and beside no subtest.
+	documentClock *clocktest.Fake
 }
 
 func newProjectionRun(t *testing.T) *projectionRun {
@@ -1048,15 +1130,19 @@ func newProjectionRun(t *testing.T) *projectionRun {
 		}
 	}))
 	t.Cleanup(listener.Close)
-	// The run's pool reports every statement to connectionWatch, so a watched write's statements
-	// are read on the connection each of them ran on, the ones a helper ran outside the
-	// transaction it was handed among them.
+	// The server's document service runs on documentClock, a fake only the run's waits for a
+	// settlement move, so no settlement runs where the run does not wait for one. The run's pool
+	// reports every statement to connectionWatch, so a watched write's statements are read on the
+	// connection each of them ran on, the ones a helper ran outside the transaction it was handed
+	// among them.
+	documentClock := clocktest.New(time.Now())
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: clock, store: storetest.TracedStore(t, storetest.Open(t), connectionWatch{}),
+		documentClock: documentClock,
 	})
 	issue := createInteractionIssue(t, handler, "PROJ", "A projection of its node",
 		"# Spec\n\nA passage the anchor names.\n")
-	run := &projectionRun{handler: handler, database: database, issue: issue.Key, specID: issue.PrimaryArtifactID, project: "PROJ"}
+	run := &projectionRun{handler: handler, database: database, issue: issue.Key, specID: issue.PrimaryArtifactID, project: "PROJ", documentClock: documentClock}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select ref_key from artifacts where id = $1::uuid`, run.specID).Scan(&run.specRef); err != nil {
 		t.Fatalf("read the spec's address: %v", err)
@@ -1094,6 +1180,26 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	}
 	reply := decodeBody[model.Comment](t, answered)
 	run.comments = []string{plain.ID, anchored.ID, ownedComment.ID, mentioned.ID, reply.ID}
+	// Each document the run wrote owes a settlement, and the rows the subtests read are what the
+	// real write paths left, the settlements' among them: the run settles every document before it
+	// is answered, so the subtests read those rows and no settlement runs beside one. The wait reads
+	// the rows the settlements leave the store with: no settlement owed, the block index of each of
+	// the three documents (document_blocks) and the link the project document's citation holds
+	// (block_refs).
+	awaitSettledOn(t, "the run's documents to settle (owed, then the document_blocks rows of the spec, the project document and the mover, then the block_refs rows)", func() (string, bool) {
+		var owed, spec, project, mover, links int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select (select count(*) from doc_settlements_pending),
+			       (select count(*) from document_blocks where artifact_id = $1::uuid),
+			       (select count(*) from document_blocks where artifact_id = $2::uuid),
+			       (select count(*) from document_blocks where artifact_id = $3::uuid),
+			       (select count(*) from block_refs)
+		`, run.specID, run.projectID, run.moverID).Scan(&owed, &spec, &project, &mover, &links); err != nil {
+			t.Fatalf("read the run's settlements owed and its block index rows: %v", err)
+		}
+		return fmt.Sprintf("%d owed; document_blocks: spec %d, project document %d, mover %d; block_refs %d", owed, spec, project, mover, links),
+			owed == 0 && spec > 0 && project > 0 && mover > 0 && links > 0
+	}, documentClock)
 	return run
 }
 
@@ -1865,12 +1971,12 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 	if moved.Code != http.StatusOK || !strings.Contains(moved.Body.String(), `"changed":true`) {
 		t.Fatalf("move the paragraph out of the quote: status=%d body=%s", moved.Code, moved.Body.String())
 	}
-	// The edit's version settles after the edit answers. The tuple its block index appends is
-	// read once it has committed, and the row after it, so both are the reparent's.
-	var asserted []string
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		var err error
-		asserted, err = readStrings(ctx, run.database.Pool, `
+	// The edit's version settles after the edit answers, once the wait moves the run's document
+	// clock to the settlement the edit armed (awaitSettledOn). The tuple its block index appends is
+	// read once it has committed, and the row after it, so both are the reparent's. The wait's
+	// failure prints the tuples it read last and the deadlines left on the clock.
+	asserted := awaitSettledOn(t, "the store to hold a part_of tuple from "+moving.address+" to its document (the tuples' transactions read last)", func() ([]string, bool) {
+		tuples, err := readStrings(ctx, run.database.Pool, `
 			select xmin::text from graph_tuples
 			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = 'artifact' and asserted
 			order by seq
@@ -1878,13 +1984,8 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 		if err != nil {
 			t.Fatalf("read the moved block's part_of tuple to its document: %v", err)
 		}
-		if len(asserted) != 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("15s after the move the store holds no part_of tuple from %s to its document", moving.address)
-		}
-	}
+		return tuples, len(tuples) != 0
+	}, run.documentClock)
 	if len(asserted) != 1 {
 		t.Fatalf("the store holds %d part_of tuples from %s to its document, want the one its reparent appended", len(asserted), moving.address)
 	}
@@ -1952,7 +2053,9 @@ func requireOnlyTheMovedKindsReachedTheStore(t *testing.T, ctx context.Context, 
 
 // requireTwoWritersOverOneNodeCommitInTurn runs two writes over one comment's node at once. The
 // second waits at that node's row until the first commits, both commit, and the census over
-// the projections and the store reads no difference after them.
+// the projections and the store reads no difference after them. That the second waits is read
+// from the database's own state, its backend queued behind the first's transaction
+// (storetest.WaitForQueuedBehind).
 func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
 	before, err := projectionCensus(ctx, run.database)
@@ -1978,35 +2081,30 @@ func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context,
 	if err := graphstore.Write(ctx, first, node(graphstore.StateLive), nil); err != nil {
 		t.Fatalf("the first write: %v", err)
 	}
-	second := make(chan error, 1)
+	// The second write's transaction is begun here, so the run knows its backend; from the moment
+	// the goroutine starts, the goroutine alone uses it.
+	second, err := run.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the second write: %v", err)
+	}
+	secondBackend := second.Conn().PgConn().PID()
+	written := make(chan error, 1)
 	go func() {
-		tx, err := run.database.Pool.Begin(ctx)
-		if err != nil {
-			second <- err
+		if err := graphstore.Write(ctx, second, node(graphstore.StateLive), nil); err != nil {
+			_ = second.Rollback(ctx)
+			written <- err
 			return
 		}
-		if err := graphstore.Write(ctx, tx, node(graphstore.StateLive), nil); err != nil {
-			_ = tx.Rollback(ctx)
-			second <- err
-			return
-		}
-		second <- tx.Commit(ctx)
+		written <- second.Commit(ctx)
 	}()
-	select {
-	case err := <-second:
-		t.Fatalf("the second write over the node finished while the first held it: %v", err)
-	case <-time.After(250 * time.Millisecond):
+	if err, early := storetest.WaitForQueuedBehind(t, first, secondBackend, written); early {
+		t.Fatalf("the second write over the node finished while the first held it, without queueing behind it: %v", err)
 	}
 	if err := first.Commit(ctx); err != nil {
 		t.Fatalf("commit the first write: %v", err)
 	}
-	select {
-	case err := <-second:
-		if err != nil {
-			t.Fatalf("the second write: %v", err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("the second write never finished after the first committed")
+	if err := testwait.Receive(t, "the second write over the node to commit once the first committed", written); err != nil {
+		t.Fatalf("the second write: %v", err)
 	}
 	after, err := projectionCensus(ctx, run.database)
 	if err != nil {
@@ -2081,13 +2179,4 @@ func repositoryRoot(t *testing.T) string {
 		}
 		directory = parent
 	}
-}
-
-func mustRelative(t *testing.T, root, path string) string {
-	t.Helper()
-	relative, err := filepath.Rel(root, path)
-	if err != nil {
-		t.Fatalf("name %s under %s: %v", path, root, err)
-	}
-	return relative
 }

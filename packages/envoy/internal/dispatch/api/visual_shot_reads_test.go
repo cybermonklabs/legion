@@ -29,8 +29,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -251,9 +253,9 @@ func shotReadPaths(c shotCorpus) map[string]string {
 
 // shotRead reads target as the dashboard does, the person signed in with a session cookie as the
 // suite's dev sign-in signs in and the display trees asked for, on a request the tracer records, and waits out the work it detached before it answers, so
-// the statements it took are this read's alone. It waits for the detached work alone: the server's
-// whole background wait (waitBackground) is its shutdown's, after which it closes every live socket
-// that opens with 1012.
+// the statements it took are this read's alone. It waits for the detached work alone, through the
+// shared wait (testwait.Returns): the server's whole background wait (waitBackground) is its
+// shutdown's, after which it closes every live socket that opens with 1012.
 func shotRead(t *testing.T, handler http.Handler, served *server, statements *shotStatements, cookie *http.Cookie, target string) (*httptest.ResponseRecorder, []string) {
 	t.Helper()
 	statements.take()
@@ -263,29 +265,22 @@ func shotRead(t *testing.T, handler http.Handler, served *server, statements *sh
 	request.Header.Set(displayTreesHeader, "1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	served.detached.wait()
+	testwait.Returns(t, "the work the read of "+target+" detached to end", served.detached.wait)
 	return response, statements.take()
 }
 
-// nothingOwed waits until the document service owes no document a settlement, as the visual seed
-// waits before any row draws, and fails naming what it still owes.
-func nothingOwed(t *testing.T, database *store.Store) {
+// settlementsOwed reads the documents owed a settlement (doc_settlements_pending), in order.
+func settlementsOwed(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	var owed []string
-	read := func() bool {
-		rows, err := database.Pool.Query(context.Background(), `select artifact_id::text from doc_settlements_pending order by 1`)
-		if err != nil {
-			t.Fatalf("read the settlements owed: %v", err)
-		}
-		owed, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the settlements owed: %v", err)
-		}
-		return len(owed) == 0
+	rows, err := database.Pool.Query(context.Background(), `select artifact_id::text from doc_settlements_pending order by 1`)
+	if err != nil {
+		t.Fatalf("read the settlements owed: %v", err)
 	}
-	if !testwait.Holds(10*time.Second, 20*time.Millisecond, read) {
-		t.Fatalf("the document service still owes %s a settlement after 10s", strings.Join(owed, ", "))
+	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the settlements owed: %v", err)
 	}
+	return owed
 }
 
 // shotPerson is the person the shot pages are drawn for, signed in with a session cookie.
@@ -482,13 +477,23 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	})
 	broker := newFakeBrokerRig(t)
 	cookies, cookie := shotSignIn(t, database, traced)
+	// The server's document service runs on serverClock, a fake only the waits for nothing owed
+	// below move, so each settlement the corpus's writes arm runs in such a wait.
+	serverClock := clocktest.New(time.Now())
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store:                  traced,
 		envoyURL:               listener.URL,
 		agentSecretsURL:        broker.server.URL,
 		listenerRosterUncached: true,
 		identity:               cookies,
+		documentClock:          serverClock,
 	})
+	// noneOwed reads the documents owed a settlement, for the waits that move the document clocks
+	// until no document is owed one, as the visual seed waits before any row draws.
+	noneOwed := func() ([]string, bool) {
+		owed := settlementsOwed(t, database)
+		return owed, len(owed) == 0
+	}
 	corpus := buildShotCorpus(t, asShotPerson(t, handler, cookie))
 	paths := shotReadPaths(corpus)
 	views := shotLiveViews(corpus.issue)
@@ -525,7 +530,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 			t.Errorf("shotAuthReads runs the sign-in read %s, which %s does not name", route, visualShotReadsFile)
 		}
 	}
-	nothingOwed(t, database)
+	awaitSettledOn(t, "the server's document service to owe no document a settlement (the documents owed one)", noneOwed, serverClock)
 	// Every display tree the corpus's writes stored goes, so the reads find the cache cold, as a
 	// seed written by psql leaves it, and each read stores the trees it builds.
 	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
@@ -553,7 +558,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		if err := read(context.Background()); err != nil {
 			t.Errorf("the sign-in read %s: %v", route, err)
 		}
-		served.detached.wait()
+		testwait.Returns(t, "the work the sign-in read "+route+" detached to end", served.detached.wait)
 		ran := statements.stop()
 		// Both halves of the read are seen: the cookie's resolution reads the person's session
 		// generation, and the feed's head marks the event log (events.Horizon.Mark), so a write by
@@ -624,7 +629,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		statements.watch()
 		client.send(t, LiveSubscribe{Type: "subscribe", Sub: kind, View: view})
 		liveAnswer(t, client, kind)
-		served.detached.wait()
+		testwait.Returns(t, "the work the live view "+kind+" detached to end", served.detached.wait)
 		ran := statements.stop()
 		violations, seen := shotWriteViolations(shotLiveChannel, "the live view "+kind, ran)
 		for _, violation := range violations {
@@ -643,9 +648,11 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	// The room: a page opens the spec and leaves it, and the room writes nothing.
 	// The room is served as a page's socket reaches it, signed in with the cookie, on the traced
 	// pool, by a document service of the test's own: the test server's names no identity for its
-	// sockets.
-	documents := docs.New(docs.Deps{Store: traced, Identity: cookies, Settle: 20 * time.Millisecond})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	// sockets. Its timers run on roomClock, a fake only the waits for nothing owed below move,
+	// beside the server's clock, so the settlement an edit in the room arms runs in such a wait.
+	roomClock := clocktest.New(time.Now())
+	documents := docs.New(docs.Deps{Store: traced, Identity: cookies, Clock: roomClock})
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documents) })
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	roomServer := httptest.NewServer(sockets.serve(documents.ServeHTTP))
 	t.Cleanup(roomServer.Close)
@@ -656,8 +663,8 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	}
 	page.connect(t)
 	page.closeAndWait(t)
-	served.detached.wait()
-	nothingOwed(t, database)
+	testwait.Returns(t, "the work the room's open and close detached to end", served.detached.wait)
+	awaitSettledOn(t, "the room's open and close to leave no document owed a settlement (the documents owed one)", noneOwed, serverClock, roomClock)
 	watched := statements.stop()
 	if len(watched) == 0 {
 		t.Error("the tracer saw no statement while the room loaded: it did not see the room")
@@ -673,8 +680,9 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	page.connect(t)
 	page.appendParagraph(t, "A keystroke the visual guard would have stopped.")
 	page.closeAndWait(t)
-	served.detached.wait()
-	nothingOwed(t, database)
+	testwait.Returns(t, "the work the room's keystroke and close detached to end", served.detached.wait)
+	// The keystroke armed the room's settlement on its fake clock, which only this wait moves.
+	awaitSettledOn(t, "the room's keystroke to leave no document owed a settlement (the documents owed one)", noneOwed, serverClock, roomClock)
 	edited := statements.stop()
 	if !slices.ContainsFunc(violationsOnly(shotWriteViolations(shotRoomChannel, "the spec's room", edited)), func(violation string) bool {
 		return strings.HasPrefix(violation, "the spec's room wrote doc_updates: ")

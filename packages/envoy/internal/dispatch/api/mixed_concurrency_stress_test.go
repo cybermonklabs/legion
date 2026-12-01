@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -18,18 +19,21 @@ import (
 // pooledDocumentHandler serves a Dispatch API whose pool is maxConns wide and whose documents
 // settle after settle, and returns the document service so a test can evict or settle a room.
 func pooledDocumentHandler(t *testing.T, maxConns int32, settle time.Duration) (http.Handler, *docs.Service) {
-	handler, service, _ := pooledDocumentHandlerWith(t, maxConns, settle, nil)
+	handler, service, _ := pooledDocumentHandlerWith(t, maxConns, docs.Deps{Settle: settle}, nil)
 	return handler, service
 }
 
-// pooledDocumentHandlerWith lets a test wrap the document service the API sees, so it can hold
-// one document call open while it arranges the rest of the pool. The service's shutdown at the
-// test's end is waited for with one bound, the test binary's deadline (testwait.Receive): a
-// shutdown a loaded machine runs slowly passes, and one that never returns fails by name.
+// pooledDocumentHandlerWith builds the document service the API sees from deps, with Store set to
+// the maxConns-wide pool it opens, so a test can hand the service a Clock, and lets a test wrap
+// that service, so it can hold one document call open while it arranges the rest of the pool. The
+// service shuts down at the test's end through docstest.Shutdown, under the shared wait's bound
+// (testwait.Context): a shutdown a loaded machine runs slowly passes, and one that never returns
+// fails by name. On a fake Clock that nothing moves, Shutdown's drain budget never ends by itself,
+// so that bound ends the drain there.
 func pooledDocumentHandlerWith(
 	t *testing.T,
 	maxConns int32,
-	settle time.Duration,
+	deps docs.Deps,
 	wrap func(*docs.Service) docs.API,
 ) (http.Handler, *docs.Service, *store.Store) {
 	t.Helper()
@@ -44,11 +48,10 @@ func pooledDocumentHandlerWith(
 		}
 		database.Pool = store.NewPool(pool)
 		t.Cleanup(pool.Close)
-		service = docs.New(docs.Deps{Store: database, Settle: settle})
+		deps.Store = database
+		service = docs.New(deps)
 		t.Cleanup(func() {
-			shut := make(chan error, 1)
-			go func() { shut <- service.Shutdown(context.Background()) }()
-			if err := testwait.Receive(t, "the document service's shutdown", shut); err != nil {
+			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
 		})
