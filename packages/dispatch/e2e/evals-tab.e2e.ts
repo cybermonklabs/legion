@@ -1156,22 +1156,40 @@ const BOX_WIDTHS = [360, 1440] as const;
  *  drawing's, and the heights of the parts it first drew. */
 type SectionHeights = Record<string, { box?: number; drawn?: number; parts?: [string, number][] }>;
 
+/** One layout of a section's box as its size functions traced it (`sectionSizes.ts`'s
+ *  `traceSection`): each part's figure by its name, in the order the box laid them out. */
+type TracedBox = { part: string; height: number }[];
+
+/** Where a box was sized from (`BoxSource`, `sectionSizes.ts`): the layout view, the evals view, or
+ *  views of both. */
+type BoxSource = "layout" | "evals" | "mixed";
+
 // The architect's (c) (dispatch://INFRA-2918/comment/507a422f-1677-45c9-aa32-4be4ed45b6d1):
 // each section below the target cards shows one element of its drawn height before it draws
 // (`sectionBoxes.tsx`, `sectionSizes.ts`), its words' lines counted on a canvas in their own faces
 // at the tab's width (`textLayout.ts`) as Chromium breaks them, held here on the page Chromium lays
 // out as the bench's `boxes` line holds it (evalbench/tab/paint.ts, resized=0): each section's
 // height as the browser laid it out at the last change of the page while its box stood, and at
-// the change that drew it, at each of `BOX_WIDTHS`.
-// SLOW(>=2s): seeds every source, and opens the tab twice.
+// the change that drew it, at each of `BOX_WIDTHS`. The layout view (dispatch://INFRA-2918) is
+// proved here too: `page.goto` takes the boot hold, which keeps the large evals views of the Legion
+// and experiment kinds until the first screen has painted, so the Legion and Logged boxes are first
+// sized from the layout views. The row asserts that each of them was (the source `traceSection`
+// writes beside its parts) and, for every section, that each tile it draws is as tall as the tile
+// its box laid out, as sized from the layout view where it was and at its last layout; the other
+// parts that differ are logged.
 test("each section below the target cards draws at the height of the box it showed, at 360 px and at 1440 px @evals k4", async ({
   page,
 }) => {
   await page.addInitScript(() => {
     const heights: SectionHeights = {};
     // The size functions write each part's figure of a section's box here (`sectionSizes.ts`'s
-    // `traceSection`), and the init script each part's height as the section first draws.
-    Object.assign(window, { __evalsBoxHeights: heights, __evalsBoxParts: {} });
+    // `traceSection`), by section, and, in the sources, by the source each box was sized from; the
+    // init script each part's height as the section first draws.
+    Object.assign(window, {
+      __evalsBoxHeights: heights,
+      __evalsBoxParts: {},
+      __evalsBoxSources: {},
+    });
     const tall = (element: Element | undefined) => element?.getBoundingClientRect().height ?? 0;
     /** A drawn figure's child, by the name the size functions trace it under. */
     const partName = (child: Element, index: number): string => {
@@ -1265,22 +1283,61 @@ test("each section below the target cards draws at the height of the box it show
     const heights = recorded as SectionHeights | null;
     const of = (side: "box" | "drawn") =>
       Object.fromEntries(BOXED_SECTIONS.map((id) => [id, heights?.[id]?.[side] ?? null]));
-    // Where a section is not its box's height, each part that differs: its figure in the box's
-    // layout (`sectionSizes.ts`) beside its height as the section first drew it.
+    // What the size functions traced of each section's box (`sectionSizes.ts`): its latest layout's
+    // parts, and its layouts' parts by the source each was sized from.
     const traced: unknown = await page.evaluate(() =>
       "__evalsBoxParts" in window ? window.__evalsBoxParts : null
     );
-    const boxParts = traced as Record<string, { part: string; height: number }[]> | null;
-    for (const id of BOXED_SECTIONS) {
-      const box = boxParts?.[id] ?? [];
-      const drawn = heights?.[id]?.parts ?? [];
-      const differing = drawn.flatMap(([part, height], index) => {
+    const tracedBySource: unknown = await page.evaluate(() =>
+      "__evalsBoxSources" in window ? window.__evalsBoxSources : null
+    );
+    const boxParts = traced as Record<string, TracedBox> | null;
+    const boxSources = tracedBySource as Record<
+      string,
+      Partial<Record<BoxSource, TracedBox>>
+    > | null;
+    // The Legion and Logged boxes were sized from the layout views, which `page.goto` takes the
+    // hold for, and from no mixture of sources: the evals views' later answer may have taken the
+    // boxes over before their sections drew, so each source's latest layout is kept.
+    for (const id of ["legion", "logged"] as const) {
+      const sources = Object.keys(boxSources?.[id] ?? {});
+      expect(sources, `at ${width} px, the sources the ${id} box was sized from`).toContain(
+        "layout"
+      );
+      expect(sources, `at ${width} px, the sources the ${id} box was sized from`).not.toContain(
+        "mixed"
+      );
+    }
+    /** Each part the section drew that its box laid out differently: its figure in `box`'s layout
+     *  beside its height as the section first drew it. */
+    const differences = (box: TracedBox, drawn: [string, number][]) =>
+      drawn.flatMap(([part, height], index) => {
         const figure = box.filter((one) => one.part === part)[
           drawn.slice(0, index).filter(([name]) => name === part).length
         ];
         return figure?.height === height ? [] : [`${part}: box ${figure?.height} drawn ${height}`];
       });
-      if (differing.length > 0) console.log(`at ${width} px, ${id}:\n  ${differing.join("\n  ")}`);
+    for (const id of BOXED_SECTIONS) {
+      const drawn = heights?.[id]?.parts ?? [];
+      const last = differences(boxParts?.[id] ?? [], drawn);
+      const others = last.filter((line) => !line.startsWith("tile "));
+      if (others.length > 0) console.log(`at ${width} px, ${id}:\n  ${others.join("\n  ")}`);
+      // Soft, so every tile that differs is named.
+      expect
+        .soft(
+          last.filter((line) => line.startsWith("tile ")),
+          `at ${width} px, ${id}'s tiles, its last box`
+        )
+        .toEqual([]);
+      const layoutBox = boxSources?.[id]?.layout;
+      if (layoutBox !== undefined) {
+        expect
+          .soft(
+            differences(layoutBox, drawn).filter((line) => line.startsWith("tile ")),
+            `at ${width} px, ${id}'s tiles, its box as the layout view sized it`
+          )
+          .toEqual([]);
+      }
     }
     // Each section showed its box before it drew, and drew at its height.
     expect(

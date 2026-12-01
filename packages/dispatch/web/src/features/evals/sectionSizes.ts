@@ -89,13 +89,24 @@ interface TracedPart {
   readonly height: number;
 }
 
+/** Where a section's box was sized from (`traceSection`): `layout` when every view the box reads
+ *  came from the layout view (`BoxView.source`, `boxViews.ts`), `evals` when every one came from
+ *  the evals view, `mixed` otherwise. */
+export type BoxSource = "layout" | "evals" | "mixed";
+
 /** Where the page holds `__evalsBoxParts` (the browser row's init script, `e2e/evals-tab.e2e.ts`),
  *  the parts of the section whose box is being laid out, in the order they are laid out: the row
  *  reads them beside the parts the section draws. Null on every other page. */
 let tracing: TracedPart[] | null = null;
 
-/** Starts the trace of section `id`'s box (`tracing`), for its next layout. */
-export function traceSection(id: string): void {
+/**
+ * Starts the trace of section `id`'s box (`tracing`), for its next layout, whose views it was sized
+ * from as `source` says, which is asked only where a trace is kept. Where the page also holds
+ * `__evalsBoxSources`, the trace is kept there too, under the section and that source: each
+ * source's latest layout, so the row reads the figures of the box as the layout view sized it
+ * after the evals view has taken the box over (`boxViews.ts`).
+ */
+export function traceSection(id: string, source: () => BoxSource): void {
   const page: object = globalThis;
   const holder = "__evalsBoxParts" in page ? page.__evalsBoxParts : undefined;
   if (typeof holder !== "object" || holder === null) {
@@ -104,6 +115,12 @@ export function traceSection(id: string): void {
   }
   tracing = [];
   Reflect.set(holder, id, tracing);
+  const sources = "__evalsBoxSources" in page ? page.__evalsBoxSources : undefined;
+  if (typeof sources !== "object" || sources === null) return;
+  const from = source();
+  const kept: unknown = Reflect.get(sources, id);
+  if (typeof kept === "object" && kept !== null) Reflect.set(kept, from, tracing);
+  else Reflect.set(sources, id, { [from]: tracing });
 }
 
 /** `height`, the figure of `part`, written to the trace where one is kept. */

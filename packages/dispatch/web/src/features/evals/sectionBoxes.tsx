@@ -56,6 +56,7 @@ import { useHoldBox } from "./sectionDraw";
 import { useSectionLayout } from "./sectionLayout";
 import {
   type BoxLayout,
+  type BoxSource,
   CUT_PICKER_REM,
   ciGap,
   ciTileHeight,
@@ -439,6 +440,32 @@ function loggedParts(layout: BoxLayout, views: readonly BoxView[]): number[] {
   return views.every((view) => view.status === "painted") ? [sectionNoDataHeight(layout)] : [];
 }
 
+/** The kind of eval each section but Logged reads: its box's view (`legionParts`, `ciParts`,
+ *  `deploysParts`). */
+const READS = { ci: "ci", deploys: "delivery", legion: "legion" } as const satisfies Record<
+  Exclude<LaterSectionId, "logged">,
+  EvalKind
+>;
+
+/** The views section `id`'s box reads. A section but Logged reads the view of its own kind. The
+ *  Logged section reads the evals of every view that holds one (`loggedEvals`); where none does it
+ *  reads every view's state, to say "no data" (`loggedParts`). */
+function viewsReadBy(id: LaterSectionId, views: readonly BoxView[]): readonly BoxView[] {
+  if (id !== "logged") return views.filter((view) => view.kind === READS[id]);
+  const held = views.filter((view) => view.items.length > 0);
+  return held.length > 0 ? held : views;
+}
+
+/** Where the box of section `id` was sized from, for `traceSection`: `layout` when every view it
+ *  reads came from the layout view, `evals` when every one came from the evals view (or it reads
+ *  none), `mixed` otherwise. */
+function sourceOf(id: LaterSectionId, views: readonly BoxView[]): BoxSource {
+  const read = viewsReadBy(id, views);
+  const [first] = read;
+  if (first === undefined) return "evals";
+  return read.every((view) => view.source === first.source) ? first.source : "mixed";
+}
+
 /** The box itself: one element as tall as `parts` one under another `gap-2` apart, as a section
  *  lays them out; nothing where the section draws nothing. */
 function BoxOf({
@@ -483,7 +510,7 @@ function CiBox({
   const lists = useQueries({ queries });
   useHoldBox(lists.some((items) => items.data === undefined && !items.isError));
   if (layout === null) return null;
-  traceSection("ci");
+  traceSection("ci", () => sourceOf("ci", views));
   return <BoxOf id="ci" layout={layout} parts={ciParts(layout, views, lists)} />;
 }
 
@@ -508,7 +535,7 @@ export const SectionBox = memo(function SectionBox({
   useHoldBox(layout === null);
   if (id === "ci") return <CiBox layout={layout} scope={scope} views={views} />;
   if (layout === null) return null;
-  traceSection(id);
+  traceSection(id, () => sourceOf(id, views));
   const parts =
     id === "legion"
       ? legionParts(layout, views)

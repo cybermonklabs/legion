@@ -82,11 +82,13 @@ afterEach(() => {
   localStorage.clear();
 });
 
-/** Unmounts what a row drew and takes the layout's stubs back. */
+/** Unmounts what a row drew, takes the layout's stubs back and the trace's holders off the page. */
 function reset(): void {
   cleanup();
   restoreLayout?.();
   restoreLayout = undefined;
+  Reflect.deleteProperty(globalThis, "__evalsBoxParts");
+  Reflect.deleteProperty(globalThis, "__evalsBoxSources");
 }
 
 /** A row of this file, its sections unmounted and the layout's stubs taken back inside its body. */
@@ -556,4 +558,98 @@ test("a section that draws nothing of its views shows no box", async () => {
   await afterFrameAndTasks();
   expect(drawn.childElementCount).toBe(0);
   expect(box.childElementCount).toBe(0);
+});
+
+/** Section `id`'s box over `boxes` alone, in the tab's column `width` px wide, on a page that keeps
+ *  the trace of its boxes (the browser row's init script, `e2e/evals-tab.e2e.ts`): what the page
+ *  holds once the box is shown, the parts of each section's latest box and the figures of its
+ *  boxes under the source each was sized from. */
+async function tracedBox(
+  id: LaterSectionId,
+  boxes: readonly BoxView[],
+  width = 360
+): Promise<{ parts: Record<string, unknown>; sources: Record<string, Record<string, unknown>> }> {
+  restoreLayout = installTextLayout(width);
+  const parts: Record<string, unknown> = {};
+  const sources: Record<string, Record<string, unknown>> = {};
+  Object.assign(globalThis, { __evalsBoxParts: parts, __evalsBoxSources: sources });
+  const { container } = render(
+    <MemoryRouter>
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <SectionColumn className="flex flex-col">
+          <SectionBox id={id} scope={SCOPE} views={boxes} />
+        </SectionColumn>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await waitFor(() => expect(container.querySelector("[data-section-box]")).not.toBeNull());
+  return { parts, sources };
+}
+
+for (const source of SOURCES) {
+  test(`the Legion box's figures are traced under the source it was sized from, the ${source} view`, async () => {
+    const { parts, sources } = await tracedBox(
+      "legion",
+      boxesOf(legionViews("a step", "unnamed"), source)
+    );
+    expect(Object.keys(sources.legion ?? {})).toEqual([source]);
+    // The box's parts are the trace the latest layout left.
+    expect(sources.legion?.[source]).toBe(parts.legion);
+    expect(JSON.stringify(parts.legion)).toContain('"part":"tile legion-work-time"');
+  });
+}
+
+test("the CI box and the Deploys box say the evals view, the only one they read from", async () => {
+  const ci = await tracedBox("ci", boxesOf([evalsView("ci", [])], "evals"));
+  expect(Object.keys(ci.sources.ci ?? {})).toEqual(["evals"]);
+  reset();
+  const deploys = await tracedBox("deploys", boxesOf([evalsView("delivery", [])], "evals"));
+  expect(Object.keys(deploys.sources.deploys ?? {})).toEqual(["evals"]);
+});
+
+test("the Logged box's source is that of the views that hold an eval, mixed where they differ", async () => {
+  const widget = logged(
+    named(
+      evalItem("widget-size", "experiment", [compared("size", "bytes", { value: 120 }, null)]),
+      "widget size"
+    )
+  );
+  const turns = logged(
+    evalItem("agent-turns", "legion", [
+      compared("turns", "count", { n: 9, value: 4 }, { n: 7, value: 3 }),
+    ])
+  );
+  const delivery = evalsView("delivery", []);
+  const experiment = evalsView("experiment", [widget], null);
+  const legion = evalsView("legion", [turns]);
+  /** The source section Logged's box says over `views`, the evals views of the kinds `held` still
+   *  held, whose layout views have answered (`boxViewsOf`). */
+  const sourceOf = async (views: EvalsViewState[], held: string[]) => {
+    const heldViews = views.filter((view) => held.includes(view.kind));
+    const { sources } = await tracedBox(
+      "logged",
+      boxViewsOf(
+        views.map((view) =>
+          heldViews.includes(view) ? { ...view, status: "subscribed" as const } : view
+        ),
+        heldViews.map(layoutOf)
+      )
+    );
+    const kept = Object.keys(sources.logged ?? {});
+    reset();
+    return kept;
+  };
+  // A view that holds no eval says nothing of the source: the delivery view's is the evals view's.
+  expect(await sourceOf([delivery, experiment], ["experiment"])).toEqual(["layout"]);
+  expect(await sourceOf([delivery, legion, experiment], ["legion", "experiment"])).toEqual([
+    "layout",
+  ]);
+  expect(await sourceOf([delivery, legion, experiment], ["experiment"])).toEqual(["mixed"]);
+  expect(await sourceOf([delivery, legion, experiment], [])).toEqual(["evals"]);
+  // Where none holds an eval, the box says "no data" from every view's state.
+  expect(await sourceOf([delivery, evalsView("experiment", [])], ["experiment"])).toEqual([
+    "mixed",
+  ]);
 });

@@ -3,7 +3,14 @@ import { expect, test } from "bun:test";
 import { boxLayout, COMPARE } from "../../__tests__/evals-fixture";
 import type { ChartModel, ChartRenderer, ChartValue } from "./chart-model";
 import { CategoryBars, PerDayBars, PerDayLine, PerDaySpread, Timing } from "./chart-renderers";
-import { figureHeight, gridHeight, noDataHeight, tileHeight } from "./sectionSizes";
+import {
+  type BoxSource,
+  figureHeight,
+  gridHeight,
+  noDataHeight,
+  tileHeight,
+  traceSection,
+} from "./sectionSizes";
 import { stackHeight } from "./textLayout";
 
 // The heights a section's parts take (dispatch://INFRA-2918, the architect's (c)), each written
@@ -188,4 +195,86 @@ test("below 1280px a caption's buttons and its Compare box take the page's 44 px
   // A title of three lines is taller than the floor: 48 px.
   const long = Array.from({ length: 10 }, (_, index) => `word${index}`).join(" ");
   expect(at(long, 150)).toBe(48 + 8 + 46 + 8 + 44);
+});
+
+/** The holders the browser row's init script puts on the page (`e2e/evals-tab.e2e.ts`). */
+const HOLDERS = ["__evalsBoxParts", "__evalsBoxSources"] as const;
+
+/** What a page that holds some of HOLDERS holds of them. */
+interface Held {
+  __evalsBoxParts?: Record<string, unknown>;
+  __evalsBoxSources?: Record<string, Record<string, unknown>>;
+}
+
+/** Runs `body` on a page that holds `held` of HOLDERS, each an empty object, and returns them as
+ *  `body` left them; the page then holds none. */
+function onPageHolding(held: readonly (typeof HOLDERS)[number][], body: () => void): Held {
+  const kept: Held = {};
+  for (const name of held) {
+    kept[name] = {};
+    Reflect.set(globalThis, name, kept[name]);
+  }
+  try {
+    body();
+  } finally {
+    for (const name of HOLDERS) Reflect.deleteProperty(globalThis, name);
+    // Ends the trace the body left running: a page that holds none keeps none.
+    traceSection("none", () => "evals");
+  }
+  return kept;
+}
+
+test("a box's trace is kept under its section, and, where the page asks for it, under the source it was sized from", () => {
+  const layout = boxLayout(1000);
+  const sized = (id: string, source: BoxSource, parts: number) => {
+    traceSection(id, () => source);
+    tileHeight(layout, [parts], "an-eval");
+  };
+  const kept = onPageHolding(["__evalsBoxParts", "__evalsBoxSources"], () => {
+    // The Legion box is laid out from the layout view, then, once the evals view has painted, from
+    // that, then again from the layout view of another answer: each source keeps its latest.
+    sized("legion", "layout", 110);
+    sized("legion", "evals", 120);
+    sized("legion", "layout", 130);
+    sized("logged", "mixed", 140);
+  });
+  const part = (height: number) => [{ height: 18 + height, part: "tile an-eval" }];
+  expect(kept.__evalsBoxParts).toEqual({ legion: part(130), logged: part(140) });
+  expect(kept.__evalsBoxSources).toEqual({
+    legion: { evals: part(120), layout: part(130) },
+    logged: { mixed: part(140) },
+  });
+  // The latest layout's trace is the one the parts holder holds.
+  const layoutTrace = kept.__evalsBoxSources?.legion?.layout;
+  expect(layoutTrace).toBe(kept.__evalsBoxParts?.legion);
+});
+
+test("a page that holds no sources keeps the parts alone, and asks for no source", () => {
+  const layout = boxLayout(1000);
+  let asked = 0;
+  const kept = onPageHolding(["__evalsBoxParts"], () => {
+    traceSection("legion", () => {
+      asked += 1;
+      return "layout";
+    });
+    tileHeight(layout, [110], "an-eval");
+  });
+  expect(kept.__evalsBoxParts).toEqual({ legion: [{ height: 128, part: "tile an-eval" }] });
+  expect("__evalsBoxSources" in kept).toBe(false);
+  expect(asked).toBe(0);
+});
+
+test("a page that holds neither keeps no trace and asks for no source", () => {
+  const layout = boxLayout(1000);
+  let asked = 0;
+  const kept = onPageHolding([], () => {
+    traceSection("legion", () => {
+      asked += 1;
+      return "layout";
+    });
+    expect(tileHeight(layout, [110], "an-eval")).toBe(128);
+  });
+  expect(kept).toEqual({});
+  expect(asked).toBe(0);
+  for (const name of HOLDERS) expect(name in globalThis).toBe(false);
 });
