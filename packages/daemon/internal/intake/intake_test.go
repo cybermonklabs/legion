@@ -2547,3 +2547,12 @@ func withState(review PullRequestReview, state string) PullRequestReview {
 	review.State = state
 	return review
 }
+
+func TestAMergeGroupEnvelopeIsNoFact(t *testing.T) {
+	t.Parallel()
+	message := []byte(`{"event_id":"merge-group-1","source":"github","source_event_id":"merge-group-1","dedupe_key":"github.merge-group-1","trace_id":"merge-group-1","issued_at":1795000000,"payload_summary":"merge_group checks_requested","topic":"notifications.github.sjawhar.legion.merge_group","payload":"{\"kind\":\"merge_group\",\"action\":\"checks_requested\",\"repo\":\"sjawhar/legion\",\"head_sha\":\"group\",\"head_ref\":\"queue\",\"base_sha\":\"base\",\"base_ref\":\"refs/heads/main\"}"}`)
+	fact, err := decodeMessage("notifications.github.sjawhar.legion.merge_group", "CAPTURE", capturedRepositories, message)
+	if err != nil || fact.Fact != nil || len(fact.Unread) != 0 {
+		t.Fatalf("merge group became a daemon fact or unread state: %v, %v", fact, err)
+	}
+}

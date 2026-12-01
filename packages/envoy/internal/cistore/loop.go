@@ -405,6 +405,14 @@ type summarizer struct {
 	// publishes or its claim is gone. Every wait goes when the cache is emptied for a recreated
 	// bucket, whose records hold none of the claims.
 	verifying map[string]verifyWait
+	// reads holds, for each held record this loop asked Dispatch to read (oweReadLocked), the
+	// snapshot it asked for, how often, and when it asks again (read_requests.go). A key's entry
+	// is dropped when its record settles, leaves the cache or stops waiting on an end, and every
+	// entry when the cache is emptied for a recreated bucket.
+	reads map[string]readAsk
+	// owedReads holds the read requests filing owed (oweReadLocked) and the pass has not written
+	// yet: the pass writes them once it has let mu go (askOwedReads).
+	owedReads []owedRead
 	// verifyTimeout and verifyMaxAsks are verify.go's verifyTimeout and verifyMaxAsks, which a
 	// test shortens.
 	verifyTimeout time.Duration
@@ -434,6 +442,7 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 		held:          map[string]struct{}{},
 		heldLogged:    map[string]heldMark{},
 		verifying:     map[string]verifyWait{},
+		reads:         map[string]readAsk{},
 		verifyTimeout: verifyTimeout,
 		verifyMaxAsks: verifyMaxAsks,
 	}
@@ -459,6 +468,7 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 		z.held = map[string]struct{}{}
 		z.heldLogged = map[string]heldMark{}
 		z.verifying = map[string]verifyWait{}
+		z.reads = map[string]readAsk{}
 	}
 	var waits []string
 	for key, wait := range z.verifying {
@@ -503,6 +513,7 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 	}
 
 	z.logOwed(logger)
+	z.askOwedReads(logger, now)
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	if z.queue.Len() > 0 {
@@ -529,6 +540,7 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 	st, cached := z.store.cached(key)
 	if !cached {
 		delete(z.heldLogged, key)
+		delete(z.reads, key)
 		return cachedRecord{}, false
 	}
 	reason, at := schedule(st, now, z.debounce)
@@ -538,10 +550,12 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 	switch reason.verdict() {
 	case verdictIdle:
 		delete(z.heldLogged, key)
+		delete(z.reads, key)
 	case verdictWait:
 		z.queue.set(key, at)
 	case verdictStuck:
 		z.oweHeldLocked(key, st)
+		z.oweReadLocked(key, st, now)
 	case verdictHeld:
 		z.held[key] = struct{}{}
 		if at := heldLineAt(st); now < at {
@@ -623,7 +637,8 @@ func (line owedLine) headFields() []slog.Attr {
 // the record line's row was made from: the head and its holds (headFields: overflowed, no schema --
 // a head-gated listener's leftover, legacy -- and a claim held, the holds Hash does not take); the
 // check count; each check that is not terminal as name:status (sorted, the first heldRunningNamed,
-// and running_count); each suite that holds it (suiteHolds) as `<id> app=<app id> status=<status>`
+// and running_count); each suite that holds it (suiteHolds) as `<id> app=<app id> status=<status>`,
+// with ` conclusion=<conclusion>` after a completed one (a workflow run waiting for approval),
 // (sorted by id); and whether no check has a run id (no_run_id). It is WARN where the record holds a
 // check and every one is terminal (every_check_finished, as terminal reads it), and INFO otherwise,
 // which a long job and a lost completion both give.
@@ -654,6 +669,9 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 	for i, id := range suiteIDs {
 		suite := st.Suites[id]
 		suites[i] = fmt.Sprintf("%s app=%s status=%s", id, suite.AppID, suite.Status)
+		if suite.Status == "completed" {
+			suites[i] += " conclusion=" + suite.Conclusion
+		}
 	}
 	everyCheckFinished := len(st.Checks) > 0 && runningCount == 0
 	level := slog.LevelInfo
@@ -803,7 +821,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 
 // settlementEnvelope is the checks envelope that settles state, issued at issuedAt.
 func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
-	sum := renderSummary(state)
+	sum := SummaryOf(state)
 	payload, err := json.Marshal(sum)
 	if err != nil {
 		return contracts.Envelope{}, err
