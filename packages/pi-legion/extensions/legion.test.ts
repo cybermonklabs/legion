@@ -2913,6 +2913,12 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
+    // The host starts a run before that run's messages (`agent_start`,
+    // `packages/agent/src/agent-loop.ts:683, 747-756` at the pinned tag), and the start clears the
+    // end it saved for the run it continues (`session/agent-session.ts:5774-5777`), so the hidden
+    // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
+    // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
+    // report.
     test("a phase reminder continuation that starts its turn reports no extra wake", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -2922,6 +2928,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(await worker.settles(text)).toEqual(followUp(STALL_REMINDER));
 
       await worker.ends({ messages, willContinue: true });
+      await worker.starts();
       await worker.arrives({
         message: {
           role: "custom",
@@ -2931,10 +2938,28 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           attribution: "agent",
         },
       });
-      await worker.ends({ messages });
+      const hiddenReply = "WAITING: CI on the pull request";
+      const settledAt = Date.UTC(2026, 11, 1, 6);
+      setSystemTime(new Date(settledAt));
+      try {
+        expect(await worker.settles(hiddenReply)).toBeUndefined();
+        await worker.ends({ messages: [settlingOn(hiddenReply).last_assistant_message] });
+      } finally {
+        setSystemTime();
+      }
 
-      expect(activityReports(worker)).toHaveLength(1);
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      expect(activityReports(worker)).toHaveLength(2);
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: {
+          phase: {
+            nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.waitingMs).toISOString(),
+          },
+        },
+      });
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.waitingMs,
+      ]);
     });
 
     // dispatch://INFRA-264: every turn of that implementer was refused by its provider, and every
