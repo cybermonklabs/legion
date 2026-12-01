@@ -1006,3 +1006,51 @@ func TestAnArtifactRenamedAfterTheCutCarriesItsOldName(t *testing.T) {
 		})
 	}
 }
+
+// A retirement clears the document's role and records the role it held in its document.retired
+// event (docs.RetireDocument), so at a cut before the retirement the document stands with that
+// role and no retired_at, and at a cut after it, with neither.
+func TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	made := when(t, "2026-11-10T09:00:00Z")
+	key := "ASOF-2"
+	w.project("ASOF", "carol", made.Add(-time.Hour))
+	issue := newIssue(key, "ASOF", 2, "A retired plan", made.Add(-time.Hour))
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, issue.CreatedAt)
+	var id string
+	if err := w.database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at, role)
+		values ($1, 'ASOF', 'plan-md', 'plan.md', 'doc', $2, $3, 'plan') returning id::text`, key, w.encode(alice), made).Scan(&id); err != nil {
+		t.Fatalf("insert the plan document: %v", err)
+	}
+	retired := when(t, "2026-11-10T12:00:00Z")
+	w.exec(`update artifacts set retired_at = $2, role = null where id = $1`, id, retired)
+	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, model.DocumentRetiredEventPayload{
+		ArtifactID: id, RefKey: key, Name: "plan.md", Role: "plan", Reason: "folded into the spec",
+	}, retired)
+
+	for _, row := range []struct {
+		cut     string
+		role    any
+		retired bool
+	}{
+		{"2026-11-10T10:00:00Z", "plan", false},
+		{"2026-11-10T13:00:00Z", nil, true},
+	} {
+		t.Run(row.cut, func(t *testing.T) {
+			rows, err := w.database.Pool.Query(atCut(t, row.cut), `select id::text, role, retired_at from artifacts where issue_key = $1`, key)
+			read := scanAll(t, rows, err)
+			if len(read) != 1 || read[0]["id"] != id {
+				t.Fatalf("the shadow's documents of %s at the cut = %v, want the plan document alone", key, read)
+			}
+			if read[0]["role"] != row.role {
+				t.Errorf("the document's role at the cut = %v, want %v", read[0]["role"], row.role)
+			}
+			if got := read[0]["retired_at"] != nil; got != row.retired {
+				t.Errorf("the document is retired at the cut: %t, want %t", got, row.retired)
+			}
+		})
+	}
+}
