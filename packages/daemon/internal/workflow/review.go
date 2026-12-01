@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -994,66 +993,6 @@ func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullReq
 			Lasts: RefusedAtThisHead}
 	}
 	return RoundRefusal{Reason: fmt.Sprintf("footer names %s, not the head %s", head, pr.HeadSHA), Lasts: RefusedAtThisHead}
-}
-
-// ReviewBesideFix is the commit the running review step of issue's task started at, where the
-// task's latest fix (record.Store.LatestFix) has started, ran beside that step's run, and the
-// task's branch stands where that fix left it. The step started while the fix read its job or ran
-// (bindBesideFix), or the fix started while the step ran (tellStepsOfFix); both are marked on the
-// step's start (record.StepStart.BesideFix), so no clock decides it. It is "" otherwise: an issue
-// with no record or no plan rows, one that stands in no step of type review, a run of that step
-// that has ended or names no start commit, a task whose latest fix has not started, a step that
-// started after that fix ended, and a head no fix made.
-//
-// Only while a fix runs does the fix alone push to the task's branch (fixPushSentence,
-// tellStepsOfFix), so only then is a head that moved since the step's start the fix's. Once the
-// fix has ended, the one head it answers for is the head it ended at: anyone may push after that,
-// a person among them, and such a push is no fix's. So a head that is neither the running fix's
-// nor the ended fix's own end leaves the review step beside no fix, and the round goes on as it
-// does without one: the push asks the reviewer for a review of that head (reaskRound), and a
-// review of the commit the step started at is refused there (refusesRound, settleRound).
-//
-// Where the head is the fix's, the review of the commit the step started at decides the step
-// (refusesRound, settleRound), the commit the reviewer read moves to it
-// (record.PhaseRow.ReviewedHead), and the fix's own push re-asks no round (reaskRound). The
-// daemon's read of a pull request's reviews reads it in the transaction that reads the reviewer's
-// session, before it judges one (RefusesRound), so both judge a review beside a fix alike.
-func (e *Engine) ReviewBesideFix(ctx context.Context, tx pgx.Tx, issue string) (string, error) {
-	recorded, err := e.store.Issue(ctx, tx, issue)
-	if err != nil || recorded == nil {
-		return "", err
-	}
-	return e.reviewBesideFix(ctx, tx, *recorded)
-}
-
-// reviewBesideFix is ReviewBesideFix of issue as the fact's transaction holds it.
-func (e *Engine) reviewBesideFix(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil || !w.Stored {
-		return "", err
-	}
-	step, ok := standingStep(w, issue)
-	if !ok || step.typ != plan.TypeReview || step.place.Kind != record.PlaceStep {
-		return "", nil
-	}
-	start, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
-	if err != nil || start.Run != record.RunOpen || start.StartCommit == "" {
-		return "", err
-	}
-	fix, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
-	if err != nil || fix == nil || fix.StartedAt == nil || start.BesideFix != fix.Fix {
-		return "", err
-	}
-	if fix.State != record.FixRunning {
-		pr, err := e.store.PullRequest(ctx, tx, issue.Key)
-		if err != nil {
-			return "", err
-		}
-		if _, head := taskHead(pr); head == "" || head != fix.EndHead {
-			return "", nil
-		}
-	}
-	return start.StartCommit, nil
 }
 
 // ReviewerSession is the session of issue's reviewer, the session a review-App review's Legion

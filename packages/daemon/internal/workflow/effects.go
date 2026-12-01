@@ -1643,26 +1643,6 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return resumeText(issue, at), nil
 }
 
-// stepStanding is where the work of the worker of issue's phase stands on w (standingPart), with
-// the daemon's lines of a fix and of the task's CI after the standing's own (fixLines): a step
-// beside a fix that reads its job or runs is told the fix's, and an implementation step of a task
-// that takes a fix the checks that fail at the head. A transition's start (start), a held phase's
-// retry (restart) and every resume (resumeTaskOn) compose their task from it, so each of those
-// starts of a step beside a fix carries the same lines. A parent's return out of awaiting_children
-// (ReturnFromChildren) composes its task from standingPart alone, so it carries none of them.
-func (e *Engine) stepStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (Standing, error) {
-	at, err := e.standingPart(ctx, tx, issue, w)
-	if err != nil {
-		return Standing{}, err
-	}
-	beside, err := e.fixLines(ctx, tx, issue, w)
-	if err != nil {
-		return Standing{}, err
-	}
-	at.lines += beside
-	return at, nil
-}
-
 // baseMergeRun is the tester's rule for every round of a parent (dispatch://INFRA-3320 R12 and
 // R14): the head is tested merged with the tip of the pull request's base branch once that tip
 // carries each needed child's merge, in a checkout of the tester's own that it never pushes, and

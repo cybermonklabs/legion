@@ -174,30 +174,6 @@ func (e *Engine) mergeForwardAfterFix(ctx context.Context, tx pgx.Tx, key string
 	return nil
 }
 
-// takeOwedMerge makes the implementer's owed merge forward of the head the fix of pass opens at the
-// fix's own work, in the transaction that opens it (openFix), before its job is read or its task
-// is delivered: an ask of that head to the implementer that has not landed (owedMerge) takes the
-// fix's name (record.MergeForward.Fix). The fix's task tells it to make that merge first, in its
-// own working copy, and push it with its one end push (fixTask), so the fix stays the one writer
-// of the task's branch: the ask's own messages end undelivered (leftMergeForwardAt), its landing
-// is the fix's (mergeForwardLanded), and no completion fence is made of it (mergedForwardRefusal).
-func (e *Engine) takeOwedMerge(ctx context.Context, tx pgx.Tx, pass *fixPass, number int) error {
-	if owedMerge(pass.pr, pass.head) == nil {
-		return nil
-	}
-	taken := *pass.pr.MergeForward
-	taken.Fix = &record.MergeForwardFix{Generation: pass.issue.Generation, Task: pass.w.Task, Number: number}
-	pr := *pass.pr
-	pr.MergeForward = &taken
-	if err := e.putPullRequest(ctx, tx, pr); err != nil {
-		return err
-	}
-	pass.pr = &pr
-	e.logOnCommit(ctx, "workflow: a fix takes the merge forward its implementer owes", "issue", pass.issue.Key, "task", pass.w.Task,
-		"fix", number, "pullRequest", pr.Number, "head", taken.Head, "base", taken.Base, "askedIn", taken.Phase)
-	return nil
-}
-
 // owedMerge is the merge forward the implementer owes at head on pr: the record's ask of head to
 // the implementer that has not landed, which a fix of the task may take as its own (takeOwedMerge)
 // or holds already; nil for none.
