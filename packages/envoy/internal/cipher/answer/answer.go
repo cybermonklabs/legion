@@ -437,7 +437,8 @@ func (n *SecretNames) AppendFields(fields []any) []any {
 // caller, which a reader of the log filters on by name: Middleware writes the line of the API port
 // and of the edge by it and the airlock's proxy port its own, so each names each field alike and
 // in one order. No alert this repository describes reads the line: the operate guide's alert on
-// refusals reads broker_answers_total{outcome="refused"}, which counts the same answers.
+// refusals reads broker_answers_total{outcome="refused",port!="edge"}, which counts each answer the
+// line records on the private ports; the edge also counts the refusals it writes no line for.
 type RefusalLine struct {
 	// ID is the answer's id, which the answer carries in its X-Broker-Answer-Id header.
 	ID string

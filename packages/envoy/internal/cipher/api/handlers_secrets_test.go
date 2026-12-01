@@ -234,8 +234,8 @@ func TestARereadNamesTheTypeItServes(t *testing.T) {
 
 // TestARereadWhoseRequestEndedLogsNoError pins that a session's reread whose request ended before
 // it finished - its caller went away, or its deadline passed - is answered 503 REQUEST_ENDED
-// without the ERROR line "broker: reread secret failed", which reports the store's failures, as
-// the miss path logs nothing for one, while a reread Secrets Manager itself fails for a caller
+// without the ERROR line "broker: reread secret failed", which reports the broker's own failures,
+// as the miss path logs nothing for one, while a reread Secrets Manager itself fails for a caller
 // still waiting is still that 500 and that line. A request that ends during the value read of a
 // type secret's version the pod has not decoded, once the metadata read has served the secret,
 // ended before the reread finished too: it is that 503, not a 200 answering for a value nobody

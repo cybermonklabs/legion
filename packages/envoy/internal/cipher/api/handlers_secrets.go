@@ -192,7 +192,7 @@ const RereadAcceptedReason = "the reread was taken; this broker says what it ser
 // session's reread whose request ended first - its caller went away, or its deadline passed - is
 // the request's failure, not the broker's, so it logs nothing, as the miss path logs nothing for
 // one: anyone can end a request, and the "broker: reread secret failed" line must report only the
-// store's failures to whoever reads the broker's ERROR lines. The peers are told on the 200, and on
+// broker's own failures to whoever reads its ERROR lines. The peers are told on the 200, and on
 // the 503 of a reread whose request ended during its value read alone (policy.ErrValueUnchecked),
 // which has already put the tags it read in force here.
 func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
