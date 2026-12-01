@@ -925,7 +925,7 @@ func commitTimedOut(ctx context.Context, readOnly bool, err error) error {
 
 // ErrRequestEnded is a commit never started, because the request that would have made it had
 // already ended - its client went away, or its own deadline passed - and nothing it wrote is worth
-// the locks and the event horizon a commit holds while it runs, for an answer nobody will read.
+// the locks and the event horizon a commit holds while it runs, for a request that has ended.
 // Nothing was committed, which a caller may rely on; the caller's deferred rollback ends the
 // transaction. It wraps the context's own error (CommitRefusal), so the API answers a request
 // whose client went away as it answers any other failure of such a request
