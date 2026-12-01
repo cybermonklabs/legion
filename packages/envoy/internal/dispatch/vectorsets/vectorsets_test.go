@@ -592,6 +592,46 @@ func TestReloadReadsAMoveFromTheCurrentSetToTheNext(t *testing.T) {
 	}
 }
 
+// Two reloads run at once - the listener's, on the notification a move makes (Follow), and the
+// counts loop's, after each fold - so one can read the catalog before the move is recorded and
+// publish after the other published it. The state the process keeps is the move: search never
+// reads the current set again once it has read the next one (publish).
+//
+// The control is a publication that stores whatever it read: the older read lands last and the
+// state reads the current set again.
+func TestAReloadThatReadNoMoveLeavesTheMoveAnotherPublished(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	sets := register(t, database, Setup{
+		Current: key("azure:example.services.ai.azure.com/embed-v-4-0", itemblocks.TextOne, 1536),
+		Next:    key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 1024),
+	})
+	state := sets.State()
+	// What a reload that started before the move reads, which it has yet to publish.
+	before, err := loadState(ctx, database.Pool, sets.currentID, sets.nextID)
+	if err != nil {
+		t.Fatalf("read the state before the move: %v", err)
+	}
+	if before.Moved {
+		t.Fatal("the read before the move read a move, so this test shows nothing")
+	}
+	mustExec(t, database, `insert into embedding_set_moves (from_set_id, to_set_id, to_lacking, to_failed, from_failed) values ($1, $2, 0, 0, 0)`,
+		state.Current.ID, state.Next.ID)
+	if err := sets.Reload(ctx); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if moved := sets.State(); !moved.Moved {
+		t.Fatalf("the reload after the move read the state %+v, want the move", moved)
+	}
+
+	sets.publish(before)
+	if after := sets.State(); !after.Moved || *after.Read() != *state.Next {
+		t.Errorf("after the older reload published, the state is %+v and search reads %s, want the move kept and the next set %s read",
+			after, after.Read(), state.Next)
+	}
+}
+
 // windowedDocument is one document the backfill row below windows: its id, and the markdown and
 // blocks the window arm windows it from (docs.windowDocument hands refs.WriteDocumentWindows the
 // same).
@@ -973,7 +1013,7 @@ func TestTheSetCountsEqualARecountAfterRandomWrites(t *testing.T) {
 	if kept, counted := keptClasses(t, database, sets[0]), countedClasses(t, database, sets[0]); maps.Equal(kept, counted) {
 		t.Fatalf("control: the counts %v equal the rows' %v after a write no trigger saw, so the comparison cannot fail", kept, counted)
 	}
-	if err := Recount(ctx, database, sets[0]); err != nil {
+	if err := recount(ctx, database, sets[0]); err != nil {
 		t.Fatalf("recount %s: %v", sets[0], err)
 	}
 	if kept, counted := keptClasses(t, database, sets[0]), countedClasses(t, database, sets[0]); !maps.Equal(kept, counted) {

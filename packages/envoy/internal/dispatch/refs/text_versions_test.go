@@ -1230,6 +1230,67 @@ func TestTheBackfillRewritesNothingItMarked(t *testing.T) {
 	}
 }
 
+// The backfill marks no owner a delete has taken. It marks from one snapshot of the state tables,
+// so a delete that commits after that snapshot is one its insert cannot see and the owner's
+// forget trigger cannot have cleaned up (embedding_windows_forget): the mark would be left for an
+// owner the window arm never lists, since each of its reads joins the state row, and no write
+// could clear it, so the set would never be recorded filled and search would never move to it.
+// The page takes each owner's state row FOR KEY SHARE, so the delete and the backfill are
+// ordered either way round (setOwnerPages).
+//
+// The two are held in lockstep: a delete of the comment takes its state row, by the cascade from
+// the comment itself, and holds it; the backfill queues behind that row; the delete commits, and
+// the backfill, under READ COMMITTED, finds the row gone and marks nothing of it. The control is
+// a page that takes no row lock: it never queues, and it leaves a mark of the gone comment.
+func TestTheBackfillMarksNoOwnerADeleteHasTaken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture := newTextVersionFixture(t)
+	pool := fixture.database.Pool
+	set := registerTextVersionSet(t, pool, textVersionSet{itemblocks.TextTwo, 1024})
+	comment := fixture.owner(t, ItemComment.WindowKind(), onAnIssue)
+
+	remove, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remove.Rollback(ctx)
+	if _, err := remove.Exec(ctx, `delete from comments where id = $1::uuid`, comment.id); err != nil {
+		t.Fatalf("delete the comment: %v", err)
+	}
+
+	connection, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Release()
+	var pid uint32
+	if err := connection.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	backfilled := make(chan error, 1)
+	go func() {
+		_, err := MarkSetWindowOwners(ctx, connection, set, 7)
+		backfilled <- err
+	}()
+	if err, answered := storetest.WaitForQueuedBehind(t, remove, pid, backfilled); answered {
+		t.Fatalf("the backfill answered (%v) without waiting for the state row of the comment being deleted", err)
+	}
+	if err := remove.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the backfill", backfilled); err != nil {
+		t.Fatalf("the backfill: %v", err)
+	}
+	marks := setMarks(t, pool, set)
+	if len(marks) == 0 {
+		t.Fatal("the backfill marked nothing at all, so a mark of the deleted comment would show nothing")
+	}
+	if slices.Contains(marks, comment.row.kind+" "+comment.ownerKey) {
+		t.Errorf("the backfill marked the deleted comment: %v", marks)
+	}
+}
+
 // A window write takes the marks it deletes in the mark order every statement takes them in,
 // (set_id, kind, owner_key) (migration 20261130135509's header, embedding_windows_owed), so while
 // it waits for an owner's mark in one set it holds none of that owner's marks in a later set, and

@@ -81,12 +81,8 @@ const indexStates = `
 	from pg_index i join pg_class c on c.oid = i.indexrelid
 	where i.indrelid = to_regclass('public.embedding_set_rows') and c.relname = any($1)`
 
-// indexed reads, for each of indexes, whether pg_index holds it valid and ready.
-func indexed(ctx context.Context, q querier, indexes []Index) (map[string]bool, error) {
-	names := make([]string, len(indexes))
-	for i, index := range indexes {
-		names[i] = index.Name
-	}
+// indexed reads, for each index of names, whether pg_index holds it valid and ready.
+func indexed(ctx context.Context, q querier, names []string) (map[string]bool, error) {
 	rows, err := q.Query(ctx, indexStates, names)
 	if err != nil {
 		return nil, err
@@ -103,11 +99,11 @@ func indexed(ctx context.Context, q querier, indexes []Index) (map[string]bool, 
 	return states, nil
 }
 
-// allStand reports whether states, as indexed reads them, holds every one of indexes valid and
+// allStand reports whether states, as indexed reads them, holds every index of names valid and
 // ready.
-func allStand(indexes []Index, states map[string]bool) bool {
-	for _, index := range indexes {
-		if !states[index.Name] {
+func allStand(names []string, states map[string]bool) bool {
+	for _, name := range names {
+		if !states[name] {
 			return false
 		}
 	}
@@ -119,16 +115,19 @@ func allStand(indexes []Index, states map[string]bool) bool {
 // indexes no build has made yet, is not indexed. The embeddings store's set, whose indexes its
 // migrations build, has no index of IndexStatements and is always indexed.
 func Indexed(ctx context.Context, database *store.Store, set Set) (bool, error) {
-	indexes := IndexStatements(set)
-	states, err := indexed(ctx, database.Pool, indexes)
+	names := IndexNames(set)
+	states, err := indexed(ctx, database.Pool, names)
 	if err != nil {
 		return false, fmt.Errorf("read whether the indexes of %s stand: %w", set, err)
 	}
-	return allStand(indexes, states), nil
+	return allStand(names, states), nil
 }
 
 // IndexNames is the name of each index of IndexStatements(set), none for the embeddings store's
-// set, as IndexesStand takes them.
+// set, as IndexesStand takes them and as indexed and allStand read them: it is the one builder of
+// that list. It is never nil: IndexesStand binds it as a text[] and compares
+// pg_catalog.cardinality of it, which a NULL would make unknown rather than true, so a nil slice
+// would leave the embeddings store's set never filled and never moved to.
 func IndexNames(set Set) []string {
 	indexes := IndexStatements(set)
 	names := make([]string, len(indexes))
@@ -194,6 +193,14 @@ const liveSetsOfTheNewStore = selectSets + ` where store = 'embedding_set_rows' 
 // them, and answers the first failure. It runs at boot (cmd/dispatch), so a set registered then
 // takes its indexes while it is still empty, and again on each later call.
 //
+// It reads the live sets and their indexes on the pool first and returns where every index
+// stands, which is every call of a deployment whose sets are built, the default deployment's with
+// no set of the new store among them: a build takes a connection out of the pool, so a call that
+// has nothing to build would otherwise cost that connection's set-up and close at each recheck
+// (embedqueue's maintainSets, every identityRecheckInterval). The read under the lock below
+// stands: a builder of another process can build between the two, and only the one under the lock
+// decides what this call builds.
+//
 // It builds on a connection of its own, out of the pool and closed when it returns, under
 // indexBuilderLock (lockIndexBuilder), with the session the migration runner pins for a concurrent
 // build (pgmigrate.PinIndexBuildSession: each lock wait bounded at pgmigrate.IndexBuildLockTimeout,
@@ -202,6 +209,21 @@ const liveSetsOfTheNewStore = selectSets + ` where store = 'embedding_set_rows' 
 // built again rather than skipped by IF NOT EXISTS (pgmigrate.DropLeftoverIndex, the runner's own
 // recovery).
 func BuildIndexes(ctx context.Context, database *store.Store) error {
+	live, err := LiveSets(ctx, database)
+	if err != nil {
+		return fmt.Errorf("build the vector sets' indexes: %w", err)
+	}
+	var names []string
+	for _, set := range live {
+		names = append(names, IndexNames(set)...)
+	}
+	states, err := indexed(ctx, database.Pool, names)
+	if err != nil {
+		return fmt.Errorf("build the vector sets' indexes: read whether they stand: %w", err)
+	}
+	if allStand(names, states) {
+		return nil
+	}
 	pooled, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		return fmt.Errorf("build the vector sets' indexes: %w", err)
@@ -229,7 +251,7 @@ func BuildIndexes(ctx context.Context, database *store.Store) error {
 	signIn := database.Pool.Config().BeforeConnect
 	for _, set := range sets {
 		indexes := IndexStatements(set)
-		states, err := indexed(ctx, conn, indexes)
+		states, err := indexed(ctx, conn, IndexNames(set))
 		if err != nil {
 			return fmt.Errorf("build the indexes of %s: %w", set, err)
 		}

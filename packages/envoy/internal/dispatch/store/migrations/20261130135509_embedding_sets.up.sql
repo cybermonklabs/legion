@@ -71,13 +71,19 @@
 --     The trigger on the state tables marks one owner a row, so a statement that sets
 --     windows_owed_at on several owners takes their marks in the order it writes their rows, which
 --     is not the mark order: an update takes its rows in no set order, and the trigger takes an
---     owner's marks of every set before the next owner's. Each runtime statement that does - the
+--     owner's marks of every set before the next owner's. A runtime statement that does - the
 --     restore of an issue's withdrawn asks (docs.WriteRestoredAsks) and of decided asks' wordings
 --     (docs' restoreWordings), whose updates of asks mark each ask through asks_item_blocks_owed
---     (item_blocks_owe), and rebuild-refs' marks of every comment, message and ask
---     (refs.RebuildAll) - first takes the marks of the owners it is about to mark, in its own
+--     (item_blocks_owe) - first takes the marks of the owners it is about to mark, in its own
 --     transaction, in the mark order (embedding_windows_owe_owners), so each mark the trigger then
---     writes is one the transaction holds already and waits for nobody.
+--     writes is one the transaction holds already and waits for nobody. Such a statement takes
+--     the marks before the state rows, the order no live writer of one item takes them in, so it
+--     may take no owner's state row that a live writer holds while it waits: these two write
+--     asks the writer of one ask never writes, the asks of an issue being restored. A statement
+--     over every item of a kind writes the rows in the order of their ids instead, which for one
+--     kind is the order of their owner keys, and leaves the marks to the trigger
+--     (refs.RebuildAll): it takes each state row before that row's marks, as a live writer does,
+--     and its marks in the mark order's last column.
 --   - embedding_set_moves, the record of a move of search from one set to the next, at most one for
 --     each pair, with the counts it was decided on (vectorsets.Move), which the coverage route
 --     answers as its last_move.
@@ -113,8 +119,9 @@
 --     the new store set_id names, with the owner's project resolved as embeddings_enqueue_window
 --     resolves it. refs' window statement calls it for each set that is owed the owner's windows,
 --     each with the window's text at that set's text version.
---   - embedding_set_enqueue_issue(key, title), an issue's text into every live set of the new
---     store, each at the text of its own version.
+--   - embedding_set_enqueue_issue(key, title, spec), an issue's text into every live set of the
+--     new store, each at the text of its own version. Its caller reads the spec, which it needs
+--     for the embeddings store's text too, so the markdown is read and detoasted once a write.
 --   - embeddings_enqueue_issue and embeddings_enqueue_issue_spec, 0140's trigger functions: each
 --     still calls embeddings_enqueue exactly as 0140 does, then sends the issue to every live set
 --     of the new store. A build before this one runs the same triggers, so its issue writes reach
@@ -158,8 +165,8 @@
 -- Every name the new bodies hold is written with its schema, and every function they call with
 -- pg_catalog, as 20261124011834 writes its own: these functions run under the caller's
 -- search_path. The two replaced trigger bodies keep 0140's own line, unqualified, for the
--- embeddings store, and the two replaced enqueue bodies keep 20261109120000's statements as they
--- are.
+-- embeddings store, with the spec it reads held in a variable the send to the new store takes
+-- too, and the two replaced enqueue bodies keep 20261109120000's statements as they are.
 --
 -- What it locks. Each create trigger takes SHARE ROW EXCLUSIVE on its table and holds it to the
 -- commit, and the alter table takes ACCESS EXCLUSIVE on server_processes: a read of the four state
@@ -407,20 +414,19 @@ begin
 end $$;
 
 -- An issue's text into every live set of the new store, each at its own text version, in the order
--- of their ids. The spec is read once, and only where such a set lives.
-create function public.embedding_set_enqueue_issue(p_key text, p_title text) returns void
+-- of their ids, from the spec its caller read for the embeddings store's text: the markdown is
+-- read and detoasted once a write, whichever trigger made it.
+create function public.embedding_set_enqueue_issue(p_key text, p_title text, p_spec text) returns void
 language plpgsql as $$
 declare
-  v_spec text;
   v_project text;
 begin
   perform 1 from public.embedding_sets s where s.store = 'embedding_set_rows' and s.dropped_at is null;
   if not found then
     return;
   end if;
-  v_spec := public.issue_embedding_spec(p_key);
   v_project := public.embeddings_owner_project_key('issue', p_key);
-  perform public.embedding_set_enqueue(s.id, 'issue', p_key, public.embedding_issue_text(s.text_version, p_key, p_title, v_spec), null, v_project)
+  perform public.embedding_set_enqueue(s.id, 'issue', p_key, public.embedding_issue_text(s.text_version, p_key, p_title, p_spec), null, v_project)
   from public.embedding_sets s
   where s.store = 'embedding_set_rows' and s.dropped_at is null
   order by s.id;
@@ -430,9 +436,11 @@ end $$;
 -- owners whose context names a changed title (embedding_windows_owe_issue). 0073's trigger runs it
 -- on an update of the title whether or not the title changed, so the marks wait for a change.
 create or replace function embeddings_enqueue_issue() returns trigger language plpgsql as $$
+declare
+  v_spec text := issue_embedding_spec(new.key);
 begin
-  perform embeddings_enqueue('issue', new.key, issue_embedding_text(new.title, issue_embedding_spec(new.key)));
-  perform public.embedding_set_enqueue_issue(new.key, new.title);
+  perform embeddings_enqueue('issue', new.key, issue_embedding_text(new.title, v_spec));
+  perform public.embedding_set_enqueue_issue(new.key, new.title, v_spec);
   if tg_op = 'UPDATE' then
     if old.title is distinct from new.title then
       perform public.embedding_windows_owe_issue(new.key);
@@ -447,13 +455,15 @@ create or replace function embeddings_enqueue_issue_spec() returns trigger langu
 declare
   v_key text;
   v_title text;
+  v_spec text;
 begin
   select i.key, i.title into v_key, v_title
   from artifacts a join issues i on i.key = a.issue_key
   where a.id = new.artifact_id and a.is_primary;
   if found then
-    perform embeddings_enqueue('issue', v_key, issue_embedding_text(v_title, issue_embedding_spec(v_key)));
-    perform public.embedding_set_enqueue_issue(v_key, v_title);
+    v_spec := issue_embedding_spec(v_key);
+    perform embeddings_enqueue('issue', v_key, issue_embedding_text(v_title, v_spec));
+    perform public.embedding_set_enqueue_issue(v_key, v_title, v_spec);
   end if;
   return new;
 end;

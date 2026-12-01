@@ -46,8 +46,11 @@ func embeddingsClasses(identity string) string {
 // embeddings store's set), the catalog's rows of the two sets and pg_index (IndexesStand), and no
 // row of the sets themselves, and inserts the move only where:
 //
-//   - the next set is filled (embedding_sets.filled_at, which Fold records) and neither set is
-//     dropped;
+//   - the next set is filled (embedding_sets.filled_at, which Fold records), no owner is owed its
+//     windows in it (noOwnerOwed, Fold's own check, read again here because filled_at is recorded
+//     once and never cleared: a rename or a retitle after it marks an owner whose windows the set
+//     holds at the name or the title before, and the move must wait for that owner's write), and
+//     neither set is dropped;
 //   - every index of the next set that its reads need stands valid in pg_index: the base indexes
 //     of IndexStatements, the HNSW index and the B-tree on kind and project (case B of
 //     dispatch://INFRA-5538's plan: main makes no per-project index);
@@ -97,6 +100,7 @@ func moveStatement(current, next Set, identity string) (string, []any) {
 	   and exists (select 1 from public.embedding_sets s where s.id = ` + nextID + ` and s.filled_at is not null and s.dropped_at is null)
 	   and exists (select 1 from public.embedding_sets s where s.id = ` + currentID + ` and s.dropped_at is null)
 	   and ` + IndexesStand(names) + `
+	   and ` + noOwnerOwed(nextID) + `
 	on conflict (from_set_id, to_set_id) do nothing
 	returning to_lacking`, args
 }

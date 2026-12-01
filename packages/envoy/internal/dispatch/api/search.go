@@ -2042,13 +2042,14 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	} else {
 		// Each flag is read only where it can change the statement: a filtered search runs the
 		// joined one whatever the fill has reached, and a search naming no project runs the
-		// unscoped one, so neither pays for the progress row's savepoint. The choice is made over
-		// this search's own kinds, so a request naming a kind runs the scope it would have run
-		// anyway with that kind's rows left out, rather than one choice overriding the other.
+		// unscoped one, so neither pays for the progress row's savepoint, which a set of the new
+		// store pays for in no search (projectKeysFilled). The choice is made over this search's
+		// own kinds, so a request naming a kind runs the scope it would have run anyway with that
+		// kind's rows left out, rather than one choice overriding the other.
 		filtered := parameters.filtered()
 		statements := parameters.kinds.statementsOf(read.Set)
 		several := parameters.projectScope() == searchSeveralProjects
-		filled := !filtered && (parameters.project != "" || several) && embeddingProjectKeysFilled(ctx, tx)
+		filled := !filtered && (parameters.project != "" || several) && projectKeysFilled(ctx, tx, read.Set)
 		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
 		if several {
 			statement, shape = meaningStatementForSeveral(statements, filled, filtered)
@@ -2213,6 +2214,20 @@ func embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool {
 		return degraded(err)
 	}
 	return done
+}
+
+// projectKeysFilled is whether the rows of set carry the project_key a project-scoped meaning
+// statement reads: the fill's progress for the embeddings store's set
+// (embeddingProjectKeysFilled), and true for a set of the new store, whose every writer labels
+// the row as it writes it (embedding_set_enqueue of migration 20261130135509, embedqueue's
+// insertMissingIssuesStatement). Nothing fills that store, so a set of it pays none of the
+// probe's round trips, and the statement a search of it runs is the scoped one from its first
+// row.
+func projectKeysFilled(ctx context.Context, tx pgx.Tx, set vectorsets.Set) bool {
+	if set.Store == vectorsets.SetRowsStore {
+		return true
+	}
+	return embeddingProjectKeysFilled(ctx, tx)
 }
 
 // embeddingProjectKeysFilledLockWait bounds the progress read's wait for the one lock it can

@@ -30,10 +30,27 @@ const (
 	azureKeyNames = "DISPATCH_AZURE_EMBED_KEY_FILE or DISPATCH_AZURE_EMBED_KEY"
 	// azureKeylessNames is the keyless form of Azure credential, as a refusal names it.
 	azureKeylessNames = "DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE"
-	// maxEmbedSize is the most dimensions a vector set holds, the bound vectorsets.Register
-	// keeps: pgvector indexes a vector of at most 2,000.
-	maxEmbedSize = 2000
 )
+
+// bedrockEmbedSizes are the sizes Bedrock's Cohere Embed v4 answers, the sizes it documents for
+// the request's output_dimension (embed.WithDimension): a Bedrock embedder asked for any other
+// size fills no row of its vector set, so boot refuses it. Azure's deployments each have their
+// own sizes, which only the deployment knows, so there the bound is vectorsets.MaxDimension
+// alone.
+var bedrockEmbedSizes = []int{256, 512, 1024, 1536}
+
+// embedSizeList is sizes as a refusal names them, "256, 512, 1024 or 1536", built from the list
+// itself so the two cannot drift.
+func embedSizeList(sizes []int) string {
+	names := make([]string, len(sizes))
+	for i, size := range sizes {
+		names[i] = strconv.Itoa(size)
+	}
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+}
 
 // azureKeyVariables are the key form of Azure credential, the bare row and its _FILE form: the
 // current embedder's rows, which a next Azure embedder signs in with too.
@@ -105,7 +122,8 @@ var (
 // that is missing or not an absolute https URL with a host and no query or fragment, a quota that
 // is missing or not a positive integer, for the next embedder a deployment that is missing, a key
 // file that is unreadable or blank, both credential forms, neither, or part of the keyless one;
-// and a size that is not an integer from 1 to 2,000, a text version other than 1 or 2 and a floor
+// and a size that is not an integer from 1 to 2,000, or, on Bedrock, not one of the sizes Cohere
+// Embed v4 answers (bedrockEmbedSizes), a text version other than 1 or 2 and a floor
 // that is not a number from 0 to 1. The shared Azure sign-in it reads but never refuses: whichever
 // of the embedders and the answerer is azure reads those three rows, so refusing them is
 // resolveAnswerer's, which knows every place. It calls nothing, so a model service or a sign-in
@@ -201,13 +219,19 @@ func resolveNextEmbedder(env settingValues, place string) (*embedderConfig, erro
 
 // readEmbedderSet reads the rows of the vector set the embedder of rows fills into cfg: its size,
 // main's 1,536 when unset (embed.DefaultDimension); its text version, main's text when unset
-// (itemblocks.TextOne); and its floor, main's when unset (vectorsets.DefaultFloor).
+// (itemblocks.TextOne); and its floor, main's when unset (vectorsets.DefaultFloor). A size past
+// what a set holds is refused for either place, and one Bedrock's model does not answer is
+// refused under Bedrock, naming the sizes it does (bedrockEmbedSizes).
 func readEmbedderSet(env settingValues, rows embedderRows, cfg embedderConfig) (embedderConfig, error) {
 	cfg.Size, cfg.TextVersion, cfg.Floor = embed.DefaultDimension, itemblocks.TextOne, vectorsets.DefaultFloor
 	if size := strings.TrimSpace(env.get(rows.size)); size != "" {
 		n, err := strconv.Atoi(size)
-		if err != nil || n < 1 || n > maxEmbedSize {
-			return embedderConfig{}, fmt.Errorf("%s=%q (expected an integer from 1 to %d, the size of the embedder's vectors)", rows.size, size, maxEmbedSize)
+		if err != nil || n < 1 || n > vectorsets.MaxDimension {
+			return embedderConfig{}, fmt.Errorf("%s=%q (expected an integer from 1 to %d, the size of the embedder's vectors)", rows.size, size, vectorsets.MaxDimension)
+		}
+		if cfg.Place == embed.PlaceBedrock && !slices.Contains(bedrockEmbedSizes, n) {
+			return embedderConfig{}, fmt.Errorf("%s=%q, where Bedrock's Cohere Embed v4 answers %s: give it one of those sizes, or another place (%s)",
+				rows.size, size, embedSizeList(bedrockEmbedSizes), rows.place)
 		}
 		cfg.Size = n
 	}

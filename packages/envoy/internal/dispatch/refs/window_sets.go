@@ -208,11 +208,7 @@ func windowPayload(kind, ownerKey string, windows []itemblocks.Window) ([]byte, 
 // write reads that it is owed its windows for its marks alone, so it writes the marked sets and no
 // window of the embeddings store (readWindowTargets).
 func DocumentsMarkedWindows(ctx context.Context, q Queryer, after string, limit int) ([]string, error) {
-	rows, err := q.Query(ctx, documentsMarkedWindowsQuery, after, limit)
-	if err != nil {
-		return nil, fmt.Errorf("list the documents a vector set is owed the windows of: %w", err)
-	}
-	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	documents, err := loadSourceIDs(ctx, q, documentsMarkedWindowsQuery, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list the documents a vector set is owed the windows of: %w", err)
 	}
@@ -250,11 +246,7 @@ func ItemsMarkedWindows(ctx context.Context, q Queryer, kind ItemKind, after str
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, itemsMarkedWindowsQuery(kind, tables), kind.WindowOwnerKey(after), limit)
-	if err != nil {
-		return nil, fmt.Errorf("list the %ss a vector set is owed the windows of: %w", kind, err)
-	}
-	items, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	items, err := loadSourceIDs(ctx, q, itemsMarkedWindowsQuery(kind, tables), kind.WindowOwnerKey(after), limit)
 	if err != nil {
 		return nil, fmt.Errorf("list the %ss a vector set is owed the windows of: %w", kind, err)
 	}
@@ -301,6 +293,17 @@ type markedOwners struct {
 // generation of a mark a write made, which a window write that read it is about to delete. It
 // answers how many owners the page took, how many it marked, and the last owner's id, where the
 // next page starts.
+//
+// The page takes each owner's state row FOR KEY SHARE, which is what keeps it from marking an
+// owner that is gone. The delete of an owner takes that row FOR UPDATE and its marks with it
+// (embedding_windows_forget), and a delete committed after this statement's snapshot is one the
+// insert cannot see and the forget cannot have deleted: the mark would be left for an owner no
+// window arm lists, since each arm joins the state row, and no write could ever clear it, so the
+// set would never be recorded filled (vectorsets' recordFilled) and never moved to. With the
+// lock the two are ordered: either the delete waits for this page and takes the mark it made, or
+// this page waits for the delete and, under READ COMMITTED, finds the row gone and marks nothing.
+// KEY SHARE is the weakest lock that a delete conflicts with, and no update of the state row
+// does: a window write clears windows_owed_at on the row while a page holds it, as it does now.
 func setOwnerPages() []markedOwners {
 	pages := []markedOwners{{
 		kind: DocumentWindowKind,
@@ -313,6 +316,7 @@ func setOwnerPages() []markedOwners {
 				where v.artifact_id > $2::uuid
 				  and (v.version is not null or held.block is not null)
 				order by v.artifact_id limit $3
+				for key share of v
 			),
 			marked as (
 				insert into embedding_windows_owed (set_id, kind, owner_key)
@@ -340,6 +344,7 @@ func setOwnerPages() []markedOwners {
 					where s.` + tables.item + ` > $2::uuid
 					  and (s.body_sha256 is not null or held.block is not null)
 					order by s.` + tables.item + ` limit $3
+					for key share of s
 				),
 				marked as (
 					insert into embedding_windows_owed (set_id, kind, owner_key)

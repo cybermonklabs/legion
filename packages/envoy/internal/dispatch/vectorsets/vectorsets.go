@@ -67,6 +67,11 @@ const (
 	embeddingsDimension   = 1536
 )
 
+// MaxDimension is the most dimensions a vector set holds: pgvector indexes a vector of at most
+// 2,000, and embedding_sets.dimension is checked against the same bound (migration
+// 20261130135509). Register keeps it, and cmd/dispatch refuses a configured size past it.
+const MaxDimension = 2000
+
 // DefaultFloor is the floor of a set whose embedder is configured with none (Key.Floor): main's,
 // the lowest cosine similarity a meaning row may score to be ranked at all. Below it a row is noise,
 // not a weak match, and letting it through would put a row the query means nothing to on the page,
@@ -203,14 +208,33 @@ func (s *Sets) IDs() []int64 {
 }
 
 // Reload reads the process's sets from the catalog again, and whether a move from its current set
-// to its next one is recorded, and stores what it read for State to answer.
+// to its next one is recorded, and publishes what it read for State to answer (publish).
 func (s *Sets) Reload(ctx context.Context) error {
 	state, err := loadState(ctx, s.database.Pool, s.currentID, s.nextID)
 	if err != nil {
 		return err
 	}
-	s.state.Store(state)
+	s.publish(state)
 	return nil
+}
+
+// publish stores state unless the state published is a later read of the process's two sets: a
+// reload that read no move leaves a published move as it stands. Two reloads run at once - the
+// listener's on a move's notification (Follow) and the counts loop's after each fold - and
+// either may publish after the other read, so without this the older read would overwrite the
+// newer and search would move back to the current set until the next reload. A set's identity,
+// text version and size never change and a move is recorded once and never deleted, so Moved is
+// the one field of a State that moves, and it moves one way.
+func (s *Sets) publish(state *State) {
+	for {
+		published := s.state.Load()
+		if published != nil && published.Moved && !state.Moved {
+			return
+		}
+		if s.state.CompareAndSwap(published, state) {
+			return
+		}
+	}
 }
 
 // RecordIssuesFilled records that set, a set of the new store, holds a row for every issue at its
@@ -224,6 +248,18 @@ func RecordIssuesFilled(ctx context.Context, database *store.Store, set Set) err
 		return fmt.Errorf("record that %s holds every issue: %w", set, err)
 	}
 	return nil
+}
+
+// IssuesFilled reads whether set is recorded as holding a row for every issue
+// (RecordIssuesFilled). embedqueue's recheck reads it to leave out the step that would build
+// every issue's text again (repairsStaleIssues).
+func IssuesFilled(ctx context.Context, database *store.Store, set Set) (bool, error) {
+	var filled bool
+	if err := database.Pool.QueryRow(ctx,
+		`select issues_filled_at is not null from public.embedding_sets where id = $1`, set.ID).Scan(&filled); err != nil {
+		return false, fmt.Errorf("read whether %s holds every issue: %w", set, err)
+	}
+	return filled, nil
 }
 
 // registrationLock is the transaction advisory lock Register takes before it reads the catalog, so
@@ -258,9 +294,9 @@ func Register(ctx context.Context, database *store.Store, setup Setup) (*Sets, e
 		if configured.key.Identity == "" {
 			return nil, fmt.Errorf("register the %s embedder's vector set: it names no identity", configured.role)
 		}
-		if dimension := configured.key.Dimension; dimension < 1 || dimension > 2000 {
-			return nil, fmt.Errorf("register the %s embedder %s's vector set: %d dimensions, where a set holds 1 to 2,000",
-				configured.role, configured.key.Identity, dimension)
+		if dimension := configured.key.Dimension; dimension < 1 || dimension > MaxDimension {
+			return nil, fmt.Errorf("register the %s embedder %s's vector set: %d dimensions, where a set holds 1 to %d",
+				configured.role, configured.key.Identity, dimension, MaxDimension)
 		}
 		if client := configured.key.Embedder; client != nil && client.Identity() != configured.key.Identity {
 			return nil, fmt.Errorf("register the %s embedder %s's vector set: its client embeds under the identity %s",

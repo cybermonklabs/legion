@@ -753,18 +753,19 @@ func (s *server) relatedMeaningSearch(
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	// The flag is read only where it can change the statement, as search reads it
-	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
-	filled := project != "" && embeddingProjectKeysFilled(ctx, tx)
+	// (runMeaningSearch): a check naming no project runs the unscoped one either way, and a set
+	// of the new store needs no read of it (projectKeysFilled).
+	filled := project != "" && projectKeysFilled(ctx, tx, read.Set)
 	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(read.Set, project, filled), project, picked, excluded,
 		embed.Literal(vector), read.Floor, read.Embedder.Identity())
 }
 
 // relatedMeaningStatementFor is the meaning statement over set for a check of project, filled
-// being what embeddingProjectKeysFilled answered in the check's own transaction: the unscoped one,
-// whose arms carry no project predicate, where no project is named; the scoped one, whose meaning
-// arms read `e.project_key = $2`, where one is named and the fill has labelled the rows stored
-// before that column; and the joined one, whose arms read the owner each of them joins, until
-// it has - which is the only one of the three a row the fill has not reached can answer.
+// being what projectKeysFilled answered for that set in the check's own transaction: the unscoped
+// one, whose arms carry no project predicate, where no project is named; the scoped one, whose
+// meaning arms read `e.project_key = $2`, where one is named and the fill has labelled the rows
+// stored before that column; and the joined one, whose arms read the owner each of them joins,
+// until it has - which is the only one of the three a row the fill has not reached can answer.
 // Search picks among the same three the same way (meaningStatementFor); meaningProjectScope
 // argues why there are three statements rather than one predicate.
 //

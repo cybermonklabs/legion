@@ -192,8 +192,9 @@ var vectorSetReaders = map[string]map[string]string{
 		"recountSet": "the one set of the new store it names as $1, of embedding_set_rows: the set's classes, which its recount counts from its rows",
 	},
 	"internal/dispatch/vectorsets/drop.go": {
-		"deleteSetRows":          "the one dropped set of the new store it names as $1, of embedding_set_rows: the next batch of the set's rows, which the drop deletes",
-		"embeddingsStoreToEmpty": "the embeddings store's set alone, of every model: whether the table still holds a row once that set is dropped, which the drop then truncates",
+		"deleteSetRows":             "the one dropped set of the new store it names as $1, of embedding_set_rows: the next batch of the set's rows, which the drop deletes",
+		"droppedSetsHoldingStorage": "every dropped set of the new store, of embedding_set_rows: whether each still holds a row of its own, which the drop reads to take the storage away from those alone and leave every other dropped set as it stands",
+		"embeddingsStoreToEmpty":    "the embeddings store's set alone, of every model: whether the table still holds a row once that set is dropped, which the drop then truncates",
 	},
 	meaningReadersPath + "20261124011834_search_coverage_counts.up.sql": {
 		"search_coverage_issue_refresh":             "the embeddings store's set alone: an issue's row, whose vector, model and dead flag class the issue's coverage state row",

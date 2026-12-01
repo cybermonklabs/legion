@@ -746,16 +746,9 @@ func main() {
 	// migration 20261130135509): the current embedder's and the next embedder's, each at the text
 	// version, size and floor its settings give it (vectorSetKey); the current embedder at main's
 	// text, size and floor, the settings' defaults, registers the embeddings store's set; and none
-	// with no embedder. Search and the related-item check take one snapshot of these
-	// sets for each request (api.Deps.VectorSets): the set they read, the client that embeds their
-	// query, never wrapped for search, and its floor. A
-	// set of the new store that holds no counts, as a set restored from a night does, is recounted
-	// before the process serves, so no count of it is read before it is counted; every live set
-	// of the new store takes the indexes it lacks from the builder, which runs beside the rest of
-	// the boot because a concurrent build waits for every older transaction; and every live set of
-	// the new store not yet marked marks every owner the window arm would take for it, whose
-	// windows the arm then writes in it, beside the rest of the boot too, since that backfill pages
-	// through the deployment's owners.
+	// with no embedder. Search and the related-item check take one snapshot of these sets for each
+	// request (api.Deps.VectorSets): the set they read, the client that embeds their query, never
+	// wrapped for search, and its floor.
 	var vectorSetup vectorsets.Setup
 	if embedder != nil {
 		vectorSetup.Current = vectorSetKey(boot.Embedder, embedder)
@@ -768,19 +761,13 @@ func main() {
 		slog.Error("dispatch: register the vector sets", "error", err)
 		os.Exit(1)
 	}
-	// One embedding queue for each vector set this process registered, each filled by the embedder
-	// configured for that set, at that embedder's limits (embedqueue.Run, below): the current
-	// embedder's set, the next embedder's beside it where one is configured, and none with no
-	// embedder. Each holds the process's sets, so the coverage loop of
-	// the current set's queue keeps every set at each recheck: the indexes a set lacks, the owners a
-	// set has not marked, and the drop of each set no live process names.
-	var embeddingQueues []embedqueue.Deps
-	if current := vectorSets.State().Current; current != nil {
-		embeddingQueues = append(embeddingQueues, embedqueue.Deps{Store: database, Embedder: embedder, Set: *current, Sets: vectorSets})
-	}
-	if next := vectorSets.State().Next; next != nil {
-		embeddingQueues = append(embeddingQueues, embedqueue.Deps{Store: database, Embedder: nextEmbedder, Set: *next, Sets: vectorSets})
-	}
+	// What the registered sets owe the boot. A set of the new store that holds no counts, as a set
+	// restored from a night does, is recounted before the process serves, so no count of it is
+	// read before it is counted; every live set of the new store takes the indexes it lacks from
+	// the builder, which runs beside the rest of the boot because a concurrent build waits for
+	// every older transaction; and every live set of the new store not yet marked marks every
+	// owner the window arm would take for it, whose windows the arm then writes in it, beside the
+	// rest of the boot too, since that backfill pages through the deployment's owners.
 	if err := vectorsets.RecountUncounted(ctx, database); err != nil {
 		slog.Error("dispatch: recount the vector sets that hold no counts", "error", err)
 		os.Exit(1)
@@ -795,6 +782,21 @@ func main() {
 			slog.Error("dispatch: mark the owners of the new vector sets owed their windows", "error", err)
 		}
 	}()
+	// One embedding queue for each vector set this process registered, each filled by the embedder
+	// configured for that set, at that embedder's limits (embedqueue.Run, below): the current
+	// embedder's set, the next embedder's beside it where one is configured, and none with no
+	// embedder. Each holds the process's sets, so the coverage loop of the current set's queue
+	// keeps every set at each recheck: the indexes a set lacks, the owners a set has not marked,
+	// and the drop of each set no live process names. The two sets are read from one state, the
+	// snapshot every reader of the sets takes (vectorsets.Sets.State).
+	var embeddingQueues []embedqueue.Deps
+	registeredSets := vectorSets.State()
+	if registeredSets.Current != nil {
+		embeddingQueues = append(embeddingQueues, embedqueue.Deps{Store: database, Embedder: embedder, Set: *registeredSets.Current, Sets: vectorSets})
+	}
+	if registeredSets.Next != nil {
+		embeddingQueues = append(embeddingQueues, embedqueue.Deps{Store: database, Embedder: nextEmbedder, Set: *registeredSets.Next, Sets: vectorSets})
+	}
 
 	// answerer is nil where the deployment configured no model, which newAnswerer logs: the
 	// server boots and says it cannot answer. A shape it could not build from is a refusal to
@@ -1225,15 +1227,15 @@ func main() {
 	// place to embed needs no other wiring change and no person-run step to cover existing content.
 	// Each gets a rate-limited wrapper around its set's client, the current set's being the same
 	// client the current set's key holds unwrapped above (embedder, which api.Deps.VectorSets'
-	// snapshot hands search): the
-	// queues are the only embedqueue callers, and pacing only their calls - never a live search
-	// request's own query embedding, which always goes straight through the unwrapped client - is
-	// what keeps saturating background work from taking live search down with it (LEGION-549 round
-	// 5; embed.RateLimitedEmbedder's own doc comment has the AIMD mechanism and the headroom this
-	// leaves). Deps.Paced makes the wrapper and keeps it as the queue's pace, so the pace's wait
-	// renews the queue's claim on the rows it waits to embed, and a canary that meets an outage
-	// backs the pace off. Each queue reserves its tokens from its embedder identity's bucket, so the
-	// queues of two sets on one deployment stay inside that deployment's background share together.
+	// snapshot hands search): the queues are the only embedqueue callers, and pacing only their
+	// calls - never a live search request's own query embedding, which always goes straight
+	// through the unwrapped client - is what keeps saturating background work from taking live
+	// search down with it (LEGION-549 round 5; embed.RateLimitedEmbedder's own doc comment has
+	// the AIMD mechanism and the headroom this leaves). Deps.Paced makes the wrapper and keeps
+	// it as the queue's pace, so the pace's wait renews the queue's claim on the rows it waits
+	// to embed, and a canary that meets an outage backs the pace off. Each queue reserves its
+	// tokens from its embedder identity's bucket, so the queues of two sets on one deployment
+	// stay inside that deployment's background share together.
 	// The queues start before this process registers below; the embeddings store's set's queue
 	// embeds and drops only while its embedder's identity is the active one, which every process
 	// decides from the live registry rows (embedqueue, active.go), so a process configured with

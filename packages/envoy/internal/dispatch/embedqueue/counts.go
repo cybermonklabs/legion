@@ -262,9 +262,11 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 // that is (vectorsets.Fold), then, for a process configured with a current and a next set (Sets),
 // the move from the one to the other (vectorsets.Move), all in one transaction, so the move reads
 // the counts the fold left. Once that transaction ends it reads the process's sets again
-// (vectorsets.Sets.Reload), a move another process recorded among them: each fold is one tick of
-// that state's reload, beside the notification of a move (vectorsets.Sets.Follow). A failed reload
-// is logged and the next fold reads it again.
+// (vectorsets.Sets.Reload) while a move from its current set to its next one is not read yet: each
+// fold is one tick of that state's reload, beside the notification of a move
+// (vectorsets.Sets.Follow). A failed reload is logged and the next fold reads it again. A process
+// with no next set, and one whose move it has read, reads nothing again: a set's identity, text
+// version and size never change, and the move is the one thing a reload could find.
 func (d CountsDeps) fold(ctx context.Context) error {
 	c := d.clock()
 	deadline := c.Now().Add(coverageFoldTimeout)
@@ -292,8 +294,10 @@ func (d CountsDeps) fold(ctx context.Context) error {
 		state := d.Sets.State()
 		d.log().Info("dispatch embedqueue: search moved to the next vector set", "from", state.Current.ID, "to", state.Next.ID)
 	}
-	if reloadErr := d.Sets.Reload(ctx); reloadErr != nil && ctx.Err() == nil {
-		d.log().Error("dispatch embedqueue: read the vector sets again after a fold", "error", reloadErr)
+	if state := d.Sets.State(); state == nil || (state.Next != nil && !state.Moved) {
+		if reloadErr := d.Sets.Reload(ctx); reloadErr != nil && ctx.Err() == nil {
+			d.log().Error("dispatch embedqueue: read the vector sets again after a fold", "error", reloadErr)
+		}
 	}
 	return err
 }

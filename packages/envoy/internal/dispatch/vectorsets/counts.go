@@ -36,12 +36,20 @@ const unfilledSets = selectSets + ` s
 	  and s.marked_at is not null and s.issues_filled_at is not null
 	order by s.id`
 
+// noOwnerOwed is the condition that no owner is owed its windows in the set whose id is the SQL
+// expression id: recordFilled's check, which the move reads again for the set it moves to
+// (moveStatement), since filled_at is recorded once and a rename or a retitle can mark an owner
+// after it.
+func noOwnerOwed(id string) string {
+	return `not exists (select 1 from public.embedding_windows_owed o where o.set_id = ` + id + `)`
+}
+
 // recordFilled records set $1 filled (embedding_sets.filled_at) while no owner is owed its windows
 // in it. The first record stands.
-const recordFilled = `
+var recordFilled = `
 	update public.embedding_sets s set filled_at = now()
 	where s.id = $1 and s.filled_at is null
-	  and not exists (select 1 from public.embedding_windows_owed o where o.set_id = s.id)`
+	  and ` + noOwnerOwed("s.id")
 
 // Fold folds the delta rows of every set of the new store into its counts (foldSetDeltas), then
 // records filled each live set whose indexes stand in pg_index (indexed), whose owners were all
@@ -61,12 +69,12 @@ func Fold(ctx context.Context, tx pgx.Tx) error {
 		return fmt.Errorf("read the vector sets not filled yet: %w", err)
 	}
 	for _, set := range sets {
-		indexes := IndexStatements(set)
-		states, err := indexed(ctx, tx, indexes)
+		names := IndexNames(set)
+		states, err := indexed(ctx, tx, names)
 		if err != nil {
 			return fmt.Errorf("read whether the indexes of %s stand: %w", set, err)
 		}
-		if !allStand(indexes, states) {
+		if !allStand(names, states) {
 			continue
 		}
 		if _, err := tx.Exec(ctx, recordFilled, set.ID); err != nil {
@@ -101,10 +109,10 @@ const recountSet = `
 	on conflict (set_id, kind, matched, dead) do update set items = excluded.items
 	where embedding_set_counts.items is distinct from excluded.items`
 
-// Recount counts every class of set from its rows again (recountSet), in one transaction under the
+// recount counts every class of set from its rows again (recountSet), in one transaction under the
 // counts lock, bounded by recountBound. A load that fired no trigger, such as a restore of a
 // night, which the count triggers never saw, is counted by it.
-func Recount(ctx context.Context, database *store.Store, set Set) error {
+func recount(ctx context.Context, database *store.Store, set Set) error {
 	ctx, cancel := context.WithTimeout(ctx, recountBound)
 	defer cancel()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -119,7 +127,7 @@ func Recount(ctx context.Context, database *store.Store, set Set) error {
 }
 
 // RecountIn counts every class of set from its rows again (recountSet) in tx, a transaction that
-// holds CountsLock: Recount's, or one of embedqueue's recount, which recounts every live set of the
+// holds CountsLock: recount's, or one of embedqueue's recount, which recounts every live set of the
 // new store on the schedule it recounts the embeddings store's counts on (LiveSets).
 func RecountIn(ctx context.Context, tx pgx.Tx, set Set) error {
 	_, err := tx.Exec(ctx, recountSet, set.ID)
@@ -145,7 +153,7 @@ const uncountedSets = selectSets + ` s
 	  and not exists (select 1 from public.embedding_set_counts c where c.set_id = s.id)
 	order by s.id`
 
-// RecountUncounted recounts (Recount) every live set of the new store that holds no counts row: a
+// RecountUncounted recounts (recount) every live set of the new store that holds no counts row: a
 // set restored from a night, whose counts the export does not carry and whose rows no trigger
 // counted, or a set with no row yet, whose recount writes nothing. cmd/dispatch runs it at boot,
 // before the process serves, so no count of such a set is read before it is counted.
@@ -160,7 +168,7 @@ func RecountUncounted(ctx context.Context, database *store.Store) error {
 	}
 	for _, set := range sets {
 		started := time.Now()
-		if err := Recount(ctx, database, set); err != nil {
+		if err := recount(ctx, database, set); err != nil {
 			return err
 		}
 		slog.Info("dispatch vectorsets: recounted a vector set that held no counts", "set", set.ID,

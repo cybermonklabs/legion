@@ -58,6 +58,18 @@ const markDropped = `
 // sets whose storage the drop takes away, once, and again where something was left of it.
 const droppedSetsOfTheNewStore = selectSets + ` where store = 'embedding_set_rows' and dropped_at is not null order by id`
 
+// droppedSetsHoldingStorage is the id of each dropped set of the new store that still holds a row,
+// an owed mark or a count row, which the drop has storage to take away from. A dropped set's
+// catalog row is kept as history, so without this read the drop would run every step over every
+// set a deployment ever dropped at each recheck, for ever; a set whose indexes alone are left is
+// taken by the index read beside it (Drop).
+const droppedSetsHoldingStorage = `
+	select s.id from public.embedding_sets s
+	where s.store = 'embedding_set_rows' and s.dropped_at is not null
+	  and (exists (select 1 from public.embedding_set_rows r where r.set_id = s.id)
+	       or exists (select 1 from public.embedding_windows_owed o where o.set_id = s.id)
+	       or exists (select 1 from public.embedding_set_counts c where c.set_id = s.id))`
+
 // deleteSetRows deletes up to $2 rows of the dropped set $1, through the table's key.
 const deleteSetRows = `
 	with batch as (select kind, id from public.embedding_set_rows where set_id = $1 limit $2)
@@ -92,10 +104,17 @@ const embeddingsStoreToEmpty = `
 // is the ids of this process's own sets (Sets.IDs). It records dropped, under registrationLock, so
 // no registration takes a set while it is being dropped, each set no live process names and none
 // named within namedGrace (markDropped); then it takes away the storage of every dropped set of the
-// new store, its indexes first, concurrently, so the deletes of its rows maintain none of them,
-// then its rows and its owed marks in batches, then its count rows, and keeps its catalog row as
-// history; and it empties the embeddings store once its set is dropped (truncateEmbeddingsStore).
-// Each step finds what an earlier drop that stopped part way left, and finishes it.
+// new store that still holds some, its indexes first, concurrently, so the deletes of its rows
+// maintain none of them, then its rows and its owed marks in batches, then its count rows, and
+// keeps its catalog row as history; and it empties the embeddings store once its set is dropped
+// (truncateEmbeddingsStore). Each step finds what an earlier drop that stopped part way left, and
+// finishes it.
+//
+// Which dropped sets have storage left is two reads of its own, since the catalog keeps a dropped
+// set's row: the sets holding a row, a mark or a count (droppedSetsHoldingStorage), and the
+// indexes of every dropped set that pg_index still holds (indexed, one read for all of them), so a
+// set whose rows a drop took away before it failed to drop an index is taken here too. A set with
+// none of them left costs nothing at this recheck or any later one.
 func Drop(ctx context.Context, database *store.Store, own []int64) error {
 	if err := markUnnamedDropped(ctx, database, own); err != nil {
 		return err
@@ -108,12 +127,59 @@ func Drop(ctx context.Context, database *store.Store, own []int64) error {
 	if err != nil {
 		return fmt.Errorf("read the dropped vector sets: %w", err)
 	}
-	for _, set := range dropped {
-		if err := dropSetStorage(ctx, database, set); err != nil {
+	if len(dropped) > 0 {
+		left, indexes, err := droppedSetsLeft(ctx, database, dropped)
+		if err != nil {
 			return err
+		}
+		for _, set := range dropped {
+			if !left[set.ID] && !anyIndexLeft(indexes, IndexNames(set)) {
+				continue
+			}
+			if err := dropSetStorage(ctx, database, set); err != nil {
+				return err
+			}
 		}
 	}
 	return truncateEmbeddingsStore(ctx, database)
+}
+
+// droppedSetsLeft is what the dropped sets still hold: the id of each that holds a row, a mark or
+// a count (droppedSetsHoldingStorage), and the state of each index of theirs pg_index holds
+// (indexed), by name.
+func droppedSetsLeft(ctx context.Context, database *store.Store, dropped []Set) (map[int64]bool, map[string]bool, error) {
+	rows, err := database.Pool.Query(ctx, droppedSetsHoldingStorage)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read which dropped vector sets still hold rows: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, nil, fmt.Errorf("read which dropped vector sets still hold rows: %w", err)
+	}
+	left := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		left[id] = true
+	}
+	var names []string
+	for _, set := range dropped {
+		names = append(names, IndexNames(set)...)
+	}
+	indexes, err := indexed(ctx, database.Pool, names)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the indexes of the dropped vector sets: %w", err)
+	}
+	return left, indexes, nil
+}
+
+// anyIndexLeft reports whether states, as indexed read them, holds one of the indexes names
+// names, valid or not: the test that a dropped set has an index left to drop.
+func anyIndexLeft(states map[string]bool, names []string) bool {
+	for _, name := range names {
+		if _, present := states[name]; present {
+			return true
+		}
+	}
+	return false
 }
 
 // markUnnamedDropped is Drop's first step: markDropped, in one transaction under registrationLock,
@@ -192,15 +258,14 @@ func dropSetStorage(ctx context.Context, database *store.Store, set Set) error {
 // builder pins (BuildIndexes): so a builder that read set live before its drop finishes its build
 // first, and builds nothing for it after. A drop that fails leaves the index INVALID, and the next
 // drop drops it again.
+//
+// Which indexes the catalog holds is read under that lock and nowhere else: a builder that
+// selected the set while it was live creates its indexes while it holds the lock, so a read
+// before the lock could find none and let the rows be deleted under an index that stands a moment
+// later. Drop's own read of them decides only whether a set with no row, mark or count left is
+// worth this connection at all.
 func dropSetIndexes(ctx context.Context, database *store.Store, set Set) error {
 	indexes := IndexStatements(set)
-	present, err := indexed(ctx, database.Pool, indexes)
-	if err != nil {
-		return fmt.Errorf("read the indexes of the dropped %s: %w", set, err)
-	}
-	if len(present) == 0 {
-		return nil
-	}
 	pooled, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		return fmt.Errorf("drop the indexes of %s: %w", set, err)
@@ -216,6 +281,10 @@ func dropSetIndexes(ctx context.Context, database *store.Store, set Set) error {
 	}
 	if err := pgmigrate.PinIndexBuildSession(ctx, conn); err != nil {
 		return fmt.Errorf("drop the indexes of %s: pin the session: %w", set, err)
+	}
+	present, err := indexed(ctx, conn, IndexNames(set))
+	if err != nil {
+		return fmt.Errorf("read the indexes of the dropped %s: %w", set, err)
 	}
 	for _, index := range indexes {
 		if _, ok := present[index.Name]; !ok {

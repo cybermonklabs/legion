@@ -1081,6 +1081,49 @@ func TestTheMoveWaitsForEachMarkOfTheBackfill(t *testing.T) {
 	rig.requireMoved(t, "once the backfill's mark is gone", moveRow{})
 }
 
+// A mark made after the set was recorded filled holds the move too: filled_at is recorded once
+// and never cleared (vectorsets' recordFilled), so a retitle or a rename after it leaves an owner
+// whose windows the set holds at the title or the name before, with no count of the set changed.
+// The move reads the owed marks again for that reason, and waits for the owner's window write.
+//
+// The first fold here records the set filled and moves nothing, for a window of the next set
+// still lacks its vector; the retitle then marks the comment in the next set, which is at text
+// version 2, and both sets are drained of the issue text it changed.
+func TestTheMoveWaitsForAMarkMadeAfterTheSetWasFilled(t *testing.T) {
+	t.Parallel()
+	rig := newMoveRig(t, "LATE")
+	ctx := context.Background()
+	owner := rig.indexedComment(t)
+	rig.ready(t)
+	// The backfill marked the comment, as it marks every owner the index reached; the marks below
+	// are the retitle's alone, as the comment's window write would have left it.
+	mustExec(t, rig.database.Pool, `delete from embedding_windows_owed`)
+	mustExec(t, rig.database.Pool, `select embedding_set_enqueue_window($1, 'comment_block', $2, $3, $4)`, rig.next.ID, moveWindow, moveWindowTextTwo, []string{"b1"})
+	rig.fold(t)
+	if !filled(t, rig.database, rig.next) {
+		t.Fatalf("the fold did not record the next set filled: its indexes stand, its owners are marked and it holds every issue")
+	}
+	rig.requireNoMove(t, "with a window of the next set lacking its vector")
+
+	drain(t, rig.nextDeps)
+	mustExec(t, rig.database.Pool, `update issues set title = 'Retitled' where key = $1`, rig.issue(1))
+	drain(t, rig.currentDeps)
+	drain(t, rig.nextDeps)
+	var owed []int64
+	if err := rig.database.Pool.QueryRow(ctx, `select coalesce(array_agg(set_id), '{}') from embedding_windows_owed where owner_key = $1`, owner).Scan(&owed); err != nil {
+		t.Fatalf("read the retitle's marks: %v", err)
+	}
+	if !slices.Equal(owed, []int64{rig.next.ID}) {
+		t.Fatalf("the retitle marked %s owed in the sets %v, want the next set %d alone", owner, owed, rig.next.ID)
+	}
+	rig.fold(t)
+	rig.requireNoMove(t, "with an owner marked owed after the set was recorded filled")
+
+	mustExec(t, rig.database.Pool, `delete from embedding_windows_owed where owner_key = $1`, owner)
+	rig.fold(t)
+	rig.requireMoved(t, "once the owner's window write deleted the mark", moveRow{})
+}
+
 // The state table's rows "every condition holds | fold | one move row with its counts;
 // notification" and "moved | second fold | no second move row": the fold records the move once,
 // with the next set's lacking (0) and failed counts and the current set's failed count, notifies

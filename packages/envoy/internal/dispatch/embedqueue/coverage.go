@@ -84,8 +84,15 @@ var issueRows = issueRowsOf(issueText)
 // issueRowsOf is issueRows with each issue's text the expression text over issues i: issueText
 // for the embeddings store's set, issueTextAt for a set of the new store.
 func issueRowsOf(text string) string {
+	return issueRowsFrom("issues i", text)
+}
+
+// issueRowsFrom is issueRowsOf over relation, which it names i: `issues i`, or a common table
+// expression holding the issues a statement builds rows for, which it reads the key, the title
+// and the time of (insertMissingIssuesStatement).
+func issueRowsFrom(relation, text string) string {
 	return `select s.id, s.text, ` + contentHash("s.text") + ` as hash, s.written_at
-	from (select i.key as id, ` + text + ` as text, i.created_at as written_at from issues i) s`
+	from (select i.key as id, ` + text + ` as text, i.created_at as written_at from ` + relation + `) s`
 }
 
 // issueItems is the issues worth a vector: those whose text has something to embed (not
@@ -233,16 +240,30 @@ var insertMissingIssues = `
 // and the bound as $2: main's for the embeddings store's set, and for a set of the new store the
 // same insert into its rows of embedding_set_rows, each issue at the set's text version
 // (issueTextAt), exactly as the issue triggers' embedding_set_enqueue_issue would insert it.
+//
+// The set's own form finds the issues it has no row of first, in a materialized common table
+// expression, and builds the text of those alone: the test that the text has something to embed
+// stands on the issue scan, so a statement that built the text first would read and detoast every
+// issue's spec markdown, at the boot pass and at each recheck of the set's queue
+// (recheckSetCoverage, every identityRecheckInterval). The fence is what orders the two: the
+// anti-join reads the set's rows through their key alone, so a recheck with nothing missing reads
+// no spec at all, and a pass that inserts page after page reads each page's specs rather than
+// every issue's each time. It inserts the same rows as the one statement would: the bound is
+// still taken after the text test, and a row a trigger wrote between the read and the insert is
+// left as it stands (on conflict do nothing).
 func insertMissingIssuesStatement(set vectorsets.Set) string {
 	if set.Store == vectorsets.EmbeddingsStore {
 		return insertMissingIssues
 	}
 	id := setID(set)
 	return `
+	with missing as materialized (
+		select i.key, i.title, i.created_at from issues i
+		where not exists (select 1 from embedding_set_rows e where e.set_id = ` + id + ` and e.kind = $1::text and e.id = i.key)
+	)
 	insert into embedding_set_rows (set_id, kind, id, text_snapshot, content_hash, project_key)
 	select ` + id + `, $1::text, item.id, item.text, item.hash, embeddings_owner_project_key($1::text, item.id)
-	from (` + issueItemsOf(issueRowsOf(issueTextAt(set))) + `) item
-	where not exists (select 1 from embedding_set_rows e where e.set_id = ` + id + ` and e.kind = $1::text and e.id = item.id)
+	from (` + issueItemsOf(issueRowsFrom("missing i", issueTextAt(set))) + `) item
 	limit $2
 	on conflict (set_id, kind, id) do nothing`
 }
@@ -641,7 +662,7 @@ func Cover(ctx context.Context, deps Deps) error {
 // coverPass is Cover, returning what its identity steps found for runCoverage.
 func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	identity := deps.Embedder.Identity()
-	added, repaired, settled, err := buildRows(ctx, deps, identity)
+	added, repaired, settled, err := buildRows(ctx, deps, identity, true)
 	if err != nil {
 		return identityRun{}, err
 	}
@@ -692,8 +713,9 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 // changes nothing, and answers what each changed: every covered kind settles its dead rows with
 // nothing to embed, and only the kind this pass builds (issueKind) takes the insert of each issue
 // that has no row and the repair of each issue row whose text is stale, since no statement here
-// may invent a window.
-func buildRows(ctx context.Context, deps Deps, identity string) (added, repaired, settled int64, err error) {
+// may invent a window. pass says the run is the boot pass's, which takes the repair whatever the
+// set holds (repairsStaleIssues).
+func buildRows(ctx context.Context, deps Deps, identity string, pass bool) (added, repaired, settled int64, err error) {
 	settle := settleDeadStatement(deps.Set)
 	for _, kind := range coverageKinds {
 		step := coverStep{&settled, settle, []any{kind, identity, coverageStatementRows}}
@@ -701,15 +723,42 @@ func buildRows(ctx context.Context, deps Deps, identity string) (added, repaired
 			return 0, 0, 0, err
 		}
 	}
-	for _, step := range []coverStep{
-		{&added, insertMissingIssuesStatement(deps.Set), []any{issueKind, coverageStatementRows}},
-		{&repaired, repairStaleIssuesStatement(deps.Set), []any{issueKind, coverageStatementRows}},
-	} {
+	steps := []coverStep{{&added, insertMissingIssuesStatement(deps.Set), []any{issueKind, coverageStatementRows}}}
+	repairs, err := repairsStaleIssues(ctx, deps, pass)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if repairs {
+		steps = append(steps, coverStep{&repaired, repairStaleIssuesStatement(deps.Set), []any{issueKind, coverageStatementRows}})
+	}
+	for _, step := range steps {
 		if err := step.run(ctx, deps, issueKind); err != nil {
 			return 0, 0, 0, err
 		}
 	}
 	return added, repaired, settled, nil
+}
+
+// repairsStaleIssues reports whether this run of buildRows takes the repair of the issue rows
+// whose text is stale (repairStaleIssuesStatement). That statement builds and hashes every
+// issue's text, so it reads and detoasts every issue's spec markdown, which is the cost the boot
+// pass pays once, as main's pass does, for the texts a write with the triggers off left stale.
+//
+// A recheck of a set of the new store takes it only while the set is not recorded as holding a
+// row of every issue (embedding_sets.issues_filled_at, vectorsets.IssuesFilled): what the recheck
+// is there to find is the issue of a write that started before the set's catalog row was visible
+// to its trigger, and the record is made by the first run that adds and repairs nothing, which is
+// after that write has committed. Past it a recheck would read every spec every
+// identityRecheckInterval for a row that a live write keeps current.
+func repairsStaleIssues(ctx context.Context, deps Deps, pass bool) (bool, error) {
+	if pass || deps.Set.Store == vectorsets.EmbeddingsStore {
+		return true, nil
+	}
+	filled, err := vectorsets.IssuesFilled(ctx, deps.Store, deps.Set)
+	if err != nil {
+		return false, fmt.Errorf("coverage recheck: %w", err)
+	}
+	return !filled, nil
 }
 
 // coverSetRows ends a run of buildRows over a set of the new store, the boot pass's (pass) or a
@@ -724,7 +773,7 @@ func buildRows(ctx context.Context, deps Deps, identity string) (added, repaired
 func coverSetRows(ctx context.Context, deps Deps, identity string, added, repaired, settled int64, pass bool) (identityRun, error) {
 	issuesChanged := added > 0 || repaired > 0
 	if issuesChanged {
-		addedAgain, repairedAgain, settledAgain, err := buildRows(ctx, deps, identity)
+		addedAgain, repairedAgain, settledAgain, err := buildRows(ctx, deps, identity, pass)
 		if err != nil {
 			return identityRun{}, err
 		}
@@ -767,7 +816,7 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 func recheckSetCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	identity := deps.Embedder.Identity()
 	if deps.Set.Store != vectorsets.EmbeddingsStore {
-		added, repaired, settled, err := buildRows(ctx, deps, identity)
+		added, repaired, settled, err := buildRows(ctx, deps, identity, false)
 		if err != nil {
 			return identityRun{}, err
 		}

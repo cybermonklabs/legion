@@ -111,12 +111,20 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 	// names a document only in its own windows, which main does not mark on a rename either: the
 	// current set's live answers do not move at the merge. The marks are a common table expression
 	// of the update, so the transaction's write phase is the statements it was before.
+	//
+	// Nothing is marked where the name does not change either, as the retitle marks nothing for a
+	// title that does not change (embeddings_enqueue_issue): a correction of the letter case of a
+	// title reaches this statement, and so does a PATCH that sends the name the document holds,
+	// and marking every passage of the document again would have each of them windowed and
+	// embedded for the text it already holds. The name the marks are compared with is read from
+	// the row this statement is about to write, before the write, as one InitPlan.
 	renamed, err := docs.ScanArtifact(tx.QueryRow(r.Context(), `
 		with owed as (
 			insert into embedding_windows_owed (set_id, kind, owner_key)
 			select s.id, o.kind, o.owner_key
 			from embedding_sets s cross join embedding_window_owners_of_document($1) o
 			where s.store = 'embedding_set_rows' and s.dropped_at is null and s.text_version = 2
+			  and $2 is distinct from (select a.name from artifacts a where a.id = $1)
 			order by s.id, o.kind, o.owner_key
 			on conflict (set_id, kind, owner_key) do update set generation = default
 		)

@@ -5007,6 +5007,7 @@ A local harness embeds without a model service:
 An embedder's identity is `us.cohere.embed-v4:0` on Bedrock and `azure:<endpoint host>/<deployment>` on Azure, where it names the deployment that embeds the passages.
 Each embedder also has a size, a text version and a floor.
 The size is the number of dimensions of its vectors, from 1 to 2,000 (`DISPATCH_EMBED_SIZE`, `DISPATCH_NEXT_EMBED_SIZE`, 1,536 when unset).
+On Bedrock the size is 256, 512, 1,024 or 1,536, the sizes Cohere Embed v4 answers, and the boot refuses any other, naming them.
 The text version is 1 or 2 (`DISPATCH_EMBED_TEXT_VERSION`, `DISPATCH_NEXT_EMBED_TEXT_VERSION`, 1 when unset).
 The floor is the lowest cosine similarity at which search ranks a row of the set, from 0 to 1 (`DISPATCH_EMBED_FLOOR`, `DISPATCH_NEXT_EMBED_FLOOR`, 0.25 when unset).
 Two stores hold the sets (migration `20261130135509_embedding_sets`).
@@ -5223,7 +5224,10 @@ The truncate waits at most 500 ms for its locks and is tried five times at a rec
 No set is put in `embeddings` again.
 While two sets are stored, the database holds the vectors and the indexes of both.
 
-With no next embedder, and with the current embedder's size, text version and floor unset, search reads `embeddings` with the statements, the text and the floor of the releases before migration `20261130135509_embedding_sets`.
+With no next embedder, and with the current embedder's size, text version and floor unset, search reads `embeddings` with the statements, the text and the floor of the releases before migration `20261130135509_embedding_sets`, while two conditions hold.
+The catalog must hold no live set of `embedding_set_rows` of that embedder's identity at text version 1, since a registration takes such a set before it takes the set of `embeddings` (`vectorsets.Register`).
+And the set of `embeddings` must not be dropped, since no registration takes a dropped set and nothing puts a set in `embeddings` again.
+Where either fails, the process registers a new, empty set of `embedding_set_rows` and fills it in the background, so unsetting the variables is no rollback of the vectors.
 
 A deployment can also change its current embedder alone, as a release like any other, and search then reads a part-built set until the new embedder has embedded the corpus.
 Where the current embedder's set is the set of `embeddings`, the rules of the active identity apply.

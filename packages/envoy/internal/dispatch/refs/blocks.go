@@ -728,22 +728,20 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 // one place: this package's WindowKinds, migration 20261102233630's index predicate and the
 // column the two of them name.
 func BlockEmbeddingStates(ctx context.Context, q Queryer, setID int64, kind, ownerKey string) (map[string]string, error) {
+	// One statement, which the set read varies in two places: the table its rows live in, and the
+	// set predicate before the kind, which a set of the new store names its id in as a literal and
+	// the embeddings store's set has none of. With setID 0 it is main's text, byte for byte.
+	from, set := "from embeddings e", ""
+	if setID != 0 {
+		from, set = "from embedding_set_rows e", "e.set_id = "+strconv.FormatInt(setID, 10)+" and "
+	}
 	statement := `
 		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
-		from embeddings e cross join unnest(e.covers) as covered(block_id)
-		where e.kind = $1 and e.kind in ` + WindowKinds + `
+		` + from + ` cross join unnest(e.covers) as covered(block_id)
+		where ` + set + `e.kind = $1 and e.kind in ` + WindowKinds + `
 		  and split_part(e.id, '#', 1) = $2
 		group by covered.block_id
 	`
-	if setID != 0 {
-		statement = `
-		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
-		from embedding_set_rows e cross join unnest(e.covers) as covered(block_id)
-		where e.set_id = ` + strconv.FormatInt(setID, 10) + ` and e.kind = $1 and e.kind in ` + WindowKinds + `
-		  and split_part(e.id, '#', 1) = $2
-		group by covered.block_id
-	`
-	}
 	rows, err := q.Query(ctx, statement, kind, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the embedding state of the blocks of %s %s: %w", kind, ownerKey, err)
