@@ -137,7 +137,7 @@ func TestAReviewerStartInAPodBelowTheFloorReplacesThePodFirst(t *testing.T) {
 }
 
 // A reviewer's process already running in an issue pod below the contract floor is handed nothing
-// there: its task and a held message wait, routinely, naming the pod and the floor
+// there: its task and a held message wait, naming the pod and the floor
 // (reviewerPods.waits), the pod is recorded as the one the issue's reviewer waits on (waitsFor),
 // and the stale-plugin lane leaves the reviewer to the pod's round (behind, staleForTheLane). A
 // tester in the same pod, a reviewer in a pod at the floor, and a reviewer whose pod the runtime
