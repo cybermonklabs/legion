@@ -24,17 +24,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
-// A document's node is addressed by its ref_key. The test first reads which of three builds the
-// previous build is (previousDocumentRemoval), and holds each order to what that build leaves. A
-// build before the deleted mark removes a document of an issue that nobody wrote in, and that
-// removal deletes the row. Such a build from before document nodes, such as the newest release
-// CI's dispatch-two-builds job pairs this tree with, writes no document node and states none gone.
-// Such a build from document nodes on writes a document's node in the transaction that makes its
-// row and states it gone in the one that removes it. This build's delete keeps the row and marks
-// it deleted, and states nothing of the node (api's deleteArtifactAs), and so does the delete of a
-// build of the deleted mark, such as this tree built as the previous build in the merge group's
-// dispatch-two-builds-same. That build removes no row, so beside it the orders of a removal have
-// nothing to order and skip, and the delete's row covers the pairing.
+// A document's node is addressed by its ref_key. The test first reads, before this build starts,
+// which of three builds the previous build is (previousDocumentRemoval), and holds each order to
+// what that build leaves. A build before the deleted mark removes a document of an issue that
+// nobody wrote in, and that removal deletes the row. Such a build from before document nodes
+// writes no document node and states none gone. Such a build from document nodes on, such as the
+// newest release CI's dispatch-two-builds job pairs this tree with, writes a document's node in
+// the transaction that makes its row and states it gone in the one that removes it. This build's
+// delete keeps the row and marks it deleted, and states nothing of the node (api's
+// deleteArtifactAs), and so does the delete of a build of the deleted mark, such as this tree
+// built as the previous build in the merge group's dispatch-two-builds-same. That build removes no
+// row, so beside it the orders of a removal have nothing to order and skip, and the delete's row
+// covers the pairing.
 //
 // So this build's delete leaves the census nothing to name beside any of the three: the node stays
 // live behind the row the delete marked, as a deleted comment's node stays behind its row, and
@@ -54,46 +55,53 @@ import (
 //     event, and the census names nothing.
 //   - The previous build removes this build's document and makes it again itself: the live node is
 //     the first row's, by its create event, so the second row stands behind another row's node.
-//     This build's tick states the node gone, then live, under the second row's own event, with no
-//     backfill run.
+//     Whichever of this build's two object passes reaches the row first states the node gone, then
+//     live, under the second row's own event, with no backfill run.
 //
 // The tick runs under the block-index lease, which both builds' processes compete for each period,
 // and a period the previous build serves is one this build's tick waits out: while both serve, the
-// tick cures the third order's row only in a period this build happens to win. So the test reads
-// its cure once the previous build has stopped, as the end of a roll stops it: this build's next
-// tick then serves the period, finds the fleet alone after another build or joins its build's
-// cursor, and runs the object pass. The first order runs first, since the backfill it runs would
-// cure that row too, and every census read before the end reads only the lines that name its own
-// row. The cure is read three ways: the row's node is live, the census names no row at all, and
-// this build's ticks wrote at least the row's node (their object_nodes=).
+// tick cures the third order's row only in a period this build happens to win. The decisions step
+// takes no block-index lease: it ticks every block-index interval under a lock of its own, and
+// while a process of another build serves, each tick reads whether a row stands unmarked and runs
+// phase 1 where one does, so it can cure that row before the previous build stops. The tick and
+// the decisions step start together at boot and each waits its interval after its own pass, so
+// either can reach the row first, and the other then finds no row left to write. So the test
+// reads its cure once the previous build has stopped, as the end of a roll stops it: the decisions
+// step may have cured it by then, and this build's next tick serves the period, finds the fleet
+// alone after another build or joins its build's cursor, and runs the object pass. The first order
+// runs first, since the backfill it runs would cure that row too, and every census read before the
+// end reads only the lines that name its own row. The cure is read three ways: the row's node is
+// live, the census names no row at all, and this build's two passes together wrote at least the
+// row's node (the tick's object_nodes= and the decisions step's rows= of kind=artifact), with no
+// backfill run after that row was made.
 //
 // Beside a build that writes document nodes, no order leaves this build anything to cure: the
 // previous build's removal states the node gone and its create states it live under the row's own
 // event, as this build's create does. Each order reads its node and the census's lines naming its
-// row right after the order's last write, with no backfill run and no tick waited for: the first
-// order's node is gone and named orphaned by no census, the second's and third's live, and once
-// the previous build stops the census names no project row or node at all.
+// row right after the order's last write, with no backfill run and neither of this build's passes
+// waited for: the first order's node is gone and named orphaned by no census, the second's and
+// third's live, and once the previous build stops the census names no project row or node at all.
 //
 // The delete's row has its control in this build's delete stating the node gone, as the removal
 // before it did: the node then reads gone behind the row the delete marked. Each order beside a
-// build that writes no node has its control too. The third order's is the tick's object pass
-// taken out of docs' ReconcileBlockIndex: the census then names the row gone for as long as the
-// test waits after the previous build stopped. The first's is this file run in a tree from before
-// document nodes, where that tree's removal states nothing gone and the census prints no orphaned
-// field, so it fails at its first census. The second's is the gone step taken out of this build's
-// create (api's storeArtifact): the node then keeps the removed row's live statement, and the
-// census names the new row gone.
+// build that writes no node has its control too. The third order's is both of this build's passes
+// taken out - the tick's object pass out of docs' ReconcileBlockIndex and backfillObjectNodes out
+// of graphcensus's BackfillAsks - after which the census names the row gone for as long as the
+// test waits. The first's is this file run in a tree from before document nodes, where that tree's
+// removal states nothing gone and the census prints no orphaned field, so it fails at its first
+// census. The second's is the gone step taken out of this build's create (api's storeArtifact): the
+// node then keeps the removed row's live statement, and the census names the new row gone.
 func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T) {
 	builds := newTwoBuilds(t)
 	builds.startPrevious(t, nil)
+	removal := previousDocumentRemoval(t, builds)
+	t.Logf("the %s's delete of a document nobody wrote in %s", builds.previousName(), removal)
 	builds.startCurrent(t, nil)
 	previous, current := builds.previous(), builds.current()
 	t.Logf("the %s serves beside the %s", builds.previousName(), builds.currentName())
 	project := uniqueProjectKey(t, "NODE")
 	current.createProject(t, project, "Two builds' document nodes")
 	issue, _ := createDocument(t, current, project, "Documents two builds remove and make", "The spec.\n")
-	removal := previousDocumentRemoval(t, builds, issue)
-	t.Logf("the %s's delete of a document nobody wrote in %s", builds.previousName(), removal)
 	// skipBesideADelete skips an order of a removal by the previous build where that build's
 	// delete keeps the row, as this build's does.
 	skipBesideADelete := func(t *testing.T) {
@@ -104,7 +112,7 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 		}
 	}
 	writesNodes := removal != removalWritesNoNode
-	// The rows this build's tick cures, read once the previous build has stopped.
+	// The rows this build cures, read once the previous build has stopped.
 	var forTheTick []string
 
 	t.Run("this build makes a document and the previous build removes it", func(t *testing.T) {
@@ -160,7 +168,7 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 				builds.previousName(), again.ref, document.ref)
 		}
 		// Beside a build that writes document nodes, the node is live and the census names nothing
-		// of the row. Beside one that writes none, the row is left for the tick.
+		// of the row. Beside one that writes none, the row is left for this build to cure.
 		if writesNodes {
 			requireDocumentNodeState(t, builds, again.ref, graphstore.StateLive)
 			requireIncompleteLinesNaming(t, runTwoBuildStoreCensus(t, builds), again.ref)
@@ -169,15 +177,15 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 		forTheTick = append(forTheTick, again.ref)
 	})
 
-	t.Run("the previous build stops and this build's tick cures what it left", func(t *testing.T) {
-		// Beside a build that writes no node, the third order's row. Beside one that writes them,
-		// none.
+	t.Run("the previous build stops and this build cures what it left", func(t *testing.T) {
+		// Beside a build that writes no node, the third order left a row for this build to cure;
+		// beside one that writes them, none.
 		want := 1
 		if writesNodes {
 			want = 0
 		}
 		if len(forTheTick) != want {
-			t.Fatalf("the orders left %d row(s) for the tick, want %d", len(forTheTick), want)
+			t.Fatalf("the orders left %d row(s) for this build to cure, want %d", len(forTheTick), want)
 		}
 		t.Logf("before the previous build stops, the census names %q", incompleteLines(runTwoBuildStoreCensus(t, builds)))
 		var commits []string
@@ -197,23 +205,32 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 			return
 		}
 		for _, ref := range forTheTick {
-			awaitTheTicksCure(t, builds, ref)
+			awaitThisBuildsCure(t, builds, ref)
 		}
-		var ticks []string
+		objectNodes := regexp.MustCompile(`\bobject_nodes=([0-9]+)\b`)
+		documentRows := regexp.MustCompile(`\bkind=artifact\b.*\brows=([0-9]+)\b`)
+		var ticks, steps []string
 		written := 0
 		for _, line := range strings.Split(current.Output.String(), "\n") {
-			if !strings.Contains(line, `msg="dispatch: block index"`) {
-				continue
+			var field []string
+			switch {
+			case strings.Contains(line, `msg="dispatch: block index"`):
+				ticks = append(ticks, line)
+				field = objectNodes.FindStringSubmatch(line)
+			case strings.Contains(line, `msg="dispatch: decisions step stated rows written before this release on the store"`):
+				if field = documentRows.FindStringSubmatch(line); field != nil {
+					steps = append(steps, line)
+				}
 			}
-			ticks = append(ticks, line)
-			if field := regexp.MustCompile(`\bobject_nodes=([0-9]+)\b`).FindStringSubmatch(line); field != nil {
+			if field != nil {
 				count, _ := strconv.Atoi(field[1])
 				written += count
 			}
 		}
 		t.Logf("this build's block-index ticks: %q", ticks)
+		t.Logf("this build's decisions step's document rows: %q", steps)
 		if written < len(forTheTick) {
-			t.Errorf("this build's ticks wrote %d object node(s) in all, want at least the %d the orders left: no backfill ran after those rows were made, so a tick has to be what cured them",
+			t.Errorf("this build's block-index ticks (object_nodes=) and its decisions step's phase 1 (rows= of kind=artifact) wrote %d node(s) in all, want at least the %d the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
 				written, len(forTheTick))
 		}
 	})
@@ -236,27 +253,38 @@ const (
 )
 
 // previousDocumentRemoval answers which of three builds the previous build is, by what its delete
-// of a document nobody wrote in leaves. It makes a document of issue through that build and reads
-// the node at its address, then deletes the document through that build and reads the node and
-// the row: a build from before document nodes leaves no node either time and no row, one from
-// document nodes until the deleted mark leaves the node live, then gone, and no row, and one of
-// the deleted mark leaves the node live both times and the row marked deleted. Any other answer
-// is none of the three, and fails the test. Each read follows its write at once. This build's
-// block-index tick, which writes the node of a row that has none and states gone a node no row
-// stands behind, runs at most once a period (docs.BlockIndexReconcileInterval), and one that ran
-// while the document stood would leave a build that writes no node reading a live node at one
-// read or both: none of the three, so such a tick fails the test rather than passing an order
-// under the wrong build's rule. Whichever build it is, the census names nothing of the document
-// by the time this answers.
-func previousDocumentRemoval(t *testing.T, builds *twoBuilds, issue string) documentRemoval {
+// of a document nobody wrote in leaves. Through that build it makes a project and an issue of its
+// own, makes an untouched document of the issue and reads the node at its address, then deletes
+// the document and reads the node and the row: a build from before document nodes leaves no node
+// either time and no row, one from document nodes until the deleted mark leaves the node live,
+// then gone, and no row, and one of the deleted mark leaves the node live both times and the row
+// marked deleted. Any other answer is none of the three, and fails the test. It runs while the
+// previous build's process is the only one live, before this build starts, so no pass of this
+// build (its block-index tick, its decisions step's phase 1) can have written or stated the
+// probe's node.
+//
+// The probe's issue stays, since no route removes an issue, and so does the probe's row beside a
+// build of the deleted mark, marked deleted with its node live. Beside a build that writes
+// document nodes, the issue and its spec hold their nodes from their create, as the row's own
+// issue does. Beside one that writes none, they hold none, and this tree's backfill-graph-store
+// writes them before this build starts: otherwise this build's boot, whose decisions step runs
+// phase 1 before it serves, would write the spec's node and log it on the step's kind=artifact
+// line, whose rows= the last subtest counts as a pass's cure of the rows the orders left.
+// Whichever build it is, the census names nothing of the probe.
+func previousDocumentRemoval(t *testing.T, builds *twoBuilds) documentRemoval {
 	t.Helper()
-	probe := makeUntouchedDocument(t, builds.previous(), issue, "Which build the previous build is.md")
+	previous := builds.previous()
+	project := uniqueProjectKey(t, "NWR")
+	previous.createProject(t, project, "Which build the previous build is")
+	issue, _ := createDocument(t, previous, project, "A document the previous build makes and deletes alone", "The spec.\n")
+	probe := makeUntouchedDocument(t, previous, issue, "Which build the previous build is.md")
 	made := documentNodeState(t, builds, probe.ref)
-	deleteDocument(t, builds.previous(), probe)
+	deleteDocument(t, previous, probe)
 	left := documentNodeState(t, builds, probe.ref)
 	stands, marked := documentRow(t, builds, probe.id)
 	switch {
 	case !stands && made == noDocumentNode && left == noDocumentNode:
+		runCurrentCommand(t, builds, []int{0}, "backfill-graph-store")
 		return removalWritesNoNode
 	case !stands && made == graphstore.StateLive && left == graphstore.StateGone:
 		return removalStatesNodeGone
@@ -345,11 +373,13 @@ func requireDocumentNodeState(t *testing.T, builds *twoBuilds, ref, state string
 	}
 }
 
-// awaitTheTicksCure waits, for at most three block-index intervals and a margin, until a tick of
-// this build, once the previous build has stopped, has written the live node of the row at ref and
-// the census names no project row or node at all. No backfill is run: the tick's object pass is
-// the cure. It fails naming what the census still names once the wait is over.
-func awaitTheTicksCure(t *testing.T, builds *twoBuilds, ref string) {
+// awaitThisBuildsCure waits, for at most three block-index intervals and a margin, until the store
+// holds the live node of the row at ref and the census names no project row or node at all. The
+// test calls it once the previous build has stopped. No backfill is run: this build's own passes,
+// the block-index tick's object pass and the decisions step's phase 1, are the cure, and the
+// decisions step's can land before the stop. It fails naming what the census still names once the
+// wait is over.
+func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
 	t.Helper()
 	deadline := time.Now().Add(3*docs.BlockIndexReconcileInterval + 30*time.Second)
 	for {
@@ -359,7 +389,7 @@ func awaitTheTicksCure(t *testing.T, builds *twoBuilds, ref string) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("this build's ticks left the node of %s %s and the census naming %q, %s after the previous build made the row, with no backfill run: the tick's object pass did not cure it",
+			t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: neither the block-index tick's object pass nor the decisions step's phase 1 cured it",
 				ref, held, incompleteLines(census), 3*docs.BlockIndexReconcileInterval+30*time.Second)
 		}
 		time.Sleep(5 * time.Second)
