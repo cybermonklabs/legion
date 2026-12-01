@@ -3546,10 +3546,12 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 
 // everyClaim enqueues op for every claim of issue but except, the claims whose work goes on after
 // the request (claimTargets), one row for each, on issue's tree and generation. A row of a stored
-// claim names it (record.SuperviseRequest.Claim) beside its stored role; a row of a role whose
-// worker claim is no stored claim names the role alone. The executor at this head reads the role
-// alone and stops that role's own token (the daemon's outbox), not the claim a row names. With no
-// plan that names a key, each stored claim of an issue is its role's own token, so the two agree.
+// claim names it (record.SuperviseRequest.Claim) beside its stored role only where it is not that
+// role's own token (record.SuperviseClaimNamed); a row of a role's own claim, and a row of a role
+// whose worker claim is no stored claim, name the role alone, and a reader of a row's claim reads
+// such a row as the role's own claim (record.SuperviseRequest.ClaimOf). So with no plan that names
+// a key no row carries a claim. The executor at this head reads the role alone and stops that
+// role's own token (the daemon's outbox), not the claim a row names.
 func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except ...claim.Token) error {
 	targets, err := e.claimTargets(ctx, tx, issue, except...)
 	if err != nil {
@@ -3565,8 +3567,8 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // claimTarget is one claim a request for every claim of an issue reaches: a stored claim by its
-// token with its stored role, or a role alone (token ""), for a claim of that role that comes up
-// after the read.
+// token with its stored role, the token "" where it is that role's own (record.SuperviseClaimNamed),
+// or a role alone (token ""), for a claim of that role that comes up after the read.
 type claimTarget struct {
 	role  claim.Role
 	token claim.Token
@@ -3574,11 +3576,12 @@ type claimTarget struct {
 
 // claimTargets is every claim of issue a request for all of them reaches (everyClaim, and the
 // linger's tree close, closeTreeRows), but except: each stored claim of issue
-// (record.Store.IssueClaims) by its token, whether or not its agent ever reported a handoff — its
-// architect among them, which admission starts with a root's tree and a child's first phase start
-// starts for a child (StartFirstPhase). Two claims can hold one role — the claim of an agent on a
-// step of another role, beside that role's own claim — so a list of roles names no claim the
-// issue holds twice and none of them once. except is the claims left out, none for none: the
+// (record.Store.IssueClaims), named by its token only where it is not its role's own, whether or
+// not its agent ever reported a handoff — its architect among them, which admission starts with a
+// root's tree and a child's first phase start starts for a child (StartFirstPhase). Two claims can
+// hold one role — the claim of an agent on a step of another role, beside that role's own claim —
+// so a list of roles names no claim the issue holds twice and none of them once. except is the
+// claims left out, none for none: the
 // claims whose work goes on after a close, the claim of the worker on a merged child's checking
 // role's step (Engine.checkRole), whose claim the check's own close retires (closeCheck), and the
 // agent of a retro after the close (record.RunRetro.Agent), whose end retires it
@@ -3608,7 +3611,11 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if named[c.Token] {
 			continue
 		}
-		targets = append(targets, claimTarget{role: c.Role, token: c.Token})
+		token, err := record.SuperviseClaimNamed(workers.project, issue.Key, c.Role, c.Token)
+		if err != nil {
+			return nil, fmt.Errorf("the claim %s of %s: %w", c.Token, issue.Key, err)
+		}
+		targets = append(targets, claimTarget{role: c.Role, token: token})
 		named[c.Token] = true
 	}
 	for _, role := range record.IssueRoles(workers.rows) {

@@ -1365,12 +1365,13 @@ type SuperviseRequest struct {
 	Op   SuperviseOp `json:"op"`
 	Tree string      `json:"tree"`
 	Role claim.Role  `json:"role"`
-	// Claim is the claim the request stands for where its producer names one: a row of a walk over
-	// every claim of an issue names each stored claim it reaches (workflow's claimTargets), and a
-	// row that names none stands for the claim of the worker on Role's step. The executor of this
-	// release reads Role alone, and acts on that role's own token. A release before this field
-	// refuses a row that carries it (DisallowUnknownFields), so a rollback takes the key off every
-	// supervise row first (docs/kubernetes.md, under 20261128145833_plan_step_agent).
+	// Claim is the claim the request stands for where its producer names one that is not Role's
+	// own token: a row of a walk over every claim of an issue names each stored claim it reaches
+	// that is not its role's own (workflow's claimTargets, SuperviseClaimNamed). A row that names
+	// none stands for Role's own token (ClaimOf), so a row of a role's own claim carries no claim
+	// key, and with no plan that names a key no row carries one. The executor of this release
+	// reads Role alone, and acts on that role's own token. A release before this field refuses a
+	// row that carries it (DisallowUnknownFields).
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
@@ -1657,6 +1658,31 @@ type SuperviseRequest struct {
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
+
+// SuperviseClaimNamed is the claim a supervise row of role on issue names for the claim token
+// stands for (SuperviseRequest.Claim): none where token is role's own token (claim.NewToken), the
+// claim a row that names none reads back as (SuperviseRequest.ClaimOf), so a row of a role's own
+// claim carries no claim key, and token otherwise. project is the project's token.
+func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Token) (claim.Token, error) {
+	own, err := claim.NewToken(project, issue, role)
+	if err != nil {
+		return "", err
+	}
+	if token == own {
+		return "", nil
+	}
+	return token, nil
+}
+
+// ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
+// role's own token (claim.NewToken), which a row of a role's own claim names none of
+// (SuperviseClaimNamed). It is the one reading of a row's claim. project is the project's token.
+func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
+	if r.Claim != "" {
+		return r.Claim, nil
+	}
+	return claim.NewToken(project, issue, r.Role)
+}
 
 // GateSeed records the design document version that starts a gate, and the step whose row it
 // starts: the seed reads that document from Dispatch and applies what it finds there.

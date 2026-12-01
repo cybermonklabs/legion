@@ -78,7 +78,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 		steps[claim.RoleImplementer] = record.MergeForwardWithdrawn
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key})
 	}
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil)
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -207,7 +207,7 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	if err := e.tellRole(ctx, tx, issue, pr, claim.RoleImplementer, record.MergeForwardWithdrawn, asked.Why); err != nil {
+	if err := e.tellRole(ctx, tx, issue, pr, claim.RoleImplementer, record.MergeForwardWithdrawn, asked.Why, nil); err != nil {
 		return err
 	}
 	withdrawn := asked
@@ -503,9 +503,10 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, key string
 // (claimFailed): the merge of the head, owed to role, which is asked again at the ready of role's
 // next launch (askAgainAtLaunch), and the worker held for it, which stays held, since the head
 // still conflicts and the merge is still owed; "" where no merge is owed to role. So the
-// architect, who can start the role again, is told once, in that notice. Where the claim of the
-// worker held is role's own, one agent on both steps (oneAgent), nobody is held
-// (holdStartedWorker), and the clause says the merge is that agent's own to make.
+// architect, who can start the role again, is told once, in that notice. The hold it names is the
+// hold decision every start makes (holdOf): where the claim of the worker held is role's own, one
+// agent on both steps, nobody is held (holdStartedWorker), and the clause says the merge is that
+// agent's own to make.
 func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (string, error) {
 	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
 	if err != nil || pr == nil {
@@ -517,28 +518,57 @@ func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	clause := fmt.Sprintf(". The merge of %s forward onto head %s is owed to the %s, and its ask is sent again when the %s starts again",
 		asked.Base, asked.Head, role, role)
-	if worker, held := heldWorker(issue, *pr); held {
-		workers, err := e.workersOf(ctx, tx, issue)
-		if err != nil {
-			return "", err
-		}
-		one, err := oneAgent(workers, worker, role)
-		if err != nil {
-			return "", err
-		}
-		if one {
-			clause += fmt.Sprintf("; the %s's step is that agent's too, so the merge is its own to make and no worker is held for it", worker)
-		} else {
-			clause += fmt.Sprintf("; the %s is held for it", worker)
-		}
+	hold, err := e.holdOf(ctx, tx, issue, *pr, nil)
+	switch {
+	case err != nil:
+		return "", err
+	case hold.own:
+		clause += fmt.Sprintf("; the %s's step is that agent's too, so the merge is its own to make and no worker is held for it", hold.worker)
+	case hold.holds():
+		clause += fmt.Sprintf("; the %s is held for it", hold.worker)
 	}
 	return clause, nil
 }
 
+// mergeHold is the hold decision of a merge forward where an issue stands (holdOf): worker is the
+// worker of that phase a hold of the record's ask reaches (heldWorker), "" for none, and own
+// whether that worker's claim is the asked role's (oneAgent), one agent on both steps, whose merge
+// is its own to make, so nobody is held.
+type mergeHold struct {
+	worker claim.Role
+	own    bool
+}
+
+// holds is whether the decision holds a worker.
+func (h mergeHold) holds() bool { return h.worker != "" && !h.own }
+
+// holdOf is the hold decision of pr's merge forward where issue stands, the one the start's hold
+// (holdStartedWorker) and the notice of the asked role's failure (owedAskClause) are built from.
+// workers is the issue's phases rows where the caller read them in this fact, nil for none, which
+// it then reads only where the hold reaches a worker.
+func (e *Engine) holdOf(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, workers *stepWorkers) (mergeHold, error) {
+	worker, held := heldWorker(issue, pr)
+	if !held {
+		return mergeHold{}, nil
+	}
+	if workers == nil {
+		read, err := e.workersOf(ctx, tx, issue)
+		if err != nil {
+			return mergeHold{}, err
+		}
+		workers = &read
+	}
+	own, err := oneAgent(*workers, worker, pr.MergeForward.Asked())
+	return mergeHold{worker: worker, own: own}, err
+}
+
 // tellRole queues the merge-forward message of step to role about the record's ask of pr's head
 // (mergeForwardMessageOf).
-func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, role claim.Role, step record.MergeForwardStep, why record.ConflictWhy) error {
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: role, row: issue.Key}}, nil)
+// workers is the issue's phases rows where the caller read them in this fact, nil for none
+// (addressRoles).
+func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, role claim.Role, step record.MergeForwardStep, why record.ConflictWhy,
+	workers *stepWorkers) error {
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: role, row: issue.Key}}, nil, workers)
 	if err != nil {
 		return err
 	}
@@ -577,8 +607,7 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 	if pr == nil {
 		return nil
 	}
-	worker, held := heldWorker(issue, *pr)
-	if !held {
+	if _, held := heldWorker(issue, *pr); !held {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -592,10 +621,12 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 		}
 		workers = &read
 	}
-	if one, err := oneAgent(*workers, worker, asked.Asked()); err != nil || one {
+	hold, err := e.holdOf(ctx, tx, issue, *pr, workers)
+	if err != nil || !hold.holds() {
 		return err
 	}
-	if err := e.tellRole(ctx, tx, issue, pr, worker, record.MergeForwardHold, asked.Why); err != nil {
+	worker := hold.worker
+	if err := e.tellRole(ctx, tx, issue, pr, worker, record.MergeForwardHold, asked.Why, workers); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a worker waits for a merge forward another role was asked", "issue", issue.Key, "tree", issue.Tree,
@@ -605,9 +636,11 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 
 // oneAgent says whether one agent works the steps of the roles a and b of an issue now: the claim
 // of the worker on each one's step (record.WorkerClaim, over workers, one read of the issue's
-// phases rows) is one claim. It is the claim rule every reader of a merge forward's hold decides
-// by, as the ask does (askAgain): the hold (holdStartedWorker), the notice of the asked role's
-// failure (owedAskClause) and the completion's fence (mergedForwardRefusalOf).
+// phases rows) is one claim. Three readers of a merge forward's hold decide by it, as the ask does
+// (askAgain): the hold decision of a start and of the asked role's failure notice (holdOf, which
+// holdStartedWorker and owedAskClause read) and the completion's fence (mergedForwardRefusalOf).
+// The owed answer (api's owedBy) and the idle view's record of each claim (record.FillIdleClaims)
+// still read the hold by role (record.MergeForwardHolds).
 func oneAgent(workers stepWorkers, a, b claim.Role) (bool, error) {
 	first, err := workers.of(a)
 	if err != nil {
@@ -677,7 +710,7 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, issue record
 	if worker, told := record.MergeForwardWorker(record.MergeForwardLanded, at); told && record.MergeForwardOwedAt(*asked, at) {
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key})
 	}
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil)
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
 	if err != nil {
 		return err
 	}

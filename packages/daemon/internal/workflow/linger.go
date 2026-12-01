@@ -763,14 +763,15 @@ func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree str
 }
 
 // closeTreeRows queues the close of root's tree over members, its issues: a tree_close of every
-// claim of every member, and the removal of every member's workspace. The rows reach the claims
-// every request of every claim of a member reaches (claimTargets): each stored claim by its token,
-// and each role the member can hold whose step's claim is none of those by the role alone, so a
-// claim that comes up after this read gets its close when the row runs. The executor at this head
-// reads each row's role alone and closes that role's own token (everyClaim says why the two agree
-// today). Each row names the root generation whose linger it closes: a member keeps its own
-// generation across re-admission, so only that tells this linger's rows from a later one's. The
-// linger's expiry writes them for every member but one whose retro after its close is open
+// claim of every member, and the removal of every member's workspace. The rows are the ones every
+// request of every claim of a member writes (claimTargets): one for each stored claim, which names
+// it only where it is not its role's own token, and one by the role alone for each role the member
+// can hold whose step's claim is none of those, so a claim that comes up after this read gets its
+// close when the row runs. The executor at this head reads each row's role alone and closes that
+// role's own token (everyClaim). Each row names the root generation whose linger it closes: a
+// member keeps its own generation across re-admission, so only that tells this linger's rows from
+// a later one's. The linger's expiry writes them for every member but one whose retro after its
+// close is open
 // (lingerExpired). The close the end of the tree's last open retro queued writes them for each
 // member whose retro after a close ended at the linger's deadline or later, and for the root where
 // a retro's wake brought its architect back or where the tree's cleanup is not reserved yet, so

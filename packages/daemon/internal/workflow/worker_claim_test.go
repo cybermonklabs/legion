@@ -37,7 +37,7 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head-42", state: "blocked", reason: "GitHub answers blocked for head head-42"}
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		addressed, err := engine.addressRoles(ctx, tx, root.Project, []roleRecipient{{issue: root.Key, role: claim.RoleReviewer, row: root.Key}}, nil)
+		addressed, err := engine.addressRoles(ctx, tx, root.Project, []roleRecipient{{issue: root.Key, role: claim.RoleReviewer, row: root.Key}}, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -304,14 +304,16 @@ type everyClaimRow struct {
 	claim claim.Token
 }
 
-// A request for every claim of an issue but some (everyClaim) writes one row for each stored claim
-// it reaches, naming it, and one by role for each role whose step's worker is none of those and
-// none of the claims left out. Here the tester's row names `…-checker`, a stored claim of the
-// tester's role, on its step. Leaving that claim out leaves out its row and the tester's by role;
-// leaving out the tester's own claim, which is no stored claim here, still stops `…-checker` by its
-// own row and writes no row by the tester's role, which the executor would resolve to the tester's
-// own token, the claim left out. Where the tester's row runs no step, the tester's own claim is its
-// worker, so leaving it out leaves out the row by role and `…-checker` still gets its own.
+// A request for every claim of an issue but some (everyClaim) queues one row for each stored claim
+// it reaches, naming it where it is not its role's own token, and one by role for each role whose
+// step's worker is none of those and none of the claims left out. Here the tester's row names
+// `…-checker`, a stored claim of the tester's role, on its step. Leaving that claim out leaves out
+// its row and the tester's by role; leaving out the tester's own claim, which is no stored claim
+// here, still queues the row that names `…-checker` and no row by the tester's role, which stands
+// for the tester's own token, the claim left out. Where the tester's row runs no step, the tester's
+// own claim is its worker, so leaving it out leaves out the row by role and `…-checker` still gets
+// its own row. The test proves which rows are queued: the executor at this head stops each row's
+// role's own token (everyClaim).
 func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 	t.Parallel()
 	const keyed = claim.Token("legion-legion-legion-208-checker")

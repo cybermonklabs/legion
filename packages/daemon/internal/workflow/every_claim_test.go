@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 
@@ -14,13 +15,17 @@ import (
 
 // An issue can hold two stored claims of one role: `…-implementer` works the tester's step in the
 // claim it started as implementer, and the tester's own claim, `…-tester`, which ran and was
-// stopped, still holds its own. A walk over every claim of the issue writes one row for each
-// stored claim, each naming it with its stored role, so each gets its close; rows by role reached
-// the claim of the worker on the tester's step twice and left `…-tester` with none. Each role whose
-// step's claim is none of those gets one row naming no claim, which reaches a claim that comes up
-// after the walk. A walk that leaves out the claim the production check's own close reaches, which
-// names that check's role, leaves it out by name and by role: the leave hands it the claim of the
-// worker on the role's step (Engine.workerClaim), here `…-implementer`.
+// stopped, still holds its own. A walk over every claim of the issue queues one row for each
+// stored claim with its stored role, where rows by role queued one for the tester and none that
+// stands for `…-implementer` as the tester's step's worker. A row names its claim only where it
+// is not its role's own token: the row of `…-implementer` names it, and the row of `…-tester`
+// carries no `claim` key and reads back as the tester's own token (record.SuperviseRequest.ClaimOf).
+// Each role whose step's claim is none of those gets one row naming no claim, which reaches a
+// claim that comes up after the walk. A walk that leaves out the claim the production check's own
+// close reaches, which names that check's role, leaves it out by name and by role: the leave hands
+// it the claim of the worker on the role's step (Engine.workerClaim), here `…-implementer`. The test
+// proves which rows are queued: the executor at this head stops each row's role's own token
+// (everyClaim).
 func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -66,11 +71,43 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	}
 	others := []everyClaimRow{{role: claim.RoleArchitect}, {role: claim.RolePlanner}, {role: claim.RoleReviewer}, {role: claim.RoleMerger}}
 
-	want := append([]everyClaimRow{{claim.RoleTester, keyed}, {claim.RoleTester, fresh}}, others...)
+	want := append([]everyClaimRow{{claim.RoleTester, keyed}, {role: claim.RoleTester}}, others...)
 	if got := walk("issue_close"); !slices.Equal(got, want) {
-		t.Fatalf("the issue's close wrote %+v, want %+v: one row for each stored claim, naming it, and one for each other role", got, want)
+		t.Fatalf("the issue's close wrote %+v, want %+v: one row for each stored claim, naming it where it is not its role's own, and one for each other role", got, want)
 	}
-	want = append([]everyClaimRow{{claim.RoleTester, fresh}}, others...)
+	// Each row as encoded: whether it carries the `claim` key, and the claim it reads back as.
+	type encodedRow struct {
+		role    claim.Role
+		carried bool
+		reads   claim.Token
+	}
+	own := func(role claim.Role) claim.Token { return claim.Token(treeRoleToken(t, issue.Key, role)) }
+	wantEncoded := []encodedRow{{claim.RoleTester, true, keyed}, {claim.RoleTester, false, fresh}}
+	for _, row := range others {
+		wantEncoded = append(wantEncoded, encodedRow{row.role, false, own(row.role)})
+	}
+	var encoded []encodedRow
+	for _, row := range issueOutboxOf(t, pool, issue.Key, "supervise") {
+		var keys map[string]json.RawMessage
+		if err := json.Unmarshal(row.payload, &keys); err != nil {
+			t.Fatalf("read the keys of supervise row %d: %v", row.id, err)
+		}
+		_, carried := keys["claim"]
+		decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindSupervise, Issue: issue.Key, Payload: row.payload})
+		if err != nil {
+			t.Fatalf("decode supervise row %d: %v", row.id, err)
+		}
+		request := decoded.(record.SuperviseRequest)
+		reads, err := request.ClaimOf("legion", issue.Key)
+		if err != nil {
+			t.Fatalf("read the claim of supervise row %d: %v", row.id, err)
+		}
+		encoded = append(encoded, encodedRow{request.Role, carried, reads})
+	}
+	if !slices.Equal(encoded, wantEncoded) {
+		t.Fatalf("the close's rows carry and read back %+v, want %+v: the `claim` key only where the claim is not its role's own token", encoded, wantEncoded)
+	}
+	want = append([]everyClaimRow{{role: claim.RoleTester}}, others...)
 	if got := walk("suspend", keyed); !slices.Equal(got, want) {
 		t.Fatalf("the walk that leaves out the check's role wrote %+v, want %+v: the claim that role's close reaches left out, by name and by role", got, want)
 	}

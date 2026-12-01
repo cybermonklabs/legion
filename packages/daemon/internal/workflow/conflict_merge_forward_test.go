@@ -191,7 +191,8 @@ func TestAReadyOfTheClaimThatAlsoWorksTheAskedRolesStepAsksTheMergeAgain(t *test
 	}
 }
 
-// phasesReads is a store that counts its reads of an issue's phases rows (record.Store.Phases).
+// phasesReads is a store that counts its reads of issues' phases rows, one issue's
+// (record.Store.Phases) and a batch's (record.Store.PhaseEntries).
 type phasesReads struct {
 	record.Store
 	reads int
@@ -202,26 +203,67 @@ func (s *phasesReads) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]re
 	return s.Store.Phases(ctx, tx, issue)
 }
 
+func (s *phasesReads) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[record.PhaseRole]record.PhaseEntry, error) {
+	s.reads++
+	return s.Store.PhaseEntries(ctx, tx, issues)
+}
+
 // A worker's ready reads the issue's phases rows once under the fact lock: the claim it is of, the
-// conflict notice owed to that claim, the ask of the merge, the hold and the phase's task each take
-// that one read (claimReady). Here the tester's ready is of a claim that also works the
-// implementer's step, so it asks the merge again, reading the asked role's worker too, and reads
-// the tester's row for the task.
+// conflict notice owed to that claim, the ask of the merge, the hold and the claim the hold is
+// addressed to, and the phase's task with the reviewer's round it names each take that one read
+// (claimReady). The tester's own claim is held for the implementer's merge, so its ready reaches
+// the hold's address (tellRole); a claim that also works the implementer's step is asked the merge
+// again, which reads the asked role's worker; and a reviewer with nothing pending is given its
+// phase's resume task, which names its round.
 func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 	t.Parallel()
-	pool := testerHeldWhileTheImplementerMerges(t)
-	asksDelivered(t, pool, 1)
-	if _, err := pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a' where issue = 'LEGION-208' and role in ('implementer', 'tester')`,
-		string(seededClaim(t, claim.RoleImplementer))); err != nil {
-		t.Fatalf("name one claim on both steps: %v", err)
+	ready := func(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
+		t.Helper()
+		engine := readsAfter(2 * time.Minute)
+		// The boot's pass the daemon runs before any fact runs first, outside the count
+		// (bootBefore), and the ready is applied alone.
+		bootBefore(t, pool, engine)
+		counted := &phasesReads{Store: engine.store}
+		engine.store = counted
+		result, err := intake.ApplyFact(t.Context(), pool, "supervise", "ready", intake.ClaimReady{Issue: "LEGION-208", Role: role, Launch: 2}, engine, admissionStub{})
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("apply the %s's ready: %+v, %v", role, result.Refusal, err)
+		}
+		return counted.reads
 	}
-	engine := readsAfter(2 * time.Minute)
-	counted := &phasesReads{Store: engine.store}
-	engine.store = counted
-	applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Launch: 2})
-	if counted.reads != 1 {
-		t.Fatalf("the tester's ready read the phases rows %d times, want once", counted.reads)
-	}
+	t.Run("the tester's own claim, held for the implementer's merge", func(t *testing.T) {
+		pool := testerHeldWhileTheImplementerMerges(t)
+		asksDelivered(t, pool, 1)
+		before := len(mergeForwardMessages(t, pool))
+		if reads := ready(t, pool, claim.RoleTester); reads != 1 {
+			t.Fatalf("the tester's ready read the phases rows %d times, want once", reads)
+		}
+		if got := mergeForwardMessages(t, pool)[before:]; len(got) != 1 || got[0].Step != record.MergeForwardHold {
+			t.Fatalf("the tester's ready queued %+v, want its hold", got)
+		}
+	})
+	t.Run("a claim that also works the implementer's step", func(t *testing.T) {
+		pool := testerHeldWhileTheImplementerMerges(t)
+		asksDelivered(t, pool, 1)
+		if _, err := pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a' where issue = 'LEGION-208' and role in ('implementer', 'tester')`,
+			string(seededClaim(t, claim.RoleImplementer))); err != nil {
+			t.Fatalf("name one claim on both steps: %v", err)
+		}
+		if reads := ready(t, pool, claim.RoleTester); reads != 1 {
+			t.Fatalf("the tester's ready read the phases rows %d times, want once", reads)
+		}
+	})
+	t.Run("a reviewer given its phase's resume task", func(t *testing.T) {
+		pool := migratedPool(t)
+		stepRoot(t, pool, phase.Reviewing)
+		seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
+		if reads := ready(t, pool, claim.RoleReviewer); reads != 1 {
+			t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)
+		}
+		if starts := superviseRowsOf(t, pool, "LEGION-208", "start"); len(starts) != 1 || starts[0].Role != claim.RoleReviewer || !starts[0].ResumeTask {
+			t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task", starts)
+		}
+	})
 }
 
 // While a merge forward asked of the implementer has not landed, the worker on the planner's step
@@ -263,12 +305,17 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 					t.Errorf("the planner's completion at %s is fenced %t with %+v, want it told to wait %t and the merge its own %t",
 						conflictHead, fenced, fence, !tc.one, tc.one)
 				}
-				clause, err := engine.owedAskClause(ctx, tx, issue, claim.RoleImplementer)
+				// The failure notice names the hold decision every start makes (holdOf), which it is
+				// built from: the planner's step reached, and held only where its claim is another.
+				hold, err := engine.holdOf(ctx, tx, issue, pr, nil)
 				if err != nil {
 					return err
 				}
-				if held := strings.Contains(clause, "the planner is held"); held == tc.one {
-					t.Errorf("the implementer's failure is told with %q, want the planner held %t", clause, !tc.one)
+				if want := (mergeHold{worker: claim.RolePlanner, own: tc.one}); hold != want {
+					t.Errorf("the hold decision is %+v, want %+v", hold, want)
+				}
+				if clause, err := engine.owedAskClause(ctx, tx, issue, claim.RoleImplementer); err != nil || clause == "" {
+					t.Errorf("the implementer's failure is told with %q (%v), want the merge it owes named", clause, err)
 				}
 				return nil
 			})

@@ -8,9 +8,9 @@ import "github.com/sjawhar/legion/daemon/internal/claim"
 // row (workflow's enter), so a role that ran on the issue has a row, and the row stays when a
 // later version of the plan drops the task that named the role. It is the one reading of an
 // issue's roles, which workflow's claimTargets takes beside the issue's stored claims
-// (Store.IssueClaims) for a close, a linger and its end: a row names each stored claim, and a row
-// by role reaches each role whose worker claim is none of those, so a claim of a role of the
-// deployment is reached wherever one of Legion's is.
+// (Store.IssueClaims) for a close, a linger and its end: a row for each stored claim, which names
+// it only where it is not its role's own token, and a row by role for each role whose worker claim
+// is none of those, so a claim of a role of the deployment is reached wherever one of Legion's is.
 func IssueRoles(rows []PhaseRow) []claim.Role {
 	roles := append([]claim.Role{}, claim.Roles...)
 	for _, row := range rows {

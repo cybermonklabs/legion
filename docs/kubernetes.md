@@ -3394,9 +3394,6 @@ commit;
 
 The header of `20261117034837_issue_plans.up.sql` carries this same block.
 
-The release whose readers read the claim that works each step also writes the outbox key `claim` on the supervise rows of an issue's close, of a tree's linger and of its end, naming the stored claim each row stands for (`record.SuperviseRequest.Claim`), and an earlier release decodes outbox rows strictly, so a row that carries it fails there on every attempt.
-The earlier release acts on a supervise row's role alone, so such a row keeps its stop without the key: in the same session, after the block above, run `update outbox set payload = payload - 'claim' where kind = 'supervise' and payload ? 'claim';`, which takes that key off each supervise row and leaves every other key, and every row of another kind.
-
 What the way back costs is every plan given before the rollback, which its owner gives again, and each delivery a deleted row had still to make.
 A deleted `task-stopped` notice is a stop its issue's architect is never told of: which task stopped, and which architect or which failed step stopped it.
 A deleted `retro-held` notice is a hold its parent's architect is never told of, with the issues the retro waits for.
