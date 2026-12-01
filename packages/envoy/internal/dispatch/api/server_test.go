@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -151,12 +152,17 @@ type testServerOptions struct {
 	// settle is the document closer delay. The default keeps settlement-dependent
 	// tests fast; a test that holds an issue row lock across the seeded spec's
 	// settlement passes a delay that cannot fire before it finishes, because that
-	// settlement locks the same row and would otherwise queue behind the test.
+	// settlement locks the same row and would otherwise queue behind the test. It
+	// stays zero where documentClock is set, whose service runs docs.DefaultSettle
+	// (newRegisteredTestServer refuses the two together).
 	settle time.Duration
-	// documentClock is the document service's Deps.Clock, which each room's settlement timer runs
-	// on beside the service's other bounds and waits (docs.Deps.Clock): nil is the real clock, and
-	// a test that drives a settlement passes a clocktest fake and moves it past settle. Set, it is
-	// also the moment the reference excerpt reconciliation stamps and judges its retries at.
+	// documentClock is the document service's clock (docs.Deps.Clock), which each room's settlement
+	// timer runs on beside the service's other bounds and waits; nil is the real clock. Where it is
+	// set the service runs production's settle delay (Deps.Settle stays zero, docs.DefaultSettle):
+	// a test that drives a settlement moves the fake to the timer's deadline, and a test that needs
+	// no settlement passes a fake it never moves (clocktest.Held()), so no settlement runs during
+	// the test. Set, it is also the moment the reference excerpt reconciliation stamps and judges
+	// its retries at.
 	documentClock clock.Clock
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
@@ -199,9 +205,6 @@ type testServerOptions struct {
 	// queues none.
 	agentPublisher   AgentPublisher
 	noAgentPublisher bool
-	// agentWatchInterval replaces how often an agent view re-arms its session (ten seconds), so a
-	// test of the re-arm need not wait one out.
-	agentWatchInterval time.Duration
 	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
 	// own) is the deployment with no embedder configured, where search answers keyword-only.
 	embedder embed.Embedder
@@ -244,6 +247,18 @@ type testServerOptions struct {
 	// clock.Real(), and a test whose sockets must not end on a late pong passes clocktest.Held(), or
 	// a fake it moves to each deadline.
 	liveSocketClock clock.Clock
+	// liveSocketPingClock is the server's Deps.LiveSocketPingClock, which a live socket's pings and
+	// heartbeat frames run on: nil is clock.Real(), and a test that drives the heartbeat passes a
+	// fake it moves a heartbeat at a time.
+	liveSocketPingClock clock.Clock
+	// goingStreamPollClock is the server's Deps.GoingStreamPollClock, which an open going stream's
+	// wait between two reads of its run runs on: nil is clock.Real(), and a test that drives a
+	// stream's polls passes a fake it moves to each poll the stream has armed.
+	goingStreamPollClock clock.Clock
+	// bodyDrainClock is the server's Deps.BodyDrainClock, which a drain of a request's body reads
+	// its read deadline from: nil is clock.Real(), and a test that judges a drain's deadline passes
+	// a fake standing at the moment it judges it from.
+	bodyDrainClock clock.Clock
 	// liveKinds adds view kinds to the ones a live socket serves beside the delivery views, or
 	// replaces them, before any socket opens.
 	liveKinds map[string]liveKind
@@ -390,8 +405,11 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 // delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
+	if options.documentClock != nil && options.settle != 0 {
+		t.Fatalf("testServerOptions: documentClock and settle are both set; a server on a fake document clock runs production's settle (docs.DefaultSettle)")
+	}
 	settle := options.settle
-	if settle == 0 {
+	if options.documentClock == nil && settle == 0 {
 		settle = 20 * time.Millisecond
 	}
 	lifetime := options.lifetime
@@ -420,11 +438,19 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		socketIdentity = headerIdentity(database)
 	}
 	documentService := docs.New(docs.Deps{
-		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
-		Origins: origins, Clock: options.documentClock,
+		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
+		Origins: origins,
 	})
 	t.Cleanup(func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
+		var err error
+		if options.documentClock != nil {
+			// The shutdown's drain budget runs on the service's clock, which a fake that no one
+			// moves never reaches, so the shared wait's give-up is its one bound.
+			err = docstest.Shutdown(t, testwait.Context(t), documentService)
+		} else {
+			err = documentService.Shutdown(context.Background())
+		}
+		if err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -499,12 +525,12 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	deps.LiveSocketAge = options.liveSocketAge
 	deps.LiveSocketClock = options.liveSocketClock
+	deps.LiveSocketPingClock = options.liveSocketPingClock
+	deps.GoingStreamPollClock = options.goingStreamPollClock
+	deps.BodyDrainClock = options.bodyDrainClock
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
-	if options.agentWatchInterval != 0 {
-		served.agentWatchInterval = options.agentWatchInterval
-	}
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
 	served.mentionLookupBound = options.mentionLookupBound
