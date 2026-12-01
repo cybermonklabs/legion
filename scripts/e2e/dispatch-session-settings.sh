@@ -146,9 +146,15 @@ stop_omp() {
 }
 
 # cleanup stops what the run started, drops its database, and prints its last line through
-# lib/run-verdict.sh: PASS only for a run that reached run_end, the script's last statement.
+# lib/run-verdict.sh: PASS only for a run that reached run_end, the script's last statement. It
+# ignores SIGHUP first, as lib/teardown.sh does: stop_pid stops each process with SIGSTOP before it
+# ends it (lib/process-tree.sh), and gVisor hangs up an orphaned process group that holds a stopped
+# member when another member exits (lib/own-group.ts), which every command an issue pod's bash
+# tool runs is. Without it, that hangup ended the run inside this function, after its last check
+# and before its last line, and left its nats-server, its database and its work directory behind.
 cleanup() {
   local status=$? pid start
+  trap '' HUP
   set +e
   # Each line is a pid and its start, which the driver read as it started it (session-settings-omp.ts).
   if [ -f "$work/omp.pids" ]; then
