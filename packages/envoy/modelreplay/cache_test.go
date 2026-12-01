@@ -38,6 +38,10 @@ var cacheOpts = RunOptions{Main: "models/m/main.qnt", Module: "main", Seed: "0x1
 // a partial trace when fail exists. A failed producer must not publish that partial result.
 func fakeQuint(t *testing.T) (binary, count, fail string) {
 	t.Helper()
+	pinned, err := exec.LookPath("quint")
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	itf, err := filepath.Abs("testdata/trace.itf.json")
 	if err != nil {
@@ -46,12 +50,13 @@ func fakeQuint(t *testing.T) (binary, count, fail string) {
 	count, fail = filepath.Join(dir, "count"), filepath.Join(dir, "fail")
 	binary = filepath.Join(dir, "quint")
 	write(t, binary, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = parse ]; then exec %q "$@"; fi
 for a in "$@"; do case "$a" in --out-itf=*) out="${a#--out-itf=}";; esac; done
 echo run >> %q
 sleep 0.2
 cp %q "$(printf '%%s' "$out" | sed 's/{seq}/0/')"
 [ ! -e %q ]
-`, count, itf, fail))
+`, pinned, count, itf, fail))
 	if err := os.Chmod(binary, 0o755); err != nil {
 		t.Fatal(err)
 	}

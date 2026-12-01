@@ -3,10 +3,11 @@ package modelreplay
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"syscall"
 	"testing"
@@ -21,7 +22,7 @@ const TraceCacheEnv = "LEGION_TEST_MODEL_TRACE_CACHE"
 // cached serializes producers across processes and publishes only complete runs by rename.
 func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) string {
 	t.Helper()
-	key, err := q.traceKey(opts)
+	key, err := q.traceKey(t, opts)
 	if err != nil {
 		t.Fatalf("model replay unavailable: key the cached traces of %s: %v", opts.Main, err)
 	}
@@ -64,8 +65,9 @@ func hasTraces(dir string) bool {
 }
 
 // traceKey uses repository-relative paths so identical fault trees share an entry.
-func (q QuintRunner) traceKey(opts RunOptions) (string, error) {
-	files, err := quintSources(filepath.Join(q.root, opts.Main))
+func (q QuintRunner) traceKey(t testing.TB, opts RunOptions) (string, error) {
+	t.Helper()
+	files, err := q.quintSources(t, filepath.Join(q.root, opts.Main))
 	if err != nil {
 		return "", err
 	}
@@ -87,35 +89,39 @@ func (q QuintRunner) traceKey(opts RunOptions) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-var quintImport = regexp.MustCompile(`\bfrom\s+"([^"]+)"`)
-
-// quintSources returns the main file and its transitive imports in name order.
-// Imports are relative to their importing file, with or without the .qnt suffix.
-func quintSources(main string) ([]string, error) {
-	seen := map[string]bool{}
-	queue := []string{filepath.Clean(main)}
-	for len(queue) > 0 {
-		file := queue[0]
-		queue = queue[1:]
-		if seen[file] {
-			continue
-		}
-		seen[file] = true
-		content, err := os.ReadFile(file)
-		if err != nil {
-			return nil, err
-		}
-		for _, match := range quintImport.FindAllSubmatch(content, -1) {
-			imported := filepath.Join(filepath.Dir(file), string(match[1]))
-			if filepath.Ext(imported) != ".qnt" {
-				imported += ".qnt"
-			}
-			queue = append(queue, imported)
-		}
+// quintSources reads the pinned parser's source map, not a second implementation of
+// Quint's comment, string, import, instance, and path-resolution grammar.
+func (q QuintRunner) quintSources(t testing.TB, main string) ([]string, error) {
+	t.Helper()
+	scratch := t.TempDir()
+	sourceMap := filepath.Join(scratch, "sources.json")
+	cmd := exec.CommandContext(t.Context(), q.binary, "parse", main,
+		"--out="+filepath.Join(scratch, "parsed.json"), "--source-map="+sourceMap)
+	cmd.Dir = filepath.Dir(main)
+	cmd.Env = append(cmd.Environ(), "QUINT_HOME="+q.home, "NO_COLOR=1", "FORCE_COLOR=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("resolve Quint sources: %w\n%s", err, out)
 	}
-	files := make([]string, 0, len(seen))
-	for file := range seen {
-		files = append(files, file)
+	content, err := os.ReadFile(sourceMap)
+	if err != nil {
+		return nil, err
+	}
+	var resolved struct {
+		SourceIndex map[string]string `json:"sourceIndex"`
+	}
+	if err := json.Unmarshal(content, &resolved); err != nil {
+		return nil, fmt.Errorf("read Quint source map: %w", err)
+	}
+	if len(resolved.SourceIndex) == 0 {
+		return nil, fmt.Errorf("Quint source map contains no sources for %s", main)
+	}
+	seen := make(map[string]bool, len(resolved.SourceIndex))
+	files := make([]string, 0, len(resolved.SourceIndex))
+	for _, file := range resolved.SourceIndex {
+		if !seen[file] {
+			seen[file] = true
+			files = append(files, file)
+		}
 	}
 	slices.Sort(files)
 	return files, nil
