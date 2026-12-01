@@ -37,9 +37,9 @@ import (
 // nothing fails too, and a match that reads the tail of a longer token is no match at all.
 //
 // One sentence of the site page is declined rather than registered, and this is where that is
-// said. The listeners' breakdown is two sentences, "Four of them wait on Postgres notifications"
-// and "The fifth sends the cursors". The first is registered below as the total less one. The
-// second is not: "fifth" is an ordinal, which the reader writes no word for, and a raise of
+// said. The listeners' breakdown is two sentences, "Five of them wait on Postgres notifications"
+// and "The sixth sends the cursors". The first is registered below as the total less one. The
+// second is not: "sixth" is an ordinal, which the reader writes no word for, and a raise of
 // listenerConnections is caught by the first term and by the sentences that state the total, so
 // the ordinal left alone costs that raise nothing.
 //
@@ -124,7 +124,7 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 		// The breakdown of that total, one level down: the listeners that wait on a Postgres
 		// notification are every one of them but the cursor sender, so this term is the total
 		// less one and a raise leaves it false unless it is read here. The sentence beside it,
-		// "The fifth sends the cursors", is declined in the header above.
+		// "The sixth sends the cursors", is declined in the header above.
 		{File: site, Pattern: number + ` of them wait on Postgres notifications`,
 			Number: listenerConnections - 1,
 			Says:   "the listeners that wait on a Postgres notification, the total less the cursor sender"},
@@ -132,8 +132,8 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 	docnumbers.Check(t, root, stated)
 }
 
-// sumTerms is one entry per term of the README's connection sum, "opens at most 64 + 30 + 8 + 4 +
-// 2 + 2 + 1 + 2 + 2 + 1 + 5 = 121 connections to Postgres", generated from the pools themselves:
+// sumTerms is one entry per term of the README's connection sum, "opens at most 64 + 31 + 8 + 4 +
+// 2 + 2 + 1 + 2 + 2 + 1 + 6 = 123 connections to Postgres", generated from the pools themselves:
 // the terms in the order the sum writes them, each entry anchored by the terms before it, which
 // are written from the constants too. Nothing of the sum is a literal here, so the day a pool
 // moves the entry moves with it and the sentence is held to the new value rather than to the old

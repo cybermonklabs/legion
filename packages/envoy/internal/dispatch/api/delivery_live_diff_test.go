@@ -960,9 +960,9 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 // snapshot, the delta of one deploy, a merge and a pull request leaving the window, the snapshot
 // a page subscribing afterwards gets (applying the delta to the first gives its body, but for the
 // freshness a delta never carries), a freshness verdict, an error, the event feed's start, one of
-// its events and its end, and an agent view's responder verdict, the one agent frame whose data
-// Dispatch writes itself. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
-// rewrites them.
+// its events and its end, an agent view's responder verdict, the one agent frame whose data
+// Dispatch writes itself, and a backlink_count view's frame. `go test ./internal/dispatch/api -run
+// TestTheLiveFixturesAreWhatTheDiffWrites -update` rewrites them.
 func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	// Not parallel: it sets pmdoc's block ID generator for the whole process
 	// (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
@@ -1010,10 +1010,11 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 			Type: "error", Sub: "timeline-1", Code: "DELIVERY_NOT_CONFIGURED",
 			Message: "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery",
 		},
-		"events_start.json": liveEventsStart("events-1", 41, true),
-		"event.json":        event,
-		"ended.json":        liveEnded("events-1", liveEndedBehind),
-		"agent.json":        liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
+		"events_start.json":   liveEventsStart("events-1", 41, true),
+		"event.json":          event,
+		"ended.json":          liveEnded("events-1", liveEndedBehind),
+		"agent.json":          liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
+		"backlink-count.json": liveBacklinkCount("backlink-count-1", "ACME-1"),
 	}
 	for name, frame := range frames {
 		got, err := json.MarshalIndent(frame, "", "  ")
@@ -1048,7 +1049,7 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 // refuses a member the struct does not declare, where the socket ignores one
 // (decodeSocketClientFrame, so a newer build's page is served): a key the contract gains that the
 // server does not read fails here, rather than reaching every page as a member the server quietly
-// drops.
+// drops. A backlink_count subscribe is also held to the view its kind starts: its issue a string.
 func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 	t.Parallel()
 	read := func(name string) []byte {
@@ -1060,9 +1061,10 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 		return data
 	}
 	for name, kind := range map[string]string{
-		"subscribe_timeline.json": deliveryLiveTimeline,
-		"subscribe_events.json":   liveEventsView,
-		"subscribe_agent.json":    liveAgentView,
+		"subscribe_timeline.json":       deliveryLiveTimeline,
+		"subscribe_events.json":         liveEventsView,
+		"subscribe_agent.json":          liveAgentView,
+		"backlink-count-subscribe.json": liveBacklinkCountView,
 	} {
 		frame := decodeSocketFrameAs[LiveSubscribe](t, read(name))
 		if frame.Type != "subscribe" || frame.Sub == "" || frame.View.Kind != kind {
@@ -1070,7 +1072,8 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 			continue
 		}
 		// Each fixture carries every member its view's kind takes: a delivery or events view its
-		// resume, an agent view its session_id and no resume.
+		// resume, an agent view its session_id and no resume, a backlink_count view its issue and
+		// no resume.
 		var err error
 		complete := false
 		switch kind {
@@ -1084,6 +1087,10 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 			complete = resume != nil
 		case liveAgentView:
 			complete = !hasLiveResume(frame.Resume) && frame.View.SessionID != nil
+		case liveBacklinkCountView:
+			var issue string
+			err = json.Unmarshal(frame.View.Issue, &issue)
+			complete = !hasLiveResume(frame.Resume) && issue != ""
 		}
 		if err != nil || !complete {
 			t.Errorf("%s = %+v with resume %s, want every member its view's kind takes, as that kind's (%v)", name, frame, frame.Resume, err)

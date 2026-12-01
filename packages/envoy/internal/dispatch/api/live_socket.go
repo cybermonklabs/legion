@@ -24,13 +24,13 @@ import (
 // GET /ws/live is a page's one live socket. The page sends subscribe and unsubscribe frames
 // (LiveSubscribe, LiveUnsubscribe), each naming a subscription by a sub id of the page's own, and
 // the socket starts each by its view's kind (live_subscriptions.go): a delivery view's goes to the
-// delivery hub (LEGION-690), and an events or agent view's runs on a goroutine of its own. The
-// socket writes every frame they send; it keeps no view state of its own.
+// delivery hub (LEGION-690), and an events, agent or backlink_count view's runs on a goroutine of
+// its own. The socket writes every frame they send; it keeps no view state of its own.
 //
 // It holds two queues. queue takes the hub's frames and the socket's own refusals, which never wait
-// (Send); stream takes the frames an events or agent subscription waits for room to queue
-// (SendWait). The writer drains queue before stream, so a busy subscription can neither hold back
-// the hub's frames nor fill the hub's queue and close the socket.
+// (Send); stream takes the frames an events, agent or backlink_count subscription waits for room to
+// queue (SendWait). The writer drains queue before stream, so a busy subscription can neither hold
+// back the hub's frames nor fill the hub's queue and close the socket.
 //
 // It closes with:
 //   - 4001 (max age, contracts.LiveSocketMaxAgeClose) once it reaches its age, drawn as it opens
@@ -92,10 +92,11 @@ type liveSocket struct {
 	// resolves. Each events or agent subscription runs on a context derived from it.
 	ctx    context.Context
 	cancel context.CancelFunc
-	// credential is the caller's credential as the upgrade resolved it, which is where every
+	// caller is the caller as the upgrade resolved it, with its credential, which is where every
 	// socket's authorization is decided: a frame carries no credential of its own, so a view the
-	// socket serves reads what the caller proved when it opened (holds).
-	credential *model.Credential
+	// socket serves reads what the caller proved when it opened (holds), and a view whose reader's
+	// right to what it shows is read again resolves this caller again (liveStreamer.Caller).
+	caller model.Actor
 	// queue holds the hub's frames and the socket's own refusals (Send).
 	queue chan any
 	// stream holds the frames of the events and agent subscriptions (SendWait).
@@ -142,27 +143,27 @@ type liveSocket struct {
 	beforePick func(socket *liveSocket, takesStream bool)
 }
 
-func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
+func newLiveSocket(ctx context.Context, conn *gws.Conn, caller model.Actor, deadlines clock.Clock) *liveSocket {
 	ctx, cancel := context.WithCancel(ctx)
 	return &liveSocket{
-		conn:       conn,
-		ctx:        ctx,
-		cancel:     cancel,
-		credential: credential,
-		queue:      make(chan any, liveSocketQueue),
-		stream:     make(chan liveStreamFrame, liveSocketStream),
-		full:       make(chan struct{}),
-		shut:       make(chan struct{}),
-		closed:     make(chan struct{}),
-		subs:       map[string]*liveSub{},
-		clock:      cmp.Or[clock.Clock](deadlines, clock.Real()),
+		conn:   conn,
+		ctx:    ctx,
+		cancel: cancel,
+		caller: caller,
+		queue:  make(chan any, liveSocketQueue),
+		stream: make(chan liveStreamFrame, liveSocketStream),
+		full:   make(chan struct{}),
+		shut:   make(chan struct{}),
+		closed: make(chan struct{}),
+		subs:   map[string]*liveSub{},
+		clock:  cmp.Or[clock.Clock](deadlines, clock.Real()),
 	}
 }
 
 // holds reports whether the caller's credential holds scope: the socket's own test of what the
 // caller may watch, which is model.Credential.Holds over the credential the upgrade kept.
 func (socket *liveSocket) holds(scope string) bool {
-	return socket.credential.Holds(scope)
+	return socket.caller.Credential.Holds(scope)
 }
 
 // liveSocketAge is how long a socket opening now lives: Deps.LiveSocketAge's, or
@@ -428,8 +429,8 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 }
 
 // serveLiveSocket serves GET /ws/live to a signed-in person or an agent's bearer, keeping what
-// that caller's credential may do: a frame carries no credential, so the credential the caller
-// proved here is what each of its views is answered against (liveSocket.credential). The upgrade
+// that caller's credential may do: a frame carries no credential, so the caller and the credential
+// it proved here are what each of its views is answered against (liveSocket.caller). The upgrade
 // keeps gorilla's same-origin check, so another site's page cannot open the socket with a
 // person's cookie.
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
@@ -450,7 +451,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	aged := s.clock().NewTimer(s.liveSocketAge())
 	defer aged.Stop()
-	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
+	socket := newLiveSocket(r.Context(), conn, actor, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
 	if retired {
 		// The request's own line names the page's build (web_build).

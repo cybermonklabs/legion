@@ -755,6 +755,50 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v2/_test/backlink-relay-pause": {
+      "put": {
+        "description": "Test hook: {held: true} holds this process's backlink count relay at the scan after its next LISTEN, once the LISTEN has committed and before the scan reads which subscribed issues' counts moved; 204 once the relay stands there, 409 PAUSE_ARMED while a hold is armed already. {held: false} lets the held scan go on; 204 whether or not one was held.",
+        "operationId": "putApiV2TestBacklinkRelayPause",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BacklinkRelayPauseInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v2/_test/live/disconnect": {
       "post": {
         "description": "Test hook: close every open live socket on every process with 1012, as a restart does.",
@@ -25957,6 +26001,20 @@
         },
         "required": [
           "issue"
+        ],
+        "type": "object"
+      },
+      "BacklinkRelayPauseInput": {
+        "properties": {
+          "held": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        },
+        "required": [
+          "held"
         ],
         "type": "object"
       },

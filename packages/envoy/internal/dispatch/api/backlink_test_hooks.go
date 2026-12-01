@@ -11,8 +11,9 @@ import (
 
 // The test hooks of the issue's backlink count kept in the background: mounted by routes() only
 // when Deps.TestHooksEnabled is set, for the checks that time a write beside a held count and a
-// write that appends no event, and for the browser case of a page whose issue the fill has not
-// reached. Each acts on the process its call lands on.
+// write that appends no event, for the browser case of a page whose issue the fill has not
+// reached, and for the one of a count that commits between the relay's LISTEN and its scan. Each
+// acts on the process its call lands on.
 
 // backlinkClaimHoldInput is the body of POST /api/v1/_test/backlink-claim-hold and of POST
 // /api/v2/_test/backlink-claim-hold.
@@ -74,6 +75,49 @@ func (s *server) markBacklinkIssue(ctx context.Context, issue string) error {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// backlinkRelayPauseInput is the body of PUT /api/v1/_test/backlink-relay-pause and of PUT
+// /api/v2/_test/backlink-relay-pause.
+type backlinkRelayPauseInput struct {
+	Held *bool `json:"held" required:"true"`
+}
+
+// pauseBacklinkRelay is PUT /api/v1/_test/backlink-relay-pause. {"held": true} holds this
+// process's backlink count relay at the scan that follows its next LISTEN, once that LISTEN has
+// committed and before the scan reads which subscribed issues' counts moved (holdScans), and
+// answers 204 once the relay stands there, so a check can commit a count between the two; a
+// request that ends first lets the hold go. {"held": false} lets the held scan go on, and answers
+// 204 whether or not one was held.
+func (s *server) pauseBacklinkRelay(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	var input backlinkRelayPauseInput
+	if err := decodeJSONTestHook(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if input.Held == nil {
+		writeError(w, r, apicode.InvalidJSON, "held says whether the hook holds the backlink count relay's scan")
+		return
+	}
+	if !*input.Held {
+		s.backlinkRelay.releaseScans()
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	hold, armed := s.backlinkRelay.holdScans()
+	if !armed {
+		writeError(w, r, apicode.PauseArmed, `the backlink count relay's scan is held already; PUT {"held": false} lets it go`)
+		return
+	}
+	select {
+	case <-hold.standing:
+		w.WriteHeader(http.StatusNoContent)
+	case <-r.Context().Done():
+		s.backlinkRelay.letGo(hold)
+	}
 }
 
 // releaseBacklinkCount is DELETE /api/v1/_test/backlink-claim-hold: the count the hold holds goes

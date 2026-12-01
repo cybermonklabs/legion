@@ -18,6 +18,7 @@ import { ApiError, isDeliveryNotConfigured } from "./client";
 import { type ReloadReason, subscribeReload } from "./event-compatibility";
 import {
   type AgentHandlers,
+  type BacklinkCountHandlers,
   createLiveSocket,
   type EventsHandlers,
   LIVE_SOCKET_STUCK_MS,
@@ -1404,6 +1405,122 @@ test("an agent error frame reaches onUnavailable and is not retried", () => {
     expect(agent.seen).toHaveLength(1);
   } finally {
     stopAgent();
+    stopFeed();
+  }
+});
+
+/** An issue's backlink count notice as a page keeps one: `notices` counts the frames Dispatch
+ *  sent it, `refusals` holds each error frame it was refused with. */
+function backlinkCountView() {
+  const refusals: { code: string; message: string }[] = [];
+  const view = {
+    notices: 0,
+    refusals,
+    handlers: {
+      onNotice: () => {
+        view.notices += 1;
+      },
+      onRefused: (code: string, message: string) => {
+        refusals.push({ code, message });
+      },
+    } satisfies BacklinkCountHandlers,
+  };
+  return view;
+}
+
+/** The subscribe frame `socket` sent last for `issue`'s backlink count view. */
+function backlinkSubscription(socket: FakeLiveSocket, issue: string) {
+  const frame = socket
+    .subscribes()
+    .filter((sent) => sent.view.kind === "backlink_count" && sent.view.issue === issue)
+    .at(-1);
+  if (frame === undefined) throw new Error(`no backlink_count subscription for ${issue} was sent`);
+  return frame;
+}
+
+test("a backlink_count frame calls its subscription's handler", () => {
+  const first = backlinkCountView();
+  const second = backlinkCountView();
+  const stopFeed = live.subscribeEvents(eventFeed().handlers);
+  const stopFirst = live.subscribeBacklinkCount("ACME-1", first.handlers);
+  const stopSecond = live.subscribeBacklinkCount("ACME-2", second.handlers);
+  try {
+    const socket = sockets.latest();
+    socket.open();
+    const one = backlinkSubscription(socket, "ACME-1");
+    const two = backlinkSubscription(socket, "ACME-2");
+    // The view names its issue and nothing else, and takes no resume: Dispatch sends the first
+    // frame of each subscription at once.
+    expect(one.view).toEqual({ kind: "backlink_count", issue: "ACME-1" });
+    expect(one).not.toHaveProperty("resume");
+    expect(one.sub).not.toBe(two.sub);
+
+    // Each frame is one notice to its own subscription, and carries no count: the page reads the
+    // issue again for the number.
+    socket.receive({ type: "backlink_count", sub: one.sub, issue: "ACME-1" });
+    expect([first.notices, second.notices]).toEqual([1, 0]);
+    socket.receive({ type: "backlink_count", sub: one.sub, issue: "ACME-1" });
+    socket.receive({ type: "backlink_count", sub: two.sub, issue: "ACME-2" });
+    expect([first.notices, second.notices]).toEqual([2, 1]);
+    expect(first.refusals).toEqual([]);
+
+    // Leaving one view unsubscribes it alone, and a frame in flight for it reaches nobody.
+    stopFirst();
+    expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub: one.sub }]);
+    socket.receive({ type: "backlink_count", sub: one.sub, issue: "ACME-1" });
+    expect(first.notices).toBe(2);
+    expect(socket.closedWith).toBeUndefined();
+  } finally {
+    stopSecond();
+    stopFirst();
+    stopFeed();
+  }
+});
+
+test("a refused backlink_count view leaves the page on the event feed", () => {
+  jest.useFakeTimers();
+  const feed = eventFeed();
+  const count = backlinkCountView();
+  const stopFeed = live.subscribeEvents(feed.handlers);
+  const stopCount = live.subscribeBacklinkCount("ACME-1", count.handlers);
+  try {
+    const socket = sockets.latest();
+    socket.open();
+    startFeed(socket, "10");
+    const { sub } = backlinkSubscription(socket, "ACME-1");
+    socket.receive({
+      type: "error",
+      sub,
+      code: "NOT_FOUND",
+      message: "no issue ACME-1",
+    });
+    expect(count.refusals).toEqual([{ code: "NOT_FOUND", message: "no issue ACME-1" }]);
+    expect(count.notices).toBe(0);
+
+    // The socket and the event feed stay: the page reads the issue as it did before the view.
+    expect(socket.closedWith).toBeUndefined();
+    const event = { id: 11, type: "issue.updated" } as unknown as LiveEventFrame["event"];
+    const events = socket.subscribed("events").sub;
+    socket.receive({ type: "event", sub: events, id: "11", event });
+    expect(feed.events).toEqual([{ id: "11", event }]);
+
+    // A reconnect sends the feed again and not the refused view, which the page no longer holds.
+    restart(socket);
+    sockets.latest().open();
+    const subscribedKinds = () =>
+      sockets
+        .latest()
+        .subscribes()
+        .map((frame) => frame.view.kind);
+    expect(subscribedKinds()).toEqual(["events"]);
+    // Nor later: no retry of the refused view waits to be sent on the open socket.
+    jest.advanceTimersByTime(10_000);
+    expect(subscribedKinds()).toEqual(["events"]);
+    stopCount();
+    expect(sockets.latest().unsubscribes()).toEqual([]);
+    expect(count.refusals).toHaveLength(1);
+  } finally {
+    stopCount();
     stopFeed();
   }
 });

@@ -13,16 +13,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A live socket's subscriptions. Each subscribe frame names its subscription by a sub id of the
 // page's own and dispatches on its view's kind: a delivery view (timeline, measures, pipeline)
 // goes to the delivery hub, which holds the subscription and sends its frames through the socket's
-// queue; any other kind the server serves (liveKinds: the events view, an agent view) starts a
-// liveSubscription, which runs on a goroutine of its own and waits for room in the socket's stream
-// queue. The read loop never waits on a subscription: it starts one and returns, and stops one
-// beside itself.
+// queue; any other kind the server serves (liveKinds: the events view, an agent view, a
+// backlink_count view) starts a liveSubscription, which runs on a goroutine of its own and waits
+// for room in the socket's stream queue. The read loop never waits on a subscription: it starts one
+// and returns, and stops one beside itself.
 //
 // The socket holds at most contracts.LiveSocketMaxSubscriptions, of every kind; one more is
 // refused TOO_MANY_SUBSCRIPTIONS and starts nothing. A subscribe for a sub the socket holds
@@ -31,14 +32,14 @@ import (
 // errLiveSocketClosed is what SendWait answers once the socket has ended.
 var errLiveSocketClosed = errors.New("dispatch: the live socket closed")
 
-// liveSubscription is one events or agent subscription, running on a goroutine of its own. stop
-// ends it: it cancels the subscription's context and returns once the goroutine has returned. The
-// socket calls it once, beside its read loop when the page unsubscribes or replaces the sub, or as
-// the socket ends, once the context start was given has ended; the subscription may already have
-// ended on its own.
+// liveSubscription is one events, agent or backlink_count subscription, running on a goroutine of
+// its own. stop ends it: it cancels the subscription's context and returns once the goroutine has
+// returned. The socket calls it once, beside its read loop when the page unsubscribes or replaces
+// the sub, or as the socket ends, once the context start was given has ended; the subscription may
+// already have ended on its own.
 type liveSubscription interface{ stop() }
 
-// liveStreamer is what an events or agent subscription writes through.
+// liveStreamer is what an events, agent or backlink_count subscription writes through.
 type liveStreamer interface {
 	// SendWait queues frame on the stream queue, waiting for room; it returns errLiveSocketClosed
 	// once the socket has ended, which ends ctx too, and otherwise ctx's error once ctx (the
@@ -48,12 +49,16 @@ type liveStreamer interface {
 	// that credential at the upgrade: the gate a view only a person's credential may watch uses,
 	// since gateRouteScopes gates a route and no frame carries a credential.
 	Holds(scope string) bool
+	// Caller is the caller the socket's upgrade resolved, with its credential: what a view that
+	// checks its reader's right to what it shows resolves, at its subscribe and again later
+	// (access.Resolve), since no frame carries a credential.
+	Caller() model.Actor
 }
 
-// runningSubscription is an events or agent subscription whose whole life runs on a goroutine of
-// its own. stop cancels the subscription's own context, which ends the goroutine wherever it waits,
-// and returns once the goroutine has: the socket stops a subscription while it stays open (an
-// unsubscribe, a replacement) as well as when it ends.
+// runningSubscription is an events, agent or backlink_count subscription whose whole life runs on a
+// goroutine of its own. stop cancels the subscription's own context, which ends the goroutine
+// wherever it waits, and returns once the goroutine has: the socket stops a subscription while it
+// stays open (an unsubscribe, a replacement) as well as when it ends.
 type runningSubscription struct {
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -80,7 +85,7 @@ func runSubscription(ctx context.Context, life func(ctx context.Context)) *runni
 // liveKind is one view kind a live socket serves beside the delivery views.
 type liveKind struct {
 	// resumes is whether the kind takes a resume, an EventsLiveResume; a kind that does not (an
-	// agent view) refuses any.
+	// agent view, a backlink_count view) refuses any.
 	resumes bool
 	// start checks the view, and either refuses it with an error frame (whose sub the socket sets)
 	// having started nothing, or starts the subscription's goroutine and returns at once. The
@@ -92,21 +97,21 @@ type liveKind struct {
 }
 
 // liveSub is one subscription a socket holds. A delivery view's is the hub's, and its streamed is
-// nil; an events or agent subscription's is streamed.
+// nil; an events, agent or backlink_count subscription's is streamed.
 type liveSub struct {
 	streamed *streamedLiveSub
 }
 
-// streamedLiveSub is an events or agent subscription a socket holds: what runs it, never nil, and
-// the stream it writes through.
+// streamedLiveSub is an events, agent or backlink_count subscription a socket holds: what runs it,
+// never nil, and the stream it writes through.
 type streamedLiveSub struct {
 	running liveSubscription
 	stream  *liveSubscriptionStream
 }
 
-// liveSubscriptionStream is the liveStreamer one events or agent subscription writes through.
-// Every frame it queues carries it, so the writer passes over the frames of a subscription that
-// has stopped: none of them follows what replaced it.
+// liveSubscriptionStream is the liveStreamer one events, agent or backlink_count subscription
+// writes through. Every frame it queues carries it, so the writer passes over the frames of a
+// subscription that has stopped: none of them follows what replaced it.
 type liveSubscriptionStream struct {
 	socket  *liveSocket
 	stopped atomic.Bool
@@ -143,6 +148,8 @@ func (stream *liveSubscriptionStream) ended(ctx context.Context) error {
 }
 
 func (stream *liveSubscriptionStream) Holds(scope string) bool { return stream.socket.holds(scope) }
+
+func (stream *liveSubscriptionStream) Caller() model.Actor { return stream.socket.caller }
 
 // subscribeLive answers one subscribe frame: it starts the subscription the frame's view's kind
 // names in place of any the socket holds under the frame's sub, or answers the error frame refusing
@@ -235,8 +242,9 @@ func (s *server) unsubscribeLive(socket *liveSocket, sub string) {
 }
 
 // endLive ends the subscription the socket holds under sub. The hub drops a delivery view's. An
-// events or agent subscription stops beside the read loop, which does not wait for it: its frames
-// still queued are no longer written, and the socket waits for it to return once it ends.
+// events, agent or backlink_count subscription stops beside the read loop, which does not wait for
+// it: its frames still queued are no longer written, and the socket waits for it to return once it
+// ends.
 func (s *server) endLive(socket *liveSocket, sub string, held *liveSub) {
 	delete(socket.subs, sub)
 	if held.streamed == nil {
@@ -251,9 +259,9 @@ func (s *server) endLive(socket *liveSocket, sub string, held *liveSub) {
 	}()
 }
 
-// endLiveSubscriptions stops every events and agent subscription the socket holds, once it has
-// ended, and returns when each, and each it stopped earlier, has returned. The hub drops the
-// delivery views' (deliveryHub.Close).
+// endLiveSubscriptions stops every events, agent and backlink_count subscription the socket holds,
+// once it has ended, and returns when each, and each it stopped earlier, has returned. The hub
+// drops the delivery views' (deliveryHub.Close).
 func (s *server) endLiveSubscriptions(socket *liveSocket) {
 	for sub, held := range socket.subs {
 		if held.streamed != nil {

@@ -434,13 +434,13 @@ func readSchemaVersion(ctx context.Context, health *pgxpool.Pool) (int, error) {
 	return version, nil
 }
 
-// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Five
-// connections dial through it - the delivery hub's and the event stream relay's listeners, each
-// held only while something subscribes to them, the events outbox's listener, the process's shared
-// listener hub (pglisten.Hub, on which the document rooms' room sync and cmd/dispatch's woken
-// background loops are registered, one connection for all of their channels) and the document
-// rooms' NOTIFY sender - and a sixth, the
-// test hooks' (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never
+// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Six
+// connections dial through it - the delivery hub's, the event stream relay's and the backlink count
+// relay's listeners, each held only while something subscribes to them, the events outbox's
+// listener, the process's shared listener hub (pglisten.Hub, on which the document rooms' room
+// sync and cmd/dispatch's woken background loops are registered, one connection for all of their
+// channels) and the document rooms' NOTIFY sender - and a seventh, the test hooks'
+// (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never
 // sets. Each connection is hijacked as soon as it is opened, so it leaves with its caller and the
 // pool holds none between dials: what one bounds is dials in flight, not connections held. A
 // caller redialling while another dials waits that dial out, which is what a loop that dials and
@@ -475,10 +475,12 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 // applicationName. The caller closes it. It is outside the nested-acquire guard
 // (ErrNestedAcquire) for the reason the other separate pools are: a connection that belongs to no
 // shared-pool caller cannot close the cycle the guard prevents, so a request holding one of the
-// shared pool's transactions may use one. Two such connections are held per process: the shared
+// shared pool's transactions may use one. Three such connections are held per process: the shared
 // listener hub that cmd/dispatch dials, whose name is how every Dispatch process reads which
-// processes are listening (docs.ListenerApplicationPrefix), and the document rooms' NOTIFY sender
-// (docs/room_sync.go), which a request inside a transaction sends through.
+// processes are listening (docs.ListenerApplicationPrefix); the document rooms' NOTIFY sender
+// (docs/room_sync.go), which a request inside a transaction sends through; and the backlink count
+// relay's listener (api/backlink_count_relay.go), held while something subscribes to it and named
+// for its process, so a reader of pg_stat_activity tells which process's relay a backend is.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	if err := refuseAtCut(ctx, "Dedicated"); err != nil {
 		return nil, err
@@ -558,10 +560,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the merge window reconcile one more and the backlink count's sweep one more, and that
-// is what they cost the instance: a serving process opens at most 122 (ConnectionsPerProcess),
-// where it opened 112 without them, and the default tier's 500 connections less PostgreSQL's 3
-// reserved slots still admit four app pods holding connections at once (488 of 497) and still
-// refuse five (610), exactly as they did at 112 (448 and 560), so none of them moves a replica
+// is what they cost the instance: a serving process opens at most 123 (ConnectionsPerProcess),
+// where it would open 113 without them, and the default tier's 500 connections less PostgreSQL's
+// 3 reserved slots still admit four app pods holding connections at once (492 of 497) and still
+// refuse five (615), exactly as they do at 113 (452 and 565), so none of them moves a replica
 // boundary. A deployment on another tier reads SHOW max_connections against its own roll, as
 // sharedPoolSize's note says.
 //
@@ -699,15 +701,15 @@ const registryPoolSize = 1
 // (outbox/lease.go) and the document rooms' two (Dedicated) - the shared listener hub that room
 // sync and cmd/dispatch's woken background loops are registered on, and the NOTIFY sender, which
 // opens at the first send and then stays open - each held for the life of the process, and the
-// delivery hub's and the event stream relay's, each held only while something subscribes to them.
-// A process nobody streams from and no Delivery page is open on holds three of the five; the
-// count is what it may hold at once, which is why it is no longer named for permanence. The
-// outbox's LISTEN is its own rather than a registration on the hub, as the delivery hub's and the
-// relay's are: cmd/dispatch builds the outbox only with NATS, and the LISTEN starts and stops
-// inside outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks'
-// fan-out (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which
-// production never sets, so it is not counted here.
-const listenerConnections = 5
+// delivery hub's, the event stream relay's and the backlink count relay's, each held only while
+// something subscribes to them. A process nobody streams from and no Delivery page is open on
+// holds three of the six; the count is what it may hold at once, which is why it is no longer
+// named for permanence. The outbox's LISTEN is its own rather than a registration on the hub, as
+// the delivery hub's and the relays' are: cmd/dispatch builds the outbox only with NATS, and the
+// LISTEN starts and stops inside outbox.Outbox.Run, while the hub takes no registration once it
+// runs. The test hooks' fan-out (api/test_hooks_fanout.go) holds a seventh under
+// DISPATCH_TEST_HOOKS alone, which production never sets, so it is not counted here.
+const listenerConnections = 6
 
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres:
 // every pool's size - the shared, rooms, room-appends, health, lease, outbox, compaction and

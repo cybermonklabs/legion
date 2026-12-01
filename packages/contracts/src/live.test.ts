@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import after from "../fixtures/live/after.json";
 import agent from "../fixtures/live/agent.json";
+import subscribeBacklinkCount from "../fixtures/live/backlink-count-subscribe.json";
+import backlinkCount from "../fixtures/live/backlink-count.json";
 import delta from "../fixtures/live/delta.json";
 import ended from "../fixtures/live/ended.json";
 import error from "../fixtures/live/error.json";
@@ -16,6 +18,7 @@ import unsubscribe from "../fixtures/live/unsubscribe.json";
 import { AGENT_STREAM_PROTOCOL, type AgentStreamResponder } from "./agent-stream";
 import {
   type AgentLiveView,
+  type BacklinkCountLiveView,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   type DeliveryLiveCounts,
   type DeliveryLiveDelta,
@@ -40,6 +43,7 @@ import {
   LIVE_SOCKET_MIN_AGE_MS,
   LIVE_SOCKET_WEB_BUILD_PARAM,
   type LiveAgentFrame,
+  type LiveBacklinkCount,
   type LiveClientFrame,
   type LiveEnded,
   type LiveError,
@@ -91,6 +95,7 @@ const SERVER_FRAME_KEYS = {
   events_start: allOf<keyof LiveEventsStart>()(["type", "sub", "since", "replay_complete"]),
   event: allOf<keyof LiveEventFrame>()(["type", "sub", "id", "event"]),
   agent: allOf<keyof LiveAgentFrame>()(["type", "sub", "event", "data"]),
+  backlink_count: allOf<keyof LiveBacklinkCount>()(["type", "sub", "issue"]),
   ended: allOf<keyof LiveEnded>()(["type", "sub", "reason"]),
   error: allOf<keyof LiveError>()(["type", "sub", "code", "message"]),
   heartbeat: allOf<keyof LiveHeartbeat>()(["type"]),
@@ -107,6 +112,7 @@ const VIEW_KINDS = allOf<LiveView["kind"]>()([
   "legion_issue",
   "events",
   "agent",
+  "backlink_count",
 ]);
 const DELIVERY_RESUME_KEYS = allOf<keyof DeliveryLiveResume>()(["seq", "revs"]);
 const EVENTS_RESUME_KEYS = allOf<keyof EventsLiveResume>()(["since"]);
@@ -298,6 +304,13 @@ test("an agent frame names its event, and its responder verdict is the one Dispa
   expect(agent.data).toEqual({ v: AGENT_STREAM_PROTOCOL, responding: true });
 });
 
+test("a backlink_count frame names its subscription and its issue, and carries no count", () => {
+  expect(keysOf(backlinkCount)).toEqual(sorted(SERVER_FRAME_KEYS.backlink_count));
+  expect(backlinkCount.type).toBe("backlink_count");
+  expect(backlinkCount.issue).toBe(subscribeBacklinkCount.view.issue);
+  expect(backlinkCount.sub).toBe(subscribeBacklinkCount.sub);
+});
+
 test("every frame names its type, and every frame of one subscription names the subscription", () => {
   for (const [type, keys] of Object.entries({ ...SERVER_FRAME_KEYS, ...CLIENT_FRAME_KEYS })) {
     expect(keys).toContain("type");
@@ -327,6 +340,7 @@ test("the page's frames carry every key of their types, and the socket reads eac
   ]);
   const eventsViewKeys = allOf<keyof EventsLiveView>()(["kind"]);
   const agentViewKeys = allOf<keyof AgentLiveView>()(["kind", "session_id"]);
+  const backlinkCountViewKeys = allOf<keyof BacklinkCountLiveView>()(["kind", "issue"]);
   const subscribeKeys = sorted(CLIENT_FRAME_KEYS.subscribe);
 
   expect(keysOf(subscribeTimeline)).toEqual(subscribeKeys);
@@ -339,6 +353,9 @@ test("the page's frames carry every key of their types, and the socket reads eac
   // An agent view takes no resume.
   expect(keysOf(subscribeAgent)).toEqual(subscribeKeys.filter((key) => key !== "resume"));
   expect(keysOf(subscribeAgent.view)).toEqual(sorted(agentViewKeys));
+  // Nor does a backlink_count view.
+  expect(keysOf(subscribeBacklinkCount)).toEqual(subscribeKeys.filter((key) => key !== "resume"));
+  expect(keysOf(subscribeBacklinkCount.view)).toEqual(sorted(backlinkCountViewKeys));
   expect(keysOf(unsubscribe)).toEqual(sorted(CLIENT_FRAME_KEYS.unsubscribe));
 });
 

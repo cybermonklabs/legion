@@ -214,6 +214,7 @@ var testHookNames = []string{
 	"POST /api/v1/_test/node-visibility",
 	"POST /api/v1/_test/reindex-owed",
 	"DELETE /api/v1/_test/backlink-hold",
+	"PUT /api/v1/_test/backlink-relay-pause",
 }
 
 // testHookNamesAt is each hook of testHookNames by its name where version mounts it: at its

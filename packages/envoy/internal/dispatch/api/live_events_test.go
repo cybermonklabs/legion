@@ -571,6 +571,8 @@ func (stream *gatedStream) SendWait(ctx context.Context, frame any) error {
 
 func (stream *gatedStream) Holds(string) bool { return false }
 
+func (stream *gatedStream) Caller() model.Actor { return model.Actor{} }
+
 // next is the next frame the subscription sent. Its one bound is the test binary's deadline less
 // testwait's margin.
 func (stream *gatedStream) next(t *testing.T, what string) any {

@@ -1564,10 +1564,10 @@ What the two processes share, and what each keeps to itself:
   Each such move is refused until a person takes the child off that parent, with `dispatch issue-update <child> --parent ""` or a move under another parent, or closes the child.
   `--unlink-children` on the parent does not do it: the option goes with a status, `done` on the closed parent is `409 ISSUE_CLOSED`, and any other status reopens the parent.
 
-- The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the document rooms' room sync shares the process's listener hub with the woken background loops (`docs/room_sync.go`, Background loops, above).
+- The delivery live hub, the event-stream relay, the backlink count relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `api/backlink_count_relay.go`, `outbox/lease.go`), and the document rooms' room sync shares the process's listener hub with the woken background loops (`docs/room_sync.go`, Background loops, above).
   Each process serves its own browser sockets - the Delivery and Pipeline pages' `GET /ws/delivery`, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  The cost is up to five Postgres connections per process outside the shared pool (`store.listenerConnections`):
-  those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
+  The cost is up to six Postgres connections per process outside the shared pool (`store.listenerConnections`):
+  those four, the shared listener hub and the room sync's NOTIFY sender, the hub's and the two relays' held only while something subscribes to them.
 
 - A Delivery page configuration warning is logged once across the processes.
   Every read judges each deploy run, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
@@ -1746,7 +1746,7 @@ During the roll that releases this behaviour, processes of the earlier build beh
 Every change this build writes still notifies `dispatch_doc_changed`, which the earlier build reads, and an issue that the earlier build closes still closes this build's rooms through the trigger.
 
 **Each process holds its own connections, so a second process doubles them.**
-Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 64 + 31 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 122 connections to Postgres (`store.ConnectionsPerProcess`):
+Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 64 + 31 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 6 = 123 connections to Postgres (`store.ConnectionsPerProcess`):
 
 | Pool | Connections | What takes them |
 | --- | --- | --- |
@@ -1760,9 +1760,9 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Outbox (`outboxPoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
-| Listeners (`listenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
+| Listeners (`listenerConnections`) | 6 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's, the event stream relay's and the backlink count relay's (`application_name=dispatch-backlink-relay <process>`), each held only while something subscribes to them. |
 
-Two processes at their ceiling hold 242, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
+Two processes at their ceiling hold 244, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.
@@ -2169,16 +2169,20 @@ Each fill, fold and recount takes one advisory lock inside its own transaction, 
   The catalog's part is `backlink_count_fingerprint_of` over the build's own lists (migration `20261130180342`).
   The process registers its definition before it serves, in a transaction of its own under the advisory lock collection takes: the definition's row of `backlink_count_definitions`, or `seen_at` moved to now where the row is there, and logs `dispatch: backlink count definition registered`.
   A registration that fails is logged and tried again at the next tick of the identity timer.
+
 - The identity timer (`refs.RunBacklinkIdentity`, `refs.BacklinkIdentityTick`) reads, every second and in one statement, that fingerprint and the md5 of each listed function's and view's installed definition, and registers the build's definition over the catalog it reads when a migration moved it, whatever the migration's number and whichever process ran it: a count is stored only under a fingerprint its own transaction read, so the old definition's counts are no longer stored from the migration's commit on, and the new definition fills.
   A migration that changes nothing the statement reads, a new table or a column it does not read, leaves the definition and its counts.
   While a listed function's or view's installed definition is not the one this build's migrations made (`refs.backlinkCountDefinitions`), the process cannot check what that body reads: it holds no definition, counts and fills nothing, and logs `dispatch: backlink count definition unverifiable` with `process` and `object` once for each change it sees, until every md5 matches again.
   In a roll, the build that applied such a migration fills, and an older build counts nothing until it is replaced.
+
 - The mark loop (`refs.RunBacklinkMarks`) is a woken loop: each write of what the count reads leaves a raw mark that notifies `dispatch_backlink_marks` at its commit, and the loop also passes every 5 s (`refs.BacklinkFallbackTick`).
   A pass takes the raw marks its definition has not taken, turning each into issue marks of the definition, then counts each issue it owes, the oldest mark first, and stores the counts with the marks it acknowledges.
+
 - The fill (`refs.RunBacklinkFill`) counts every issue its definition holds no stored count of, one count pass each, beside the mark loop: the issues with the most rows in `refs` and `block_refs` pointing at them first, then by key, the order read once at the start of each round.
   The first round records `fill_started_at`; the round whose REPEATABLE READ snapshot finds no issue without a stored count records `fill_ended_at`, so an issue made during the fill is counted before it ends, by a later round or by the mark loop, and an issue made after it leaves both as they were.
   An issue another worker's claim holds is counted by a later round.
   Once the fill has ended, the loop reads every 5 s whether the process holds a definition with a fill to run.
+
 - The report (`refs.RunBacklinkReport`, `refs.BacklinkReportTick`) runs once a minute on a ticker started with the process, whether or not its worker runs, and takes no lease: each process reports its own definition's queue, so two processes write two rows and two lines a minute.
   It logs once as it starts `dispatch: backlink count reporter started` with `process`, the process id its rows carry (`docs.Service.ProcessID`), and `definition`.
   A report is a REPEATABLE READ transaction that writes only its own row of `backlink_count_reports`: its first statement, `select clock_timestamp()`, takes the snapshot and reads the report's time T after it, so no mark it holds is younger than T; it then reads the age of the definition's oldest mark twice in that snapshot and at that T, by the worker's own computation in Go (T less the older of its oldest raw mark untaken and its oldest issue mark, each read `order by at limit 1`, with how many there are of each) and by the fixed query `refs/backlink_queue_age.sql`, which shares no code with it, and records both (`worker_age_ms`, `query_age_ms`) with the two counts and the process.
@@ -2186,13 +2190,16 @@ Each fill, fold and recount takes one advisory lock inside its own transaction, 
   A READ COMMITTED transaction then deletes the definition's report rows more than 2 hours old and moves its `seen_at` to now, so a definition a live process holds is never retired, whatever its worker does.
   Last, the report sets the gauge `envoy_dispatch_backlink_mark_oldest_seconds` and writes, at INFO, through the server's text handler on stderr, `msg="dispatch: backlink count queue" definition=<id> oldest_mark_age_ms=<n> issue_marks=<n> marks_untaken=<n>`, with the worker's age in whole milliseconds, 0 when no mark waits.
   A queue-age alert outside this repository reads that line through a log-based metric, value `oldest_mark_age_ms=([0-9]+)` grouped by `definition=([0-9a-f]{64})`, so none of its words changes without that alert.
+
 - Collection follows each take: the raw marks every registered definition took are deleted, under the advisory lock registration takes, so a definition registered after a collection needs none of the marks it deleted, its fill counting after them.
   A definition no process of which was seen for 7 days (`seen_at`, which registration and each process's report every minute set) is retired at the next collection, with its row, its stored counts, its issue marks, its takes and its report rows, and the raw marks only it had not taken are collected; a process of it that starts again registers it again and fills it.
+
 - The daily sweep (`refs.RunBacklinkSweep`) runs under the lease `backlink-count-sweep` on a lease-pool connection of its own, once a day across the processes (`refs.BacklinkSweepPeriod`, `duty.RunLeased` from a tick at start, its passes recorded in `duty_passes`), and finds a mark lost after its write committed.
   It takes every issue in the fill's order, then each key with a stored part that is no issue now, and compares each under its claim, in one REPEATABLE READ snapshot: the parts stored with every part the statement counts now.
   Each part that differs, stored and counted with another number, counted and not stored, or stored and not counted, marks the issue (`backlink_mark_issues`, op `sweep`) and is logged, at WARN, as `msg="dispatch: backlink count differs" definition=<id> issue=<key> part=<part> stored=<n> counted=<n>`, with `none` for a part that is not there; the mark loop then counts the issue again, and the sweep stores nothing itself.
   It leaves an issue another worker's claim holds, one the definition already owes a count by an issue mark or an untaken raw mark naming it, and, while the fill has not ended, one with no stored count.
   It records its start and end in the definition's row (`last_sweep_started_at`, `last_sweep_ended_at`, and `first_sweep_started_at`, `first_sweep_ended_at` for the first sweep that ended) and logs `dispatch: backlink count sweep started` and `dispatch: backlink count sweep ended`, the second with its `length`.
+
 - A write that fires no trigger leaves no mark: a restore (pg_restore loads every table's rows before it makes the triggers), a bulk load under `session_replication_role = replica` or with a table's triggers disabled, and a migration that replaces or rewrites a counted relation rather than writing it row by row.
   Each ends by marking every issue, `backlink_mark_every_issue(reason)` (migration `20261130180342`): one raw mark naming every key of `issues` and every key with a stored part, so a key the write removed from `issues` is counted again and loses its parts.
   `scripts/restore-dispatch-dump.sh` calls it after its restore, `envoy-dispatch mark-backlink-counts` (`refs.MarkEveryIssue`) after a bulk load, and a rewriting migration twice in its own transaction, before its first change and as its last statement, which the store's `TestEveryMigrationThatRewritesACountedRelationMarksEveryIssue` holds every such migration to.
@@ -6194,13 +6201,17 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/ws/live` (GET; cookie, trusted header, or bearer)
 
-  One WebSocket per browser tab, serving delivery, events, and agent subscriptions.
+  One WebSocket per browser tab, serving delivery, events, agent and backlink_count subscriptions.
   A `legion_issue` view, `{kind: "legion_issue", issue}`, names one issue and nothing else, and its snapshot and deltas carry the body of `GET /api/v1/issues/{key}/legion`, as a `legion` view's carry the body of its project's board.
   A frame that names a project, a window, an `at` or a `query` beside the issue, or names no issue, is `INVALID_FRAME`.
   The view moves when the Legion intake records a read or a batch of state events of the daemon of the issue's project, when `PUT` or `DELETE /api/v1/projects/{key}/legion/daemon` names or removes that daemon, and when a write of one of the issue's runs that stores something new commits (`dispatch_workflow_runs`).
   At each connection of the hub's listener to Postgres, the hub reads every `legion` and `legion_issue` view again, so a notification sent while the listener was down leaves no view stale.
   Dispatch never refuses a `legion_issue` view for a project that names no daemon: its body then says `configured` `false`.
   A well-formed view has one refusal, an `error` frame with the route's code `NOT_FOUND`, for a key that names no issue.
+  A `backlink_count` view, `{kind: "backlink_count", issue}`, names one issue and nothing else and takes no resume; a frame that names anything else is `INVALID_FRAME`, and an issue that is not there and one the caller may not read are refused `NOT_FOUND` alike.
+  Its frames, `{type: "backlink_count", sub, issue}`, carry no count: the page reads `GET /api/v1/issues/{key}` again for the number.
+  One is sent at the subscribe and one at each count of the issue a worker of any build stores (`dispatch_backlink_counts`), whatever process counted it, each after a fresh check of the caller's right to the issue; a frame is no event, so the event feed and the issue's history gain nothing.
+  After each `LISTEN` the process's relay reads every subscribed issue's stored generations and sends each subscription one that moved, so a count stored while its listener was down still reaches the page; a read that fails is read again with backoff, and each frame sent is logged `msg="dispatch: backlink count notice" process=<id> issue=<key> sockets=<n> at=<time>`.
   An events subscription resumes after a decimal event id;
   its `events_start` says `replay_complete: true` when that id is at or below the log's head and the gap fits the replay's bounds (at most 256 events whose frames total at most 1 MiB), so every event after it is replayed before it goes live and a client may skip the refresh it would owe the gap, and `false` with no resume, past either bound, or above the head (a log that was reset).
   An events subscription that falls 64 events behind the relay catches up from the log within the same bounds and goes on;
