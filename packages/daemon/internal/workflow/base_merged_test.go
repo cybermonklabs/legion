@@ -57,7 +57,7 @@ const bmBranch = "legion/" + bmY
 //
 // The notice goes to the architect the walk of every notice of its issue reaches: the walk of a
 // base-merged notice starts at the issue itself, not at its parent
-// (record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect) is false). The walk
+// (record.NoticeStartsAtParent(texts.BaseMerged, claim.RoleArchitect) is false). The walk
 // read from the record (record.ReadOwnerWalk) over the tree the issue's stored record names gives
 // X's notice to X, since every walk from a tree root ends at the root, and Z's to Z: with Z's own
 // architect claim working, the walk from Z (not from its parent Y, the tree root, where it would
@@ -98,8 +98,8 @@ func TestBaseMergedNotice(t *testing.T) {
 			}
 
 			applyMerge("merged")
-			if entry, ok := texts.Lookup(record.BaseMergedNotice); !ok || entry.Form != texts.Notice || !slices.Equal(entry.Readers, []claim.Role{claim.RoleArchitect}) {
-				t.Fatalf("the list holds %+v for %s, want a notice whose reader is the architect", entry, record.BaseMergedNotice)
+			if entry, ok := texts.Lookup(texts.BaseMerged); !ok || entry.Form != texts.Notice || !slices.Equal(entry.Readers, []claim.Role{claim.RoleArchitect}) {
+				t.Fatalf("the list holds %+v for %s, want a notice whose reader is the architect", entry, texts.BaseMerged)
 			}
 			mergedRef := texts.PullRequestRef("sjawhar/legion", 12)
 			// stacked is, for each issue told, the number of its open pull request on the merged branch.
@@ -108,20 +108,20 @@ func TestBaseMergedNotice(t *testing.T) {
 				stacked[bmZ] = 13
 			}
 			for key, number := range stacked {
-				want := record.Notice{Kind: record.BaseMergedNotice, Issue: key, PullRequest: mergedRef, MergedIssue: bmY, MergeCommit: "merge-12",
+				want := record.Notice{Kind: texts.BaseMerged, Issue: key, PullRequest: mergedRef, MergedIssue: bmY, MergeCommit: "merge-12",
 					Branch: bmBranch, StackedPullRequest: texts.PullRequestRef("sjawhar/legion", number)}
-				if told := noticesOf(t, pool, key, record.BaseMergedNotice); len(told) != 1 || !reflect.DeepEqual(told[0], want) {
+				if told := noticesOf(t, pool, key, texts.BaseMerged); len(told) != 1 || !reflect.DeepEqual(told[0], want) {
 					t.Fatalf("the base-merged notices of %s = %+v, want one holding %+v", key, told, want)
 				}
 			}
 			for _, key := range []string{bmW, bmY} {
-				if told := noticesOf(t, pool, key, record.BaseMergedNotice); len(told) != 0 {
+				if told := noticesOf(t, pool, key, texts.BaseMerged); len(told) != 0 {
 					t.Fatalf("the base-merged notices of %s = %+v, want none", key, told)
 				}
 			}
-			assertNoticeCount(t, pool, record.BaseMergedNotice, len(stacked))
+			assertNoticeCount(t, pool, texts.BaseMerged, len(stacked))
 
-			if record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect) {
+			if record.NoticeStartsAtParent(texts.BaseMerged, claim.RoleArchitect) {
 				t.Fatal("the walk of a base-merged notice starts at the issue's parent, want at the issue")
 			}
 			project, err := claim.ProjectToken("LEGION")
@@ -145,7 +145,7 @@ func TestBaseMergedNotice(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					owners[i] = walk.Owner(told[i], record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect))
+					owners[i] = walk.Owner(told[i], record.NoticeStartsAtParent(texts.BaseMerged, claim.RoleArchitect))
 				}
 				return nil
 			})
@@ -156,7 +156,7 @@ func TestBaseMergedNotice(t *testing.T) {
 			}
 
 			applyMerge("merged-again")
-			assertNoticeCount(t, pool, record.BaseMergedNotice, len(stacked))
+			assertNoticeCount(t, pool, texts.BaseMerged, len(stacked))
 
 			for _, key := range bystanders {
 				if after := bystanderOf(t, pool, key); !reflect.DeepEqual(after, before[key]) {

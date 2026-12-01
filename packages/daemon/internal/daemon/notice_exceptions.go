@@ -499,6 +499,9 @@ type reportedNotice struct {
 // false for a report about anything else, a lane of another project among them. A role message
 // to an architect goes under the same summary, and its record's keys can all be keys of a
 // notice, as a CI settlement's are; its kind is no notice, so its report is never re-held as one.
+// The notice is the payload as it was published and nothing is put back into it: a catch-up's
+// own delivery tells its payload as it stands (recomposedCatchUp.told), whichever release
+// published it.
 func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, bool) {
 	row, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
@@ -524,13 +527,6 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 	}
 	if entry, onList := texts.Lookup(kind); !onList || entry.Form != texts.Notice {
 		return reportedNotice{}, false
-	}
-	// A catch-up is published with a reason only as its relaunch sentence, and with the key that
-	// held the sentence cleared (recomposedCatchUp.told). The copy queued from it takes the
-	// sentence back into the key, which is where its own delivery reads the sentence from; a
-	// catch-up published with no reason has none to take back.
-	if catchUp := notice.CatchUp; catchUp != nil && catchUp.Relaunch == "" {
-		catchUp.Relaunch = notice.Reason
 	}
 	return reportedNotice{issue: issue, notice: notice, row: row, architect: claim.Token(token)}, true
 }

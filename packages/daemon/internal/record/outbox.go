@@ -1242,14 +1242,14 @@ type SilentIssue = texts.SilentIssue
 // queued with no such sentence carries the prose of the tree as its reason alone and no Relaunch.
 // That prose is not told here: the fields state the tree as the delivery reads it, and the prose
 // queued with the row would name the tree as it stood then, which main never sent either. So the
-// delivery tells the sentence alone as the reason, where the row's reason starts with it, and no
-// reason otherwise, and the key goes out in no copy that told the sentence as the reason (the
-// daemon's recomposedCatchUp.told); the row keeps both. A copy re-held from the report of such a
-// publish gets the sentence back into the key (the daemon's exceptionNotice), so its own delivery
-// tells it again. This release puts the key on no row but a copy of one that main queued, so a
-// rollback leaves no row the earlier release refuses for it, and the key is here only so that a
-// row main queued still decodes (DecodeOutboxPayload refuses a key it does not know, and a row it
-// refuses fails every state read that passes it).
+// delivery tells no reason, and the key as the row holds it: the sentence once, in the key, where
+// there is one, and no key where there is none (the daemon's recomposedCatchUp.told); the row
+// keeps both. A copy re-held from the report of such a publish reads the key as it stands (the
+// daemon's exceptionNotice), whichever release published it, so its own delivery tells the
+// catch-up as it was told. This release puts the key on no row but a copy of one that main
+// queued, so a rollback leaves no row the earlier release refuses for it, and the key is here only
+// so that a row main queued still decodes (DecodeOutboxPayload refuses a key it does not know,
+// and a row it refuses fails every state read that passes it).
 //
 // It keeps record's own type rather than naming texts.CatchUpFacts, so that Gates keeps its
 // DesignStep and Kept its DecisionKind; its JSON, CatchUpTree's keys in its place, is that
@@ -1367,9 +1367,8 @@ func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 // bookkeeping of the row, and what the pacing did says nothing to the architect that reads the
 // notice (the daemon's wakeRan writes it to the log instead). A re-held copy carries only what
 // the publish carried: the daemon's exceptionNotice decodes the listener's report into a notice
-// and puts nothing back but a catch-up's relaunch sentence into the key the publish cleared
-// (CatchUp.Relaunch), and only the receipt-timeout path restores the paced moments and turns by
-// hand (the daemon's noticeAnswered). Both then validate the copy before queueing it
+// and puts nothing back, and only the receipt-timeout path restores the paced moments and turns
+// by hand (the daemon's noticeAnswered). Both then validate the copy before queueing it
 // (reholdNotice, through NewOutboxRow), so a field validateOutboxPayload requires for its kind,
 // as it requires CatchUp of a catch-up notice, is stripped here only together with a restore of
 // its own there, or every re-hold of that kind is refused for want of it
@@ -4219,12 +4218,6 @@ const HookPromptUndeliveredNotice NoticeKind = texts.HookPromptUndelivered
 // it tells (Notice.OwnerStep). No earlier release decodes it, so a rollback deletes its unsent rows
 // first (docs/kubernetes.md, "Rolling back below the release whose owner does a step").
 const OwnerStepNotice NoticeKind = texts.OwnerStep
-
-// BaseMergedNotice is the notice that the pull request another issue's open pull request is based
-// on merged, told to the architect that owns the stacked issue (texts.BaseMergedRecord, which says
-// when it is written). An earlier release refuses its keys, so a rollback deletes its unsent rows
-// first (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
-const BaseMergedNotice NoticeKind = texts.BaseMerged
 
 // VolumeNearFullNotice is the architect's notice of a sweep of its issue pod's volume that left
 // that volume still above its low mark, or of the trimmer having switched itself off: the one

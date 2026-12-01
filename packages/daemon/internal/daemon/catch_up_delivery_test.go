@@ -193,16 +193,16 @@ func TestACatchUpKeepsTheRelaunchFactsItWasQueuedWithWhenItIsDelivered(t *testin
 	}
 }
 
-// A catch-up row that main's release queued carries the sentence of what the architect's last
-// process ended twice: in front of its reason, which main composed again at each delivery as the
-// sentence, a blank line and its prose of the tree, and in the catch-up itself (catch_up.relaunch),
-// with no relaunch facts beside it. Such a row can still be queued when this release starts: it
-// decodes (the outbox refuses a key it does not know, and a row it refuses fails every read of the
-// project's state that passes it and the release of every notice of its architect), and it is
-// delivered once, with the sentence alone as its reason and the key cleared, and the fields stating
-// the tree as the delivery reads it, never the prose of the tree the row was queued with. The row
-// itself keeps the key.
-func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsDecodedAndTellsTheSentenceAlone(t *testing.T) {
+// A catch-up row that main's release queued with a relaunch sentence carries the sentence of what
+// the architect's last process ended twice: in front of its reason, which main composed again at
+// each delivery as the sentence, a blank line and its prose of the tree, and in the catch-up itself
+// (catch_up.relaunch), with no relaunch facts beside it. Such a row can still be queued when this
+// release starts: it decodes (the outbox refuses a key it does not know, and a row it refuses fails
+// every read of the project's state that passes it and the release of every notice of its
+// architect), and it is delivered once, with no reason and the sentence where the row holds it, in
+// catch_up.relaunch, and the fields stating the tree as the delivery reads it, never the prose of
+// the tree the row was queued with. The row itself keeps the reason and the key.
+func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsPublishedWithNoReasonAndTheSentenceInItsRelaunch(t *testing.T) {
 	t.Parallel()
 	const prose = "the spec of LEGION-1 stands at version 7"
 	for _, tc := range []struct {
@@ -231,7 +231,7 @@ func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsDecodedAndTellsTheSentenc
 
 			_, published := d.deliver(t)
 			// The delivery leaves the row as it found it (the lane finishes it after the run): the row
-			// the store holds after the run still carries main's catch_up.relaunch whole.
+			// the store holds after the run still carries main's reason and catch_up.relaunch whole.
 			rows := catchUpRows(t, d.pool, "LEGION-1")
 			if len(rows) != 1 {
 				t.Fatalf("%d catch-ups of LEGION-1 in the outbox after the delivery, want main's row still queued", len(rows))
@@ -246,17 +246,7 @@ func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsDecodedAndTellsTheSentenc
 			if len(published) != 1 {
 				t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
 			}
-			told, err := json.Marshal(published[0])
-			if err != nil {
-				t.Fatalf("encode the published catch-up: %v", err)
-			}
-			if published[0].Reason != tc.sentence || published[0].CatchUp.Relaunch != "" || strings.Count(string(told), tc.sentence) != 1 {
-				t.Fatalf("the published catch-up carries the sentence %d times (reason %d characters, catch_up.relaunch %d), want once, as the reason alone",
-					strings.Count(string(told), tc.sentence), len(published[0].Reason), len(published[0].CatchUp.Relaunch))
-			}
-			if strings.Contains(string(told), prose) {
-				t.Fatalf("the published catch-up carries %q, the prose of the tree the row was queued with, want the fields alone to state the tree", prose)
-			}
+			requireTold(t, "main's catch-up", published[0], tc.sentence, prose)
 			want := []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Document: "dispatch://LEGION-1/spec"}}
 			if got := published[0].CatchUp.Gates; !reflect.DeepEqual(got, want) {
 				t.Fatalf("the published catch-up states the gates %+v, want %+v as the delivery reads them", got, want)
@@ -265,30 +255,109 @@ func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsDecodedAndTellsTheSentenc
 	}
 }
 
-// The reason of a catch-up that main's release queued goes out as its relaunch sentence alone, where
-// the reason starts with that sentence, and the key beside it goes out in no copy then; one whose
-// reason does not start with it goes out with no reason and keeps the key, so no sentence is lost,
-// and one with no relaunch sentence goes out with no reason at all, since what is left of its
-// reason is the prose of the tree as it stood when the row was queued, which main never sent. The
-// row's own payload is never changed.
-func TestTheReasonOfMainsCatchUpGoesOutAsItsRelaunchSentenceAloneOrNotAtAll(t *testing.T) {
+// A catch-up row that main's release queued with no relaunch sentence (a launch that no let-go of
+// the architect's process preceded, and every catch-up of the tree's owed work or of kept decisions
+// handed over) holds the prose of the tree as its reason alone, as the tree stood when main queued
+// it, and no catch_up.relaunch. Main's delivery composed that reason again each time, so what the
+// row holds is not what main published. This release's catch-up holds no reason, so the row is
+// delivered with none and with no catch_up.relaunch, the fields stating the tree as the delivery
+// reads it, and the row keeps the reason it was queued with. A listener's report of a publish of
+// such a row is told the same when it is re-held, whether this release published it or main's
+// release did, with the tree's prose as its reason and no key: the prose is no relaunch sentence.
+func TestACatchUpRowMainQueuedWithNoRelaunchSentenceIsToldWithNoReasonAndNoRelaunchWhetherHeldOnceOrAgain(t *testing.T) {
+	t.Parallel()
+	const prose = "the spec of LEGION-1 stands at version 7"
+	t.Run("delivered", func(t *testing.T) {
+		d := newCatchUpDelivery(t)
+		row := queueMainsCatchUp(t, d, prose, "")
+		decoded, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			t.Fatalf("main's catch-up row does not decode: %v", err)
+		}
+		if notice, ok := decoded.(record.Notice); !ok || notice.CatchUp == nil || notice.CatchUp.Relaunch != "" || notice.Relaunch != nil || notice.Reason != prose {
+			t.Fatalf("main's catch-up row decodes as %+v, want the tree's prose as the reason, no catch_up.relaunch and no relaunch facts", decoded)
+		}
+
+		_, published := d.deliver(t)
+		if len(published) != 1 {
+			t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
+		}
+		requireTold(t, "main's catch-up", published[0], "", prose)
+		want := []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Document: "dispatch://LEGION-1/spec"}}
+		if got := published[0].CatchUp.Gates; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the published catch-up states the gates %+v, want %+v as the delivery reads them", got, want)
+		}
+		rows := catchUpRows(t, d.pool, "LEGION-1")
+		if len(rows) != 1 {
+			t.Fatalf("%d catch-ups of LEGION-1 in the outbox after the delivery, want main's row still queued", len(rows))
+		}
+		stored, err := record.DecodeOutboxPayload(rows[0])
+		if err != nil {
+			t.Fatalf("main's catch-up row does not decode after the delivery: %v", err)
+		}
+		if notice, ok := stored.(record.Notice); !ok || notice.Reason != prose {
+			t.Fatalf("the row holds %+v after the delivery, want the reason as main queued it", stored)
+		}
+	})
+	for _, publish := range reportedPublishes("", prose) {
+		t.Run("held again after "+publish.name, func(t *testing.T) {
+			d := newCatchUpDelivery(t)
+			queueMainsCatchUp(t, d, prose, "")
+			first, again := d.heldAgain(t, publish.reported)
+			requireTold(t, "the first delivery", first, "", prose)
+			requireTold(t, "the copy", again, "", prose)
+		})
+	}
+}
+
+// The copy that the listener's report of a failed forward re-holds (exceptionNotice) decodes the
+// catch-up as it was published, and its own delivery tells it as the first delivery did: no
+// reason, the relaunch sentence once in catch_up.relaunch, and none of the prose of the tree that
+// the row of main's release was queued with. So it does whether the report is of the publish this
+// release made of the row, which holds the sentence in the key and no reason, or of the one main's
+// release made, which holds the sentence in front of the tree's prose as its reason beside the
+// key.
+func TestACatchUpRowMainQueuedWithItsRelaunchSentenceHeldAgainAfterItWasPublishedIsToldAsTheFirstTimeWas(t *testing.T) {
+	t.Parallel()
+	const sentence = "Your previous process ended because the process died: gone."
+	const prose = "the spec of LEGION-1 stands at version 7"
+	for _, publish := range reportedPublishes(sentence, prose) {
+		t.Run(publish.name, func(t *testing.T) {
+			d := newCatchUpDelivery(t)
+			queueMainsCatchUp(t, d, sentence+"\n\n"+prose, sentence)
+			first, again := d.heldAgain(t, publish.reported)
+			requireTold(t, "the first delivery", first, sentence, prose)
+			requireTold(t, "the copy", again, sentence, prose)
+		})
+	}
+}
+
+// A catch-up goes out with no reason, whatever reason its row holds, and with catch_up.relaunch as
+// the row holds it: the sentence of a row main's release queued, whether or not the reason starts
+// with it, and no key where the row has none. Telling a notice that was told changes nothing, and
+// the row's own payload is never changed.
+func TestACatchUpIsToldWithNoReasonAndItsRelaunchSentenceAsTheRowHoldsIt(t *testing.T) {
 	t.Parallel()
 	const sentence = "Your previous process ended because the process died: gone."
 	for _, tc := range []struct {
-		name, reason, key, wantReason, wantKey string
+		name, reason, key string
 	}{
-		{name: "the reason starts with the sentence and goes on with the tree's prose", reason: sentence + "\n\nthe tree of LEGION-1", key: sentence, wantReason: sentence},
-		{name: "the reason is the sentence alone", reason: sentence, key: sentence, wantReason: sentence},
-		{name: "the reason does not carry it", reason: "the tree of LEGION-1", key: sentence, wantKey: sentence},
-		{name: "the reason carries it past its start", reason: "the tree of LEGION-1\n\n" + sentence, key: sentence, wantKey: sentence},
+		{name: "the reason starts with the sentence and goes on with the tree's prose", reason: sentence + "\n\nthe tree of LEGION-1", key: sentence},
+		{name: "the reason is the sentence alone", reason: sentence, key: sentence},
+		{name: "the reason does not carry it", reason: "the tree of LEGION-1", key: sentence},
+		{name: "the reason carries it past its start", reason: "the tree of LEGION-1\n\n" + sentence, key: sentence},
+		{name: "the row has a sentence and no reason", key: sentence},
 		{name: "the row has no relaunch sentence and its reason is the tree's prose", reason: "the tree of LEGION-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			notice := record.Notice{Kind: texts.CatchUp, Role: claim.RoleArchitect, Reason: tc.reason,
 				CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Relaunch: tc.key}}
 			told := (&recomposedCatchUp{}).told(notice)
-			if told.Reason != tc.wantReason || told.CatchUp.Relaunch != tc.wantKey {
-				t.Fatalf("the notice goes out with the reason %q and the key %q, want %q and %q", told.Reason, told.CatchUp.Relaunch, tc.wantReason, tc.wantKey)
+			if told.Reason != "" || told.CatchUp.Relaunch != tc.key {
+				t.Fatalf("the notice goes out with the reason %q and the key %q, want none and %q", told.Reason, told.CatchUp.Relaunch, tc.key)
+			}
+			if again := (&recomposedCatchUp{}).told(told); !reflect.DeepEqual(again, told) {
+				t.Fatalf("the notice told twice is %+v, want %+v, as it was told once", again, told)
 			}
 			if notice.Reason != tc.reason || notice.CatchUp.Relaunch != tc.key {
 				t.Fatalf("the row's own payload holds the reason %q and the key %q, want it unchanged", notice.Reason, notice.CatchUp.Relaunch)
@@ -297,97 +366,96 @@ func TestTheReasonOfMainsCatchUpGoesOutAsItsRelaunchSentenceAloneOrNotAtAll(t *t
 	}
 }
 
-// A catch-up row that main's release queued with no relaunch sentence (a launch that no let-go of
-// the architect's process preceded, and every catch-up of the tree's owed work or of kept decisions
-// handed over) holds the prose of the tree as its reason alone, as the tree stood when main queued
-// it, and no catch_up.relaunch. Main never sent that reason: its delivery composed it again at each
-// delivery. This release's catch-up holds no reason, so the row is delivered with none, and the
-// fields state the tree as the delivery reads it. The copy that the listener's report of a failed
-// forward re-holds (exceptionNotice) carries no reason either, and the row itself keeps the reason
-// it was queued with.
-func TestACatchUpRowMainQueuedWithNoRelaunchSentenceIsPublishedWithNoReason(t *testing.T) {
-	t.Parallel()
-	const prose = "the spec of LEGION-1 stands at version 7"
-	d := newCatchUpDelivery(t)
-	row := queueMainsCatchUp(t, d, prose, "")
-	decoded, err := record.DecodeOutboxPayload(row)
+// requireTold fails unless published, a catch-up of main's row, is told as the architect reads it:
+// no `reason` key, `catch_up.relaunch` holding relaunch and said once in the whole payload (no such
+// key where relaunch is empty), and none of prose, which the row was queued with as the tree's
+// account.
+func requireTold(t *testing.T, what string, published record.Notice, relaunch, prose string) {
+	t.Helper()
+	encoded, err := json.Marshal(published)
 	if err != nil {
-		t.Fatalf("main's catch-up row does not decode: %v", err)
+		t.Fatalf("%s: encode the published catch-up: %v", what, err)
 	}
-	if notice, ok := decoded.(record.Notice); !ok || notice.CatchUp == nil || notice.CatchUp.Relaunch != "" || notice.Relaunch != nil || notice.Reason != prose {
-		t.Fatalf("main's catch-up row decodes as %+v, want the tree's prose as the reason, no catch_up.relaunch and no relaunch facts", decoded)
+	var wire struct {
+		Reason  *string `json:"reason"`
+		CatchUp struct {
+			Relaunch *string `json:"relaunch"`
+		} `json:"catch_up"`
 	}
-
-	_, published := d.deliver(t)
-	if len(published) != 1 {
-		t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
+	if err := json.Unmarshal(encoded, &wire); err != nil {
+		t.Fatalf("%s: decode %s: %v", what, encoded, err)
 	}
-	told, err := json.Marshal(published[0])
-	if err != nil {
-		t.Fatalf("encode the published catch-up: %v", err)
+	if wire.Reason != nil {
+		t.Errorf("%s: the published catch-up carries the reason %q, want none: the fields state the tree", what, *wire.Reason)
 	}
-	if published[0].Reason != "" || published[0].CatchUp.Relaunch != "" || strings.Contains(string(told), prose) {
-		t.Fatalf("the published catch-up is %s, want no reason and none of the prose %q that the row was queued with", told, prose)
+	switch got := wire.CatchUp.Relaunch; {
+	case relaunch == "" && got != nil:
+		t.Errorf("%s: the published catch-up carries catch_up.relaunch %q, want none", what, *got)
+	case relaunch != "" && got == nil:
+		t.Errorf("%s: the published catch-up carries no catch_up.relaunch, want %q", what, relaunch)
+	case relaunch != "" && *got != relaunch:
+		t.Errorf("%s: the published catch-up carries catch_up.relaunch %q, want %q", what, *got, relaunch)
 	}
-	want := []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Document: "dispatch://LEGION-1/spec"}}
-	if got := published[0].CatchUp.Gates; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the published catch-up states the gates %+v, want %+v as the delivery reads them", got, want)
+	if relaunch != "" && strings.Count(string(encoded), relaunch) != 1 {
+		t.Errorf("%s: the published catch-up carries the sentence %d times, want once, in catch_up.relaunch", what, strings.Count(string(encoded), relaunch))
 	}
-	rows := catchUpRows(t, d.pool, "LEGION-1")
-	if len(rows) != 1 {
-		t.Fatalf("%d catch-ups of LEGION-1 in the outbox after the delivery, want main's row still queued", len(rows))
-	}
-	stored, err := record.DecodeOutboxPayload(rows[0])
-	if err != nil {
-		t.Fatalf("main's catch-up row does not decode after the delivery: %v", err)
-	}
-	if notice, ok := stored.(record.Notice); !ok || notice.Reason != prose {
-		t.Fatalf("the row holds %+v after the delivery, want the reason as main queued it", stored)
-	}
-
-	report := laneReport{"evt-exception", "receipt_timeout", architectTopic(t, "LEGION-1"), "catch-up on LEGION-1", published[0], record.OutboxKey(rows[0].ID), "ses_stopped"}
-	if err := d.runner.rehold(context.Background(), report.envelope(t)); err != nil {
-		t.Fatalf("re-hold the published catch-up: %v", err)
-	}
-	held := catchUpRows(t, d.pool, "LEGION-1")
-	if len(held) != 2 {
-		t.Fatalf("%d catch-ups of LEGION-1 in the outbox after the re-hold, want main's row and the copy", len(held))
-	}
-	copied, err := record.DecodeOutboxPayload(held[1])
-	if err != nil {
-		t.Fatalf("the re-held copy does not decode: %v", err)
-	}
-	if notice, ok := copied.(record.Notice); !ok || notice.Reason != "" || notice.CatchUp == nil || notice.CatchUp.Relaunch != "" || notice.ResendOf != rows[0].ID {
-		t.Fatalf("the re-held copy is %+v, want a copy of row %d with no reason", copied, rows[0].ID)
+	if strings.Contains(string(encoded), prose) {
+		t.Errorf("%s: the published catch-up carries %q, the prose of the tree the row was queued with, want the fields alone to state the tree", what, prose)
 	}
 }
 
-// The copy that the listener's report of a failed forward re-holds (exceptionNotice) decodes the
-// catch-up as it was published: the relaunch sentence as its reason alone, and catch_up.relaunch
-// cleared. The copy's own delivery tells that sentence again, once and as the reason alone, and
-// none of the prose of the tree that the row of main's release was queued with, as the row's own
-// delivery did.
-func TestTheCopyOfACatchUpRowMainQueuedWithItsRelaunchSentenceTellsTheSentenceOnce(t *testing.T) {
-	t.Parallel()
-	const sentence = "Your previous process ended because the process died: gone."
-	const prose = "the spec of LEGION-1 stands at version 7"
+// publishOfARow is a publish of a catch-up row whose listener report is re-held: reported builds
+// the notice the report carries from what this release's delivery published of the row.
+type publishOfARow struct {
+	name     string
+	reported func(published record.Notice) record.Notice
+}
+
+// reportedPublishes are the two publishes of a catch-up row of main's release that a listener can
+// report: this release's own, which the report carries as it was published, and the one main's
+// release made of the row (mainsPublish). sentence is the row's relaunch sentence, "" for none.
+func reportedPublishes(sentence, prose string) []publishOfARow {
+	return []publishOfARow{
+		{name: "this release's publish", reported: func(published record.Notice) record.Notice { return published }},
+		{name: "main's publish", reported: func(published record.Notice) record.Notice { return mainsPublish(published, sentence, prose) }},
+	}
+}
+
+// mainsPublish is this release's publish of a catch-up row as main's release published the row:
+// with the reason that main composed again at each delivery (the relaunch sentence where the row
+// has one, a blank line, and its prose of the tree), and catch_up.relaunch as the row held it.
+func mainsPublish(published record.Notice, sentence, prose string) record.Notice {
+	catchUp := *published.CatchUp
+	catchUp.Relaunch = sentence
+	published.CatchUp = &catchUp
+	published.Reason = prose
+	if sentence != "" {
+		published.Reason = sentence + "\n\n" + prose
+	}
+	return published
+}
+
+// heldAgain delivers the one catch-up row of LEGION-1, which the lane then finishes; has the
+// listener report as a failed forward the notice reported builds from what that delivery
+// published, since a listener reports only after the lane has finished the row; re-holds it; and
+// delivers the copy the re-hold queues. It returns what the first delivery published and what the
+// copy published.
+func (d *catchUpDelivery) heldAgain(t *testing.T, reported func(published record.Notice) record.Notice) (first, again record.Notice) {
+	t.Helper()
 	ctx := context.Background()
-	d := newCatchUpDelivery(t)
-	queueMainsCatchUp(t, d, sentence+"\n\n"+prose, sentence)
 	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
 	if err := d.runner.notice(ctx, leased, queued); err != nil {
-		t.Fatalf("deliver main's catch-up: %v", err)
+		t.Fatalf("deliver the catch-up: %v", err)
 	}
-	// The lane finishes the row after the run, and the listener reports the failed forward only
-	// after that.
-	d.write(t, "finish main's catch-up", func(ctx context.Context, tx pgx.Tx) error {
+	d.write(t, "finish the catch-up", func(ctx context.Context, tx pgx.Tx) error {
 		return d.records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken)
 	})
-	first := d.publisher.published()
-	if len(first) != 1 {
-		t.Fatalf("the delivery published %d notices, want the one catch-up", len(first))
+	delivered := d.publisher.published()
+	if len(delivered) != 1 {
+		t.Fatalf("the delivery published %d notices, want the one catch-up", len(delivered))
 	}
-	report := laneReport{"evt-exception", "receipt_timeout", architectTopic(t, "LEGION-1"), "catch-up on LEGION-1", first[0].payload, record.OutboxKey(leased.ID), "ses_stopped"}
+	first = delivered[0].payload.(record.Notice)
+	report := laneReport{"evt-exception", "receipt_timeout", architectTopic(t, "LEGION-1"), "catch-up on LEGION-1", reported(first), record.OutboxKey(leased.ID), "ses_stopped"}
 	if err := d.runner.rehold(ctx, report.envelope(t)); err != nil {
 		t.Fatalf("re-hold the published catch-up: %v", err)
 	}
@@ -406,18 +474,7 @@ func TestTheCopyOfACatchUpRowMainQueuedWithItsRelaunchSentenceTellsTheSentenceOn
 	if len(published) != 2 {
 		t.Fatalf("the two deliveries published %d notices, want the catch-up and its copy", len(published))
 	}
-	again := published[1].payload.(record.Notice)
-	told, err := json.Marshal(again)
-	if err != nil {
-		t.Fatalf("encode the published copy: %v", err)
-	}
-	if again.Reason != sentence || again.CatchUp.Relaunch != "" || strings.Count(string(told), sentence) != 1 {
-		t.Fatalf("the published copy carries the sentence %d times (reason %q, catch_up.relaunch %q), want once, as the reason alone",
-			strings.Count(string(told), sentence), again.Reason, again.CatchUp.Relaunch)
-	}
-	if strings.Contains(string(told), prose) {
-		t.Fatalf("the published copy carries %q, the prose of the tree the row was queued with, want the fields alone to state the tree", prose)
-	}
+	return first, published[1].payload.(record.Notice)
 }
 
 // queueMainsCatchUp queues the catch-up of LEGION-1 as main's queueCatchUp wrote it: reason as the

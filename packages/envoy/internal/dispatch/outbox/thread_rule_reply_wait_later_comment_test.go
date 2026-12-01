@@ -19,13 +19,13 @@ import (
 // credits - wait in the reply's list for that attempt (creditWaits, destinations.waitForCredits),
 // holding A's and C's keys against the owner's later events (planChains) and owed (owedKeys). The
 // person then writes a comment on the issue, which reaches A and C as the primary document's
-// credits. It reaches neither until the attempt is pinned or passes the bound - through the real
-// API and the real outbox the comment's copy to s3 came 1m29.9s after the write
-// (zz_cw9_api_e2e_test.go) - and its fallback copy, or the copy of a mention of A in it, waits
-// behind the reply (model.MentionCopyHolderSQL).
+// credits. It would reach neither until the attempt is pinned or passes the bound, and its
+// fallback copy, or the copy of a mention of A in it, would wait behind the reply
+// (model.MentionCopyHolderSQL).
 //
-// This test holds the ruling's words for the reply's own wait; whether the ruling covers it is the
-// architect's to say.
+// This test holds the ruling's words for the reply's own wait: the later comment reaches A and C
+// with no wait for that attempt, and a mention of A in it waits behind nothing. Whether the ruling
+// covers it is the architect's to say.
 func TestAPersonsLaterCommentReachesACreditWithoutWaitingOnTheReplysCopy(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

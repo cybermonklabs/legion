@@ -2429,8 +2429,8 @@ const lowNoticeRecheck = time.Hour
 // that read states, so a gate registered or an issue added while the row waited reaches the
 // architect with the catch-up (dispatch://INFRA-2819). What the architect's last process ended,
 // which the row was queued with (record.Notice.Relaunch), stays the row's; a row main queued
-// carries the sentence of it in its catch-up instead (record.CatchUp.Relaunch), which goes out as
-// the reason alone, and no other reason of main's goes out (recomposedCatchUp.told). The kept
+// carries the sentence of it in its catch-up instead (record.CatchUp.Relaunch), which stays there
+// as the row holds it, and no reason of main's goes out (recomposedCatchUp.told). The kept
 // decisions it tells are written again in that read from the ones the row claimed, each asked of
 // the gates as they stand then (workflow.CatchUpKept, workflow.SupersedingApproval), so a decision
 // that stopped being the person's word while the row waited is not named, and the kept approval is

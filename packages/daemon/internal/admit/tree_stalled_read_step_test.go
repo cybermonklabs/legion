@@ -12,17 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// The tree-stalled notice that dispatch://INFRA-4673 shortened (admit/stalled.go:
-// stalledTreeReason) ended: "Read the tree and decide what it needs. You can ask a role what it
-// waits on. You can move an issue back a phase. You can park the tree." No operation of the
-// controller's `legion` tool makes the move that 'You can move an issue back a phase.' offers, so
-// R8 keeps R5's read step and its other two choices. dispatch://INFRA-2560's R5 (approved, done)
-// has the notice give that step: "It tells the controller to read the tree and decide: ask a role
-// what it waits on, move an issue back a phase, or park the tree." dispatch://INFRA-3686's R8
-// keeps it: "a fact or a step that it has the text give stays as a field". The branch's record
-// names the three choices in `decide` (texts.TreeStalledChoices), and its doc comment says R8
-// "keeps that step as a field", but no field says to read the tree: that part of R5's step is
-// only in prompts/roles/controller-root.md.
+// No operation of the controller's `legion` tool moves an issue back a phase, so the tree-stalled
+// notice offers no such move, and R8 of dispatch://INFRA-3686 ("a fact or a step that it has the
+// text give stays as a field") keeps the read step and the two choices as fields: the step to
+// take first in `first` (texts.TreeStalledFirst), and in `decide` the choices to ask a role what
+// it waits on and to move the tree's root to backlog (texts.TreeStalledChoices).
 func TestATreeStalledNoticeTellsTheControllerToReadTheTreeAsAField(t *testing.T) {
 	members := []record.Issue{
 		{Key: "LEGION-1230", Tree: "LEGION-1230", Phase: phase.Reviewing},
