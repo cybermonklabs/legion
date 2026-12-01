@@ -6064,7 +6064,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await expect(
       legion.execute(
         "start-turn-status",
-        { op: "set_status", issue: "REPO-42", status: "todo" },
+        { op: "set_status", issue: "REPO-42", status: "todo", sequence: 17 },
         undefined,
         undefined,
         context
@@ -6078,7 +6078,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
       {
         path: "/legion/v1/issues/status",
-        body: { grantId: "controller-grant-1", issue: "REPO-42", status: "todo" },
+        body: {
+          grantId: "controller-grant-1",
+          issue: "REPO-42",
+          status: "todo",
+          expectedSequence: 17,
+        },
       },
     ]);
 
@@ -7466,7 +7471,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await expect(
       legion?.execute(
         "controller-refused",
-        { op: "set_status", issue: "REPO-42", status: "icebox" },
+        { op: "set_status", issue: "REPO-42", status: "icebox", sequence: 17 },
         undefined,
         undefined,
         context
@@ -7638,17 +7643,39 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         },
       ],
     });
+    // A status write that names no sequence, or one below 1, is refused before the tool mints a
+    // grant: no request reaches the daemon.
+    const requestsBeforeStatus = controller.requests.length;
+    for (const parameters of [
+      { op: "set_status", issue: "REPO-42", status: "todo" },
+      { op: "set_status", issue: "REPO-42", status: "todo", sequence: 0 },
+    ]) {
+      await expect(
+        legion.execute("controller-status-unfenced", parameters, undefined, undefined, context)
+      ).resolves.toEqual({
+        content: [
+          {
+            type: "text",
+            text: "set_status requires sequence, the last_seq of your newest reading of the issue",
+          },
+        ],
+        details: {},
+        isError: true,
+      });
+    }
+    expect(daemonRequests(controller.requests.slice(requestsBeforeStatus))).toEqual([]);
     await expect(
       legion.execute(
         "controller-status",
-        { op: "set_status", issue: "REPO-42", status: "todo" },
+        { op: "set_status", issue: "REPO-42", status: "todo", sequence: 17 },
         undefined,
         undefined,
         context
       )
     ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
     // The state read mints nothing; the status write mints one controller grant (`/grants`'
-    // `{sessionId, secret}` form, the registration's secret) and posts it with the request.
+    // `{sessionId, secret}` form, the registration's secret) and posts it with the request, which
+    // names the last_seq of the reading the status was decided on as expectedSequence.
     expect(daemonRequests(controller.requests.slice(requestsAfterClaim))).toEqual([
       { path: "/legion/v1/state", body: undefined },
       {
@@ -7657,7 +7684,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
       {
         path: "/legion/v1/issues/status",
-        body: { grantId: "controller-grant-1", issue: "REPO-42", status: "todo" },
+        body: {
+          grantId: "controller-grant-1",
+          issue: "REPO-42",
+          status: "todo",
+          expectedSequence: 17,
+        },
       },
     ]);
     // A claim's operations are not the controller's.

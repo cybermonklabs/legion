@@ -2877,11 +2877,17 @@ export const LegionHandoffCompleteRequest = z
     message: "lookId is carried only by a report naming checkOpenedAt",
   });
 
-/** `api.IssueStatusRequest`, the controller's explicit board-status write. */
+/** `api.IssueStatusRequest`, the controller's explicit board-status write. `expectedSequence` is
+ * the Dispatch `last_seq` of the caller's reading of the issue, the reading the status was decided
+ * on, and the daemon writes the status at that sequence. It answers `409 ISSUE_CHANGED`, writing
+ * nothing, when the issue changed in Dispatch since that reading, and refuses an issue of another
+ * Dispatch project before any write (`403 ISSUE_OF_ANOTHER_PROJECT`). A request with no
+ * `expectedSequence`, or one below 1, is refused `400 MISSING_FIELD`. */
 export const LegionIssueStatusRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   status: z.enum(["todo", "backlog", "icebox"]),
+  expectedSequence: z.number().int().positive(),
 });
 
 /** `api.ProjectPauseRequest`, the controller's pause of the project: its grant, and why the
