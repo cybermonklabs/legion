@@ -2744,7 +2744,8 @@ const childrenLeave = otherProjectChild + " A child you released and a child you
 // parent though no act of the parent's tree moves it: the children-first and the awaiting-children
 // notices (childrenLeave), the sign-off's and the close's refusals over an open Dispatch child and
 // the retro-held notice of a parent such a child holds (childrenAcceptedAfter, acceptanceHolds),
-// the WAITING_ON_CHILDREN refusal (waitingRefusal), and the review-cap notice (recordRound).
+// the WAITING_ON_CHILDREN refusal (waitingRefusal), and the review-cap notice to the architect,
+// not the cap's post on the issue (recordRound).
 const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
 
