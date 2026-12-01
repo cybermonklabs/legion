@@ -11,30 +11,32 @@ import {
 import { PAGE_KEYS_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import {
-  borderDefault,
-  borderStrong,
-  card,
   cardHoverBorder,
-  dangerText,
   focusBorder,
-  inputClasses,
   pageFailedText,
   pageHairBorder,
-  pageInkText,
-  pageLineBorder,
   pageMarkBg,
-  pageMutedText,
   pagePaneBg,
   pagePaperBg,
-  pageQuietText,
   pageRowHoverBg,
   selectedCardBg,
   selectedCardBorder,
+} from "../theme/classes";
+import {
+  borderDefault,
+  borderStrong,
+  card,
+  dangerText,
+  inputClasses,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
   surfaceMutedBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
