@@ -840,6 +840,14 @@ func (r *Registry) roleViewEpoch() uint64 {
 	return epoch
 }
 
+// RoleViewEpoch is the role claim view's epoch (roleViewEpoch): it rises when the role claim
+// watcher installs a watch onto a recreated bucket, before the first record of that bucket's read
+// is applied, so a test that holds the read can tell it has begun without waiting for the Rewatch
+// that installed it to return.
+func (r *Registry) RoleViewEpoch() uint64 {
+	return r.roleViewEpoch()
+}
+
 // roleClaimWrite is one conditional write of one role's claim, as its caller means it: which
 // records the write may be made over, the write itself, and what the view owes a write that
 // landed. Three callers make such a write - the release's delete (releaseReadRoleClaim), the

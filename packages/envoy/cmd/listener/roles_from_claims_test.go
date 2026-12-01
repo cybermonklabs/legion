@@ -548,10 +548,16 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	}
 
 	// The holds count from before the Rewatch, so they cover the read from its first record. The
-	// Rewatch runs on a goroutine of its own, since a hold can stop a reply it waits for; it
-	// returns once it has installed the read of the new bucket, and the read's completion is the
-	// first completed read the registry records after it.
+	// Rewatch runs on a goroutine of its own, since a hold can stop a reply it waits for. The read
+	// of the new bucket has begun once the role view's epoch has risen (store.Registry.RoleViewEpoch),
+	// which the watch onto the recreated bucket raises before it applies that read's first record,
+	// so a hold is counted without waiting for the Rewatch's goroutine to return. A watch that
+	// raised the epoch before the Rewatch, the old watcher's own repair onto the new bucket, leaves
+	// the Rewatch's return as the sign, as it was before the epoch was read. The read's completion
+	// is the first completed read the registry records after it, and the Rewatch's error is read
+	// once the holds are done.
 	completed := registry.RoleClaimRepair().Completed
+	epoch := registry.RoleViewEpoch()
 	holds.arm(claims * len(fillerClaim) / holdPoints)
 	t.Cleanup(holds.disarm)
 	rewatched := make(chan error, 1)
@@ -570,19 +576,20 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		}
 		return installed
 	}
+	readBegun := func() bool { return registry.RoleViewEpoch() > epoch || rewatchReturned() }
 	readCompleted := func() bool { return registry.RoleClaimRepair().Completed > completed }
 	stops, refilling := 0, 0
 	for {
 		at := testwait.Until(t, "the read of the new bucket to stop at its next hold, or to complete", func() (heldRead, bool) {
-			at := heldRead{stopped: holds.parked(), installed: rewatchReturned()}
-			at.completed = at.installed && readCompleted()
+			at := heldRead{stopped: holds.parked(), begun: readBegun()}
+			at.completed = at.begun && readCompleted()
 			return at, at.stopped || at.completed
 		})
 		if !at.stopped {
 			break
 		}
 		stops++
-		under := rewatchReturned() && !readCompleted()
+		under := readBegun() && !readCompleted()
 		ask()
 		if under && !readCompleted() {
 			refilling++
@@ -590,6 +597,11 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		holds.release()
 	}
 	holds.disarm()
+	if !installed {
+		if err := testwait.Receive(t, "the Rewatch onto the new bucket to return", rewatched); err != nil {
+			t.Fatalf("Rewatch: %v", err)
+		}
+	}
 	testwait.Eventually(t, "both session routes to answer "+holder+" with its roles once the read of the new bucket completed", ask)
 	t.Logf("the read of the new bucket stopped at %d holds; at %d of them, with the read still under way, the session routes answered the copy the view had, or the bus-unavailable 503", stops, refilling)
 	if refilling == 0 {
@@ -606,11 +618,11 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 // heldRead is where the read of a held connection stands, as the recreated bucket's row reads it
 // between two holds.
 type heldRead struct {
-	stopped, installed, completed bool
+	stopped, begun, completed bool
 }
 
 func (r heldRead) String() string {
-	return fmt.Sprintf("stopped at a hold: %v, Rewatch returned: %v, read completed: %v", r.stopped, r.installed, r.completed)
+	return fmt.Sprintf("stopped at a hold: %v, the new bucket's read begun: %v, read completed: %v", r.stopped, r.begun, r.completed)
 }
 
 // readHolds dials the one connection a test hands the code under test (natsgo.SetCustomDialer)
