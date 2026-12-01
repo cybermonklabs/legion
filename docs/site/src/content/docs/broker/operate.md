@@ -2819,7 +2819,7 @@ scrape.
 
 ### What to alert on
 
-Alert on a metric where one holds the condition, not on the text of a log line; neither alert
+Alert on a metric where one holds the condition, not on the text of a log line; none of the alerts
 below reads one. A policy line is written when a secret's state changes, so a filter on it sees
 the change but not how long the state stands. A refusal line is written for each refused answer
 but those the edge only counts, and the answer counter counts each of them, those included,
@@ -2846,6 +2846,12 @@ the broker.
   over a window and never on its value. One refused request, such as a `400 UNKNOWN_SECRET` for a
   name the broker does not hold, is one refusal, and a caller that repeats it makes many, so this
   alert is a ticket rather than a page.
+- **A NATS writer hold the broker does not know:** `broker_nats_callout_hold_unknown`, 1 while a
+  pod's auth service last read the NATS writer hold's row as unknown ([Metrics](#metrics) lists
+  the cases), and so refuses every client but the operator `hold_unknown`. Each pod reads the row
+  for itself, so take the largest value across pods and alert while it is 1. A broker whose
+  `BROKER_NATS_HOLD_READ` is false reads no row and reports 0. Every client but the operator is
+  refused while it stands, so this alert is a page rather than a ticket.
 
 ## Running more than one pod
 
