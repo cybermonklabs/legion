@@ -33,12 +33,16 @@ const sharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
 
 // poolStatementReceivers are the types whose statement methods run SQL outside any transaction of
 // the shared pool, so outside the commit step: the shared pool's own bare statements, and every
-// pool or connection handed out beside it, whose transactions the step never joins either.
+// pool or connection handed out beside it, whose transactions the step never joins either. A
+// separate pool handed out whole (store.RawPool) is one of those: each of its statements is the
+// pgx pool's statement of the SQL its caller gives it, so a keyed route's call of one is judged as
+// a call on the pgx pool is.
 var poolStatementReceivers = map[string]bool{
-	sharedPool:                             true,
-	"github.com/jackc/pgx/v5/pgxpool.Pool": true,
-	"github.com/jackc/pgx/v5/pgxpool.Conn": true,
-	"github.com/jackc/pgx/v5.Conn":         true,
+	sharedPool: true,
+	"github.com/sjawhar/envoy/internal/dispatch/store.RawPool": true,
+	"github.com/jackc/pgx/v5/pgxpool.Pool":                     true,
+	"github.com/jackc/pgx/v5/pgxpool.Conn":                     true,
+	"github.com/jackc/pgx/v5.Conn":                             true,
 }
 
 // keyedWriteGuardStops are the functions the guard does not follow, each with the reason what it
@@ -62,9 +66,16 @@ var keyedWriteGuardStops = map[string]string{
 	// sends the batch in a read-only transaction of its own (store.Pool.SendBatch), which refuses
 	// every write.
 	"api.server.versionAtTheCut": "reads at a cut, which no keyed write's context carries",
-	// The pool itself: its statement methods are what the guard looks for at their call sites.
+	// The pools themselves: their statement methods are what the guard looks for at their call
+	// sites (poolStatementReceivers). A raw pool's would otherwise be followed from every call of
+	// an interface the request pool's statements go through (queryer, refs.Execer), since the graph
+	// resolves an interface call to every implementation; each passes its caller's SQL on to the
+	// pgx pool's statement, so every such call site's SQL would be judged a bare statement.
 	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
 	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "", "store.Pool.begin": "",
+	"store.RawPool.Exec": "", "store.RawPool.Query": "", "store.RawPool.QueryRow": "",
+	"store.RawPool.SendBatch": "", "store.RawPool.CopyFrom": "", "store.RawPool.Begin": "",
+	"store.RawPool.BeginTx": "",
 }
 
 // keyedWriteGuardAllowed are the bare writes a keyed route may make, each with the reason the

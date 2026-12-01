@@ -2053,6 +2053,7 @@ func TestSyncProjectLeavesOutASourceDeletedMidCall(t *testing.T) {
 // background pool cannot open, each of them fails with the open's error, a flight before it asks
 // GitHub anything, and none of them runs on the request pool instead.
 func TestAnImporterOnTheBackgroundPoolRunsEveryStatementThereAndNowhereElse(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	fixture, database := newImporterFixture(t, fake)
