@@ -118,6 +118,7 @@ func TestABucketStartOnAClusterOfThreeMembers(t *testing.T) {
 		{"a second start opens a bucket a member has not applied yet", checkSecondStartOpensBucketNotAppliedYet},
 		{"a refused create fails at once rather than waiting out the deadline", checkRefusedCreateFailsAtOnce},
 		{"a dropped create is sent again after its own wait", checkDroppedCreateIsSentAgain},
+		{"a dropped raise is sent again after its own wait", checkDroppedRaiseIsSentAgain},
 		{"a raise answers only once the copies are current", checkRaiseAnswersOnceCopiesAreCurrent},
 		{"a raised bucket serves its keys at once", checkRaisedBucketServesKeysAtOnce},
 		{"a start that raises nothing waits for nothing", checkStartThatRaisesNothingWaitsForNothing},
@@ -296,6 +297,77 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 	}
 	if sends := relay.sent(); sends < 2 {
 		t.Fatalf("creates sent = %d, want the dropped create and at least one more", sends)
+	}
+	if _, err := kv.Put("key", []byte("value")); err != nil {
+		t.Fatalf("put after the resend: %v", err)
+	}
+	entry, err := kv.Get("key")
+	if err != nil || string(entry.Value()) != "value" {
+		t.Fatalf("get after the resend = %v, %v; want value", entry, err)
+	}
+}
+
+// The start resends a dropped raise when its own RequestTimeout ends and returns a usable bucket.
+// The relay drops the first update, so the server never sees it. The client uses answered, so an
+// update on the client's request wait would wait to the test's give-up. After the relay drops the
+// update, the row moves the start's fake clock once, to the earliest pending deadline. That
+// deadline is the update's own RequestTimeout. If the update instead waits on the JetStream
+// context, the earliest deadline is the start's hang guard. The fake moves no further, so the
+// start's read limits end no read.
+//
+// The relay must see the dropped update and at least one more. It cannot tell which sends got an
+// answer. No verdict depends on how long anything took or on an exact count of update tries.
+func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
+	const bucket = catchupBucket + "_dropped_raise"
+	conn, js := memberJetStream(t, cluster, 0)
+	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{
+		Bucket:   bucket,
+		Storage:  nats.FileStorage,
+		Replicas: 1,
+	}); err != nil {
+		t.Fatalf("create the one-copy bucket: %v", err)
+	}
+
+	relay := startUnansweredRelayOn(t, cluster.Servers[0].URL(), updateSubject(bucket))
+	fake := clocktest.New(time.Unix(0, 0))
+	client := relayedClient(t, relay, WithClock(fake))
+	relay.arm(1)
+
+	cfg := &nats.KeyValueConfig{
+		Bucket:   bucket,
+		Storage:  nats.FileStorage,
+		Replicas: 3,
+	}
+	raised := runCall(func() (KeyValue, error) {
+		return EnsureKeyValue(t.Context(), client.Conn, client.JS(), cfg)
+	})
+	relay.awaitSent(t, 1, "the start's first raise, which the relay drops")
+	deadlines, moved := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+		if len(armed) == 0 {
+			return time.Time{}, false
+		}
+		return armed[0], true
+	})
+	if !moved {
+		t.Fatal("the start's fake clock has no pending deadline after the relay dropped the first raise")
+	}
+
+	kv, err := raised.await(t, "the start to return after the dropped raise")
+	if err != nil {
+		t.Fatalf("the start whose first raise was dropped could not raise the bucket: %v", err)
+	}
+	if want := time.Unix(0, 0).Add(RequestTimeout); !deadlines[0].Equal(want) {
+		t.Fatalf("the earliest pending deadline was %v, want the update's own wait at %v", deadlines[0], want)
+	}
+	if sends := relay.sent(); sends < 2 {
+		t.Fatalf("raises sent = %d, want the dropped raise and at least one more", sends)
+	}
+	info, err := js.StreamInfo("KV_" + bucket)
+	if err != nil {
+		t.Fatalf("read the raised stream: %v", err)
+	}
+	if info.Config.Replicas != 3 {
+		t.Fatalf("the raised stream has %d copies, want 3", info.Config.Replicas)
 	}
 	if _, err := kv.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put after the resend: %v", err)
