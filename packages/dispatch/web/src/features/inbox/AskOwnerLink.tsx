@@ -9,26 +9,30 @@ import { referenceTriggerProps } from "../refs/RefPreview";
 import { buildIssuePath, buildProjectPath } from "../refs/routes";
 import { askIssueKey } from "./ask-name";
 import { threadOwner } from "./list-row";
-import { StripMeasure, StripText, stripTextLine } from "./strip-text";
+import { graphemes, StripMeasure, StripText, stripTextLine } from "./strip-text";
 
 // A zero width keeps the full label out of the grid's min-content width.
 // The percentage minimum fills the sized cell and overrides the link's 44 px touch floor.
 const stripTitleWidth = "w-0 min-w-full!";
 
-/** A strip label's minimum: its first three characters and "…" ("INF…"). */
-function stripPrefix(label: string): string {
-  return `${label.slice(0, 3)}…`;
+/** A strip prefix ends with an ellipsis. Its one-character form keeps the first grapheme intact. */
+function stripPrefix(label: string, length: 1 | 3): string {
+  const prefix =
+    length === 1 ? (graphemes.segment(label).containing(0)?.segment ?? "") : label.slice(0, 3);
+  return `${prefix}…`;
 }
 
-/** The strip's owner shares a grid cell with a ghost that sets its minimum width. The link
- *  takes no width of its own (`stripTitleWidth`). The ghost's text is generated content
- *  (`StripMeasure`), so it adds nothing to the label's text or its accessible name. */
+/** Two invisible copies size the title's grid cell. The nowrap minimum sets its min-content
+ *  width; the breakable floor sets its max-content width. The real label fills the cell without
+ *  sizing it, and the generated text adds nothing to the label or its accessible name. */
 function StripTitle({
   children,
+  floor,
   minimum,
   weight = "font-semibold",
 }: {
   children: ReactNode;
+  floor: string;
   minimum: string;
   weight?: string;
 }): ReactNode {
@@ -36,6 +40,10 @@ function StripTitle({
     <span className="grid min-w-0 grow items-center *:col-start-1 *:row-start-1">
       {children}
       <StripMeasure className={`whitespace-nowrap pe-px text-sm ${weight}`} text={minimum} />
+      <StripMeasure
+        className={`whitespace-normal pe-px text-sm [overflow-wrap:anywhere] ${weight}`}
+        text={floor}
+      />
     </span>
   );
 }
@@ -51,9 +59,9 @@ function StripTitle({
  *
  *  `fitStrip` is the phone reading view's strip (`PhoneReadingView.tsx`), where the link shares
  *  one line with the item's mark and four 44 px controls. The title wraps out of sight when
- *  it cannot show a letter and an ellipsis. A long key ends in an ellipsis after at least
- *  three characters ("INF…"). A short key stays whole, even if the mark must shorten
- *  (dispatch://INFRA-6757/comment/71f8c958-3a73-4c7a-9251-fc0d8c8c7c3f).
+ *  it cannot show a letter and an ellipsis. The key shortens to three characters and an ellipsis
+ *  ("INF…"), or stays whole if it has five characters or fewer. If the mark reaches its minimum
+ *  and the strip still needs room, the key can shorten to one character and an ellipsis.
  *  There the link carries its whole text as a native title, as INFRA-6757's architect decided
  *  (dispatch://INFRA-6757/comment/f20c9d77-1261-4b24-a9d5-a69069e5f815): a touch press opens no
  *  hover card, and a mouse or keyboard reader of a window below 768 px gets the card and the
@@ -102,11 +110,15 @@ export function AskOwnerLink({
         )}
       </Link>
     );
-    // A key of five characters or fewer ("TSK-4") is its own minimum: "TSK…" would free about
-    // 3 px and drop the number that names the item
-    // (dispatch://INFRA-6757/comment/71f8c958-3a73-4c7a-9251-fc0d8c8c7c3f).
-    const minimum = key.length <= 5 ? key : stripPrefix(key);
-    return fitStrip ? <StripTitle minimum={minimum}>{link}</StripTitle> : link;
+    if (!fitStrip) return link;
+    // "TSK-4" stays whole until the mark reaches its minimum: "TSK…" would save about 3 px
+    // and drop the number that names the item.
+    const floor = key.length <= 5 ? key : stripPrefix(key, 3);
+    return (
+      <StripTitle floor={floor} minimum={stripPrefix(key, 1)}>
+        {link}
+      </StripTitle>
+    );
   }
   const document = owner.document;
   // An owner with neither arm names nothing to link to; the Inbox list draws no link for it.
@@ -129,7 +141,13 @@ export function AskOwnerLink({
       <TruncatedText>{label}</TruncatedText>
     </Link>
   );
-  return fitStrip ? <StripTitle minimum={stripPrefix(label)}>{link}</StripTitle> : link;
+  return fitStrip ? (
+    <StripTitle floor={stripPrefix(label, 3)} minimum={stripPrefix(label, 1)}>
+      {link}
+    </StripTitle>
+  ) : (
+    link
+  );
 }
 
 /** An Inbox row's owner, which opens the row's ask. A row read without its issue object names
@@ -154,7 +172,11 @@ export function InboxOwnerLink({
   if (owner === null) {
     const label = "Document ask";
     return fitStrip ? (
-      <StripTitle minimum={stripPrefix(label)} weight="font-normal">
+      <StripTitle
+        floor={stripPrefix(label, 3)}
+        minimum={stripPrefix(label, 1)}
+        weight="font-normal"
+      >
         <TruncatedText className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`} title={label}>
           {label}
         </TruncatedText>

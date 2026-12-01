@@ -20,7 +20,7 @@ export function StripMeasure({ className, text }: { className: string; text: str
   );
 }
 
-const graphemes = new Intl.Segmenter();
+export const graphemes = new Intl.Segmenter();
 
 /** Two invisible measurements set the minimum to the first letter plus an ellipsis and the
  *  maximum to the full text. The real text fills the grid cell without sizing it. A wrapping
