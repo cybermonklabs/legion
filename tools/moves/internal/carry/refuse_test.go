@@ -40,7 +40,9 @@ func TestCarryRefusesDirtyOrRebase(t *testing.T) {
 			testrepo.Write(t, h.dir, map[string]string{"scratch.txt": "mine\n"})
 		}},
 		{"a merge in progress", "merge-in-progress", func(t *testing.T, h rename) {
-			testrepo.Git(t, h.dir, "update-ref", "MERGE_HEAD", h.upstream)
+			if err := os.WriteFile(filepath.Join(h.dir, ".git", "MERGE_HEAD"), []byte(h.upstream+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}},
 		{"a rebase-merge directory", "rebase-in-progress", func(t *testing.T, h rename) {
 			if err := os.Mkdir(filepath.Join(h.dir, ".git", "rebase-merge"), 0o755); err != nil {

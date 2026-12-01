@@ -50,7 +50,7 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) error {
 		if err := co.WriteTree(ctx, tree); err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "legion-carry: APPLIED: map %s to %s, left uncommitted\nNext: %s\n", id, short(head), co.Next(vcs.Applied, nil))
+		_, _ = fmt.Fprintf(stdout, "legion-carry: APPLIED: map %s to %s, left uncommitted\nNext: %s\n", id, short(head), co.Next(vcs.Applied, nil))
 		return nil
 	}
 	if tree, err = withRegistryDir(ctx, r, tree, head, id); err != nil {
@@ -59,7 +59,7 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) error {
 	if err := co.WriteClean(ctx, tree, head, target, true); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "legion-carry: APPLIED: map %s to %s (%s), left as the merge of it into %s, parents %s then %s\nNext: %s\n",
+	_, _ = fmt.Fprintf(stdout, "legion-carry: APPLIED: map %s to %s (%s), left as the merge of it into %s, parents %s then %s\nNext: %s\n",
 		id, onto, short(target), short(head), short(head), short(target), co.Next(vcs.Staged, nil))
 	return nil
 }

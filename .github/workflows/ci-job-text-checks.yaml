@@ -60,6 +60,15 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      migration-base:
+        description: >-
+          On a workflow_dispatch run, the commit main pointed at before the push the run tests
+          (ci.yaml's input of the same name, which main-bypass-check.yaml passes): the commit
+          TestRegistryMoves reads as origin/main. A dispatch on main must name it; a dispatch on
+          another branch that names none reads the branch's merge base with main.
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -102,10 +111,30 @@ jobs:
       - name: Check the text packages/daemon pins
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/text-daemon.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/textcheck/
         working-directory: packages/daemon
-      # The tools module's unit tests (tools/, the quality report's command and its packages): its
-      # own workspace, tools/go.work, so it runs from inside that directory. Its tests that need a
-      # real linter skip here, since no step sets QUALITY_REQUIRE_TOOLS; the report's own run in
-      # the lint job reads the real tools on every pull request.
+      # The tools module's unit tests (tools/, the quality report's command and its packages, and
+      # legion-carry's under tools/moves): its own workspace, tools/go.work, so it runs from inside
+      # that directory. Its tests that need a real linter skip here, since no step sets
+      # QUALITY_REQUIRE_TOOLS; the report's own run in the lint job reads the real tools on every
+      # pull request. legion-carry's adapter and carry tests run jj checkouts, and on GitHub Actions
+      # fail rather than skip without jj (`tools/moves/internal/testrepo/testrepo.go#RequireJJ`), so
+      # jj is installed first. tools/moves/registry's TestRegistryMoves holds the head to each move
+      # map it adds over origin/main and fails when it cannot read origin/main or the merge base;
+      # the checkout is one commit deep and holds no origin/main, so the step before the tests
+      # points origin/main at the commit this run's tree lands onto, which
+      # .github/scripts/edited-migrations-base.sh picks and fetches as it does for envoy-go-build's
+      # migration check: the first parent of the commit checked out on a pull request or in the
+      # merge queue (a fetch two commits deep, with no other branch), migration-base on a dispatch
+      # of main, and the merge base with main on a dispatch of another branch. Measured in job
+      # 142740684195 (a dispatch of the branch that added these steps): install-jj took 4 s, the
+      # origin/main step 4 s and the tools module's tests, jj rows included, 15 s, so the job's
+      # timeout-minutes stays as it was.
+      - uses: ./.github/actions/install-jj
+      - name: Point origin/main at the commit this run's tree lands onto
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh)
+          git update-ref refs/remotes/origin/main "$base"
       - name: Test the tools module
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/tools.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./...
         working-directory: tools

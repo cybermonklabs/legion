@@ -35,7 +35,7 @@ func Apply(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) 
 			Kind:    "unsupported-kind",
 			Subject: m.ID,
 			Reason:  fmt.Sprintf("the move is a %s, and this legion-carry has no %s transform", m.Kind, m.Kind),
-			Next:    "build legion-carry from origin/main's tools/moves (`git fetch origin`, then build ./moves/cmd/legion-carry from a checkout of origin/main's tools/ module) and run it again",
+			Next:    "build legion-carry again from origin/main, which has the transform of every kind a merged move names (tools/moves/README.md, \"Build `legion-carry`\"), and run it again",
 		}
 	}
 	return t(ctx, r, tree, m)

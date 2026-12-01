@@ -27,7 +27,7 @@ func (g *gitCheckout) DefaultTarget() string { return "origin/main" }
 // git runs git in the checkout as the person would, with their configuration: a write of the
 // work tree runs their filters, and a commit their identity, signing and hooks.
 func (g *gitCheckout) git(ctx context.Context, args ...string) (string, error) {
-	return run(ctx, g.root, nil, "git", append([]string{"-C", g.root}, args...)...)
+	return run(ctx, g.root, "git", append([]string{"-C", g.root}, args...)...)
 }
 
 func (g *gitCheckout) quotedRoot() string { return shellQuoted(g.root) }
@@ -149,9 +149,14 @@ func (g *gitCheckout) sameHead(ctx context.Context, head string) error {
 }
 
 // mergeState records the merge for git commit to finish: MERGE_HEAD, so the commit's parents are
-// HEAD then upstream, and MERGE_MSG, its message.
+// HEAD then upstream, and MERGE_MSG, its message. MERGE_HEAD is written as the file git merge
+// writes: git 2.45 and later refuse `git update-ref MERGE_HEAD` ("refusing to update pseudoref").
 func (g *gitCheckout) mergeState(ctx context.Context, upstream string, conflicted []string) error {
-	if _, err := g.repo.Run(ctx, nil, "update-ref", "MERGE_HEAD", upstream); err != nil {
+	head, err := g.gitPath(ctx, "MERGE_HEAD")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(head, []byte(upstream+"\n"), 0o644); err != nil {
 		return err
 	}
 	branch, _ := g.git(ctx, "symbolic-ref", "--short", "-q", "HEAD")

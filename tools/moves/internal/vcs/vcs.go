@@ -84,20 +84,17 @@ func Detect(ctx context.Context, dir string) (Checkout, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := run(ctx, abs, nil, "jj", "root"); err == nil {
+	if _, err := run(ctx, abs, "jj", "root"); err == nil {
 		return &jjCheckout{root: repo.Dir, repo: repo}, nil
 	}
 	return &gitCheckout{root: repo.Dir, repo: repo}, nil
 }
 
-// run runs a program in dir with the caller's own environment (and extra added), as the person
-// would run it: their identity, their hooks and their filters apply. It returns standard output.
-func run(ctx context.Context, dir string, extra []string, program string, args ...string) (string, error) {
+// run runs a program in dir with the caller's own environment, as the person would run it: their
+// identity, their hooks and their filters apply. It returns standard output.
+func run(ctx context.Context, dir string, program string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Dir = dir
-	if extra != nil {
-		cmd.Env = append(cmd.Environ(), extra...)
-	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
