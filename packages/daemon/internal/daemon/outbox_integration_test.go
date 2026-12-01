@@ -255,7 +255,7 @@ func (d *blockingDispatch) ListIssues(context.Context, string, []string) ([]disp
 func (d *blockingDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return d.issue, nil
 }
-func (d *blockingDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
+func (d *blockingDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	d.writes++
 	entered, release, fail := d.entered, d.release, d.fail
@@ -267,9 +267,6 @@ func (d *blockingDispatch) SetStatus(context.Context, string, string) (dispatch.
 		<-release
 	}
 	return dispatch.Issue{}, fail
-}
-func (d *blockingDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
 }
 func (d *blockingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("blockingDispatch takes no hand-over")
@@ -450,7 +447,7 @@ func TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite(t *tes
 	}
 }
 
-// refusingDispatch answers SetStatus for a named status with a Dispatch refusal that will never
+// refusingDispatch answers SetStatusAt for a named status with a Dispatch refusal that will never
 // change, and takes every other status.
 type refusingDispatch struct {
 	noArtifacts
@@ -466,15 +463,12 @@ func (d *refusingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 	d.reads++
 	return dispatch.Issue{Key: key, Status: d.status}, nil
 }
-func (d *refusingDispatch) SetStatus(_ context.Context, _ string, status string) (dispatch.Issue, error) {
+func (d *refusingDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	if refusal, refused := d.refuse[status]; refused {
 		return dispatch.Issue{}, fmt.Errorf("set Dispatch status %s: %w", status, refusal)
 	}
 	d.status = status
 	return dispatch.Issue{}, nil
-}
-func (d *refusingDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
 }
 func (d *refusingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("refusingDispatch takes no hand-over")
@@ -538,16 +532,13 @@ func (d *boardDispatch) ListIssues(context.Context, string, []string) ([]dispatc
 func (d *boardDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	return dispatch.Issue{Key: key, Status: d.status}, nil
 }
-func (d *boardDispatch) SetStatus(_ context.Context, _ string, status string) (dispatch.Issue, error) {
+func (d *boardDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	if d.failures > 0 {
 		d.failures--
 		return dispatch.Issue{}, errors.New("Dispatch down")
 	}
 	d.status = status
 	return dispatch.Issue{}, nil
-}
-func (d *boardDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
 }
 func (d *boardDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("boardDispatch takes no hand-over")

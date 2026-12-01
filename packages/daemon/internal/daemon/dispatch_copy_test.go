@@ -72,7 +72,11 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	t.Run("the answer to the daemon's own status write", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		w := copyRuntime(t, pool, &copyBoard{issues: map[string]map[string]any{key: boardIssue(key, "backlog", 9, labels, rank)}}, 1)
-		written, err := w.dispatch.SetStatus(context.Background(), key, "todo")
+		read, err := w.dispatch.IssueRow(context.Background(), key)
+		if err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		written, err := w.dispatch.SetStatusAt(context.Background(), read, "todo")
 		if err != nil {
 			t.Fatalf("write the status of %s: %v", key, err)
 		}

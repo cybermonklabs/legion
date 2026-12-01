@@ -520,25 +520,26 @@ func TestHandOverOfALabelledIssueWritesTheStatusAtItsSequence(t *testing.T) {
 	}
 }
 
-// SetStatus writes as the daemon's own session and answers the issue as Dispatch's PATCH leaves it:
-// the issue's fields at the top level, beside Dispatch's write advice, at the sequence of the event
-// the write made.
-func TestSetStatusSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
+// SetStatusAt writes as the daemon's own session, at the sequence of the caller's reading
+// (expected_sequence), and answers the issue as Dispatch's PATCH leaves it: the issue's fields at
+// the top level, beside Dispatch's write advice, at the sequence of the event the write made.
+func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/issues/LEGION-4" {
 			t.Fatalf("request = %s %s, want PATCH /api/v1/issues/LEGION-4", r.Method, r.URL.Path)
 		}
 		assertBearer(t, r)
 		var body struct {
-			Status string `json:"status"`
-			Actor  struct {
+			Status           string `json:"status"`
+			ExpectedSequence int64  `json:"expected_sequence"`
+			Actor            struct {
 				Kind string `json:"kind"`
 				ID   string `json:"id"`
 			} `json:"actor"`
 		}
 		decodeJSON(t, r, &body)
-		if body.Status != "testing" || body.Actor.Kind != "session" || body.Actor.ID != "legion-daemon:LEGION" {
-			t.Fatalf("status request = %#v, want testing from legion-daemon:LEGION", body)
+		if body.Status != "testing" || body.ExpectedSequence != 11 || body.Actor.Kind != "session" || body.Actor.ID != "legion-daemon:LEGION" {
+			t.Fatalf("status request = %#v, want testing at expected_sequence 11 from legion-daemon:LEGION", body)
 		}
 		writeJSON(t, w, map[string]any{
 			"key": "LEGION-4", "title": "Widget", "status": "testing", "parent": "LEGION-1", "rank": "B", "labels": []string{"Legion"},
@@ -548,7 +549,7 @@ func TestSetStatusSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 	}))
 	defer server.Close()
 
-	written, err := New(server.URL, BearerTransport(dispatchToken, nil)).SetStatus(context.Background(), "LEGION-4", "testing")
+	written, err := New(server.URL, BearerTransport(dispatchToken, nil)).SetStatusAt(context.Background(), Issue{Key: "LEGION-4", Status: "todo", LastSeq: 11}, "testing")
 	if err != nil {
 		t.Fatalf("set status: %v", err)
 	}
@@ -1203,7 +1204,7 @@ func TestClientReturnsDispatchErrorFor5xx(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := New(server.URL, BearerTransport(dispatchToken, nil)).SetStatus(context.Background(), "LEGION-10", "testing")
+	_, err := New(server.URL, BearerTransport(dispatchToken, nil)).SetStatusAt(context.Background(), Issue{Key: "LEGION-10", Status: "todo", LastSeq: 3}, "testing")
 	var dispatchErr *Error
 	if !errors.As(err, &dispatchErr) {
 		t.Fatalf("set status error = %T %v, want *dispatch.Error", err, err)
@@ -1557,14 +1558,6 @@ func clientWrites() []clientWrite {
 	at := time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)
 	started.StartedAt = &at
 	return []clientWrite{
-		{
-			method: "SetStatus", route: "PATCH /api/v1/issues/OTHER-7",
-			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.SetStatus(ctx, "OTHER-7", "in_progress")
-				return err
-			},
-			body: `{"status":"in_progress","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
-		},
 		{
 			method: "SetStatusAt", route: "PATCH /api/v1/issues/OTHER-7",
 			call: func(ctx context.Context, client *HTTPClient) error {
