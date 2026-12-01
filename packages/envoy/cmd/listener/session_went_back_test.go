@@ -102,15 +102,29 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 		t.Fatalf("the session's resume record after its deregistration holds floor %d, %v; want %d, the last message it acked", floor, err, resume)
 	}
 
+	opened := openConnectionNames(t, srv)
 	srv.CutStream(t, bus.Stream, func(int64) int64 { return 0 })
 
-	// Each of the rig's connections reconnects on its own: the listener's bus, its
-	// session-consumer connection and the test's view of the session consumers. The interest
-	// bucket is a stream of its own, which the restarted server can answer after the notification
-	// stream, and the registration below reads the session's row from it first: a read made
-	// before it answers is refused 503, "the message bus did not answer". So the wait ends only
-	// once that read answers too, with the row or with none, since the deregistration removed it.
+	// Each of the rig's connections reconnects on its own: the listener's bus, which the interest
+	// registry reads through too, its session-consumer connection and the test's view of the
+	// session consumers. A CONNECTED status is not that reconnect: a connection the stop cut still
+	// reports it until nats.go reads the relay's EOF, a request sent on it meanwhile is never
+	// answered, and each read below waits for its answer until the test's deadline. So the wait
+	// sends none of them until the restarted server holds an open connection for each one the
+	// server held before the cut, matched by name, as many of each name as there were
+	// (openConnectionNames): the restarted server is a new process, so every connection it lists
+	// was made after the restart. The interest bucket is a stream of its own, which the restarted
+	// server can answer after the notification stream, and the registration below reads the
+	// session's row from it first: a read made before it answers is refused 503, "the message bus
+	// did not answer". So the wait ends only once that read answers too, with the row or with
+	// none, since the deregistration removed it.
 	testwait.Eventually(t, "the listener's connections to reconnect and read the stream and the interest bucket", func() bool {
+		reopened := openConnectionNames(t, srv)
+		for name, count := range opened {
+			if reopened[name] < count {
+				return false
+			}
+		}
 		if !client.Connected() {
 			return false
 		}
@@ -179,4 +193,17 @@ func resumeRecordFloor(client *bus.Client, sessionID string) (uint64, error) {
 		return 0, err
 	}
 	return record.Floor, nil
+}
+
+// openConnectionNames is how many client connections srv holds open under each connection name,
+// read from its settled record of them (testnats.Server.Connections).
+func openConnectionNames(t *testing.T, srv *testnats.Server) map[string]int {
+	t.Helper()
+	open := map[string]int{}
+	for _, connection := range srv.Connections(t) {
+		if connection.Stop == nil {
+			open[connection.Name]++
+		}
+	}
+	return open
 }

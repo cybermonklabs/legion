@@ -81,9 +81,11 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 				t.Fatalf("remove %s as the window's convert does: %v", durable, err)
 			}
 			tc.cutOff(t, admin)
+			cut := client.Connection()
+			reconnects := cut.Stats().Reconnects
 			srv.Stop(t)
 			srv.Start(t)
-			awaitClientConnected(t, client)
+			awaitClientConnected(t, client, cut, reconnects)
 
 			var refusedUnread bool
 			for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
@@ -190,16 +192,40 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	}
 }
 
-// awaitClientConnected waits until client's connection is connected again after a restart.
-func awaitClientConnected(t *testing.T, client *bus.Client) {
+// awaitClientConnected waits until client's connection is up again after a restart and answers
+// JetStream: cut is the connection the client held before the server stopped, which had
+// reconnected reconnects times by then. A CONNECTED status alone is not that fact: cut still
+// reports it until nats.go reads the relay's EOF, and a request sent on it meanwhile is never
+// answered, so the bind that sent it (startListenerSubscription's read of its durable) waits out
+// its whole bound. So the wait ends once the client's connection is either another one, which the
+// client dialled to replace cut once it closed, or cut with its count risen, the count read before
+// the status for the reason the bus's connectedAgain gives; that connection is CONNECTED and
+// answers a flush; and an account info request on it is answered. It gives up 30 s after the
+// restart.
+func awaitClientConnected(t *testing.T, client *bus.Client, cut *natsgo.Conn, reconnects uint64) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
 	for {
-		if conn := client.Connection(); conn != nil && conn.Status() == natsgo.CONNECTED {
-			return
+		reading := "no connection"
+		if conn := client.Connection(); conn != nil {
+			count := conn.Stats().Reconnects
+			status := conn.Status()
+			reading = fmt.Sprintf("status %v, %d reconnect(s) where the connection before the stop had %d", status, count, reconnects)
+			// A connection dialled to replace cut counts its reconnects from 0.
+			if status == natsgo.CONNECTED && (conn != cut || count > reconnects) {
+				if err := conn.Flush(); err != nil {
+					reading = fmt.Sprintf("%s, flush: %v", reading, err)
+				} else if _, err := client.JS().AccountInfo(natsgo.Context(ctx)); err != nil {
+					reading = fmt.Sprintf("%s, account info: %v", reading, err)
+				} else {
+					return
+				}
+			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the client did not connect again within 30 s of the restart")
+			t.Fatalf("the client did not connect again within 30 s of the restart: %s", reading)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
