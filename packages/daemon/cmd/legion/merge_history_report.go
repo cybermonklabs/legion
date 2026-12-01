@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -222,8 +222,16 @@ func censusHeaderOf(dsn, project string, repos []string) (censusHeader, error) {
 	if err != nil {
 		return censusHeader{}, errors.New("read the database the progress file is read against: the DSN does not parse")
 	}
+	// The record matches the selection lowercased and unordered (record.Postgres.MergeHistoryRows),
+	// so the header holds a copy lowercased and sorted: the same selection in another order or case
+	// resumes. repos, the slice the report prints, is left as it is.
+	lowered := make([]string, len(repos))
+	for i, repo := range repos {
+		lowered[i] = strings.ToLower(repo)
+	}
+	sort.Strings(lowered)
 	return censusHeader{Project: project, DBHost: parsed.Host, DBPort: strconv.Itoa(int(parsed.Port)),
-		DBName: parsed.Database, Repos: repos}, nil
+		DBName: parsed.Database, Repos: lowered}, nil
 }
 
 // diff names each field of h a file's header other spells differently, with both values and no
@@ -301,20 +309,10 @@ func checkGitHubAPIRoot(root string) error {
 	if err != nil {
 		return fmt.Errorf("--github-api %q is no URL: %w", root, err)
 	}
-	if parsed.Scheme == "https" || isLoopbackHost(parsed.Hostname()) {
+	if parsed.Scheme == "https" || config.IsLoopbackHost(parsed.Hostname()) {
 		return nil
 	}
 	return fmt.Errorf("--github-api must be an https root, except on a loopback host; its scheme is %q", parsed.Scheme)
-}
-
-// isLoopbackHost says whether host is a loopback host: localhost, or an address in 127.0.0.0/8 or
-// ::1.
-func isLoopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // mergeCandidateReport is what one run of the candidate reads came to: the candidate issues, the

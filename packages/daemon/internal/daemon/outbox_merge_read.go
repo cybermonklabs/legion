@@ -22,9 +22,9 @@ const (
 	// a retry each spend one. The census's report divides its GETs by it for the lower bound of the
 	// passes they took (ceil(gets/MergeReadPassGETs)).
 	MergeReadPassGETs = 8
-	// mergeReadSlotWait is when a read that found the database-wide slot held tries again. The wait
+	// MergeReadSlotWait is when a read that found the database-wide slot held tries again. The wait
 	// spends no GET and no attempt.
-	mergeReadSlotWait = time.Second
+	MergeReadSlotWait = time.Second
 	// mergeReadStageBound is each request's deadline, the Dispatch client's own bound.
 	mergeReadStageBound = 10 * time.Second
 	// mergeReadAttempts is how many times a stage is tried: a third failure stays unread, with no

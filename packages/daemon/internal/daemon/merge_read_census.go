@@ -63,7 +63,8 @@ type CensusOutcome struct {
 // eight GETs a pass. It applies no fact and writes nothing to the record: progress is the census's
 // own, saved by read.Save. A stage whose retry is not due yet is passed over and stays unfinished.
 // An attempt reserved by a run that stopped before it saved the answer is counted uncertain. It
-// answers the progress and each issue's outcome, by key.
+// answers the progress and the outcome, by key, of each issue it reached: a run an error ends
+// answers no outcome for an issue the error kept it from reaching.
 func ReadMergeCandidates(ctx context.Context, read CensusRead, issues []CensusIssue, progress CensusProgress) (CensusProgress, map[string]CensusOutcome, error) {
 	if progress.Issues == nil {
 		progress.Issues = map[string]record.MergeReadProgress{}
@@ -159,7 +160,7 @@ func takeCensusSlot(ctx context.Context, pool *store.Pool) (*store.MergeReadSlot
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(mergeReadSlotWait):
+		case <-time.After(MergeReadSlotWait):
 		}
 	}
 }

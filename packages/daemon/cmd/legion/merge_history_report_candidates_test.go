@@ -16,8 +16,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // censusStandIns is Dispatch and GitHub as the census's candidate reads read them, each GET
@@ -53,7 +55,10 @@ func newCensusStandIns(t *testing.T) *censusStandIns {
 		switch {
 		case strings.HasSuffix(key, "/results"):
 			issue := strings.TrimSuffix(key, "/results")
-			if results, ok := s.results[issue]; ok {
+			s.mu.Lock()
+			results, ok := s.results[issue]
+			s.mu.Unlock()
+			if ok {
 				_ = json.NewEncoder(w).Encode(results)
 				return
 			}
@@ -108,6 +113,13 @@ func (s *censusStandIns) count(path string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.gets[path]
+}
+
+// setResult records issue's results answer under s.mu, so the handler reads it under the lock too.
+func (s *censusStandIns) setResult(issue string, results map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.results[issue] = results
 }
 
 // candidateConfig is a legion.yaml of project ACME whose postgres_dsn is dsn and whose Dispatch is
@@ -237,6 +249,23 @@ func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
 		return read
 	}
 
+	// runToSettled runs passes until one spends no new GET past spent, bounded by settlePasses, so a
+	// read that never settles fails by name here, not when the binary's alarm panics with no log.
+	const settlePasses = 50
+	runToSettled := func(spent string) census {
+		t.Helper()
+		var last census
+		for range settlePasses {
+			last = run("")
+			if got := last.read("read_cost")["gets"]; got == spent {
+				return last
+			}
+			spent = last.read("read_cost")["gets"]
+		}
+		t.Fatalf("the candidate reads still spent a GET after %d passes, want them to settle (a pass that spends none):\n%s", settlePasses, last.stdout)
+		return last
+	}
+
 	first := run("1")
 	if got := first.read("read_cost"); got["gets"] != "1" || got["passes"] != "1" {
 		t.Fatalf("the run bounded to one GET cost %v, want one GET in one pass:\n%s", got, first.stdout)
@@ -256,15 +285,7 @@ func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
 	// A pass sends at most eight GETs, and the four candidate issues need more: the reads go on,
 	// pass by pass, until a pass sends none, which is where every issue is answered, unread, or
 	// waiting for a retry that is not due.
-	var full census
-	for spent := ""; ; {
-		full = run("")
-		if got := full.read("read_cost")["gets"]; got == spent {
-			break
-		} else {
-			spent = got
-		}
-	}
+	full := runToSettled("")
 	want := map[string]map[string]string{
 		"read_PARTIAL": {"candidates": "3", "answering": "1", "unread": "1", "unfinished": "1", "unfinished_active": "1", "unfinished_wait": "0"},
 		"read_NONE":    {"candidates": "1", "answering": "0", "unread": "1", "unfinished": "0", "unfinished_active": "0", "unfinished_wait": "0"},
@@ -294,15 +315,7 @@ func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
 
 	t.Run("the clock moves past the retry wait and reads #52", func(t *testing.T) {
 		clock.advance(2 * time.Minute)
-		var after census
-		for spent := full.read("read_cost")["gets"]; ; {
-			after = run("")
-			if got := after.read("read_cost")["gets"]; got == spent {
-				break
-			} else {
-				spent = got
-			}
-		}
+		after := runToSettled(full.read("read_cost")["gets"])
 		if got51, got52 := standIns.count("/repos/acme/old-widgets/pulls/51"), standIns.count("/repos/acme/widgets/pulls/52"); got51 != 2 || got52 != 1 {
 			t.Fatalf("after the clock moved past the retry wait, the census read 51 %d times and 52 %d times, want 51 twice (its retry fell due) and 52 once:\n%s",
 				got51, got52, after.stdout)
@@ -317,6 +330,15 @@ func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("a resume with the repositories reversed and in another case goes on", func(t *testing.T) {
+		read := runCensus(t, "--config", config, "--project", "ACME", "--repo", strings.ToUpper(renamed), "--repo", strings.ToUpper(old),
+			"--read-candidates", "--progress", progressFile, "--github-api", standIns.github.URL)
+		if read.code != 0 {
+			t.Fatalf("a resume with the repositories reversed and in another case exited %d, want 0: the record matches them lowercased and unordered, so a resume must too:\n%s",
+				read.code, read.stdout)
+		}
+	})
 }
 
 // The results stage adds only the bases and candidates in the issue's own repository: a merged
@@ -329,7 +351,7 @@ func TestMergeHistoryCensusDropsACrossRepositoryResultsBasis(t *testing.T) {
 	dsn, st := mergeHistoryDatabase(t, false)
 	execAll(t, st, historyIssue("ACME-10", "ACME", "acme/widgets", "done", "todo"))
 	standIns := newCensusStandIns(t)
-	standIns.results["ACME-10"] = map[string]any{
+	standIns.setResult("ACME-10", map[string]any{
 		"issue": "ACME-10",
 		"checks": []any{map[string]any{
 			"block_id": "b1", "artifact_id": "a1", "when": "before_merge", "pass_stands": map[string]any{},
@@ -337,7 +359,7 @@ func TestMergeHistoryCensusDropsACrossRepositoryResultsBasis(t *testing.T) {
 				"kind": "pull_request", "repo": "other/repo", "merge_commit": strings.Repeat("g", 40), "pull_request": 7, "merged": true,
 			}},
 		}},
-	}
+	})
 	config := candidateConfigOwners(t, dsn, standIns.dispatch.URL, "acme", "other")
 	progressFile := filepath.Join(t.TempDir(), "census-progress.json")
 
@@ -419,7 +441,7 @@ func TestMergeHistoryCensusRefusesAnInsecureGitHubAPI(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("the census of an http --github-api exited %d, want 1:\n%s\n%s", code, stdout, stderr)
 	}
-	if !strings.Contains(stderr, "--github-api") || !strings.Contains(stderr, "http") {
+	if !strings.Contains(stderr, "--github-api") || !strings.Contains(stderr, `its scheme is "http"`) {
 		t.Fatalf("the refusal did not name the flag and the scheme: %s", stderr)
 	}
 	if n := standIns.count("/api/v1/issues/ACME-1"); n != 0 {
@@ -430,7 +452,7 @@ func TestMergeHistoryCensusRefusesAnInsecureGitHubAPI(t *testing.T) {
 // The census takes the database's one merge read slot before each GET: while a second pool holds
 // the slot, it sends no GET, and once that holder gives the slot back it runs to the end.
 func TestMergeHistoryCensusWaitsForTheSlot(t *testing.T) {
-	// Not parallel: it runs the census in a goroutine while a second pool holds the slot.
+	t.Parallel()
 	dsn, st := mergeHistoryDatabase(t, false)
 	execAll(t, st, historyIssue("ACME-1", "ACME", "acme/widgets", "done", "todo"))
 	standIns := newCensusStandIns(t)
@@ -458,20 +480,17 @@ func TestMergeHistoryCensusWaitsForTheSlot(t *testing.T) {
 		done <- result{code, stdout}
 	}()
 
-	time.Sleep(2 * time.Second)
+	// The census tries the held slot every daemon.MergeReadSlotWait. Hold it for two of those tries,
+	// past when a census that ignored the slot would have sent a GET, then check none crossed.
+	time.Sleep(2 * daemon.MergeReadSlotWait)
 	if n := standIns.count("/api/v1/issues/ACME-1"); n != 0 {
 		slot.Release(context.Background())
 		t.Fatalf("the census sent %d GETs while the slot was held, want none: it waits for the slot", n)
 	}
 
 	slot.Release(context.Background())
-	select {
-	case r := <-done:
-		if r.code != 0 {
-			t.Fatalf("the census exited %d after the slot was freed, want 0:\n%s", r.code, r.stdout)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the census did not finish within 30s after the slot was freed")
+	if r := testwait.Receive(t, "the census to finish once the slot was freed", done); r.code != 0 {
+		t.Fatalf("the census exited %d after the slot was freed, want 0:\n%s", r.code, r.stdout)
 	}
 	if n := standIns.count("/api/v1/issues/ACME-1"); n == 0 {
 		t.Fatal("the census sent no GET even after the slot was freed")
