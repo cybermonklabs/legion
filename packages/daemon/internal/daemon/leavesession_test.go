@@ -255,12 +255,13 @@ func TestAStartThatLeavesAKeysSessionSuspendsItsRunningClaimAndStartsAFreshAgent
 // It holds for the workflow's retry and for its retry in a new session, which clears the session
 // its start leaves before revive reads it (supervise's retry).
 //
-// The negative controls are the release before (d8ab05a444ba), whose revive makes the leaving
-// start's bring-back at the window's end too: the start reads the claim launching in ses-k and
-// waits, its next try suspends that launch, the window's end then leaves the claim suspended with
-// the retry's admission never made, and the try after it resumes the claim by rule in a fresh agent
-// with the failed run's budgets; and retry's own leaveWaits deleted, under which the retry in a
-// new session does the same.
+// The negative controls are two code changes, each failing one case. The first deletes revive's
+// leaveWaits call (supervise/lifecycle.go), so revive makes the workflow's retry's leaving
+// bring-back at the window's end: the start reads the claim launching in ses-k and waits, its next
+// try suspends that launch, the window's end then leaves the claim suspended with the retry's
+// admission never made, and the try after it resumes the claim by rule in a fresh agent with the
+// failed run's budgets. The second deletes retry's own leaveWaits call (supervise/table.go), under
+// which the retry in a new session does the same.
 func TestAStartThatLeavesTheSessionOfAFailedClaimWaitsOutTheWriteWindowBeforeItsRetry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
