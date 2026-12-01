@@ -1159,9 +1159,10 @@ type CloseWaitProductionView struct {
 	Since      time.Time  `json:"since"`
 }
 
-// CloseWaitDefectView is a reported defect that holds the close: its id as the stored wait holds
-// it, its kind, the role that reported it, its text, the head it was seen at and the check it
-// names, where it names one (record.WaitReason).
+// CloseWaitDefectView is a reported defect that holds the close: its id as the decimal string of
+// the number the stored wait holds (record.WaitReason.ID), the form report_defect answers it in
+// and withdraw_defect takes it; its kind, the role that reported it, its text, the head it was
+// seen at and the check it names, where it names one (record.WaitReason).
 type CloseWaitDefectView struct {
 	ID    string    `json:"id"`
 	Kind  string    `json:"kind"`

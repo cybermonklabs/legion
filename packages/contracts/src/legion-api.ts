@@ -867,8 +867,9 @@ const legionCloseWaitIssue = z.object({
  * waits; each issue beneath it still in the workflow and each open Dispatch child; each check of
  * its Verification document whose state is no pass, with its `when` and Dispatch's answer and
  * reason; the production check where it holds the close, with the generation and merge commit it
- * is of and its outcome or its next look; each open reported defect, with its kind, the role that
- * reported it, its text, the head it was seen at and the check it is about; how many next changes
+ * is of and its outcome or its next look; each open reported defect, with its id as a decimal
+ * string, its kind, the role that reported it, its text, the head it was seen at and the check it
+ * is about; how many next changes
  * the issue has started; the checks a person must approve since the approved version; and why the
  * newest read of Dispatch's states does not count. An issue in `retro` or `merging`, or held from
  * either, that holds a reported defect carries only its defects, `nextChanges` and `since` where

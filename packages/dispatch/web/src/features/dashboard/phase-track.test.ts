@@ -19,7 +19,6 @@ import reviewing from "./fixtures/legion-issue/reviewing.json";
 import stateNull from "./fixtures/legion-issue/state-null.json";
 import testing from "./fixtures/legion-issue/testing.json";
 import unrecorded from "./fixtures/legion-issue/unrecorded.json";
-import verifying from "./fixtures/legion-issue/verifying.json";
 import { legionRuns, type PhaseTrack, phaseTrack, TRACK_STEPS } from "./phase-track";
 
 /** One row of the plan's phase table: the body the server at this branch's head answered for
@@ -56,6 +55,14 @@ const EACH_STEP: readonly PhaseRow[] = STEPS_MARKED.map((row) => ({
 const awaitingChildren: LegionIssueResponse = {
   ...another,
   state: { ...another.state, phase: "awaiting_children" },
+};
+
+/** `verifying`, the phase a merged issue waits in while its close is pending. No captured body
+ *  holds it, so this one is the captured `another` with only its phase changed, as
+ *  `awaiting_children` above is (`fixtures/README.md`). */
+const verifying: LegionIssueResponse = {
+  ...another,
+  state: { ...another.state, phase: "verifying" },
 };
 
 const PHASE_TABLE: readonly PhaseRow[] = [

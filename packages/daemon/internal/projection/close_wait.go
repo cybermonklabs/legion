@@ -22,8 +22,9 @@ import (
 // verifying left in the row is no wait of the change now running. Every other issue, and one with
 // no stored wait, carries none.
 func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
-	verifying := issue.Phase == phase.Verifying
-	if len(issue.CloseWait) == 0 || !verifying && !record.StandsIn(issue, phase.Retro, phase.Merging) {
+	at := record.StandsAt(issue)
+	verifying := at == phase.Verifying
+	if len(issue.CloseWait) == 0 || !verifying && !record.AcceptedPhase(at) {
 		return nil, nil
 	}
 	var stored record.StoredWait
@@ -38,6 +39,9 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 		at := since.UTC()
 		view.Since = &at
 	}
+	// A defect's id is served as the decimal string of its stored id (record.WaitReason.ID, a
+	// number), the form report_defect answers it in and withdraw_defect takes it (api's
+	// DefectReportResponse and DefectWithdrawRequest).
 	if n := len(stored.Defects); n > 0 {
 		view.Defects = make([]api.CloseWaitDefectView, n)
 		for i, defect := range stored.Defects {
@@ -83,42 +87,56 @@ func closeWaitIssues(issues []record.WaitIssue) []api.CloseWaitIssueView {
 
 // closeWaitReason is the sentence `why` reads for an issue in verifying (api.WhyWaiting): the
 // first thing its close waits for, in the order close-wait.md lists the items, or that it waits
-// for the next read of its checks where its stored wait names nothing yet.
+// for the next read of its checks where its stored wait names nothing yet. Each item's clause is
+// built through closeWaitItem, which leaves the clause off when its value is empty, so every
+// sentence reads whole whatever the stored wait holds — a status, a state, a cause or a check
+// list the daemon wrote empty.
 func closeWaitReason(wait *api.CloseWaitView) string {
-	const waits = "It waits in verifying, and its close waits for "
+	const next = "It waits in verifying for the next read of its checks."
 	switch {
 	case wait == nil:
-		return "It waits in verifying for the next read of its checks."
+		return next
 	case wait.Unread != nil:
-		return waits + "a read of its checks that counts: " + strings.TrimSuffix(wait.Unread.Cause, ".") + "."
+		return closeWaitItem("a read of its checks that counts", ": ", wait.Unread.Cause)
 	case wait.Unapproved != nil:
-		return waits + "a person's approval of its Verification document, since these checks changed: " + strings.Join(wait.Unapproved.Checks, ", ") + "."
+		return closeWaitItem("a person's approval of its Verification document", ", since these checks changed: ", strings.Join(wait.Unapproved.Checks, ", "))
 	case len(wait.Checks) > 0:
 		check := wait.Checks[0]
-		switch {
-		case check.Answer == "" && check.Reason == "":
-			return fmt.Sprintf(waits+"check %s, which has no answer yet.", check.ID)
-		case check.Answer == "":
-			return fmt.Sprintf(waits+"check %s, which has no answer yet: %s.", check.ID, strings.TrimSuffix(check.Reason, "."))
-		default:
-			answer := check.Answer
-			if check.Reason != "" {
-				answer += ", " + check.Reason
-			}
-			return fmt.Sprintf(waits+"check %s, which Dispatch answers %s.", check.ID, answer)
+		if check.Answer == "" {
+			return closeWaitItem(fmt.Sprintf("check %s, which has no answer yet", check.ID), ": ", check.Reason)
 		}
+		answer := check.Answer
+		if check.Reason != "" {
+			answer += ", " + check.Reason
+		}
+		return closeWaitItem(fmt.Sprintf("check %s, which Dispatch answers", check.ID), " ", answer)
 	case wait.Production != nil:
-		return fmt.Sprintf(waits+"its production check of generation %d, which is %s.", wait.Production.Generation, wait.Production.State)
+		return closeWaitItem(fmt.Sprintf("its production check of generation %d", wait.Production.Generation), ", which is ", wait.Production.State)
 	case len(wait.Beneath) > 0:
-		return fmt.Sprintf(waits+"%s beneath it, which is %s.", wait.Beneath[0].Key, wait.Beneath[0].Status)
+		return closeWaitItem(fmt.Sprintf("%s beneath it", wait.Beneath[0].Key), ", which is ", wait.Beneath[0].Status)
 	case len(wait.OpenChildren) > 0:
-		return fmt.Sprintf(waits+"its open child %s, which is %s.", wait.OpenChildren[0].Key, wait.OpenChildren[0].Status)
+		return closeWaitItem(fmt.Sprintf("its open child %s", wait.OpenChildren[0].Key), ", which is ", wait.OpenChildren[0].Status)
 	case len(wait.Defects) > 0:
 		defect := wait.Defects[0]
 		if defect.Role == "" {
-			return fmt.Sprintf(waits+"defect %s, which its next change carries.", defect.ID)
+			return closeWaitPrefix + fmt.Sprintf("defect %s, which its next change carries.", defect.ID)
 		}
-		return fmt.Sprintf(waits+"defect %s, which the %s reported and its next change carries.", defect.ID, defect.Role)
+		return closeWaitPrefix + fmt.Sprintf("defect %s, which the %s reported and its next change carries.", defect.ID, defect.Role)
 	}
-	return "It waits in verifying for the next read of its checks."
+	return next
+}
+
+// closeWaitPrefix leads every sentence closeWaitReason writes for an issue whose close waits on a
+// named item.
+const closeWaitPrefix = "It waits in verifying, and its close waits for "
+
+// closeWaitItem renders the sentence "<closeWaitPrefix><subject>" with its trailing clause,
+// leaving the clause off when value is empty so the sentence reads whole whatever the stored wait
+// holds. connector joins the subject to value (", which is ", ": "), and a trailing period on
+// value is dropped so a cause or a reason that ends in one is not doubled.
+func closeWaitItem(subject, connector, value string) string {
+	if value == "" {
+		return closeWaitPrefix + subject + "."
+	}
+	return closeWaitPrefix + subject + connector + strings.TrimSuffix(value, ".") + "."
 }
