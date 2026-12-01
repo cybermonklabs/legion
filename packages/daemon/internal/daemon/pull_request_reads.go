@@ -207,8 +207,9 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 	return fact, err
 }
 
-// A confirmation can find a reviewer already done. Check the reviewer row before using
-// the whole GraphQL answer, so an active testing or review round needs no extra GitHub call.
+// A confirmation can find a reviewer already done. Check the reviewer's row now (record.PhaseRowOf)
+// before using the whole GraphQL answer, so an active testing or review round needs no extra GitHub
+// call. An issue with no reviewer's row reads the zero row, which reviewed no head.
 func (w *workflowRuntime) conflictingReviewNeedsRollup(ctx context.Context, pr record.PullRequest) (bool, error) {
 	var needed bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -221,12 +222,8 @@ func (w *workflowRuntime) conflictingReviewNeedsRollup(ctx context.Context, pr r
 			return err
 		}
 		pr.ConflictingHead = pr.HeadSHA
-		for _, row := range rows {
-			if row.Role == claim.RoleReviewer {
-				needed = classify.ReviewedConflictingHead(&row, &pr)
-				break
-			}
-		}
+		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
+		needed = classify.ReviewedConflictingHead(&reviewer, &pr)
 		return nil
 	})
 	return needed, err

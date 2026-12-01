@@ -567,11 +567,16 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return s.issuesWhere(ctx, tx, "project = $1 and repo <> '' and github_repo = ''", project, "with no GitHub spelling of their repository")
 }
 
+// HandedOffWithoutOpenOrMergedPullRequest reads each issue of project in implementing whose
+// implementer's row now holds a handoff commit and that has no open or merged pull request. The
+// row is the implementer's row now, as PhaseRowOf picks it (phaseRowNowOrder: the highest entry,
+// then the later step), so the statement reads one row of the role where rows hold several.
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
 	const what = "in implementing with a recorded handoff and no open or merged pull request"
 	rows, err := tx.Query(ctx, "select "+issueColumns+", implementer.handoff_commit from issues"+
-		" join (select issue, handoff_commit from phases where role = '"+string(claim.RoleImplementer)+"' and handoff_commit <> '')"+
-		" implementer (implementer_issue, handoff_commit) on implementer.implementer_issue = issues.key"+
+		" join (select distinct on (issue) issue, handoff_commit from phases where role = '"+string(claim.RoleImplementer)+"'"+
+		" order by issue, "+phaseRowNowOrder+")"+
+		" implementer (implementer_issue, handoff_commit) on implementer.implementer_issue = issues.key and implementer.handoff_commit <> ''"+
 		" where project = $1 and github_repo <> '' and phase = '"+string(phase.Implementing)+"'"+
 		" and key not in (select issue from pull_requests where state = any($2))"+
 		" order by key", project, implementationMoveSQLStates)
@@ -845,6 +850,12 @@ var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
 const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place`
 
+// phaseRowNowOrder is the order that puts first a role's row now among its phases rows, as
+// PhaseRowOf picks it (rowAbove): the highest entry, then the later step, by task and then place.
+// The statements that pick that row among many issues' rows order each issue's rows of a role by
+// it (PhaseEntries, HandedOffWithoutOpenOrMergedPullRequest).
+const phaseRowNowOrder = "entry desc, step_task desc, step_place desc"
+
 func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error) {
 	rows, err := tx.Query(ctx, `select `+phaseColumns+` from phases
 		where issue = $1 order by role`, issue)
@@ -867,16 +878,18 @@ func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]Phase
 }
 
 // listedPhaseColumns is the columns of a phases row that AllPhases reads, in scanListedPhase's
-// order: the columns the state route reads of a row (projection.Project, projection.Observe).
-const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, backward_moves, decision, entry`
+// order: the columns the state route reads of a row (projection.Project, projection.Observe),
+// with the step the row runs, its task and its place, which with the entry pick a role's row now
+// among its rows (PhaseRowOf).
+const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, backward_moves, decision, entry, step_task, step_place`
 
 // AllPhases is the phases rows of project's issues, by issue, in one statement. Each issue's rows
 // are the rows Phases answers for that issue, in the same order (by role), with the columns the
 // state route reads (listedPhaseColumns): the issue, the role, the claim, the handoff commit, the
 // pass, the handoff record and its version, the rounds, the counts of the moves back, the review
-// decision and the entry. Every other field of a row is zero. An issue with no row has no entry,
-// which reads as the empty list Phases answers for it. The state route reads it in place of one
-// statement for each issue it lists.
+// decision, the entry and the step the row runs, its task and its place. Every other field of a
+// row is zero. An issue with no row has no entry, which reads as the empty list Phases answers for
+// it. The state route reads it in place of one statement for each issue it lists.
 //
 // The database is shared by every project's daemon, and a row is keyed by an issue, so the
 // project of a row is the project of the issue record it is keyed by: the statement keeps the
@@ -903,17 +916,19 @@ func (s *Postgres) AllPhases(ctx context.Context, tx pgx.Tx, project string) (ma
 	return phases, nil
 }
 
-// PhaseEntries reads the entry of every phases row of issues, the moment it was raised, whether
-// a resume raised it (entry_awaiting holds a wait), and the claim and step the row names, in one
-// statement, keyed by issue and role. The rows of an issue the record holds none of are simply
-// absent, which every reader takes as the zero entry. entry_raised_at is null on a row no entry
-// has been raised on (PutPhase), and reads back as the zero moment.
+// PhaseEntries reads the entry of each role's phases row now of issues, the moment it was raised,
+// whether a resume raised it (entry_awaiting holds a wait), and the claim and step the row names,
+// in one statement, keyed by issue and role: the row PhaseRowOf picks from the issue's rows
+// (phaseRowNowOrder), so the two readings take one row. The rows of an issue the record holds none
+// of are simply absent, which every reader takes as the zero entry. entry_raised_at is null on a
+// row no entry has been raised on (PutPhase), and reads back as the zero moment.
 func (s *Postgres) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[PhaseRole]PhaseEntry, error) {
 	entries := make(map[PhaseRole]PhaseEntry, len(issues))
 	if len(issues) == 0 {
 		return entries, nil
 	}
-	rows, err := tx.Query(ctx, `select issue, role, entry, entry_raised_at, entry_awaiting is not null, claim, step_task from phases where issue = any($1)`, issues)
+	rows, err := tx.Query(ctx, `select distinct on (issue, role) issue, role, entry, entry_raised_at, entry_awaiting is not null, claim, step_task from phases
+		where issue = any($1) order by issue, role, `+phaseRowNowOrder, issues)
 	if err != nil {
 		return nil, fmt.Errorf("list the phase entries of %d issues: %w", len(issues), err)
 	}
@@ -1043,7 +1058,7 @@ func scanListedPhase(row scanner) (PhaseRow, error) {
 	var role, token string
 	var decision, backwardMoves []byte
 	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.Rounds,
-		&backwardMoves, &decision, &phase.Entry); err != nil {
+		&backwardMoves, &decision, &phase.Entry, &phase.StepTask, &phase.StepPlace); err != nil {
 		return PhaseRow{}, err
 	}
 	var err error
