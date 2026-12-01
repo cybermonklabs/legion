@@ -169,7 +169,8 @@ Each item below names a script, then what it proves.
   the daemon's clean stop of a dead role's Envoy session, measured (INFRA-392), against a listener and a NATS built from this checkout and an Anthropic Messages stand-in the panes call, over a real `legion start` daemon under `runtime: tmux` with a private tmux server of its own:
   an architect on Oh My Pi registers, and its `omp` under `legion worker-shim`, `SIGKILL`ed in its pane, is read `gone` by `GET /v1/registry/<session>?include=unresponsive` within ten seconds, the latency measured and printed, with the daemon's own log line naming the session it stopped.
   The listener's gone horizon is 90 seconds, so the ten seconds measure the clean stop and not the horizon;
-  that a session no daemon launched, killed the same way, waits out the horizon is `packages/envoy-client/test/session-stall.ts`'s.
+  the run carries its own negative control's first half: an Oh My Pi the script starts on the same listener, launched by no daemon and under no shim, `SIGKILL`ed at the same mark, does not read `gone` at the ten seconds by which the architect's session must, and a `gone` there fails the check;
+  its second half, that such a session reaches `gone` only past the horizon, is `packages/envoy-client/test/session-stall.ts`'s.
   `CLEAN_SESSION_STOP_HEARTBEAT_MS` (default 5000) is how often every session of the run heartbeats its registration: the heartbeat decides how often a kill lands just after a registration, which is the window a clean stop dated before the moment its probe judged refused a stop that was owed in (dispatch://INFRA-2064), so a small value makes a kill inside that window likely (3 of 4 runs at main with 500) and the defect's reproduction a command rather than an edit.
   The `tmux-scripts` leg of the `agent-harness` job runs it, with `LEGION_TEST_OMP` and `LEGION_TEST_PG_DSN` from the job and no model key
 

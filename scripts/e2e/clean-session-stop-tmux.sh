@@ -7,12 +7,16 @@
 #
 # The proof kills an Oh My Pi role under `legion worker-shim`, the harness every role runs on.
 #
-# The measurement's control — a session no daemon launched, killed the same way, waits out the
-# gone horizon — is no part of this run: packages/envoy-client/test/session-stall.ts holds it ("a
-# killed session stays unresponsive until the gone horizon, then reads gone"), against the same
-# listener. What keeps the ten seconds here a measurement of the daemon's stop rather than of the
-# listener's reaper is the horizon this run sets, nine times the limit, and the daemon's own line
-# for each stop (clean_stop_recorded, below).
+# The run carries its own negative control, its first half. A session the daemon never launched —
+# an Oh My Pi this script starts beside the daemon, on the same listener and outside any shim — is
+# SIGKILLed at the same mark, and must not read `gone` when the launched one must. Without it the
+# ten seconds would measure nothing: a horizon the listener did not honour would pass on its own.
+# The second half, that such a session reaches `gone` only past the gone horizon, is
+# packages/envoy-client/test/session-stall.ts's ("a killed session stays unresponsive until the
+# gone horizon, then reads gone"), against the same listener program under windows of its own.
+# What keeps the ten seconds here a measurement of the daemon's stop rather than of the listener's
+# reaper is that control, the horizon this run sets, nine times the limit, and the daemon's own
+# line for each stop (clean_stop_recorded, below).
 #
 # CI's agent-harness job runs it as a step of its tmux-scripts leg (.github/actions/agent-harness),
 # on a hosted runner, with CLEAN_SESSION_STOP_EVIDENCE_DIR under
@@ -35,9 +39,9 @@
 # - CLEAN_SESSION_STOP_EVIDENCE_DIR (default a fresh directory under $TMPDIR, kept and printed)
 #   holds the run's transcript, every service's log, the daemon's log and each check's answers.
 # - CLEAN_SESSION_STOP_HEARTBEAT_MS (default 5000) is how often every session of the run
-#   heartbeats its registration, the panes' ENVOY_HEARTBEAT_MS. The window section below says what
-#   it is for; 5000 is the value the rig used before this input existed, so a caller that names
-#   none runs what it always ran.
+#   heartbeats its registration, the panes' ENVOY_HEARTBEAT_MS and the control's. The window
+#   section below says what it is for; 5000 is the value the rig used before this input existed,
+#   so a caller that names none runs what it always ran.
 #
 # Nothing else comes from outside the runner, and no model key: the model the panes call is
 # lib/messages-standin.ts, an Anthropic Messages stand-in on loopback that answers every turn
@@ -72,16 +76,18 @@
 # whatever the one before it did, and the last line says how many ran and how many passed; the run
 # exits 1 when any failed. The setup steps before them print a CHECK line each as well, and a
 # failed one ends the run there.
-#   clean-stop-of-an-omp-role        an architect on Oh My Pi, killed under `legion worker-shim`
+#   clean-stop-of-an-omp-role        an architect on Oh My Pi, killed under `legion worker-shim`,
+#                                    beside the control: a session of this script's own, outside
+#                                    any shim, SIGKILLed at the same mark
 #
 # ---- what the run starts, and what stops it ------------------------------------------------------
 # The model stand-in, a NATS server (internal/testnats/cmd/natsd), one Envoy listener, one `legion
-# start` daemon with a private tmux server of its own, and the panes that daemon launches. Every
-# one of them is stopped on any exit, by the pid it was started as; the daemon's tmux server is
-# killed, the run's database is dropped and its work directory removed. The run is re-runnable: it
-# takes a work directory of its own each time and inherits no DISPATCH_*, ENVOY_*, LEGION_*,
-# NATS_*, OMP*, PI_*, TMUX*, ANTHROPIC_*, CLAUDE_*, PGHOSTADDR, PGSERVICE or PGSERVICEFILE
-# variable of the caller's.
+# start` daemon with a private tmux server of its own, the panes that daemon launches, and the
+# control session. Every one of them is stopped on any exit, by the pid it was started as; the
+# daemon's tmux server is killed, the run's database is dropped and its work directory removed.
+# The run is re-runnable: it takes a work directory of its own each time and inherits no
+# DISPATCH_*, ENVOY_*, LEGION_*, NATS_*, OMP*, PI_*, TMUX*, ANTHROPIC_*, CLAUDE_*, PGHOSTADDR,
+# PGSERVICE or PGSERVICEFILE variable of the caller's.
 # The build step reads the working copy with jj to report what it built from (lib/built-from.sh),
 # and jj snapshots the working copy at every read. The plugin pack writes nothing in the checkout
 # (lib/pack-plugin.sh packs a staged copy of the package), so it opens no window in which a tracked
@@ -123,7 +129,7 @@ declare -A latencies=()
 # ---- the check table ----------------------------------------------------------------------------
 # Each row is `<name> <what it kills>`.
 checks=(
-  "clean-stop-of-an-omp-role an Oh My Pi pane the daemon launched"
+  "clean-stop-of-an-omp-role an Oh My Pi pane the daemon launched, and a control session of this script's own outside any shim"
 )
 
 usage() {
@@ -227,6 +233,9 @@ listener_pid=
 listener_keeper_pid=
 daemon_pid=
 daemon_keeper_pid=
+control_pid=
+control_fd=
+control_session=
 database=
 nats_port=
 nats_url=
@@ -252,6 +261,13 @@ cleanup() {
   local status=$1 p name
   trap - EXIT INT TERM ERR
   set +e
+  # The control session, by the pid and start it wrote of itself (record_pid_sh), read here when
+  # the run ended before it read them, so a run that ends between the control's start and that read
+  # still ends it. It leads a session of its own (own_session), so the TERM to its group reaches
+  # what it started; what outlives that is the sweep's, below.
+  [ -n "$control_pid" ] || record_pid_file "$work/control.pid" control_pid || true
+  signal_group "$control_pid" TERM
+  stop_pid "$control_pid"
   stop_pid "$daemon_pid"
   [ -z "$ptoken" ] || TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1
   stop_pid "$listener_pid"
@@ -494,10 +510,90 @@ kill_the_agent() {
   date +%s%3N
 }
 
+# ---- the control: a kill the daemon never sees -----------------------------------------------------
+# One Oh My Pi of this script's own, registered against the same listener and supervised by nobody,
+# SIGKILLed right after the launched role's agent. At the mark by which the launched session must
+# read gone, it must not: nothing told the listener of this kill, so a `gone` there would be the
+# listener's own doing, and the ten seconds would measure that rather than the daemon's clean stop.
+# Its own way to gone, past the horizon, is packages/envoy-client/test/session-stall.ts's (the
+# header says so), so the run neither waits for it nor records a latency for it.
+
+# own_session PIDFILE COMMAND… runs COMMAND in a session of its own and writes its pid and its start
+# time to PIDFILE (record_pid_sh, lib/process-tree.sh, before it execs COMMAND, so both are
+# COMMAND's own). The control session needs one: it is killed by pid, and a process in the run's own
+# process group would take this script's group signals with it. The pid comes back through a file
+# because `setsid --fork` returns at once and `$!` is the pid of a process that has already gone.
+own_session() {
+  local pidfile=$1
+  shift
+  setsid --fork sh -c "$record_pid_sh" record-pid "$pidfile" "$@"
+}
+
+# start_control starts the control session and returns once the session has written its pid, read
+# into control_pid with its start (record_pid_file, lib/process-tree.sh). The session is the Oh My
+# Pi every pane runs, with the pi-envoy this checkout packed (install_plugin) as its one extension,
+# under a HOME and an agent directory of its own that hold the panes' model route (write_omp_route),
+# on the run's listener and NATS, launched by no daemon and under no shim. Its stdin is a FIFO,
+# opened read-write here because a writer's own open waits for a reader, and an Oh My Pi that failed
+# to start never is one. control_live, in the check, waits for it to register.
+start_control() {
+  mkdir -p "$work/control-home/.omp" "$work/control-agent"
+  ln -sfT "$natives" "$work/control-home/.omp/natives"
+  cp "$omp_home/.omp/profiles/$profile/agent/models.yml" "$omp_home/.omp/profiles/$profile/agent/config.yml" \
+    "$work/control-agent/"
+  rm -f "$work/control.in" "$work/control.pid"
+  mkfifo "$work/control.in"
+  : >"$work/control.out"
+  own_session "$work/control.pid" \
+    env -i PATH="$PATH" HOME="$work/control-home" TMPDIR="$work/tmp" LEGION_E2E_RUN="$work" \
+    PI_CODING_AGENT_DIR="$work/control-agent" \
+    ENVOY_URL="http://127.0.0.1:$listener_port" ENVOY_TOKEN_FILE="$work/envoy-token" \
+    ENVOY_NATS_URL="$nats_url" ENVOY_HEARTBEAT_MS="$heartbeat_ms" \
+    ENVOY_MACHINE_ID="clean-session-stop-control-$$" \
+    "$omp_bin" --extension "$work/pi-envoy" --mode rpc \
+    <"$work/control.in" >"$work/control.out" 2>"$evidence/logs/control.stderr.log" &
+  exec {control_fd}<>"$work/control.in"
+  until_true 30 "the control session's pid" record_pid_file "$work/control.pid" control_pid
+}
+
+# control_live waits for the control session to start, learns its session id from its own
+# get_state, and waits for the listener to read it live.
+control_live() {
+  wait_until 300 "the control session to print ready" grep -q '"type":"ready"' "$work/control.out" || return 1
+  printf '%s\n' '{"type":"get_state","id":"control"}' >&"$control_fd"
+  wait_until 60 "the control session to answer get_state" grep -q '"id":"control"' "$work/control.out" || return 1
+  control_session=$(jq -r -R 'fromjson? | select(.id == "control") | .data.sessionId // empty' "$work/control.out" | sed -n 1p)
+  [ -n "$control_session" ] || refuse "the control session named no id in its get_state answer" || return 1
+  wait_until 180 "the control session to register live" state_is "$control_session" live
+}
+
+# kill_the_control SIGKILLs the control session's Oh My Pi and prints the millisecond it was killed
+# at. It is signalled only while it is still the process that wrote its pid (freeze_if, held to the
+# start it wrote), as kill_the_agent holds the pane's agent to its own.
+kill_the_control() {
+  freeze_if "$control_pid" "${started_at[$control_pid]:-}" KILL || return 1
+  date +%s%3N
+}
+
+# control_at_the_mark KILLED_MS waits for the mark, the control's kill plus the clean stop's limit,
+# by which the launched session must read gone, and reads the control session there: it must not
+# read gone. It says what it read either way.
+control_at_the_mark() {
+  local killed=$1 elapsed
+  while [ "$(date +%s%3N)" -lt "$((killed + clean_stop_limit_seconds * 1000))" ]; do sleep 0.1; done
+  session_state "$control_session" ||
+    refuse "the listener would not answer for the control session at the mark: it answered $api_status" || return 1
+  elapsed=$(($(date +%s%3N) - killed))
+  note "GET /v1/registry/$control_session?include=unresponsive answered $api_status, $(jq -c '{state, error} | with_entries(select(.value != null))' "$answer"), ${elapsed}ms after the control's SIGKILL"
+  [ "$state" != gone ] ||
+    refuse "the control session was gone ${clean_stop_limit_seconds}s after a kill nothing reported, so the ten seconds above measure the horizon rather than the daemon's clean stop" || return 1
+  note "${clean_stop_limit_seconds}s after its kill the control session reads '$state', not gone: nothing told the listener"
+}
+
 # ---- prerequisites --------------------------------------------------------------------------------
 begin prerequisites
 note "selection: $selection (${#selected[@]} checks)"
-for tool in bun curl go jq od psql python3 tar tmux; do
+for tool in bun curl go jq mkfifo od psql python3 setsid tar tmux; do
   command -v "$tool" >/dev/null || fail "$tool is required and is not on PATH"
 done
 [[ $heartbeat_ms =~ ^[1-9][0-9]*$ ]] ||
@@ -680,17 +776,22 @@ start_kept daemon daemon_keeper LEGION_LISTEN_FD -- env -i PATH="$PATH" LEGION_E
   LEGION_LISTEN_FD=3 HOME="$omp_home" TMPDIR="$work/tmp" OMP_PROFILE="$profile" \
   TMUX_TMPDIR="$work/tmux" XDG_STATE_HOME="$work/xdg" LEGION_OMP_PATH="$omp_bin" \
   "$work/bin/legion" start --config "$work/legion.yaml"
+# The control session boots while the daemon does, so its start costs the run no time of its own;
+# the check waits for it to register before its kill.
+start_control
 await_start daemon "$daemon_pid" 300 "the daemon to answer /healthz" \
   curl -fsS --max-time 5 "http://127.0.0.1:$daemon_port/healthz"
 note "the daemon serves on 127.0.0.1:$daemon_port, its private tmux server is legion-$ptoken under $work/tmux"
+note "the control session, an Oh My Pi of this script's own under no shim, started as pid $control_pid"
 echo "CHECK daemon: PASS"
 
 # ---- an Oh My Pi role, killed under its worker shim ------------------------------------------------------
 # The clause itself, on the harness every role runs. The architect's pane is `legion worker-shim …
 # -- omp --mode rpc …`; the kill takes the omp process alone, which is what a crashed Oh My Pi
-# leaves the shim with.
+# leaves the shim with. The control (above) is killed right after it, at the same mark, and read at
+# the mark by which the architect's session must read gone.
 check_clean_stop_of_an_omp_role() {
-  local token session killed
+  local token session killed control_killed
   token=$(spawn_claim "$tree" architect) ||
     refuse "the architect claim could not be spawned: $(tail -c 300 "$evidence/logs/legion-cli.log")" || return 1
   wait_until 420 "the architect claim $token to be ready" claim_is "$token" '.state == "ready"' || return 1
@@ -698,10 +799,16 @@ check_clean_stop_of_an_omp_role() {
   [ -n "$session" ] && [ "$session" != null ] || refuse "the ready claim $token records no session" || return 1
   wait_until 120 "the architect's session to read live" state_is "$session" live || return 1
   note "claim $token is ready on session $session, pane $(claim_field "$token" .locator.tmux.pane)"
+  control_live || return 1
+  note "the control session $control_session (pid $control_pid), which no daemon launched, reads live"
   killed=$(kill_the_agent "$token") ||
     refuse "the architect pane runs no omp under a worker shim (its ancestry is above)" || return 1
+  control_killed=$(kill_the_control) ||
+    refuse "the control session (pid $control_pid) could not be SIGKILLed: it has gone, or is no longer the process that wrote its pid" || return 1
   note "SIGKILLed the pane's omp process at $killed"
+  note "SIGKILLed the control session's omp at $control_killed"
   gone_within "$session" "$killed" "$clean_stop_limit_seconds" || return 1
+  control_at_the_mark "$control_killed" || return 1
   # The daemon acted on this death, so the ten seconds above are its stop and not the horizon: the
   # listener's reaper could not have run inside ten seconds of a record whose horizon is ninety.
   wait_until 30 "the daemon to record its clean stop of $session" \
