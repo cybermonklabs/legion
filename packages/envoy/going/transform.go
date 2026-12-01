@@ -702,10 +702,11 @@ func valueShown(value any) string {
 
 // Result is one tool result of a run as its saved step holds it, which a block's chain reads: the
 // step and the call that made it, the tool it called and the arguments it called it with, and the
-// status and body it answered. NotWhole is why the body is not the call's whole answer - the
-// server cut it at 1 MiB, or the step saved only the first bytes the model was given - and Unread
-// why the step holds no answer a chain reads at all, a refusal or a tool's own words; each is ""
-// where it does not apply.
+// status and body it answered: the whole body the server answered where the step keeps it, even
+// where the model was given only its first bytes. NotWhole is why the body is not the call's whole
+// answer - the server cut it at 1 MiB, or the step keeps only the first bytes the model was given
+// - and Unread why the step holds no answer a chain reads at all, a refusal or a tool's own words;
+// each is "" where it does not apply.
 type Result struct {
 	Step, Call int
 	Tool       string

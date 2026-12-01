@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -69,10 +70,14 @@ func newFakeServer(t *testing.T, call func(agentwire.CallRequest) agentwire.Call
 	return server, agentwire.Client{Path: path, Secret: make([]byte, agentwire.SecretSize)}
 }
 
-// serve answers the one request conn carries.
+// serve answers the one request conn carries. A connection that ends before any frame carries
+// none: the client refused its request frame as past its limit before it sent any of it.
 func (s *fakeServer) serve(t *testing.T, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	payload, err := agentwire.ReadFrame(conn, agentwire.MaxRequestLimit)
+	if errors.Is(err, io.EOF) {
+		return
+	}
 	if err != nil {
 		t.Errorf("read the request: %v", err)
 		return

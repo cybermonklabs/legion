@@ -743,11 +743,14 @@ func claimGoingRun(ctx context.Context, tx pgx.Tx, run, instance string) (*agent
 	}
 	// The history's last agentwire.WholeTurns model turns go whole: every step from the
 	// WholeTurns-th newest model step on, which is every step of a run that made fewer model
-	// calls (agentwire.WholeFrom).
+	// calls (agentwire.WholeFrom). A step goes without the whole answer of a read it keeps for a
+	// block to be drawn from (its member whole), which no model call is given, so the history and
+	// its bound hold only what the model was told.
 	rows, err := tx.Query(ctx, `
 		select step, kind, note, case when step >= coalesce((
 		    select m.step from going_run_steps m where m.run_id = $1::uuid and m.kind = $2
-		    order by m.step desc offset $3 - 1 limit 1), 0) then body end
+		    order by m.step desc offset $3 - 1 limit 1), 0)
+		  then case when jsonb_typeof(body) = 'object' then body - 'whole' else body end end
 		from going_run_steps where run_id = $1::uuid
 		order by step
 	`, run, agentwire.StepModel, agentwire.WholeTurns)

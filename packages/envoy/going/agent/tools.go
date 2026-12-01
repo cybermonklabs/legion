@@ -106,8 +106,9 @@ var drawBlockTool = contracts.DispatchTool{
 	Label: contracts.ToolLabel{Kind: kindChart, Verb: "draw", Present: "Drawing a {kind} of {title}", Past: "Drew a {kind} of {title}"},
 	Description: "Draw a table, a chart or one number (a metric) beside your answer. The server makes every number in it: name the tool results of this run it reads, " +
 		"each by the step and call it names (\"step 4, call 1\"), and a chain of steps the server runs over their rows - filter, group, count, sum, mean, min, max and sort - " +
-		"then the columns of the chain's answer the block draws. Write no number in these arguments but those steps and calls and a filter's values. A result that was cut, or a list whose later pages you did not read " +
-		"and name, is refused as not whole: read the rest and call draw_block again.",
+		"then the columns of the chain's answer the block draws. Write no number in these arguments but those steps and calls and a filter's values. A result you were given only the first bytes of is read whole, as " +
+		"the server answered it. A result the server cut, or a list whose later pages you did not read and name, is refused as not whole: read the rest, " +
+		"or the narrower read the refusal names, and call draw_block again.",
 	Arguments: []contracts.ToolField{
 		{Name: "kind", Kind: contracts.ToolFieldEnum, Required: true, Values: going.RunBlockKinds, Description: "What the block is drawn as."},
 		{Name: "title", Kind: contracts.ToolFieldString, Required: true, Description: "What the block shows, with no number in it."},
@@ -723,13 +724,27 @@ const (
 // callServer makes call of the run at the server and answers what the model is told of it: the
 // call's answer (resultText), with what to do instead where the answer is a refusal the model can
 // mend (mendNote) or what it means where it is a read of an issue's Legion state that holds none
-// (legionNote), or what serverCall says of its refusal.
+// (legionNote), or what serverCall says of its refusal. The answer of a read, a call that names
+// no row of the run's plan, is kept whole for its step's save (keepWhole).
 func (w *worker) callServer(ctx context.Context, call agentwire.CallRequest) (string, bool) {
 	answer, told, refused := w.serverCall(ctx, call)
 	if told != "" {
 		return told, refused
 	}
+	if call.Row == nil {
+		w.keepWhole(call.Step, answer)
+	}
 	return resultText(call, answer) + mendNote(call, answer) + legionNote(call, answer), answer.Status/100 != 2
+}
+
+// keepWhole keeps answer, the answer of the read of the step numbered step, until that step is
+// saved with it (toolRun, toolBody.Whole), where the model is given only its first bytes
+// (resultText) and a block's chain can read its rows: the read succeeded, the server did not cut
+// its answer, and its body is JSON.
+func (w *worker) keepWhole(step int, answer agentwire.CallAnswer) {
+	if len(answer.Body) > modelResultLimit && !answer.Cut && answer.Status/100 == 2 && json.Valid(answer.Body) {
+		w.whole.Store(step, json.RawMessage(answer.Body))
+	}
 }
 
 // suggestTargetNote is what the model is told after a suggestion's 404 TARGET_NOT_FOUND: what a
@@ -1025,14 +1040,16 @@ func cutShortened(rest string) (string, bool) {
 	return rest[:at], true
 }
 
-// SavedResult is what a saved tool step of a run holds of its call's answer, as resultText told
-// the model it: the tool it called and the arguments it called it with (call_tool's own tool and
-// arguments), the call's number within its step, its status and its body, and whether that body
-// is whole: Shortened where the model was given only its first bytes, all the step saved of it,
-// and Cut where the server cut the answer at agentwire.CallBodyLimit. Counted is whether the
-// step holds the line of the list's total resultText wrote before the body (resultCount), and
-// Listed and Total are that line's numbers: how many items the list holds, and how many there
-// are in all, which is Listed for a list that states no total.
+// SavedResult is what a saved tool step of a run holds of its call's answer: the tool it called
+// and the arguments it called it with (call_tool's own tool and arguments), the call's number
+// within its step, its status and its body, and whether that body is whole. Body is the whole
+// answer the server gave where the step keeps it beside what the model was told (toolBody.Whole),
+// and otherwise the body as resultText told the model it. Shortened says the model was given only
+// the body's first bytes and the step keeps no more of it, and Cut that the server cut the answer
+// at agentwire.CallBodyLimit. Counted is whether the step holds the line of the list's
+// total resultText wrote before the body (resultCount), and Listed and Total are that line's
+// numbers: how many items the list holds, and how many there are in all, which is Listed for a
+// list that states no total.
 type SavedResult struct {
 	Tool      string
 	Arguments json.RawMessage
@@ -1046,8 +1063,10 @@ type SavedResult struct {
 	Total     int
 }
 
-// ReadSavedResult reads the call's answer a saved tool step's body holds, and an error where it
-// holds none - a refusal, or a tool's own words, such as find_tools' - which says what it holds.
+// ReadSavedResult reads the call's answer a saved tool step's body holds: the whole answer where
+// the step keeps it (toolBody.Whole), and otherwise what the model was told of it. It answers an
+// error where the step holds no answer - a refusal, or a tool's own words, such as find_tools' -
+// which says what it holds.
 func ReadSavedResult(body json.RawMessage) (SavedResult, error) {
 	var step toolBody
 	if err := json.Unmarshal(body, &step); err != nil {
@@ -1056,6 +1075,9 @@ func ReadSavedResult(body json.RawMessage) (SavedResult, error) {
 	saved, answered := parseResult(step.Result)
 	if !answered {
 		return SavedResult{}, fmt.Errorf("it holds no call's answer, but %q", note(step.Result))
+	}
+	if saved.Shortened && len(step.Whole) > 0 {
+		saved.Body, saved.Shortened = step.Whole, false
 	}
 	saved.Tool, saved.Arguments = step.Call.Tool, step.Call.Arguments
 	switch step.Call.Tool {
@@ -1073,6 +1095,69 @@ func ReadSavedResult(body json.RawMessage) (SavedResult, error) {
 		saved.Tool = dispatchRead
 	}
 	return saved, nil
+}
+
+// narrowerReadless is the narrower read NarrowerRead names for a tool whose spec takes no
+// argument that filters or pages what it answers.
+const narrowerReadless = "a read that answers fewer rows, such as one of each item in place of the whole list"
+
+// NarrowerRead is the read a block's refusal of tool's answer, which the server cut at
+// agentwire.CallBodyLimit, names in its place, whose answer fits: tool again, filtered or in
+// pages by the arguments of its spec that do either (narrowingArguments), or, for a tool whose
+// spec takes none of them, narrowerReadless.
+func NarrowerRead(tool string) string {
+	filters, pages := narrowingArguments(tool)
+	var ways []string
+	if len(filters) > 0 {
+		ways = append(ways, "filtered by "+wordList(filters, "or"))
+	}
+	if len(pages) > 0 {
+		ways = append(ways, "in pages with "+wordList(pages, "and"))
+	}
+	if len(ways) == 0 {
+		return narrowerReadless
+	}
+	return tool + " " + strings.Join(ways, ", or ")
+}
+
+// filterWords matches the description of an argument that filters what its tool answers, as
+// lowercase: it names a filter, or it starts by keeping only some rows, as "Only checks before
+// this time." and "Optional: only open issues whose route is in this state." do. pageWords
+// matches that of one that pages what its tool answers: it names a page of the answer, as "How
+// many items a page holds" and "The cursor a previous page answered." do.
+var (
+	filterWords = regexp.MustCompile(`\bfilter|^(?:optional[^;:.]*[;:] )?only\b`)
+	pageWords   = regexp.MustCompile(`\b(?:a|the|each|previous|next) page\b`)
+)
+
+// narrowingArguments are the arguments of the spec of tool, a tool of Dispatch, that filter what
+// it answers and those that page it, in the spec's order, of those a call may leave out that are
+// no switch (a boolean): limit, offset and each whose description pageWords matches page, and
+// each other whose description filterWords matches filters. A tool Dispatch has no spec of has
+// none.
+func narrowingArguments(tool string) (filters, pages []string) {
+	spec, _ := dispatchTool(tool)
+	for _, field := range spec.Arguments {
+		if field.Required || field.Kind == contracts.ToolFieldBoolean {
+			continue
+		}
+		description := strings.ToLower(field.Description)
+		switch {
+		case field.Name == "limit" || field.Name == "offset" || pageWords.MatchString(description):
+			pages = append(pages, field.Name)
+		case filterWords.MatchString(description):
+			filters = append(filters, field.Name)
+		}
+	}
+	return filters, pages
+}
+
+// wordList is words as a sentence lists them, the last two joined by conjunction: "a, b or c".
+func wordList(words []string, conjunction string) string {
+	if len(words) < 2 {
+		return strings.Join(words, "")
+	}
+	return strings.Join(words[:len(words)-1], ", ") + " " + conjunction + " " + words[len(words)-1]
 }
 
 // parseResult reads what resultText wrote of a call's answer: the call's number within its step,

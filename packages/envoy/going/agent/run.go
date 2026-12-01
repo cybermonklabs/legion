@@ -250,6 +250,9 @@ type worker struct {
 	// drawn is the block the server drew for a draw_block call (going.BlockData), by the step
 	// of the call, until that step is saved with it as its block frame.
 	drawn sync.Map
+	// whole is the whole answer of a read the model is given only the first bytes of
+	// (keepWhole), by the step of the call, until that step is saved with it (toolBody.Whole).
+	whole sync.Map
 	// jev is Jev's reading of the turn's words (readWords), nil where the guard asks Jev nothing.
 	// It is set as the turn starts and read where the guard decides; a test's model reads it too.
 	jev atomic.Pointer[jevRead]
@@ -877,8 +880,9 @@ const toolPanicked = "it panicked"
 
 // toolRun is the agentloop Run of tool in the step whose model call is numbered base: it makes the
 // call do makes as the step numbered after base by the tool call's index, which it shows the bar
-// first as a running call (callStarted), and saves it as that step, with what the model is told of
-// its result and the words the bar shows of it (ended), or, for a call that failed by the model's
+// first as a running call (callStarted), and saves it as that step (saveTool), with what the model
+// is told of its result, the whole answer of a read the model is given only the first bytes of
+// (keepWhole), and the words the bar shows of it (ended), or, for a call that failed by the model's
 // own slip, what it tried (slipWords), as a slip and no error. A read Dispatch answered 404 found
 // nothing, which is no error either: the model is told what Dispatch answered, and the bar shows
 // the read with "none found" (endedStep.noneFound). A do that panics is saved as a
@@ -926,8 +930,11 @@ func (w *worker) toolRun(base int, tool string, do func(ctx context.Context, ste
 			if block, drew := w.drawn.LoadAndDelete(step); drew {
 				frames = append(frames, agentwire.Frame{Name: frameBlock, Data: block.(json.RawMessage)})
 			}
-			w.save(agentwire.StepRequest{Step: step, Kind: agentwire.StepTool, Note: line, Frames: frames},
-				toolBody{Call: toolCall{ID: call.ID, Tool: tool, Arguments: input}, Result: result, Error: refused})
+			body := toolBody{Call: toolCall{ID: call.ID, Tool: tool, Arguments: input}, Result: result, Error: refused}
+			if whole, kept := w.whole.LoadAndDelete(step); kept {
+				body.Whole = whole.(json.RawMessage)
+			}
+			w.saveTool(agentwire.StepRequest{Step: step, Kind: agentwire.StepTool, Note: line, Frames: frames}, body)
 		}
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -1055,17 +1062,54 @@ func (c *modelCall) pacing() (held time.Duration, reserved, drawn int) {
 	return c.held, c.reserved, c.drawn
 }
 
-// save saves one step of the run with body, and keeps it for the history of the next step. A
-// step the server refuses as no longer held loses the run; any other failure fails the step's
-// call to the server, which the run's next step makes again.
+// save saves one step of the run with body, and keeps it for the history of the next step
+// (keep).
 func (w *worker) save(request agentwire.StepRequest, body any) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		slog.Error("agent: encode a step", "run", w.run.ID, "step", request.Step, "error", err)
 		return
 	}
-	request.Run, request.LeaseToken, request.Body = w.run.ID, w.run.LeaseToken, encoded
-	if _, err := w.agent.client.Step(w.ctx, request); err != nil {
+	w.keep(request, encoded, w.send(request, encoded))
+}
+
+// saveTool saves body, a tool step, as save does. A step that holds a read's whole answer
+// (toolBody.Whole) is sent with it, and kept for the history of the next step without it, as the
+// server's claim answers the step. One whose request would pass the step's size limit with it,
+// which the client refuses before it sends any of it, is saved without it, as a step that holds
+// none.
+func (w *worker) saveTool(request agentwire.StepRequest, body toolBody) {
+	if body.Whole == nil {
+		w.save(request, body)
+		return
+	}
+	sent, err := json.Marshal(body)
+	body.Whole = nil
+	kept, keptErr := json.Marshal(body)
+	if err = errors.Join(err, keptErr); err != nil {
+		slog.Error("agent: encode a step", "run", w.run.ID, "step", request.Step, "error", err)
+		return
+	}
+	err = w.send(request, sent)
+	if errors.As(err, new(agentwire.FrameTooLargeError)) {
+		err = w.send(request, kept)
+	}
+	w.keep(request, kept, err)
+}
+
+// send sends request to the server as one step of the run, with body.
+func (w *worker) send(request agentwire.StepRequest, body json.RawMessage) error {
+	request.Run, request.LeaseToken, request.Body = w.run.ID, w.run.LeaseToken, body
+	_, err := w.agent.client.Step(w.ctx, request)
+	return err
+}
+
+// keep ends the save of request, whose send answered err: a step the server saved is kept with
+// body for the history of the next step. A step the server refuses as no longer held loses the
+// run; any other failure fails the step's call to the server, which the run's next step makes
+// again.
+func (w *worker) keep(request agentwire.StepRequest, body json.RawMessage, err error) {
+	if err != nil {
 		var refused *agentwire.Error
 		if errors.As(err, &refused) && refused.Code == agentwire.CodeStaleLease {
 			w.lose()
@@ -1078,7 +1122,7 @@ func (w *worker) save(request agentwire.StepRequest, body any) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.stepped = append(w.stepped, agentwire.SavedStep{Step: request.Step, Kind: request.Kind, Body: encoded, Note: request.Note})
+	w.stepped = append(w.stepped, agentwire.SavedStep{Step: request.Step, Kind: request.Kind, Body: body, Note: request.Note})
 	// The model step is saved after the tool steps it asked for, so the history keeps the
 	// numbers' order.
 	for i := len(w.stepped) - 1; i > 0 && w.stepped[i].Step < w.stepped[i-1].Step; i-- {

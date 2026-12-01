@@ -4073,7 +4073,7 @@
   },
   {
     "name": "draw_block",
-    "description": "Draw a table, a chart or one number (a metric) beside your answer. The server makes every number in it: name the tool results of this run it reads, each by the step and call it names (\"step 4, call 1\"), and a chain of steps the server runs over their rows - filter, group, count, sum, mean, min, max and sort - then the columns of the chain's answer the block draws. Write no number in these arguments but those steps and calls and a filter's values. A result that was cut, or a list whose later pages you did not read and name, is refused as not whole: read the rest and call draw_block again.",
+    "description": "Draw a table, a chart or one number (a metric) beside your answer. The server makes every number in it: name the tool results of this run it reads, each by the step and call it names (\"step 4, call 1\"), and a chain of steps the server runs over their rows - filter, group, count, sum, mean, min, max and sort - then the columns of the chain's answer the block draws. Write no number in these arguments but those steps and calls and a filter's values. A result you were given only the first bytes of is read whole, as the server answered it. A result the server cut, or a list whose later pages you did not read and name, is refused as not whole: read the rest, or the narrower read the refusal names, and call draw_block again.",
     "arguments": {
       "properties": {
         "chain": {

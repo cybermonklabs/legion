@@ -760,6 +760,149 @@ func TestARunsBlockIsDrawnFromItsSavedResults(t *testing.T) {
 	}
 }
 
+// goingIssueListOf is a JSON list of DEMO's issues, as GET /api/v1/issues answers them, of at
+// least size bytes, and how many issues it lists.
+func goingIssueListOf(size int) ([]byte, int) {
+	var list strings.Builder
+	list.WriteByte('[')
+	issues := 0
+	for list.Len() < size {
+		if issues > 0 {
+			list.WriteByte(',')
+		}
+		issues++
+		fmt.Fprintf(&list, `{"key":"DEMO-%d","status":"todo","title":"Issue %d of the list"}`, issues, issues)
+	}
+	list.WriteByte(']')
+	return []byte(list.String()), issues
+}
+
+// blockFrames is each block frame of run's events, in order.
+func (rig goingAgentRig) blockFrames(t *testing.T, run string) []going.BlockData {
+	t.Helper()
+	rows, err := rig.database.Pool.Query(context.Background(), `select data from going_run_events where run_id = $1::uuid and name = 'block' order by sequence`, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (going.BlockData, error) {
+		var block going.BlockData
+		var data []byte
+		if err := row.Scan(&data); err != nil {
+			return block, err
+		}
+		return block, json.Unmarshal(data, &block)
+	})
+	if err != nil {
+		t.Fatalf("read the block frames: %v", err)
+	}
+	return blocks
+}
+
+// TestARunsBlockIsDrawnFromTheWholeAnswerOfARead: a run's model reads DEMO's issues with
+// dispatch_issues and asks for a block that counts them. An answer past the 32 KiB the model is
+// given and within the 1 MiB the server carries: the model is told its first 32 KiB with the note
+// that names the rest, the step keeps the whole answer beside it, and the server draws the block
+// from the whole answer, every issue counted. The same step without the whole answer, as a build
+// before it saved every step, is refused as not whole, in the words it was refused with before. An
+// answer the server cut at 1 MiB is refused as not whole, and the refusal names a narrower read of
+// dispatch_issues that fits: the tool filtered by its filters, or in pages.
+func TestARunsBlockIsDrawnFromTheWholeAnswerOfARead(t *testing.T) {
+	t.Parallel()
+	rig := newGoingAgentRig(t, nil)
+	loop := newGoingLoop(t, rig)
+	spec := map[string]any{"tool": "draw_block", "arguments": map[string]any{
+		"kind": "metric", "title": "The issues of DEMO", "steps": []map[string]any{{"step": 2, "call": 1}},
+		"chain": []map[string]any{{"op": "count"}}, "field": "count",
+	}}
+	// work answers GET /api/v1/issues with list, works a run of words that reads DEMO's issues,
+	// then draws the block, before which before runs, and answers; and answers the run, what the
+	// model was told of each tool call, in order, and its block frames.
+	work := func(t *testing.T, words string, list []byte, before func()) (string, []string, []going.BlockData) {
+		t.Helper()
+		rig.hooks.set(t, http.MethodGet, "/api/v1/issues", func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(list)
+		})
+		loop.script.set(words, func(n int) agenttest.Reply {
+			switch n {
+			case 1:
+				return toolCall("call_tool", map[string]any{"tool": "dispatch_issues", "arguments": map[string]any{"project": "DEMO"}})
+			case 2:
+				before()
+				return toolCall("call_tool", spec)
+			}
+			return answered("DEMO's issues are read.")
+		})
+		run := rig.begin(t, goingLoopRun{login: "alice", words: words})
+		if record := rig.ended(t, run, time.Minute); record.state != "done" {
+			t.Fatalf("the run ended %s with %q, want done", record.state, record.reason)
+		}
+		results := rig.toolResults(t, run)
+		if len(results) != 2 || !strings.Contains(results[0], "step 2, call 1: status 200") {
+			t.Fatalf("the run saved the tool results %.500q, want the list read as step 2, call 1, then the draw", results)
+		}
+		return run, results, rig.blockFrames(t, run)
+	}
+
+	t.Run("an answer past what the model is given draws from the whole answer", func(t *testing.T) {
+		list, issues := goingIssueListOf(40 << 10)
+		run, results, blocks := work(t, "count the issues of DEMO's long list", list, func() {})
+		if !strings.Contains(results[0], fmt.Sprintf("[This answer holds %d bytes and you were given the first %d:", len(list), 32<<10)) ||
+			strings.Contains(results[0], fmt.Sprintf(`"DEMO-%d"`, issues)) {
+			t.Errorf("the model was told of the read %.300q…, want its first 32 KiB with the note that names its %d bytes", results[0], len(list))
+		}
+		if kept := rig.count(t, `select count(*) from going_run_steps where run_id = $1::uuid and step = 2 and jsonb_array_length(body->'whole') = $2`, run, issues); kept != 1 {
+			t.Errorf("the read's step keeps no whole answer of %d issues", issues)
+		}
+		if strings.Contains(results[1], agentwire.CodeBlockRefused) {
+			t.Fatalf("the draw was told %q, want the block drawn", results[1])
+		}
+		if want := fmt.Sprintf(`[{"count":%d}]`, issues); len(blocks) != 1 {
+			t.Fatalf("the run's events hold %d block frames, want the one the server drew, %s", len(blocks), want)
+		} else if got, _ := json.Marshal(blocks[0].Rows); string(got) != want {
+			t.Errorf("the block counts %s, want each of the answer's issues, %s", got, want)
+		}
+	})
+
+	t.Run("the same step without its whole answer is refused as not whole", func(t *testing.T) {
+		const words = "count the issues of DEMO's long list, saved as before"
+		list, _ := goingIssueListOf(40 << 10)
+		_, results, blocks := work(t, words, list, func() {
+			if _, err := rig.database.Pool.Exec(context.Background(), `
+				update going_run_steps s set body = s.body - 'whole' from going_runs r
+				where r.id = s.run_id and r.words = $1 and s.step = 2 and s.body ? 'whole'
+			`, words); err != nil {
+				t.Errorf("take the whole answer out of the read's step: %v", err)
+			}
+		})
+		if !strings.Contains(results[1], agentwire.CodeBlockRefused) || !strings.Contains(results[1], "the data was not whole") ||
+			!strings.Contains(results[1], "holds only the first bytes of it you were given, which is all the step saved") {
+			t.Errorf("the draw over the step without its whole answer was told %q, want it refused as not whole, as before", results[1])
+		}
+		if len(blocks) != 0 {
+			t.Errorf("the run's events hold %d block frames, want none", len(blocks))
+		}
+	})
+
+	t.Run("an answer the server cut is refused, naming a narrower read of its tool", func(t *testing.T) {
+		list, _ := goingIssueListOf(3 << 20)
+		run, results, blocks := work(t, "count the issues of DEMO's longest list", list, func() {})
+		if kept := rig.count(t, `select count(*) from going_run_steps where run_id = $1::uuid and body ? 'whole'`, run); kept != 0 {
+			t.Errorf("%d steps keep a whole answer of the cut read, want none", kept)
+		}
+		for _, want := range []string{agentwire.CodeBlockRefused, "the data was not whole", "cut by the server at 1048576 bytes",
+			"a narrower read whose answer fits is dispatch_issues filtered by", "priority", "in pages with limit and offset"} {
+			if !strings.Contains(results[1], want) {
+				t.Errorf("the draw over the cut read was told %q, which does not hold %q", results[1], want)
+			}
+		}
+		if len(blocks) != 0 {
+			t.Errorf("the run's events hold %d block frames, want none", len(blocks))
+		}
+	})
+}
+
 // TestACallsFrameReachesTheRunsEventsBeforeItsToolFrame: the agent's real loop, over the server's
 // socket, sends a tool call's call frame as the call starts, so the run's events hold it before the
 // call's tool frame, with the step that tool frame carries, the tool, its kind and the present form

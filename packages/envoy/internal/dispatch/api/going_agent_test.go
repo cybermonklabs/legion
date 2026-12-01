@@ -605,6 +605,61 @@ func TestTheAgentWireCalls(t *testing.T) {
 	})
 }
 
+// TestAClaimsHistoryHoldsNoWholeAnswer: a run's three saved tool steps each keep the whole answer
+// of a read the model was given only the first bytes of, 2.4 MiB of them in all, past the history's
+// bound of 2 MiB. The claim answers each step without its whole answer, which no model call is
+// given, and counts only what the model was told against the bound: the run is claimed, not
+// failed, and its steps still keep their whole answers for a block to be drawn from.
+func TestAClaimsHistoryHoldsNoWholeAnswer(t *testing.T) {
+	t.Parallel()
+	rig := newGoingAgentRig(t, nil)
+	rig.settleQueue(t)
+	run := rig.queued(t, "alice", goingRunShape, "count the issues of DEMO's three long lists")
+	whole, _ := goingIssueListOf(800 << 10)
+	read := json.RawMessage(`{"tool":"dispatch_issues","arguments":{"project":"DEMO"}}`)
+	calls := make([]map[string]any, 0, 3)
+	for step := 2; step <= 4; step++ {
+		calls = append(calls, map[string]any{"id": fmt.Sprintf("call_%d", step), "tool": "call_tool", "arguments": read})
+	}
+	model, err := json.Marshal(map[string]any{"text": "", "calls": calls, "output_tokens": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.exec(t, `insert into going_run_steps (run_id, step, kind, body, note) values ($1::uuid, 1, $2, $3::jsonb, 'read three lists')`,
+		run, agentwire.StepModel, string(model))
+	for step := 2; step <= 4; step++ {
+		body, err := json.Marshal(map[string]any{"call": calls[step-2], "error": false, "whole": json.RawMessage(whole),
+			"result": fmt.Sprintf("step %d, call 1: status 200\n%s", step, whole[:32<<10])})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rig.exec(t, `insert into going_run_steps (run_id, step, kind, body, note) values ($1::uuid, $2, $3, $4::jsonb, 'read a long list')`,
+			run, step, agentwire.StepTool, string(body))
+	}
+	claimed := rig.claim(t, "i-whole")
+	if claimed == nil || claimed.ID != run {
+		t.Fatalf("the claim took %+v, want run %s, whose history without its whole answers is within the bound", claimed, run)
+	}
+	if len(claimed.History) != 4 {
+		t.Fatalf("the claim's history holds %d steps, want the 4 saved", len(claimed.History))
+	}
+	for _, step := range claimed.History {
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(step.Body, &body); err != nil {
+			t.Fatalf("step %d's body reads %v", step.Step, err)
+		}
+		if _, held := body["whole"]; held {
+			t.Errorf("the claim gives step %d with its whole answer, which no model call is given", step.Step)
+		}
+		if _, told := body["result"]; step.Kind == agentwire.StepTool && !told {
+			t.Errorf("the claim gives step %d without what the model was told of it: %s", step.Step, step.Body)
+		}
+	}
+	if kept := rig.count(t, `select count(*) from going_run_steps where run_id = $1::uuid and body ? 'whole'`, run); kept != 3 {
+		t.Errorf("the run's steps keep %d whole answers after the claim, want the 3 saved", kept)
+	}
+}
+
 // TestARenewItsAgentClosedLogsNoWarning: the agent closes its renew's connection on purpose as a
 // claim lands, to renew the new lease too, so the server's answer finds the connection closed once
 // for each run the agent starts: that write is logged at debug, and no warning. Every other write

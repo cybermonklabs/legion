@@ -207,7 +207,8 @@ const (
 	renewRequestLimit = 64 << 10
 	renewAnswerLimit  = 64 << 10
 	// A step holds one model reply, at most 512 KiB, or one tool call with the part of its result
-	// the model read, beside the frames it shows.
+	// the model read and, for a read the model read only the first bytes of, its whole answer, at
+	// most CallBodyLimit, beside the frames it shows.
 	stepRequestLimit = 2 << 20
 	stepAnswerLimit  = 4 << 10
 	// A frames call holds frames alone, bounded as the frames of a step are: by a step's limits.
@@ -427,7 +428,8 @@ type ClaimedRun struct {
 	LeaseToken  string    `json:"lease_token"`
 	LeaseEndsAt time.Time `json:"lease_ends_at"`
 	// History is the run's saved steps in order: the steps of its last WholeTurns model turns
-	// whole (WholeFrom), each older one as its note alone, with no body.
+	// whole (WholeFrom), each as the model was told it, without the whole answer of a read the
+	// step keeps beside it, and each older one as its note alone, with no body.
 	History []SavedStep `json:"history"`
 	// Rows are the rows of the run's plan that the person approved, or Auto-review let through,
 	// and that no saved step of the run answers yet, in order: the agent runs each before the
