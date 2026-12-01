@@ -4,14 +4,13 @@ import type { PageOfProjectV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import {
-  baseUrl,
   createIssue,
   createProject,
+  fetchResponse,
   getIssue,
   listProjectDefaultAssignees,
   putProjectDefaultAssignee,
   putProjectDefaultRepository,
-  userHeaders,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger } from "./filters";
@@ -519,11 +518,7 @@ test("a person sets and changes a project's default assignee, and no write clear
     // the one body that could name nobody, is a 400 (a `null` one leaves the default as it
     // stands), and the project still names its person. The call is made here rather than through
     // `putProjectDefaultAssignee`, which throws on a refusal where this row reads its code.
-    const refused = await fetch(new URL("/api/v2/projects/CORE", baseUrl), {
-      body: JSON.stringify({ default_assignee: "" }),
-      headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
-      method: "PATCH",
-    });
+    const refused = await fetchResponse("/api/v2/projects/CORE", "PATCH", { default_assignee: "" });
     expect(refused.status).toBe(400);
     expect(await refused.json()).toMatchObject({ code: "INVALID_PROJECT" });
     await page.reload();

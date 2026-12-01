@@ -18,6 +18,7 @@ import {
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
+import { inboxRead } from "./pick-writes";
 import { COMPONENT_MODEL, COMPONENT_REFERENCE, COMPONENT_REPO } from "./reference-surfaces";
 import { expect, type Page, type Request, test } from "./test";
 import { isLiveSocket, loadsDocument } from "./traffic";
@@ -331,8 +332,7 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
     const reads = {
-      inbox: (url: URL) =>
-        url.pathname === "/api/v2/asks" && url.searchParams.getAll("include").includes("thread"),
+      inbox: inboxRead,
       pinned: (url: URL) =>
         url.pathname === "/api/v2/issues" && url.searchParams.get("pinned") === "true",
       projects: (url: URL) => url.pathname === "/api/v2/projects",
@@ -531,14 +531,7 @@ test("assignee write: an assignee moved between two other people sends no read f
     const traffic = watchTraffic(page);
     let inboxReads = 0;
     page.on("request", (request) => {
-      const url = new URL(request.url());
-      if (
-        request.method() === "GET" &&
-        url.pathname === "/api/v2/asks" &&
-        url.searchParams.getAll("include").includes("thread")
-      ) {
-        inboxReads += 1;
-      }
+      if (request.method() === "GET" && inboxRead(new URL(request.url()))) inboxReads += 1;
     });
     await page.clock.install();
     await page.goto(`/issues/${open.key}`);
@@ -601,14 +594,7 @@ test("project default: a project's default moved between two other people reads 
     const traffic = watchTraffic(page);
     let inboxReads = 0;
     page.on("request", (request) => {
-      const url = new URL(request.url());
-      if (
-        request.method() === "GET" &&
-        url.pathname === "/api/v2/asks" &&
-        url.searchParams.getAll("include").includes("thread")
-      ) {
-        inboxReads += 1;
-      }
+      if (request.method() === "GET" && inboxRead(new URL(request.url()))) inboxReads += 1;
     });
     await page.clock.install();
     await page.goto(`/issues/${open.key}`);

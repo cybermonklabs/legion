@@ -220,25 +220,13 @@ upload() {
   doc_id="$(jq -er '.node.id' "$work/body")" || fail "$1" "read $doc_ref" "no node id: $(body)"
 }
 
-# one_document SECTION WHAT SLUG INCLUDE [ISSUE]: reads the document list of ISSUE (default $key)
-# narrowed to SLUG, with INCLUDE's members, into $work/body. The slug filter also keeps the
-# document whose file name it is, so the read fails unless exactly one row answers.
-one_document() {
-  get "/api/v2/issues/${5:-$key}/artifacts?slug=$(q "$3")&include=$4"
-  want_status 200 "$1" "$2"
-  jq -e '.total == 1' "$work/body" >/dev/null ||
-    fail "$1" "$2" "slug $3 names no single document: $(body)"
-}
-
 # block_ids SECTION SLUG: writes {block's markdown text: block id} for the issue document SLUG to
-# $work/ids.json. The document's row with include=blocks gives each block's markdown range; the
-# fixtures are ASCII, so jq's character offsets are the server's byte offsets.
+# $work/ids.json, and leaves the document's row, with its text and blocks, in $work/body. The row
+# with include=text,blocks gives each block's markdown range; the fixtures are ASCII, so jq's
+# character offsets are the server's byte offsets.
 block_ids() {
-  one_document "$1" "read $2's text" "$2" text
-  cp "$work/body" "$work/text.json"
-  one_document "$1" "read $2's blocks" "$2" blocks
-  jq --slurpfile text "$work/text.json" \
-    '$text[0].items[0].markdown as $md | .items[0].blocks | map({key: $md[.from:.to], value: .id}) | from_entries' \
+  one_document "$1" "read $2's text and blocks" "$key" "$2" text,blocks
+  jq '.items[0] | .markdown as $md | .blocks | map({key: $md[.from:.to], value: .id}) | from_entries' \
     "$work/body" >"$work/ids.json" || fail "$1" "read $2's blocks" "unreadable: $(body)"
 }
 
@@ -369,7 +357,7 @@ expect A2 "block-links cites.md -> spec lists the link to X again" '["ship_it"]'
   '[.items[].to.block_id]'
 
 # Pinned A2 and A15: X pinned at version N reads as changed after a reword, then as removed.
-one_document A2/A15 "read the spec's version" spec text
+one_document A2/A15 "read the spec's version" "$key" spec text
 pinned_version="$(jq -er '.items[0].version' "$work/body")" || fail A2/A15 "read the spec's version" "$(body)"
 pin="$x@v$pinned_version"
 get "/api/v2/references?to=$(q "$x")&limit=200"
@@ -451,7 +439,7 @@ id_for A5 "Paragraph Q stands alone."
 q_id="$block_id"
 id_for A5 "Paragraph R stands last."
 r="$block_id"
-one_document A5 "read changes.md's version" changes-md text
+# block_ids left changes.md's row, with its version, in $work/body.
 first="$(jq -er '.items[0].version' "$work/body")" || fail A5 "read changes.md's version" "$(body)"
 versions() {
   jq -cSn --arg p "$p" --arg q "$q_id" --arg r "$r" \
@@ -497,7 +485,7 @@ list="$doc_ref"
 block_ids R7 list-md
 id_for R7 "The second item cites $spec"
 item_paragraph="$block_id"
-one_document R7 "read list.md's blocks" list-md blocks
+# block_ids left list.md's row, with its blocks, in $work/body.
 expect R7 "the second item's text is a paragraph block" '["paragraph"]' \
   --arg id "$item_paragraph" '[.items[0].blocks[] | select(.id == $id) | .type]'
 get "/api/v2/references?from=$(q "$list")&limit=200"
@@ -592,7 +580,7 @@ ask_ref="$child_ref/ask/$ask"
 run R12 "reword the ask" edit-ask --ask "$ask" \
   --question "The block graph check reads this ask's facts, reworded. $recommendation"
 
-one_document R12 "read $child's spec version" spec text "$child"
+one_document R12 "read $child's spec version" "$child" spec text
 anchored_version="$(jq -er '.items[0].version' "$work/body")" ||
   fail R12 "read $child's spec version" "$(body)"
 run R12 "comment on a quote of $child's spec" comment --issue "$child" --artifact spec \

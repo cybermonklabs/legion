@@ -282,7 +282,7 @@ export async function userHeaders(
 
 /** One request to the Dispatch server, as the harness half sends it (sign-in or bearer, `Origin`,
  *  `Idempotency-Key`, process pinning), answered with the response whatever its status. */
-async function fetchResponse(
+export async function fetchResponse(
   path: string,
   method: string,
   body?: object,
@@ -496,7 +496,7 @@ async function getWholeListAt<E extends InstantRead>(
 
 /** What an error answer says of its refusal (`PageRefusal`): its status, and the `code` and the
  *  `key` of its JSON body, each undefined where the body is not JSON or names none. */
-function refusalOf(status: number, body: string): PageRefusal {
+export function refusalOf(status: number, body: string): PageRefusal {
   let named: unknown;
   try {
     named = JSON.parse(body);
@@ -1196,7 +1196,8 @@ export function editComment(
   return patch("/api/v2/comments/{id}", { body: input, params: { id } }, options);
 }
 
-/** Every comment of the issue, or of one of its documents, every page. */
+/** Every comment of the issue, or of one of its documents, every page, each page at the route's
+ *  largest limit so that a seeded conversation of hundreds is a few reads. */
 export async function listComments(
   issue: string,
   artifact: string | undefined = undefined,
@@ -1205,7 +1206,10 @@ export async function listComments(
   return (
     await getWholeListAt(
       DRIVER_INSTANT_READS.listComments,
-      { params: { key: issue }, query: artifact === undefined ? {} : { artifact } },
+      {
+        params: { key: issue },
+        query: { limit: 200, ...(artifact === undefined ? {} : { artifact }) },
+      },
       byId.key,
       options
     )

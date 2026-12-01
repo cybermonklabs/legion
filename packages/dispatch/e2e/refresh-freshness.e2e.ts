@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import { detailRead, inboxRead } from "./pick-writes";
 import { type APIResponse, expect, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
@@ -167,11 +168,7 @@ test("inbox: an issue closed while the Inbox read is in flight drops its ask fro
 
     // The Inbox read the new ask owes is composed with the ask and held; the close lands while it
     // is in flight.
-    const held = await holdNextRead(
-      page,
-      (url) =>
-        url.pathname === "/api/v2/asks" && url.searchParams.getAll("include").includes("thread")
-    );
+    const held = await holdNextRead(page, inboxRead);
     const ask = await createAsk(closing.key, { question: "An ask whose issue closes" }, bob);
     await held.arrived;
     const projectsRead = page.waitForRequest(
@@ -385,11 +382,12 @@ test("budget: a document in another project citing 25 documents reads no issue d
     console.log(`REFETCH-INDEX [${testInfo.project.name}] GETs: ${gets.map(read).join(", ")}`);
     // The issue's own detail is its read with members included (a summary includes none), and
     // the Inbox is the ask list read with each ask's thread.
+    const issueDetail = detailRead(issue.key);
     const unrelated = gets.filter(
-      ({ pathname, searchParams }) =>
-        (pathname === `/api/v2/issues/${issue.key}` && searchParams.has("include")) ||
-        (pathname === "/api/v2/asks" && searchParams.getAll("include").includes("thread")) ||
-        /^\/api\/v2\/issues\/[^/]+\/(asks|comments|messages)$/.test(pathname)
+      (url) =>
+        issueDetail(url) ||
+        inboxRead(url) ||
+        /^\/api\/v2\/issues\/[^/]+\/(asks|comments|messages)$/.test(url.pathname)
     );
     expect(
       unrelated.map(read),

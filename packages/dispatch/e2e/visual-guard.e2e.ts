@@ -18,7 +18,7 @@ import {
   baseUrl,
   createIssue,
   createProject,
-  listArtifactVersions,
+  latestVersion,
   putDocumentRead,
   sessionCookieName,
 } from "./api";
@@ -44,7 +44,7 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
   const readMark = `/api/v2/me/marks/document/${spec}`;
   // The spec's read at the version its tab shows, written before the page opens, as the visual
   // seed writes its own spec's (markWhatTheShotPagesRead): the one mark the guard lets through.
-  const version = Math.max(...(await listArtifactVersions(spec)).map((v) => v.number));
+  const version = await latestVersion(spec);
   await putDocumentRead(spec, version);
   const alice = await asUser(browser, "alice");
   try {

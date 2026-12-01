@@ -19,10 +19,11 @@ import {
   createIssue,
   createProject,
   e2eAgentToken,
+  fetchResponse,
   getAsk,
   getIssueArtifactText,
   listComments,
-  userHeaders,
+  refusalOf,
 } from "./api";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
@@ -41,6 +42,7 @@ import {
 import { gotoIssue, openDetails } from "./issue-page";
 import { historyEntries, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
+import { answerTo, keyedWrite } from "./keyed-writes";
 import { sql } from "./psql";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { type Browser, type BrowserContext, expect, type Page, test, type WebSocket } from "./test";
@@ -269,18 +271,9 @@ async function pinApiTo(context: BrowserContext, target: DispatchProcess): Promi
 /** What Dispatch B answers a read of alice's, status, code and, for a `400 QUERY_KEY_UNKNOWN`, the
  *  query key it refuses, before the page of the row asks: the row branches on it, so it keeps
  *  passing once B is a release that has what this change adds. A read written nothing. */
-async function answerOfB(
-  path: string
-): Promise<{ code: string | undefined; key: string | undefined; status: number }> {
-  const response = await fetch(new URL(path, baseUrl), {
-    headers: { ...(await userHeaders("alice", "b")), ...pinnedTo("b") },
-  });
-  const body: unknown = await response.json().catch(() => undefined);
-  const member = (name: "code" | "key") => {
-    const value = typeof body === "object" && body !== null ? Reflect.get(body, name) : undefined;
-    return typeof value === "string" ? value : undefined;
-  };
-  return { code: member("code"), key: member("key"), status: response.status };
+async function answerOfB(path: string) {
+  const answer = await fetchResponse(path, "GET", undefined, { process: "b" });
+  return refusalOf(answer.status, await answer.text());
 }
 
 /** What the seed of the first-rollout direction wrote, and what the page must leave as it is, read
@@ -288,10 +281,15 @@ async function answerOfB(
  *  text. */
 async function writtenThroughA(issueKey: string, askId: string) {
   const on = { process: "a" } as const;
+  const [ask, comments, spec] = await Promise.all([
+    getAsk(askId, on),
+    listComments(issueKey, undefined, on),
+    getIssueArtifactText(issueKey, "spec", on),
+  ]);
   return {
-    answers: ((await getAsk(askId, on)).thread.answers ?? []).length,
-    comments: (await listComments(issueKey, undefined, on)).map((comment) => comment.body),
-    spec: (await getIssueArtifactText(issueKey, "spec", on)).markdown,
+    answers: (ask.thread.answers ?? []).length,
+    comments: comments.map((comment) => comment.body),
+    spec: spec.markdown,
   };
 }
 
@@ -690,20 +688,11 @@ test("approving a Dispatch sign-in from this build's page on the server of the p
     });
     const press = async () => {
       const [response] = await Promise.all([
-        page.waitForResponse(
-          (answer) =>
-            answer.request().method() === "PUT" &&
-            new URL(answer.url()).pathname ===
-              `/api/v2/credential-requests/${dispatchSignIn.recordId}/state`
-        ),
+        answerTo(page, "PUT", `/api/v2/credential-requests/${dispatchSignIn.recordId}/state`),
         approve.click(),
       ]);
-      const request = response.request();
-      return {
-        key: (await request.allHeaders())["idempotency-key"],
-        sent: request.postDataJSON() as unknown,
-        status: response.status(),
-      };
+      const { input, key } = keyedWrite(response.request());
+      return { key, sent: input, status: response.status() };
     };
 
     const first = await press();
@@ -837,9 +826,7 @@ test("this build's page reads a list of more than one page across the servers of
 
   // The first page as A answers it: the instant it names, which the page's later pages send to B.
   const route = `/api/v2/issues/${issue.key}/comments`;
-  const firstPage = await fetch(new URL(route, baseUrl), {
-    headers: { ...(await userHeaders("alice", "a")), ...pinnedTo("a") },
-  });
+  const firstPage = await fetchResponse(route, "GET", undefined, { process: "a" });
   const instant = firstPage.headers.get(DISPATCH_AS_OF_HEADER);
   expect(instant, "the instant A names for the first page").not.toBeNull();
   const { limit, total } = (await firstPage.json()) as { limit: number; total: number };

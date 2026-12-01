@@ -19,7 +19,7 @@ import { expect, type Locator } from "@playwright/test";
 import type { Actor } from "../web/src/api/types";
 import { authorLiteral } from "./inbox-threads";
 import { sql } from "./psql";
-import { sqlLiteral } from "./seed";
+import { payloadTime, sqlLiteral } from "./seed";
 
 /** The one line the card draws under a decision block a reader meets in a body. */
 export const TEXT_ONLY_LINE =
@@ -28,12 +28,6 @@ export const TEXT_ONLY_LINE =
 /** A uuid column's value, or SQL null where the row carries none. */
 function uuidLiteral(id: string | undefined): string {
   return id === undefined ? "null" : `${sqlLiteral(id)}::uuid`;
-}
-
-/** A `timestamptz` column as the payload of an event spells a time: UTC, in microseconds
- *  (`created_at` of `model.CommentEventPayload`), as `e2e/scale-seed.ts` writes it. */
-function payloadTime(column: string): string {
-  return `to_char(${column} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 }
 
 /**

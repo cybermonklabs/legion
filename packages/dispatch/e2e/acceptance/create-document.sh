@@ -160,16 +160,6 @@ want_json() {
   [[ "$got" == "$want" ]] || fail "$section" "$what" "got $got, want $want"
 }
 
-# read_document SECTION WHAT SLUG: reads $key's document at SLUG with its text into $work/body.
-# The list's slug filter also keeps a document whose file name is SLUG, so the read fails unless
-# exactly one row answers.
-read_document() {
-  get "/api/v2/issues/$key/artifacts?slug=$(q "$3")&include=text"
-  want_status 200 "$1" "$2"
-  jq -e '.total == 1' "$work/body" >/dev/null ||
-    fail "$1" "$2" "slug $3 names no single document: $(body)"
-}
-
 # document_listed LINE: whether the last `dispatch read` listed LINE under `Documents:`. The
 # section runs from that heading to the first line that is not one of its items.
 document_listed() {
@@ -250,7 +240,7 @@ written_version="${BASH_REMATCH[1]}"
 pass 5 "dispatch doc-edit wrote a line into launch-notes (version $written_version)"
 
 # 6: the line reads back.
-read_document 6 "read launch-notes after the edit" launch-notes
+one_document 6 "read launch-notes after the edit" "$key" launch-notes text
 want_json 6 "the edited document holds the line" '"The first line."' \
   '.items[0].markdown | rtrimstr("\n")'
 pass 6 "the line written into launch-notes reads back"
@@ -263,7 +253,7 @@ pass 6 "the line written into launch-notes reads back"
 refused 7 "a second create under the name Launch notes" artifact --issue "$key" --name "Launch notes"
 grep -qF 'names artifact launch-notes (Launch notes), which exists' "$work/out" ||
   fail 7 "the refusal names the document holding the title" "$(<"$work/out")"
-read_document 7 "read launch-notes after the refusal" launch-notes
+one_document 7 "read launch-notes after the refusal" "$key" launch-notes text
 want_json 7 "the refused create wrote nothing" '"The first line."' \
   '.items[0].markdown | rtrimstr("\n")'
 pass 7 "a second create under Launch notes is refused, naming the document that holds the title"
@@ -275,7 +265,7 @@ pass 7 "a second create under Launch notes is refused, naming the document that 
 refused 7b "a forced second create under the name Launch notes" artifact --issue "$key" --name "Launch notes" --force
 grep -qF 'a write with no content makes no document and writes no version' "$work/out" ||
   fail 7b "the forced refusal names the create's own rule" "$(<"$work/out")"
-read_document 7b "read launch-notes after the forced refusal" launch-notes
+one_document 7b "read launch-notes after the forced refusal" "$key" launch-notes text
 want_json 7b "the forced create wrote nothing" '"The first line."' \
   '.items[0].markdown | rtrimstr("\n")'
 pass 7b "force does not empty a document: a content-free create under a held name is refused with it too"
@@ -296,7 +286,7 @@ run 9 "dispatch artifact --path" artifact --issue "$key" --name "from-file.md" \
   --path "$work/from-file.md"
 grep -qF 'Uploaded from-file.md as version 1, a document (kind doc; artifact slug from-file-md;' "$work/out" ||
   fail 9 "the file create reports its version" "$(<"$work/out")"
-read_document 9 "read from-file.md" from-file-md
+one_document 9 "read from-file.md" "$key" from-file-md text
 want_json 9 "the file's text is stored" '"# From a file\n\nA line stored from a file."' \
   '.items[0].markdown | rtrimstr("\n")'
 run 9 "dispatch artifact --content" artifact --issue "$key" --name "inline.md" \
@@ -306,7 +296,7 @@ A line stored from the command line.
 '
 grep -qF 'Uploaded inline.md as version 1, a document (kind doc; artifact slug inline-md;' "$work/out" ||
   fail 9 "the content create reports its version" "$(<"$work/out")"
-read_document 9 "read inline.md" inline-md
+one_document 9 "read inline.md" "$key" inline-md text
 want_json 9 "the inline content is stored" '"# Inline\n\nA line stored from the command line."' \
   '.items[0].markdown | rtrimstr("\n")'
 pass 9 "--path and --content each still make a document"

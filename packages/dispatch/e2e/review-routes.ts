@@ -698,13 +698,14 @@ const INBOX_COUNT_QUIET_MS = 500;
 
 /** Whether a request to `url` feeds the shell's one Inbox number
  *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are the Inbox's own read of
- *  the asks (`GET /api/v2/asks?include=thread`, as `INBOX_READ` in e2e/inbox.e2e.ts matches it; a
- *  read of the asks that names no thread is some other list's) counted for the viewer
- *  `/auth/whoami` names, the pending credential requests, and the unread total of
- *  `GET /api/v2/me/threads`. The writes are the viewer's own read state under `/api/v2/me/`: the
- *  broadcast page's read mark (`PATCH /api/v2/me/marks/agent/{session_id}`,
- *  `useMarkShownRepliesRead` in `web/src/features/agents/unread.ts`) is one, and the reads under
- *  that prefix answer the number too. */
+ *  the asks (`GET /api/v2/asks?include=thread`, as `inboxRead` in e2e/pick-writes.ts matches it,
+ *  which this module may not import since that reaches `./api`; a read of the asks that names no
+ *  thread is some other list's) counted for the viewer `/auth/whoami` names, the pending
+ *  credential requests, and the unread total of `GET /api/v2/me/threads`. The writes are the
+ *  viewer's own read state under `/api/v2/me/`: the broadcast page's read mark
+ *  (`PATCH /api/v2/me/marks/agent/{session_id}`, `useMarkShownRepliesRead` in
+ *  `web/src/features/agents/unread.ts`) is one, and the reads under that prefix answer the number
+ *  too. */
 function feedsInboxCount(url: string): boolean {
   const parsed = new URL(url);
   const { pathname } = parsed;

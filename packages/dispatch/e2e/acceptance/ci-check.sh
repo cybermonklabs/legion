@@ -351,19 +351,9 @@ document_body() {
     '{actor: {kind: "session", id: $a}, name: "verification.md", content: $c, precondition: {document: $t}}'
 }
 
-# one_document SECTION WHAT ISSUE QUERY: reads ISSUE's document list narrowed by QUERY (a slug or a
-# file name, and what to include) into $work/body. The slug filter also keeps the document whose
-# file name it is, so the read fails unless exactly one row answers.
-one_document() {
-  get "/api/v2/issues/$3/artifacts?$4"
-  want_status 200 "$1" "$2"
-  jq -e '.total == 1' "$work/body" >/dev/null ||
-    fail "$1" "$2" "$4 names no single document: $(body)"
-}
-
 # artifact_id SECTION ISSUE: sets $artifact to the id of ISSUE's verification.md.
 artifact_id() {
-  one_document "$1" "read $2's verification.md" "$2" "slug=verification.md"
+  one_document "$1" "read $2's verification.md" "$2" verification.md
   artifact="$(jq -er '.items[0].id' "$work/body")" ||
     fail "$1" "find $2's verification.md" "$(body)"
 }
@@ -371,7 +361,7 @@ artifact_id() {
 # text_of SECTION ISSUE: sets $version to the current version of ISSUE's verification.md and
 # $doc_token to its document token, the base a write replacing that version names.
 text_of() {
-  one_document "$1" "read $2's verification.md" "$2" "slug=verification-md&include=text"
+  one_document "$1" "read $2's verification.md" "$2" verification-md text
   version="$(jq -er '.items[0].version' "$work/body")" ||
     fail "$1" "read $2's verification.md version" "$(body)"
   doc_token="$(jq -er '.items[0].token' "$work/body")" ||
@@ -454,11 +444,7 @@ SQL
 # stored under the name the repository is called today): every issue of the project resolves to it,
 # so a recorded result's commit must be one it holds, and the fake serves it. Where PROJECT has
 # none, the run drives a repository of its own, which no project has as its default.
-get "/api/v2/projects?limit=200"
-want_status 200 setup "the projects answer"
-default_repo="$(jq -r --arg p "$project" \
-  'first(.items[] | select(.key == $p) | .default_repository // empty) // ""' "$work/body")" ||
-  fail setup "read $project's default repository" "$(body)"
+project_default_repository setup "$project"
 driven_repo="${default_repo:-acme/ci-check-$run_tag}"
 readonly driven_repo
 fake setup "seed the fake GitHub with $driven_repo" '.'

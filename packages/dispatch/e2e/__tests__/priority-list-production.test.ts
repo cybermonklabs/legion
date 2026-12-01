@@ -234,9 +234,12 @@ function clock(): { from: number; to: () => number } {
   return { from, to: () => Math.ceil(Date.now() / 1000) };
 }
 
+/** What an earlier look named the page of 250, `wide`, in its User-Agent and its PROBE_STOPPED. */
+type EarlierForm = Form | "whole";
+
 /** One access log line (`requestLine`) for a read of `form` by the probe `probe`. */
 function accessLine(
-  form: Form,
+  form: EarlierForm,
   elapsed: number,
   {
     status = 200,
@@ -259,7 +262,7 @@ function accessLine(
 }
 
 /** The lines of `form`, one for each time of `elapsed`. */
-function formLines(form: Form, elapsed: readonly number[]): string[] {
+function formLines(form: EarlierForm, elapsed: readonly number[]): string[] {
   return elapsed.map((ms) => accessLine(form, ms));
 }
 
@@ -797,6 +800,35 @@ test(
         "the page of 50: p90 180 ms over 200 reads, at most 200 ms",
         "the open page of 250: p90 180 ms over 200 reads, at most 200 ms",
         "the page of 250: p90 180 ms over 200 reads, at most 200 ms",
+      ],
+      requests: [],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "a replayed probe an earlier look sent, which called the page of 250 `whole` in its lines and its PROBE_STOPPED, is read as the page of 250",
+  async () => {
+    const run = await look(
+      directories(),
+      "earlier-whole",
+      {
+        sendsNothing: true,
+        log: [
+          ...formLines("page", times(200, 50)),
+          ...formLines("open", times(200, 50)),
+          ...formLines("whole", times(21, 1300)),
+        ],
+      },
+      replaying(900, "whole:21")
+    );
+    expect({ code: run.code, verdict: verdict(run), requests: run.requests }, said(run)).toEqual({
+      code: 1,
+      verdict: [
+        "the page of 50: p90 50 ms over 200 reads, at most 200 ms",
+        "the open page of 250: p90 50 ms over 200 reads, at most 200 ms",
+        "the page of 250: p90 1300 ms over 21 reads, over 200 ms",
       ],
       requests: [],
     });

@@ -561,13 +561,14 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
     const mergedUrl = `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/102`;
     /** The header's links to a pull request: the one link the line draws, none where absent. */
     const link = () => propertiesLine(page).getByRole("link");
+    // Every read of the issue's own path under either version, so that a read still sent to
+    // /api/v1 is seen, and fails the assertion below, rather than going unrecorded.
     const issueReads: string[] = [];
+    const issuePath = new RegExp(`^/api/v[12]/issues/${seeded.key}$`);
     page.on("request", (request) => {
       if (request.method() !== "GET") return;
       const { pathname } = new URL(request.url());
-      if (pathname === `/api/v2/issues/${seeded.key}`) {
-        issueReads.push(pathname);
-      }
+      if (issuePath.test(pathname)) issueReads.push(pathname);
     });
     const loadAt = async (width: number) => {
       await page.setViewportSize(viewportAt(width));

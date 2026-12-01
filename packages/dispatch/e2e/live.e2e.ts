@@ -17,6 +17,7 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { detailRead, inboxRead } from "./pick-writes";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
 
@@ -29,10 +30,6 @@ let renames = 0;
 // The reader's dwell on a conversation card before its read mark is written: `DWELL_MS`,
 // `web/src/features/shell/useDwell.ts`, which exports nothing a spec can import.
 const DWELL_MS = 1_000;
-
-/** The Inbox's own read (`getInbox`): the open asks with each one's thread and the reader's
- *  mark, every page of them. */
-const INBOX_READ = /\/api\/v2\/asks\?(.*&)?include=thread(&|$)/;
 
 /**
  * bob renames the open issue, again every 2 s, until its header shows the new name from a read
@@ -170,17 +167,16 @@ test("live: a message on another issue reads neither the Inbox nor the pinned li
   let inboxReads = 0;
   let pinnedReads = 0;
   let viewedReads = 0;
+  const viewedRead = detailRead(viewedIssue.key);
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    if (INBOX_READ.test(request.url())) inboxReads += 1;
+    if (inboxRead(url)) inboxReads += 1;
     if (url.pathname === "/api/v2/issues" && url.searchParams.get("pinned") === "true") {
       pinnedReads += 1;
     }
     // The issue's own read, under the page's `include` list.
-    if (url.pathname === `/api/v2/issues/${viewedIssue.key}` && url.searchParams.has("include")) {
-      viewedReads += 1;
-    }
+    if (viewedRead(url)) viewedReads += 1;
   });
 
   try {
@@ -357,11 +353,19 @@ test("live: new events on the open issue appear in Conversation and mark it read
       async () => {
         await page.clock.runFor(DWELL_MS);
         return page.evaluate(async (key) => {
-          const response = await fetch("/api/v2/me/marks?kind=issue");
-          const marks = (await response.json()) as {
-            items: { id: string; last_read_seq?: number }[] | null;
-          };
-          return marks.items?.find((mark) => mark.id === key)?.last_read_seq ?? 0;
+          // Every page of the issue marks: a mark past the route's first page is a mark too.
+          for (let offset = 0; ; ) {
+            const response = await fetch(`/api/v2/me/marks?kind=issue&offset=${offset}`);
+            const answer = (await response.json()) as {
+              items: { id: string; last_read_seq?: number }[] | null;
+              total: number;
+            };
+            const items = answer.items ?? [];
+            const mark = items.find((row) => row.id === key);
+            if (mark !== undefined) return mark.last_read_seq ?? 0;
+            offset += items.length;
+            if (items.length === 0 || offset >= answer.total) return 0;
+          }
         }, issue.key);
       },
       { intervals: [50, 50, 100, 100, 250] }

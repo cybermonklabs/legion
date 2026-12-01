@@ -1,12 +1,11 @@
 import {
-  baseUrl,
   createComment,
   createIssue,
   createProject,
+  fetchResponse,
   getIssueEvents,
   listComments,
   patchIssue,
-  userHeaders,
 } from "./api";
 import { accessLines, accessLogReadable } from "./harness-logs";
 import { expect, test } from "./test";
@@ -71,7 +70,7 @@ test("an issue with 250 comments and 450 events shows every one, its comments re
     // after all of them is in it, theirs are too: `before` is counted only then, and the GET is
     // to a path nothing else reads, an issue no project holds.
     const marker = "/api/v2/issues/NOSUCH-1";
-    await (await fetch(new URL(marker, baseUrl), { headers: await userHeaders("alice") })).text();
+    await (await fetchResponse(marker, "GET")).text();
     await expect
       .poll(() => accessLines().some((line) => line.path === marker), {
         message: `the access line of GET ${marker}`,

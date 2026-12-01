@@ -274,16 +274,6 @@ refused_document() {
   refusal "$1" "$2" "$7"
 }
 
-# one_document SECTION WHAT ISSUE SLUG [INCLUDE]: reads ISSUE's document list narrowed to SLUG (a
-# slug or a file name), with INCLUDE's members, into $work/body. The slug filter also keeps the
-# document whose file name it is, so the read fails unless exactly one row answers.
-one_document() {
-  get "/api/v2/issues/$3/artifacts?slug=$(q "$4")${5:+&include=$5}"
-  want_status 200 "$1" "$2"
-  jq -e '.total == 1' "$work/body" >/dev/null ||
-    fail "$1" "$2" "slug $4 names no single document: $(body)"
-}
-
 # artifact_id SECTION ISSUE NAME: sets $artifact to the id of ISSUE's document NAME.
 artifact_id() {
   one_document "$1" "read $2's $3" "$2" "$3"
@@ -366,11 +356,7 @@ readonly commit_unknown=4444444444444444444444444444444444444444
 # commit each result names and refuses the ones it does not. This run therefore records every
 # result at that repository's own default-branch head, which gh reads from GitHub below: no check
 # stands down, and a repository gh cannot read fails the run by name rather than skipping it.
-get "/api/v2/projects?limit=200"
-want_status 200 setup "the projects answer"
-default_repo="$(jq -r --arg p "$project" \
-  'first(.items[] | select(.key == $p) | .default_repository // empty) // ""' "$work/body")" ||
-  fail setup "read $project's default repository" "$(body)"
+project_default_repository setup "$project"
 readonly default_repo
 
 if [[ -n "$default_repo" ]]; then

@@ -18,7 +18,8 @@
 # serves, `limit=250`, and `wide` is that biggest page with no `open` (where /api/v1 answered the same
 # query as one unpaged list). The lines a look reads back are those of route /api/v2/issues, and of
 # /api/v1/issues too: the probe an earlier look sent while /api/v1 was the route it read (PROBE_ID,
-# PROBE_AT and PROBE_STOPPED) lies in the log under that route. The one list this script reads to its
+# PROBE_AT and PROBE_STOPPED) lies in the log under that route, and it named `wide` `whole`, in its
+# User-Agent and in PROBE_STOPPED, which is read as `wide`. The one list this script reads to its
 # end is the priorities, to pick the priority with the most open issues, page by page as the
 # dashboard reads such a list (`read_priorities`).
 #
@@ -174,9 +175,10 @@ if [[ -n "${PROBE_ID:-}${PROBE_AT:-}${PROBE_STOPPED:-}" ]]; then
   epoch PROBE_AT
   probe_at_s="$epoch_s"
   stopped="$PROBE_STOPPED"
-  if [[ "$stopped" =~ ^(page|open|wide):([0-9]+)$ ]]; then
+  if [[ "$stopped" =~ ^(page|open|wide|whole):([0-9]+)$ ]]; then
     ((10#${BASH_REMATCH[2]} >= stop_after && 10#${BASH_REMATCH[2]} <= reads_per_form)) ||
       cannot_measure "PROBE_STOPPED is $stopped: a probe stops after $stop_after to $reads_per_form reads of a form"
+    stopped="${stopped/#whole:/wide:}"
   elif [[ "$stopped" != none ]]; then
     cannot_measure "PROBE_STOPPED is $stopped, not none or a form and the reads sent of it, as page:21"
   fi
@@ -298,7 +300,7 @@ readonly log_terms=(
   "timestamp>=\"$probe_at\""
   "$log_until"
 )
-readonly agent_field=" user_agent=$agent_prefix/$probe_id/(page|open|wide) "
+readonly agent_field=" user_agent=$agent_prefix/$probe_id/(page|open|wide|whole) "
 readonly status_field=' status=([0-9]+) ' elapsed_field=' elapsed_ms=([0-9]+) '
 
 # read_log: the probe's lines the log holds now. For each form it sets `held` (its lines), `over`
@@ -317,7 +319,7 @@ read_log() {
     line=" $line "
     [[ "$line" == *' msg="dispatch: request" '* && "$line" == *' method=GET '* &&
       ("$line" == *' route=/api/v1/issues '* || "$line" == *' route=/api/v2/issues '*) && "$line" =~ $agent_field ]] || continue
-    form="${BASH_REMATCH[1]}"
+    form="${BASH_REMATCH[1]/whole/wide}"
     [[ "$line" =~ $status_field ]] || cannot_measure "a line of probe $probe_id holds no status:$line"
     status=$((10#${BASH_REMATCH[1]}))
     [[ "$line" =~ $elapsed_field ]] || cannot_measure "a line of probe $probe_id holds no elapsed_ms:$line"

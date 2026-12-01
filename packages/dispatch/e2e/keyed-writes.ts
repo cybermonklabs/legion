@@ -54,9 +54,9 @@ export function watchWrites<T>(
 ): KeyedWrite<unknown>[] {
   const writes: KeyedWrite<unknown>[] = [];
   page.on("request", (request) => {
+    if (request.method() !== method) return;
     const pathname = new URL(request.url()).pathname;
-    const named = typeof path === "string" ? pathname === path : path.test(pathname);
-    if (request.method() === method && named) {
+    if (typeof path === "string" ? pathname === path : path.test(pathname)) {
       writes.push(shape === undefined ? keyedWrite(request) : keyedWrite(request, shape));
     }
   });

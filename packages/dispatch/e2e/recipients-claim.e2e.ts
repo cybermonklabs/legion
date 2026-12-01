@@ -14,6 +14,7 @@ import {
   releaseClaim,
 } from "./api";
 import { inboxRow } from "./inbox-pane";
+import { inboxRead } from "./pick-writes";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -278,23 +279,19 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
       });
     }
   );
-  await page.route(
-    (url) =>
-      url.pathname === "/api/v2/asks" && url.searchParams.getAll("include").includes("thread"),
-    async (route) => {
-      const response = await route.fetch();
-      const body = (await response.json()) as Result<"/api/v2/asks", "get">;
-      await route.fulfill({
-        json: {
-          ...body,
-          items: body.items?.map((row) =>
-            row.id === ask.id ? { ...row, thread: { ...row.thread, ...unknownReach } } : row
-          ),
-        },
-        response,
-      });
-    }
-  );
+  await page.route(inboxRead, async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as Result<"/api/v2/asks", "get">;
+    await route.fulfill({
+      json: {
+        ...body,
+        items: body.items?.map((row) =>
+          row.id === ask.id ? { ...row, thread: { ...row.thread, ...unknownReach } } : row
+        ),
+      },
+      response,
+    });
+  });
   try {
     await page.goto(`/issues/${issue.key}`);
     const headerMarker = page.getByTestId("issue-route-unknown");
@@ -433,23 +430,19 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
   const releaseFirst = Promise.withResolvers<void>();
   let staleClaimant: unknown;
   let inboxRequests = 0;
-  await page.route(
-    (url) =>
-      url.pathname === "/api/v2/asks" && url.searchParams.getAll("include").includes("thread"),
-    async (route) => {
-      inboxRequests += 1;
-      if (inboxRequests === 1) {
-        const response = await route.fetch();
-        const body = (await response.json()) as Result<"/api/v2/asks", "get">;
-        staleClaimant = body.items?.find((row) => row.id === ask.id)?.thread?.claimant;
-        firstFetched.resolve();
-        await releaseFirst.promise;
-        await route.fulfill({ response });
-        return;
-      }
-      await route.fallback();
+  await page.route(inboxRead, async (route) => {
+    inboxRequests += 1;
+    if (inboxRequests === 1) {
+      const response = await route.fetch();
+      const body = (await response.json()) as Result<"/api/v2/asks", "get">;
+      staleClaimant = body.items?.find((row) => row.id === ask.id)?.thread?.claimant;
+      firstFetched.resolve();
+      await releaseFirst.promise;
+      await route.fulfill({ response });
+      return;
     }
-  );
+    await route.fallback();
+  });
   const streamOpened = page.waitForEvent(
     "websocket",
     (socket) => new URL(socket.url()).pathname === "/ws/live"

@@ -34,6 +34,7 @@ import {
 import { askCard, askControls, backToList, inboxList, inboxPane, inboxRow } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { inboxRead } from "./pick-writes";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import { type BrowserContext, expect, type Locator, test } from "./test";
@@ -48,10 +49,6 @@ const session = {
   },
   as: "agent" as const,
 };
-
-/** The Inbox's own read (`getInbox`): the open asks with each one's thread and the reader's
- *  mark, every page of them. */
-const INBOX_READ = /\/api\/v2\/asks\?(.*&)?include=thread(&|$)/;
 
 /** What the Inbox's read answers `context`'s reader now, whole as the server sends it: the body
  *  a held read answers in place of the server's once the server has moved past it. */
@@ -267,7 +264,7 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
   // Only the first response is held on the pre-event snapshot; a refresh the client issues
   // after the event reaches the real server, exactly as a browser's would.
   let heldFirstInbox = false;
-  await page.route(INBOX_READ, async (route) => {
+  await page.route(inboxRead, async (route) => {
     if (heldFirstInbox) {
       await route.continue();
       return;
@@ -319,13 +316,14 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
   const releaseList = Promise.withResolvers<void>();
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
-    if (INBOX_READ.test(request.url())) inboxReads += 1;
-    if (new URL(request.url()).pathname === `/api/v2/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
+    const url = new URL(request.url());
+    if (inboxRead(url)) inboxReads += 1;
+    if (url.pathname === `/api/v2/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
   });
   await page.goto("/");
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
   inboxReads = 0;
-  await page.route(INBOX_READ, async (route) => {
+  await page.route(inboxRead, async (route) => {
     if (!holdInbox) {
       await route.fallback();
       return;
@@ -1209,7 +1207,7 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
     );
     // The gap's whole-cache refresh refetches the inbox list; once that has answered, and the held
     // credential list has been asked again, every refetch the gap started is on the wire.
-    const refreshed = page.waitForResponse((response) => INBOX_READ.test(response.url()));
+    const refreshed = page.waitForResponse((response) => inboxRead(new URL(response.url())));
     forceGap = true;
     await disconnectLiveSockets();
     // The jump repeats because the 1012 close may not have reached the page when the first one
@@ -1683,7 +1681,7 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
   const secondRequested = Promise.withResolvers<void>();
   const releaseSecond = Promise.withResolvers<void>();
   const releaseRest = Promise.withResolvers<void>();
-  await page.route(INBOX_READ, async (route) => {
+  await page.route(inboxRead, async (route) => {
     inboxLoads += 1;
     if (inboxLoads === 1) {
       secondRequested.resolve();

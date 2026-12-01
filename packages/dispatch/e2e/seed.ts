@@ -115,6 +115,13 @@ export function sqlLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
+/** A `timestamptz` column as the payload of an event spells a time: UTC, in microseconds
+ *  (`created_at` of `model.CommentEventPayload`), as `e2e/scale-seed.ts` and
+ *  `e2e/decision-bodies.ts` write the events they seed. */
+export function payloadTime(column: string): string {
+  return `to_char(${column} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+}
+
 export async function insertExternalLink(issueKey: string, url: string): Promise<void> {
   await sql(
     `INSERT INTO issue_external_links (issue_key, url, kind) VALUES (${sqlLiteral(issueKey)}, ${sqlLiteral(url)}, 'url')`

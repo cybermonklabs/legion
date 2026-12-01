@@ -32,6 +32,7 @@ import {
   runClockUntil,
   watchWrites,
 } from "./keyed-writes";
+import { inboxRead } from "./pick-writes";
 import { hasReadingPane } from "./reading-pane";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -314,12 +315,7 @@ test.describe("inbox selection", () => {
       // carries: a snooze's event names no ask.
       const inboxReads: string[] = [];
       page.on("request", (request) => {
-        const url = new URL(request.url());
-        if (
-          request.method() === "GET" &&
-          url.pathname === "/api/v2/asks" &&
-          url.searchParams.getAll("include").includes("thread")
-        ) {
+        if (request.method() === "GET" && inboxRead(new URL(request.url()))) {
           inboxReads.push(request.url());
         }
       });

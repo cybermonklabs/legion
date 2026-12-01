@@ -77,7 +77,7 @@ import { asPlanner, pause, plannerActor } from "./issue-layout-seed-support";
 import { planDocument, specDocument, verificationDocument } from "./issue-layout-seed-text";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
-import { sqlLiteral } from "./seed";
+import { payloadTime, sqlLiteral } from "./seed";
 
 /** The project the three copies stand in, which holds nothing else. */
 const PROJECT = "SCALE";
@@ -320,7 +320,7 @@ async function writeComments(key: string, shape: CopyShape): Promise<WrittenComm
       'body', w.body, 'anchor', null, 'reply_to', w.reply_to::text, 'answers', w.answers::text,
       'ask_id', null, 'turn', null, 'resolved', false, 'resolved_by', null, 'resolved_at', null,
       'edited_at', null, 'deleted_at', null, 'deleted_by', null, 'suggestion', null,
-      'created_at', to_char(w.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+      'created_at', ${payloadTime("w.created_at")},
       'mentions', '[]'::jsonb, 'deliveries', '[]'::jsonb, 'reply_block', null,
       'artifact_name', '', 'suppress_route', false
     ) || case when w.reply_to is null then '{}'::jsonb

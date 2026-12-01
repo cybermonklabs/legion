@@ -16,6 +16,7 @@ import {
   getIssueArtifactText,
 } from "./api";
 import { documentEditor, openSpec, typeAtEnd } from "./editor";
+import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { pastePicture } from "./sends";
 import { sessionIds } from "./session-ids";
@@ -57,15 +58,8 @@ async function expectFullSize(page: Page, caption: string, src: string): Promise
   return lightbox;
 }
 
-/** The server's answer to the next `method` request to `path`; a row checks it is a success with
- *  `expectSucceeded`, so a refusal fails naming its status rather than timing out. */
-function answerTo(page: Page, method: string, path: string) {
-  return page.waitForResponse(
-    (response) =>
-      response.request().method() === method && new URL(response.url()).pathname === path
-  );
-}
-
+/** The server's answer to a request (`answerTo`, e2e/keyed-writes.ts), which a row checks is a
+ *  success, so a refusal fails naming its status rather than timing out. */
 async function expectSucceeded(answer: Promise<Response>): Promise<Response> {
   const response = await answer;
   expect(
