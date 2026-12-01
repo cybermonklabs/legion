@@ -53,8 +53,8 @@ func plantedCopiedDispatchCode(err error) bool {
 		t.Fatal(err)
 	}
 	rows := readBoundaryCodes(fset, ".", pkg)
-	// The planted file's compares of a copied status (line 8) and of a copied Dispatch code (line 15).
-	for _, line := range []int{8, 15} {
+	// The planted file's compares of a copied status (line 9) and of a copied Dispatch code (line 17).
+	for _, line := range []int{9, 17} {
 		prefix := fmt.Sprintf("%s %s:%d:", path, file, line)
 		found := false
 		for _, row := range rows {
