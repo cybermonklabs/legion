@@ -1,28 +1,153 @@
+//go:build linux
+
 package launcher
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// R6 of #5285: where no role process runs in an issue pod, the pod's launcher reads
-// the issue workspace for the daemon, with the count a role's shim makes (workspace.ReadWork). The
-// launcher's hello says it answers the read, and it answers on the connection the daemon asked
-// through: a clean workspace reads as no work, and a change in the working copy reads as work, the
-// changed working-copy commit counted.
+// workspaceReadEnv carries TestWorkspaceReadHelper's plan, and marks the helper child TestMain runs
+// with no guard of its own (helperChildVariables, main_test.go).
+const workspaceReadEnv = "LEGION_LAUNCHER_WORKSPACE_READ"
+
+func init() {
+	helperChildVariables = append(helperChildVariables, workspaceReadEnv)
+}
+
+// workspaceReadHelperPlan is what the read of a case is given on the command line in a pod: the
+// cover, the workspace, the budget and the scope the read is made in, and the root the image's own
+// paths are taken from, which the child must be told since it is a process of its own.
+type workspaceReadHelperPlan struct {
+	Cover      RoleCover `json:"cover"`
+	Dir        string    `json:"dir"`
+	BudgetMs   int64     `json:"budgetMs"`
+	AllHeads   bool      `json:"allHeads"`
+	SystemRoot string    `json:"systemRoot"`
+}
+
+// useContainedWorkspaceRead has the launcher's workspace reads of a case run as the pod runs them,
+// in the read's own namespace (workspaceReadInNamespace), with the test binary re-entered as the
+// subcommand since a test binary is not `legion`, as the deleter's cases re-enter it.
+func useContainedWorkspaceRead(t *testing.T) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := workspaceReadLaunch
+	workspaceReadLaunch = func(cover RoleCover, dir string, budget time.Duration, allHeads bool) ([]string, []string, error) {
+		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, Dir: dir, BudgetMs: budget.Milliseconds(), AllHeads: allHeads, SystemRoot: roleSystemRoot})
+		if err != nil {
+			return nil, nil, err
+		}
+		return append([]string{self}, reentry(t, "TestWorkspaceReadHelper")...), []string{workspaceReadEnv + "=" + string(body)}, nil
+	}
+	t.Cleanup(func() { workspaceReadLaunch = previous })
+}
+
+// TestWorkspaceReadHelper is the read itself, as `legion launcher workspace-read` runs it: the
+// launcher clones it into namespaces of its own, and it reads what it would have been given on the
+// command line from its environment. It exits rather than returning, so nothing of the test
+// framework is written on the standard output its answer goes down.
+func TestWorkspaceReadHelper(t *testing.T) {
+	// Not parallel: a helper child, run in a process of its own; here it returns at once.
+	body := os.Getenv(workspaceReadEnv)
+	if body == "" {
+		return
+	}
+	var plan workspaceReadHelperPlan
+	if err := json.Unmarshal([]byte(body), &plan); err != nil {
+		fmt.Fprintln(os.Stderr, "workspace-read: what this read was given:", err)
+		os.Exit(2)
+	}
+	roleSystemRoot = plan.SystemRoot
+	if err := WorkspaceRead(plan.Cover, plan.Dir, time.Duration(plan.BudgetMs)*time.Millisecond, plan.AllHeads, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	exitHelper(t)
+}
+
+// readFixture is an issue's workspace and its shared clone where provisioning lays them out
+// (layIssueDisk, in workspace_all_heads_test.go, which the all-head rows build on every platform
+// the module is vetted for), under a scratch directory a read's namespace leaves as it is (it
+// covers the temporary directories), with one commit pushed to its origin: the shape the read's
+// guards hold a workspace to.
+type readFixture struct {
+	root, clone, ws string
+	run             fixturegit.Runner
+}
+
+func newReadFixture(t *testing.T, root, home string) readFixture {
+	t.Helper()
+	run := fixturegit.Isolated(t, home)
+	clone, ws := layIssueDisk(t, run, root)
+	return readFixture{root: root, clone: clone, ws: ws, run: run}
+}
+
+func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
+	requireRoleNamespaces(t)
+	useContainedWorkspaceRead(t)
+	root := namespaceScratch(t, "")
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newReadFixture(t, root, home)
+	tree := f.run.Run(f.clone, "git", "rev-parse", "refs/remotes/origin/main^{tree}")
+	side := f.run.Run(f.clone, "git", "commit-tree", tree, "-m", "unpublished pause work")
+	f.run.Run(f.clone, "git", "update-ref", "refs/archive/paused", side)
+	conn := newFleetOf(t, Config{Workspace: f.ws}, "tester").role("tester")
+	read := func(id string, allHeads bool) shimwire.WorkspaceWorkResult {
+		t.Helper()
+		reply := conn.answer(shimwire.WorkspaceWork{ID: id, Issue: "LEGION-208", TimeoutMs: 120_000, AllHeads: allHeads})
+		got, ok := reply.(shimwire.WorkspaceWorkResult)
+		if !ok || got.ID != id {
+			t.Fatalf("workspace read %s returned %#v", id, reply)
+		}
+		return got
+	}
+	launch := workspaceReadLaunch
+	workspaceReadLaunch = func(cover RoleCover, dir string, budget time.Duration, _ bool) ([]string, []string, error) {
+		return launch(cover, dir, budget, false)
+	}
+	refused := read("different-scope", true)
+	workspaceReadLaunch = launch
+	if refused.OK || refused.Error == "" {
+		t.Fatalf("ordinary child answer to a pause-held workspace read = %+v, want refusal", refused)
+	}
+	if got := read("ordinary", false); !got.OK || got.Count != 0 {
+		t.Fatalf("ordinary workspace read = %+v, want no working-copy changes", got)
+	}
+	if got := read("pause", true); !got.OK || got.Count != 1 || len(got.Commits) != 1 || got.Commits[0] != side {
+		t.Fatalf("pause-held workspace read = %+v, want unpublished commit %s", got, side)
+	}
+}
+
+// Where no role's shim reads it, an issue pod's launcher reads the issue workspace for
+// the daemon, with the count a role's shim makes (workspace.ReadWork). The launcher's hello says it
+// answers the read, and it answers on the connection the daemon asked through: a clean workspace
+// reads as no work, and a change in the working copy reads as work, the changed working-copy commit
+// counted. The read runs as the pod runs it, in its own namespace (useContainedWorkspaceRead), so
+// this case needs a role's namespaces (requireRoleNamespaces), which CI's daemon-go job has.
 //
 // The repository's and the workspace's configuration are a role's to write, and the launcher holds
 // every role's launcher token, so the read runs no program that any configuration names, whichever
@@ -47,12 +172,14 @@ import (
 // as for any read that cannot be made.
 func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (the fixture's home and PATH).
+	requireRoleNamespaces(t)
 	for _, tool := range []string{"git", "jj"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Fatalf("this row drives the real %s, which the worker image and CI both install: %v", tool, err)
 		}
 	}
-	root := t.TempDir()
+	useContainedWorkspaceRead(t)
+	root := namespaceScratch(t, "")
 	home := filepath.Join(root, "home")
 	bin := filepath.Join(root, "bin")
 	for _, dir := range []string{home, bin} {
@@ -89,8 +216,8 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	run := fixturegit.Isolated(t, home)
-	clone, ws := layIssueDisk(t, run, root)
+	fixture := newReadFixture(t, root, home)
+	run, clone, ws := fixture.run, fixture.clone, fixture.ws
 	// The working copy is signed, empty and undescribed, so it is no work and a snapshot that
 	// rewrites it would sign the rewrite where the configuration says so.
 	run.Run(ws, "jj", "--config=signing.backend=gpg", "--config=signing.backends.gpg.program="+okSigner, "sign", "-r", "@", "-R", ws)
@@ -115,13 +242,15 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 		}
 	}
 
-	g := newSessionRig(t, Config{Workspace: ws})
-	if !g.roleConn.hello.ReadsWorkspace {
-		t.Fatalf("hello = %#v, want it to say the launcher reads a workspace", g.roleConn.hello)
+	// An issue pod's launcher, the one launcher that reads an issue's workspace (it runs a roles
+	// directory, whose cover the read's namespace is built over).
+	conn := newFleetOf(t, Config{Workspace: ws}, "tester").role("tester")
+	if !conn.hello.ReadsWorkspace {
+		t.Fatalf("hello = %#v, want it to say the launcher reads a workspace", conn.hello)
 	}
 	answer := func(id string) shimwire.WorkspaceWorkResult {
 		t.Helper()
-		got, ok := g.roleConn.answer(shimwire.WorkspaceWork{ID: id, Issue: "LEGION-208", TimeoutMs: 120_000}).(shimwire.WorkspaceWorkResult)
+		got, ok := conn.answer(shimwire.WorkspaceWork{ID: id, Issue: "LEGION-208", TimeoutMs: 120_000}).(shimwire.WorkspaceWorkResult)
 		if !ok || got.ID != id {
 			t.Fatalf("the launcher answered %#v, want the result of %s", got, id)
 		}
@@ -188,33 +317,90 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 	ran()
 }
 
-// layIssueDisk lays an issue pod's disk out under root where provisioning lays it out
-// (workspace.Location), since the read's guards derive the shared clone from the workspace's place
-// in that layout: a bare origin whose main holds one commit, which adds base.txt; the shared clone
-// of it, colocated with jj; and the issue's jj workspace beside it, on main. run runs each command.
-func layIssueDisk(t *testing.T, run fixturegit.Runner, root string) (clone, ws string) {
-	t.Helper()
-	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "legion-208")
+// The read's guards and jj's read are two steps, and a role running beside the read can write a
+// configuration jj loads between them, so a program that configuration names runs wherever the
+// read's jj runs. Here that program is the jj itself, a stand-in first on PATH, which runs exactly
+// where the read's jj runs, with its environment: it tries to read a role's launcher token, which
+// the launcher holds and no role may read, to write under the volume's reviews directory, where
+// the reviewer's own clone is, to unmount the cover over the roles directory, and to read the token
+// again, and writes what it managed. The read in its own namespace reaches none of it: the roles
+// directory and the reviews directory are covered, so what it writes there never reaches the
+// volume, and the stand-in, in the role's own user namespace nested in the read's, can unmount no
+// cover. The control is the in-launcher read (readWith through the pid guard's start, which the
+// roles-dir launcher made before this and the single-role launcher still makes), with the same
+// stand-in, in the launcher's own namespace: it reads the token and writes the reviews directory.
+func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
+	// Not parallel: it sets PATH for the whole process.
+	requireRoleNamespaces(t)
+	useContainedWorkspaceRead(t)
+	root := namespaceScratch(t, "")
+	fixture := newReadFixture(t, root, filepath.Join(root, "home"))
+	fleet := newFleetOf(t, Config{Workspace: fixture.ws}, "tester")
+	token := filepath.Join(fleet.rolesDir, "tester", RoleLauncherDir, LauncherTokenFile)
+	reviews, err := workspace.ReviewRootOf(fixture.ws)
 	if err != nil {
 		t.Fatal(err)
 	}
-	origin, seed := filepath.Join(root, "origin"), filepath.Join(root, "seed")
-	clone, ws = located.Clone, located.Dir
-	for _, dir := range []string{filepath.Dir(clone), filepath.Dir(ws)} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run.Run(root, fixturegit.InitBare(origin, "main")...)
-	run.Run(root, fixturegit.InitWorkTree(seed, "main")...)
-	if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o644); err != nil {
+	if err := os.MkdirAll(reviews, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	run.Run(seed, "git", "add", "base.txt")
-	run.Run(seed, "git", "commit", "--quiet", "-m", "base")
-	run.Run(seed, "git", "push", "--quiet", origin, "main")
-	run.Run(root, "git", "clone", "--quiet", "--no-local", origin, clone)
-	run.Run(clone, fixturegit.JJInit(clone, true)...)
-	run.Run(clone, "jj", "workspace", "add", ws, "--name", "legion-208", "--revision", "main", "-R", clone)
-	return clone, ws
+	planted := filepath.Join(reviews, "planted")
+	bin, reach := filepath.Join(root, "bin"), filepath.Join(root, "reach")
+	standIn := filepath.Join(bin, "jj")
+	script := "#!/bin/sh\n{\n  echo \"uid $(id -u)\"\n" +
+		"  if cat '" + token + "' >/dev/null 2>&1; then echo 'read the token'; fi\n" +
+		"  if echo planted > '" + planted + "' 2>/dev/null; then echo 'wrote under the reviews directory'; fi\n" +
+		"  if umount '" + fleet.rolesDir + "' 2>/dev/null; then echo 'unmounted the cover'; fi\n" +
+		"  if cat '" + token + "' >/dev/null 2>&1; then echo 'read the token after'; fi\n" +
+		"} >> '" + reach + "'\nexit 1\n"
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := testexec.WriteFile(standIn, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	reached := func(what string) string {
+		t.Helper()
+		body, err := os.ReadFile(reach)
+		if err != nil {
+			t.Fatalf("%s: the stand-in jj wrote nothing (%v), so this row read nothing", what, err)
+		}
+		if err := os.Remove(reach); err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+
+	got, ok := fleet.role("tester").answer(shimwire.WorkspaceWork{ID: "planted", Issue: "LEGION-208", TimeoutMs: 120_000}).(shimwire.WorkspaceWorkResult)
+	if !ok || got.OK {
+		t.Fatalf("the read whose jj is the stand-in answered %#v, want a read refused at jj's failure", got)
+	}
+	contained := reached("the contained read")
+	if !strings.Contains(contained, "uid "+fmt.Sprint(roleUID)) {
+		t.Errorf("the stand-in ran as %q in the contained read, want the role's own user %d", contained, roleUID)
+	}
+	for _, never := range []string{"read the token", "unmounted the cover"} {
+		if strings.Contains(contained, never) {
+			t.Errorf("in the contained read the stand-in jj %s:\n%s", never, contained)
+		}
+	}
+	if _, err := os.Stat(planted); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the contained read's stand-in wrote %s on the volume (%v), want its write left on the read's own cover", planted, err)
+	}
+
+	home := filepath.Join(root, "control-home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := readWith(context.Background(), procgroup.NoReaper, fixture.ws, home, time.Minute, false); err == nil {
+		t.Fatal("control: the in-launcher read whose jj is the stand-in answered, want it refused at jj's failure")
+	}
+	control := reached("the in-launcher read")
+	if !strings.Contains(control, "read the token") {
+		t.Fatalf("control: the stand-in run in the launcher's own namespace reached %q, want the token read, so this row could not see the reach", control)
+	}
+	if _, err := os.Stat(planted); err != nil {
+		t.Fatalf("control: the in-launcher read's stand-in left no %s (%v), so this row could not see a write to the reviews directory", planted, err)
+	}
 }

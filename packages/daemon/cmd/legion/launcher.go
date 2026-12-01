@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -17,13 +18,13 @@ import (
 // newLauncherCommand is PID 1 of an issue pod's one container, which serves every resident role,
 // or of the controller pod's one container, which serves its one role. It has no workflow policy:
 // it only authenticates to the daemon, once per role, and starts or stops that role's
-// worker-shim on daemon commands. It has two hidden subcommands of its own, which `legion
+// worker-shim on daemon commands. It has three hidden subcommands of its own, which `legion
 // launcher --help` does not offer and which this binary starts itself: `role-init`, the init of a
-// role's namespaces, and `volume-trim-delete`, the deleter one sweep of the pod's cache trimmer
-// makes its removals through. Run by hand, each refuses unless it is the init of a PID namespace
-// of its own (newRoleInitCommand, newVolumeTrimDeleteCommand). It takes no word of its own: a
-// word is a command under it or a usage error naming the word, a flag after it included
-// (wordFirst).
+// role's namespaces, `volume-trim-delete`, the deleter one sweep of the pod's cache trimmer makes
+// its removals through, and `workspace-read`, the launcher's read of the issue's workspace. Run by
+// hand, each refuses unless it is the init of a PID namespace of its own (newRoleInitCommand,
+// newVolumeTrimDeleteCommand, newWorkspaceReadCommand). It takes no word of its own: a word is a
+// command under it or a usage error naming the word, a flag after it included (wordFirst).
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "launcher --connect tcp://host:port --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--test-postgres] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url>]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir>)",
@@ -100,7 +101,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr))
 	return cmd
 }
 
@@ -190,6 +191,46 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 	cover := launcher.RoleCoverFlags(cmd.Flags())
 	cmd.RunE = runs(func(context.Context, []string) int {
 		if err := launcher.VolumeTrimDelete(cover(), os.Stdin, stdout); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	})
+	return cmd
+}
+
+const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--all-heads] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own)"
+
+// newWorkspaceReadCommand is `legion launcher workspace-read`, the launcher's third hidden
+// subcommand: the launcher's read of the issue's workspace, in a user, mount, PID and IPC
+// namespace of its own built over the cover a role's namespace is built over, where every path a
+// role's namespace covers — the roles directory with every role's launcher token among them — and
+// the volume's reviews directory beside the workspace are each an empty filesystem of its own and
+// each jj runs in the role's own user namespace nested in it, so no program a configuration names
+// that jj runs reads what no role may or writes the reviewer's clone. It writes its answer, one
+// JSON object, on its standard output (launcher.WorkspaceRead). With --all-heads it makes the read
+// of every head of a disk a project's pause holds unused in place of the read a role's shim makes,
+// and says in its answer which of the two it made.
+//
+// Run by hand in the container it refuses before it reads anything: it is not the init of a PID
+// namespace of its own. It takes no word, so a word is a usage error. Its own lines pass the URL
+// rule; stdout carries its answer to the launcher as written.
+func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
+	stderr = redact.Writer(stderr)
+	cmd := &cobra.Command{
+		Use:    strings.TrimPrefix(workspaceReadUsage, "usage: legion launcher "),
+		Short:  "the launcher's read of the issue's workspace, in a namespace of its own (the launcher runs it, never a person)",
+		Hidden: true,
+		Args:   noArguments,
+	}
+	// The same registration role-init and the deleter make, so the read is told the cover whole.
+	cover := launcher.RoleCoverFlags(cmd.Flags())
+	dir := cmd.Flags().String("workspace", "", "the issue's workspace to read, an absolute path")
+	budget := cmd.Flags().Int64("budget-ms", 0, "the read's budget in milliseconds, which its jj commands hold")
+	allHeads := cmd.Flags().Bool("all-heads", false, "read every head of the disk, as a pod a project's pause holds unused needs, in place of the read a role's shim makes")
+	cmd.Flags().Lookup("all-heads").Hidden = true
+	cmd.RunE = runs(func(context.Context, []string) int {
+		if err := launcher.WorkspaceRead(cover(), *dir, time.Duration(*budget)*time.Millisecond, *allHeads, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
