@@ -371,13 +371,13 @@ func TestDeepFamilyNeedsRunNumberBeforeStartingTools(t *testing.T) {
 
 func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"inputs":[]`, `"inputs":[{"family":"approved","path":"shards/sub/approved_{shard}.qnt","shards":16,
-		"depth":"deep","use":"tlc-main","timeout":"75m","generate":["generate","data/source.txt","{shard}","unrelated.txt"]},
+		"depth":"deep","use":"tlc-main","timeout":"75m","generate":["generate","data/source.txt","data/{shard}.json","unrelated.txt"]},
 		{"family":"root","path":"approved_{shard}.qnt","shards":16,"depth":"deep","use":"tlc-main","timeout":"75m"}]`, 1)
 	root := runRepo(t, catalog)
 	if err := os.Mkdir(filepath.Join(root, "data"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"generate", "data/source.txt"} {
+	for _, path := range []string{"generate", "data/source.txt", "data/3.json", "data/16.json"} {
 		if err := os.WriteFile(filepath.Join(root, path), nil, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -390,7 +390,18 @@ func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 	for _, tc := range []struct {
 		path string
 		want int
-	}{{"shards/sub/approved_3.qnt", 1}, {"generate", 1}, {"data/source.txt", 1}, {"shards/elsewhere.qnt", 0}, {"unrelated.txt", 0}} {
+	}{
+		{"shards/sub/approved_3.qnt", 1},
+		{"shards/sub/other.qnt", 1},
+		{"approved_3.qnt", 1},
+		{"approved_16.qnt", 0},
+		{"generate", 1},
+		{"data/source.txt", 1},
+		{"data/3.json", 1},
+		{"data/16.json", 0},
+		{"shards/elsewhere.qnt", 0},
+		{"unrelated.txt", 0},
+	} {
 		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
 			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
 		}
