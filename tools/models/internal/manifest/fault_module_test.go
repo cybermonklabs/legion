@@ -44,7 +44,7 @@ func TestFaultModuleRefusesADepthWithExhaustive(t *testing.T) {
 	f.refused("depths.ci.faults", "a depth with exhaustive runs each fault as a patch, so it takes no fault module")
 }
 
-// Without exhaustive, deep would pass the other refusals, and then no depth would run a fault's patch.
+// Without exhaustive, deep would pass the other refusals, and then no scheduled depth would run a fault's patch.
 func TestFaultModuleRefusesTheDeepDepth(t *testing.T) {
 	f := newFixture(t)
 	f.addFaultModule(faultModuleSource)
@@ -54,12 +54,12 @@ func TestFaultModuleRefusesTheDeepDepth(t *testing.T) {
 }
 
 // deep leaves out a property it does not check, and with it the property's faults, so a fault the ci
-// module decides would have its patch run at no depth.
+// module decides would have its patch run at no scheduled depth.
 func TestFaultModuleRefusesAFaultWhosePropertyDeepDoesNotCheck(t *testing.T) {
 	f := newFixture(t)
 	f.addFaultModule(faultModuleSource)
 	f.prop(0)["depths"] = []string{"ci"}
-	f.refused("faults[0]", "depths.ci.faults would decide fault no-guard, so its patch would run at no depth, since deep does not check its property mutex")
+	f.refused("faults[0]", "depths.ci.faults would decide fault no-guard, so its patch would run at no scheduled depth, since deep does not check its property mutex")
 }
 
 func TestFaultModuleRefusesADepthWithoutSimulate(t *testing.T) {

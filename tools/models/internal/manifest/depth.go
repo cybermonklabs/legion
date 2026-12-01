@@ -357,7 +357,7 @@ func (v validator) faultModule(value any, facts modelFacts, depth, field string)
 			continue
 		}
 		if !p.ChecksAt("deep") {
-			return v.error(fmt.Sprintf("faults[%d]", j), fmt.Sprintf("%s would decide fault %s, so its patch would run at no depth, since deep does not check its property %s", field, f.name, f.violates))
+			return v.error(fmt.Sprintf("faults[%d]", j), fmt.Sprintf("%s would decide fault %s, so its patch would run at no scheduled depth, since deep does not check its property %s", field, f.name, f.violates))
 		}
 		witness := FaultWitness(f.name)
 		if other, ok := faultOf[witness]; ok {
