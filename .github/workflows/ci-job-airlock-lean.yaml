@@ -11,11 +11,12 @@ name: CI job airlock-lean
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 #
-# The mutants step and the Postgres its request-state mutants need run behind a filter of their
-# own, airlock_mutants, which names the mutant patches, the script and the packages their tests
-# are in: a mutant can fail for a real reason only when one of those changes, and the step is the
-# longest run of the job. A step of a called workflow cannot read `needs.changes.outputs.<name>`,
-# so ci.yaml's calling job hands this file the list of the filters that matched, `matched-filters`
+# The mutants step, the Postgres its request-state mutants need and the go-envoy-test restore its
+# packages' tests read run behind a filter of their own, airlock_mutants, which names the mutant
+# patches, the script and the packages their tests are in: a mutant can fail for a real reason
+# only when one of those changes, and the step is the longest run of the job. A step of a called
+# workflow cannot read `needs.changes.outputs.<name>`, so ci.yaml's calling job hands this file the
+# list of the filters that matched, `matched-filters`
 # (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates), and each gated step reads its
 # own filter out of it.
 on:
@@ -77,13 +78,15 @@ jobs:
       # The go tests below, the mutants step's among them, run under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-      # go-envoy-test, the envoy module's family that envoy-go's jobs fill: the mutants step tests
-      # internal/cipher/proxy, policy and requests, which import third-party modules (pgx, the AWS
-      # SDK, go-jose), in a copy of the module per mutant. The proxyrules runs import only the
-      # standard library, internal/fold and testprereq. The gotestsum install uses no Actions
+      # go-envoy-test, the envoy module's family that envoy-go's jobs fill, restores only for the
+      # mutants step, under that step's own `if:`, since that step is the one that needs the
+      # third-party modules: it tests internal/cipher/proxy, policy and requests, which import pgx,
+      # the AWS SDK and go-jose, in a copy of the module per mutant. The proxyrules runs import only
+      # the standard library, internal/fold and testprereq. The gotestsum install uses no Actions
       # cache: it fetches the release tarball its .github/ci-tools.yaml row pins.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"airlock_mutants"')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
