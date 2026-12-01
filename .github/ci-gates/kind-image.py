@@ -7,7 +7,11 @@
 # but for worker-image.yaml, which runs the other build and none of this one. That file's `!`
 # patterns are what the build's .dockerignore and its COPY lines leave out of those roots, and
 # each Read below leaves them out too. .github/scripts/check-image-trigger-paths.sh proves the
-# kind filter covers every file this build reads, as it proves worker_image does. The one input
+# kind filter covers every file this build reads that its walk lists, as it proves worker_image's.
+# That walk (workflow_paths.walk) passes over a symlink to a directory, and the build copies each
+# link of packages/claude-envoy/skills/ with what it leads to; the filter selects those links
+# because the engine's file list keeps every symlink git tracks (ci_filter_coverage.repo_files),
+# and ci-router-outputs.test.sh's kind rows hold one of them. The one input
 # no Dockerfile line names, scripts/daemon-contract-order.sh, which the action's contract_order
 # step runs, is read here by name: that check's COMPUTED_BUILD_INPUTS keys an entry on a job of a
 # workflow, and an entry for ci.yaml's kind-image would refuse every fixture router of its

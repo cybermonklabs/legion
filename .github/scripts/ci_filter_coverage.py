@@ -1070,9 +1070,13 @@ def repo_files() -> list:
     and a build output, which no diff ever carries, does not. They are the ones git listed before
     the engine was imported (TREE_FILES), where check-ci-filters.sh read them: go commands run while
     the table loads (start_early), and a file one of them wrote, which that run then fails for,
-    would otherwise count among them. Where nothing read them first, git lists them now."""
+    would otherwise count among them. Where nothing read them first, git lists them now. A symlink
+    is one of them whatever it points at: git tracks the link itself, so a change that adds,
+    removes or retargets it is a changed path, and a build that copies the link copies what it
+    leads to (packages/claude-envoy/skills/, whose links lead to directories, which is_file
+    follows and refuses)."""
     files = TREE_FILES if TREE_FILES is not None else git_files()
-    return sorted({f for f in files if f and (REPO / f).is_file()})
+    return sorted({f for f in files if f and ((REPO / f).is_symlink() or (REPO / f).is_file())})
 
 
 def git_files() -> list:
