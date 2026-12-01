@@ -16,7 +16,11 @@
 import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
 
 import type { RecordResponse } from "../web/src/api/types";
-import type { Preset } from "../web/src/features/issue-page/page-words";
+import {
+  CONTROL_LABELS,
+  type Preset,
+  STATE_LINES,
+} from "../web/src/features/issue-page/page-words";
 import { REF_PREVIEW_CARD_ID } from "../web/src/features/refs/ref-preview-card";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
 import { expectTimeout } from "./expect-timeout";
@@ -416,9 +420,43 @@ const dashboardTilesOpen: LayoutState = {
 
 const STATE_WAIT = { timeout: expectTimeout };
 
+/** Opens the new page's Details and waits until every pull request it draws has drawn its checks,
+ *  or says that GitHub could not be read. A pull request's reads are chained (`GitHubLink.tsx`:
+ *  the pull request, then its check runs, then its workflow runs), and on a page whose main thread
+ *  is busy the next read of the chain can start well after the last one ended: a reading taken
+ *  before then measures Details half drawn, and a recording row that leaves the document then
+ *  keeps the chain's last read with no body. */
 export async function openNewIssueDetails(page: Page): Promise<void> {
   await page.getByTestId("issue-details-control").click(STATE_WAIT);
-  await page.locator('[data-testid="desktop-margin-shell"][data-details]').waitFor(STATE_WAIT);
+  const details = page.locator('[data-testid="desktop-margin-shell"][data-details]');
+  await details.waitFor(STATE_WAIT);
+  await expect
+    .poll(
+      () =>
+        details.evaluate(
+          (box, words) =>
+            [...box.querySelectorAll("a[href]")]
+              .filter((link) =>
+                /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(
+                  link.getAttribute("href") ?? ""
+                )
+              )
+              .filter((link) => {
+                const text = link.textContent ?? "";
+                return !text.includes(words.checks) && !text.includes(words.unreadable);
+              })
+              .map((link) => link.getAttribute("href")),
+          {
+            checks: `${CONTROL_LABELS.github_checks}:`,
+            unreadable: STATE_LINES.github_unreadable,
+          }
+        ),
+      {
+        message: "every pull request Details draws has drawn its checks",
+        timeout: expectTimeout,
+      }
+    )
+    .toEqual([]);
 }
 
 const issueDetailsOpenNew: LayoutState = {
