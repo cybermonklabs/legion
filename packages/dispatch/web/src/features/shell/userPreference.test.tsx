@@ -174,7 +174,7 @@ function readView(stored: string | null): "board" | "list" {
 /** Each preference's key for alice, written out, so a key that changed its form fails here. */
 const ALICE_KEYS: Record<UserPreference, string> = {
   "inbox.folded-groups": "dispatch.inbox.folded-groups:alice",
-  "inbox.pane-width": "dispatch.inbox.pane-width:alice",
+  "inbox.list-width": "dispatch.inbox.list-width:alice",
   "inbox.thread-order": "dispatch.inbox.thread-order:alice",
   "issue.details": "dispatch.issue.details:alice",
   "issue.margin-sections": "dispatch.issue.margin-sections:alice",

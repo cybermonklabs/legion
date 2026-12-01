@@ -21,7 +21,7 @@ import {
 } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { viewChoice } from "./inbox-view";
-import { PHONE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { verticalOrder } from "./threads-order";
@@ -33,10 +33,11 @@ import { asUser } from "./users";
  * the screen reverses its replies and moves its reply box to the other end, with no page load
  * and no scroll, and a fold the reader opened stays open. This holds for a comment thread, an
  * issue message thread and an open ask's thread in the reading pane at 1440 px, and for each of
- * them in the reading view that takes the list's place at 768 px and in the phone layout 2 px
- * below it. The reading view hides the Inbox's header, View with it, so there a second tab of the
- * same browser picks the order while the first shows the thread. An open ask's box is its answer
- * box, which sits where a reply box would.
+ * them in the phone layout's reading view, which takes the list's place below the split width,
+ * at its widest (2 px below the split) and at a phone's 390 px. The reading view hides the
+ * Inbox's header, View with it, so there a second tab of the same browser picks the order while
+ * the first shows the thread. An open ask's box is its answer box, which sits where a reply box
+ * would.
  * The pick leaves the View menu open. On the phone's list, View is inside Inbox options.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
@@ -335,16 +336,17 @@ test("the thread order switch reorders the open thread with no reload", async ({
       await switchBothWays(page, page, thread);
     }
 
-    // Below 1280 px the opened row's reading view hides the Inbox's header, View with it, at
-    // both widths. The first tab keeps the thread open while a second tab of the same signed-in
-    // browser picks the order in its own View menu at 1440 px. Its read marks are held too, so
-    // the row its reading column selects marks nothing read under the first tab.
+    // Below the split width the opened row's reading view, under its one strip, hides the Inbox's
+    // header, View with it, at both widths. The first tab keeps the thread open while a second
+    // tab of the same signed-in browser picks the order in its own View menu at 1440 px. Its read
+    // marks are held too, so the row its reading column selects marks nothing read under the first
+    // tab.
     const writer = await alice.newPage();
     await holdReadMarks(writer);
     await writer.setViewportSize({ height: 900, width: 1440 });
     await writer.goto("/");
     await expect(inboxList(writer)).toBeVisible();
-    for (const width of [PHONE_WIDTH, PHONE_WIDTH - 2]) {
+    for (const width of [PHONE_LAYOUT_WIDTH, 390]) {
       await page.setViewportSize({ height: 900, width });
       for (const [row, drawn] of paneThreads) {
         const thread = { ...drawn, name: `${drawn.name} at ${width} px` };
@@ -352,9 +354,7 @@ test("the thread order switch reorders the open thread with no reload", async ({
           await selectRow(page, row);
           const view = readingViewOf(page, row);
           await expect(inboxList(page)).toBeHidden();
-          await expect(view.locator("[data-inbox-reading-bar]")).toHaveCount(
-            width < PHONE_WIDTH ? 1 : 0
-          );
+          await expect(view.locator("[data-inbox-reading-bar]")).toHaveCount(1);
           await openFold(thread);
           await switchBothWays(page, writer, thread, view);
           await backToList(page);
