@@ -1,5 +1,4 @@
-import type { QueryFunctionContext } from "@tanstack/react-query";
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
@@ -8,38 +7,30 @@ import { issueAsksQueryOnPage, useNewIssuePageFreshness } from "../refs/referenc
 import type { MarginOwner } from "./useMarginItems";
 
 /**
- * Every anchored ask on the visible artifact. Document-owned asks arrive from the artifact
- * endpoint; issue-owned asks retain the single per-issue history query.
+ * Every anchored ask on the visible artifact. A document-owned margin reads them from the
+ * artifact endpoint; an issue-owned margin reads them through the one builder the page and a
+ * document's ask blocks share, so every surface reads the same asks under the same key, fetch and
+ * freshness on every page.
  */
 export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: string | undefined) {
   const freshness = useNewIssuePageFreshness();
-  // The issue's asks are the read the page takes them by, which a document's ask blocks take too.
-  const issueRead =
-    owner?.kind === "issue" ? issueAsksQueryOnPage(owner.key, freshness) : undefined;
-  const readIssueAsks = issueRead?.queryFn;
-  const query = useQuery({
-    enabled: owner !== undefined,
-    queryFn: () => {
-      if (owner === undefined) {
-        throw new Error("Answered asks require a margin owner.");
-      }
-      return owner.kind === "document"
-        ? api.listArtifactAsks(owner.artifactId, "all")
-        : api.listIssueAsks(owner.key, "all");
-    },
-    queryKey:
-      owner?.kind === "document"
-        ? ["artifact", owner.artifactId, "asks"]
-        : ["asks", owner?.kind === "issue" ? owner.key : undefined],
-    ...freshness,
-    ...(issueRead !== undefined && typeof readIssueAsks === "function"
-      ? {
-          queryKey: issueRead.queryKey,
-          queryFn: (context: QueryFunctionContext): AskWithTrees[] | Promise<AskWithTrees[]> =>
-            readIssueAsks({ ...context, queryKey: issueRead.queryKey }),
+  // The issue's asks are the read the page takes them by, which a document's ask blocks take too;
+  // a document's asks are the artifact endpoint's. Either read answers rows a reader reads as
+  // plain asks, so the margin takes both as `AskWithTrees`.
+  const read = queryOptions<AskWithTrees[], Error, AskWithTrees[], string[]>(
+    owner?.kind === "issue"
+      ? issueAsksQueryOnPage(owner.key, freshness)
+      : {
+          queryFn: () => {
+            if (owner === undefined) {
+              throw new Error("Answered asks require a margin owner.");
+            }
+            return api.listArtifactAsks(owner.artifactId, "all");
+          },
+          queryKey: ["artifact", owner?.artifactId ?? "", "asks"],
         }
-      : {}),
-  });
+  );
+  const query = useQuery({ enabled: owner !== undefined, ...freshness, ...read });
   const asks = useMemo(
     () =>
       owner?.kind === "document"
