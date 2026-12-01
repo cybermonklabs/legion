@@ -327,7 +327,7 @@ the CodeGraph CLI, the CodeGraph plugin, TypeScript and the two npm language ser
 ### The tools a role's own work needs
 
 The image carries the five clients above
-— `psql`, `redis-cli`, `sqlite3`, `nc` and `dig` — the PostgreSQL 18 server with `pgvector` and `/usr/local/bin/legion-testpg` ("A test database in the pod" below, where the roles container's launcher starts it), `unzip`, `xz`, `bzip2`, `pigz`, `zstd`, `yq`, `gcloud`, `bq`, `az`, `mise`, `tmux`, `busybox` and WebKit's host libraries (the list above), and for everything the image does not carry the one documented step is the pinned form of the three package runners it already has:
+— `psql`, `redis-cli`, `sqlite3`, `nc` and `dig` — the PostgreSQL 18 server with `pgvector`, `pg_textsearch` 1.3.1 and `/usr/local/bin/legion-testpg` ("A test database in the pod" below, where the roles container's launcher starts it), `unzip`, `xz`, `bzip2`, `pigz`, `zstd`, `yq`, `gcloud`, `bq`, `az`, `mise`, `tmux`, `busybox` and WebKit's host libraries (the list above), and for everything the image does not carry the one documented step is the pinned form of the three package runners it already has:
 `uvx`, `bunx` and `go run`, plus `uv run --with` where what a role needs is a library rather than a command.
 The two answer different halves of the question.
 The image answers the tools a role may not arrange for itself
@@ -352,7 +352,7 @@ Unpacking a package's files by hand is a separate question
 — and what rules it out is not the unpacking but the test the role's own skill states, in `skills/legion-worker/references/withheld-capability.md`, "What the withheld capability is, and what it is not":
 an extraction under that writable `$HOME` is outside the sanctioned form whatever a role scopes it to, and so is a client left where the role's later commands and its subagents resolve it, which is the withheld `operator-setup` capability (`packages/daemon/internal/capabilities/capabilities.go`).
 A test harness's own prefix on the issue's disk, reached by an absolute path or through a `PATH` its own script exports around its own commands, passes that test and is the role's own business
-— which is how the Dispatch browser suite's rootless Postgres with pgvector is stood up in a pod today.
+— which is how the Dispatch browser suite starts its own Postgres with `pgvector` and `pg_textsearch` in a pod.
 So a role wanting a client of its own on its `PATH` has the image, a pinned runner, or `uv run --with` for a library.
 The five priced options and their verdicts:
 
@@ -398,7 +398,7 @@ The worker image ships that skill, so a role reads it where it works, and a tool
 ### A test database in the pod
 
 A role whose change owes a Postgres test has one in its own pod.
-The image carries the PostgreSQL 18 server with `pgvector` beside the `psql` above
+The image carries the PostgreSQL 18 server with `pgvector` and `pg_textsearch` 1.3.1 beside the `psql` above
 — 18 is CI's version and Cloud SQL's — and `/usr/local/bin/legion-testpg`, whose `ensure` runs `initdb` if the data directory is empty, starts the server on loopback port 5433, and creates the DSN's login role and the database the DSN names, owned by that role.
 
 A deployment turns it on with `runtime.kubernetes.test_postgres: true`, a key of its own beside `pod` rather than inside it.
@@ -497,9 +497,12 @@ Then:
 - `legion-testpg ensure` refuses a DSN that carries a password or names a host that is not loopback, so a wrong deployment line logs a refusal instead of starting a server.
   It does not stop a test from using such a DSN; the skill rule does (`skills/legion-worker/references/tools.md`, "The database your tests use").
 
-- `template1` carries the `vector` extension, so every database made from it has pgvector, and the Dispatch browser suite runs on a database a role makes for it there (`createdb`, then `DATABASE_URL`).
+- The server preloads `pg_textsearch`, and `template1` carries the `vector` and `pg_textsearch` extensions, so every database made from it has both.
+  The Dispatch browser suite runs on a database a role makes for it there (`createdb`, then `DATABASE_URL`).
+  The server's `postgresql.conf.sample` also preloads `pg_textsearch` for harnesses that run their own `initdb`.
 
-- The image's own build runs `legion-testpg check` and a real `initdb`, start, `create database` and extension read as the runtime user, so a build whose server package or script stops working fails there rather than at every pod's start.
+- The image's build runs `legion-testpg check`, then starts a fresh cluster as the runtime user.
+  As the DSN's non-superuser, it creates a database, reads both extensions and the preload setting, and runs `CREATE EXTENSION IF NOT EXISTS pg_textsearch` as a migration would.
 
 - **Upgrading.**
   This release refuses one operator mount the release before it took: a `runtime.kubernetes.pod.volume_mounts[].mount_path` at `/var/run/legion/testpg.log` (or `/run/legion/testpg.log`, the same path through the image's link), where role-init now binds the server's log.

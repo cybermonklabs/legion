@@ -1144,8 +1144,9 @@ message prints (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/te
 test skips with it where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows, and its
 `docker run` line names the image by digest.
 
-In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18
+In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18 with `pgvector` and `pg_textsearch` 1.3.1
 ([A test database in the pod](kubernetes.md#a-test-database-in-the-pod)).
+The launcher preloads `pg_textsearch` and installs both extensions in `template1`, so new test databases already have them.
 
 A server of another major is not the same test: it can plan a statement another way.
 `internal/record`'s `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` passes on
