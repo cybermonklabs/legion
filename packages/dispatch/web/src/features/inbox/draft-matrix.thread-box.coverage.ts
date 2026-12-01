@@ -397,7 +397,21 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxPage | Inbox | form | <section className>", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage || allRows) ? …", { reason: REASONS[13] }),
-  ...answers("InboxBody | - | form | readingView || …", { reason: REASONS[13] }),
+  ...answers("InboxBody | - | form | phonePage && …", { reason: REASONS[13] }),
+  // On a phone over an opened item the selection bar holds the item's controls and the
+  // selection's Snooze and Dismiss in its own More (`phoneReading`), and a focus the strip or the
+  // list bar held moves to the bar's match as it appears: each draws or moves a control of a bar,
+  // and the reading view's `ReadingPane`, which holds the box, stays where it was.
+  ...answers("InboxBody | - | form | (phoneReading) ? …", { reason: REASONS[13] }),
+  ...answers("InboxBody | - | form | if (phoneReading)", { reason: REASONS[13] }),
+  ...answers(
+    "InboxBody | - | form | if (!phonePage || held.row !== paneRef.current?.dataset.inboxReadingRow) return …",
+    { reason: REASONS[13] }
+  ),
+  ...answers(
+    "InboxBody | - | form | if (bulkBarShown && phoneReading && match == null && held.matchingControl !== undefined && phoneItemControlsHost === null) return …",
+    { reason: REASONS[13] }
+  ),
   ...answers("InboxBody | - | form | (phonePage && index === 0 && !folded.has(band.key)) ? …", {
     reason: REASONS[13],
   }),
@@ -428,9 +442,6 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('InboxBody | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
-  ...answers('InboxBody | - | form | (mode === "reading" && paneSelection.id !== undefined) ? …', {
-    reason: REASONS[13],
-  }),
   // The selection bar's hand-off reads the row open in the reading view below the column's width
   // (`barOpenRow`) to choose where its landing goes, as the reading mode's branch above does: it
   // draws nothing, so no box moves with it.
