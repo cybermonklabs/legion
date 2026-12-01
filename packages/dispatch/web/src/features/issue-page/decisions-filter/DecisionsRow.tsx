@@ -183,7 +183,7 @@ export function DecisionsRow({
   return (
     <div
       aria-level={level}
-      className="relative my-0.5 min-w-0 outline-none"
+      className="relative min-w-0 outline-none"
       data-node-context={entry.kind === "named" ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""

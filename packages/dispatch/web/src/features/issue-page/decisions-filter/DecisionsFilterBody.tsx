@@ -1,5 +1,6 @@
 import {
   type FocusEvent,
+  Fragment,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
@@ -17,6 +18,7 @@ import {
   pageColumn,
   pageControlHeight,
   pageControlHitArea,
+  pageHairBg,
   textMutedOnCanvas,
 } from "../../../theme/classes";
 import {
@@ -48,6 +50,7 @@ import {
   ANSWER_LINES,
   CONTROL_LABELS,
   DECISIONS_WORDS,
+  FILTER_SIGNAL_WORDS,
   isReader,
   PRESET_NAMES,
   STATE_LINES,
@@ -59,6 +62,7 @@ import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { useTreeKeymap } from "../useTreeKeymap";
 import {
+  type FilterShown,
   FilterShownLine,
   filterShown,
   stateIn,
@@ -67,7 +71,7 @@ import {
 } from "../view-row-tools";
 import { DecisionsRow } from "./DecisionsRow";
 import { useDecisionsEntries } from "./decisions-entries";
-import { decisionsIndex } from "./decisions-index";
+import { type DecisionsIndexLine, decisionsIndex, type IndexedPart } from "./decisions-index";
 import {
   conversationPath,
   DECISIONS_PART_ORDER,
@@ -80,7 +84,7 @@ import { entryStanding } from "./entry-standing";
 
 /** Where each group the heading line names starts (`heading-line.tsx`): each part's element, the
  *  foot's included. */
-const PART_HEADS = "[data-decisions-body] [data-decisions-part]";
+const PART_HEADS = "[data-decisions-body] [data-group]";
 
 /** The three parts drawn under a heading of their own, in the view's order; the fourth, the
  *  foot, is headed by the control that unfolds it. */
@@ -90,23 +94,27 @@ const HEADED = ["open_questions", "review", "yours"] as const satisfies readonly
 const NOTHING = (): void => {};
 
 /**
- * The Decisions filter's body, drawn as the picture `page-v3-decisions-1440.png` and the
- * prototype's `.decs` draw it.
+ * The Decisions filter's body (dispatch://INFRA-6968's design part 5.6).
  *
- * It is one list in four parts, each under its own heading and in this order: the open
- * questions; the decisions that wait for the reader's review, each with Keep and Change; the
- * reader's decisions, newest first, where another person's entry stands too, with that person's
- * name on its row; and, folded at the foot, the agents' decisions that no statement rests on.
- * Which entry stands in which part is `decisions-parts.ts`, which is pure, read through the seam
- * (`decisions-entries.ts`); this draws it. A part that holds nothing is not drawn, and no
- * sentence explains the parts: their headings are the whole of it (R22). Before the parts
- * stands the node an address names where it is neither a question nor a decision, a comment
- * say, as a row with no heading and no count: the address outranks the view (`presets.ts`),
- * and the four parts stay all the list says. It is drawn the same at every width: the rows are
- * the outline's own (`DecisionsRow.tsx`). A part the reader turns on in the view row's Filter
- * menu (`?state=`, design part 5) leaves that part alone drawn (`decisions-states.ts`); the list
- * hands that menu its parts with their counts, and the heading line under the view row its parts
- * (`heading-line.tsx`).
+ * Above the list stands the view's header (`[data-view-header]`), which counts each part of root
+ * R2 that the view draws, each count a link to its part; a part the view does not draw is not
+ * counted, and the header holds no filter control. Under it stands one list in four parts, each
+ * with 32 px above its heading and its heading sticky under the view row (`heading-line.tsx`),
+ * in this order: the open questions; the decisions that wait for the reader's review, each with
+ * Keep and Change; the reader's decisions, newest first, where another person's entry stands
+ * too, with that person's name on its row; and, folded at the foot, the agents' decisions that
+ * no statement rests on. Between one entry and the next stands 24 px with a 1 px line in the
+ * middle of that space, set by the list and not the entry so it holds whatever draws the entry
+ * (`DecisionsRow.tsx` or an Inbox card). Which entry stands in which part is
+ * `decisions-parts.ts`, which is pure, read through the seam (`decisions-entries.ts`); this
+ * draws it. A part that holds nothing is not drawn, and no sentence explains the parts: their
+ * headings are the whole of it (R22). Before the parts stands the node an address names where
+ * it is neither a question nor a decision, a comment say, as a row with no heading and no count:
+ * the address outranks the view (`presets.ts`), and the four parts stay all the list says. It is
+ * drawn the same at every width: the rows are the outline's own (`DecisionsRow.tsx`). A part the
+ * reader turns on in the view row's Filter menu (`?state=`, design part 5) leaves that part alone
+ * drawn (`decisions-states.ts`); the list hands that menu its parts with their counts, and the
+ * heading line under the view row its parts (`heading-line.tsx`).
  *
  * The list is one landmark named by the filter, and inside it answers the WAI-ARIA tree pattern
  * as the outline does, under the outline's own name, so a reader and the browser suite find one
@@ -243,14 +251,17 @@ export function DecisionsFilterBody({
   );
   useOfferFilter(filter);
   const filterWords = filterShown(filter, on);
+  // The parts the view draws, in order, with their counts: what the header counts and links, and
+  // what the heading line under the view row names.
+  const headerParts = useMemo(() => decisionsIndex(parts), [parts]);
   // The groups the heading line names (`heading-line.tsx`): each part the list draws, by its name
   // and its count.
   const headingGroups = useMemo<HeadingGroups>(
     () => ({
       heads: PART_HEADS,
-      idOf: (head) => head.dataset.decisionsPart,
+      idOf: (head) => head.dataset.group ?? head.dataset.decisionsPart,
       words: new Map(
-        decisionsIndex(parts).map(({ count, part }): [string, HeadingWords] => [
+        headerParts.map(({ count, part }): [string, HeadingWords] => [
           part,
           {
             counts: [{ key: "count", words: String(count) }],
@@ -260,7 +271,7 @@ export function DecisionsFilterBody({
         ])
       ),
     }),
-    [parts]
+    [headerParts]
   );
   useOfferHeadings(headingGroups);
   // The page's one rule for naming a person (`AgentText.author`), which the panel's facts of the
@@ -808,6 +819,18 @@ export function DecisionsFilterBody({
   };
   const foot = `${headings}-agents`;
   const footRows = `${headings}-agents-rows`;
+  const partId = (part: IndexedPart): string => `${headings}-part-${part}`;
+  // Takes the reader to one part from its link in the header: brings the part's heading to the
+  // top under the view row (`scroll-padding-top` clears what stays) and puts the focus on its
+  // first drawn row, or on the foot's control while the foot is folded.
+  const jumpToPart = (part: IndexedPart): void => {
+    const group = body.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(part)}"]`);
+    if (group === null || group === undefined) return;
+    group.scrollIntoView({ block: "start" });
+    const row = group.querySelector<HTMLElement>("[data-node-row]");
+    if (row !== null) row.focus({ preventScroll: true });
+    else if (part === "agents") footControl.current?.focus({ preventScroll: true });
+  };
   // The lines the body says over the list: each read that says which entries there are and
   // stands refused, the decisions before the questions, then the names' line (`namesLine`), as
   // the outline draws it after the lines of the reads its rows come from (`outline-reads.ts`'s
@@ -831,9 +854,15 @@ export function DecisionsFilterBody({
       className={`${pageColumn} mt-3.5 mb-[120px] flex min-w-0 flex-col max-[761px]:mt-2.5`}
       data-decisions-body=""
       onBlur={releaseFocus}
-      // A focus on a refused read's Retry is off every row, as one on the foot's control is.
+      // A focus on a refused read's Retry or a header link is off every row, as one on the
+      // foot's control is.
       onFocus={(event) => {
-        if (event.target.matches(FAILED_READ_RETRY)) footFocused();
+        if (
+          event.target.matches(FAILED_READ_RETRY) ||
+          event.target.closest("[data-view-header]") !== null
+        ) {
+          footFocused();
+        }
       }}
       // A press in the list, whose focus a row takes once the press is over (`press`).
       onMouseDown={press.onMouseDown}
@@ -856,8 +885,14 @@ export function DecisionsFilterBody({
           retrying={line.retrying}
         />
       ))}
-      {/* What the list shows while a part of the view row's Filter menu is on (design part 5). */}
-      <FilterShownLine shown={filterWords} />
+      {/* The view's header (design part 5.6): each drawn part with its count as a link to it,
+          and what the list shows while a part of the view row's Filter menu is on. */}
+      <DecisionsHeader
+        onJump={jumpToPart}
+        partId={partId}
+        parts={headerParts}
+        shown={filterWords}
+      />
       {/* The foot's rows stand after its control, outside this element, and are this tree's
           all the same (`aria-owns`), so the page holds one tree. The element itself takes the
           focus only to pass it on (`passFocus`), and only from a script: a press on it outside
@@ -882,7 +917,12 @@ export function DecisionsFilterBody({
         {/* The node the address names where it is neither a question nor a decision stands
             first, at the tree's first level, under no heading and in no part: the address
             outranks the view, and the parts stay four (R1, R6). */}
-        {parts.named.map((entry) => rowFor(entry, "named"))}
+        {parts.named.map((entry, at) => (
+          <Fragment key={entry.node.id}>
+            {at === 0 ? null : <EntryGap />}
+            {rowFor(entry, "named")}
+          </Fragment>
+        ))}
         {HEADED.map((part) => {
           const entries: readonly DecisionsEntry[] = parts[part];
           if (entries.length === 0) return null;
@@ -890,18 +930,17 @@ export function DecisionsFilterBody({
             // biome-ignore lint/a11y/useSemanticElements: a tree owns only its rows and groups of rows; a fieldset is neither.
             <div
               aria-labelledby={`${headings}-${part}`}
-              className="flex min-w-0 flex-col"
+              className="mt-8 flex min-w-0 flex-col"
               data-decisions-part={part}
+              data-group={part}
+              id={partId(part)}
               key={part}
               role="group"
             >
               {/* The part's heading (the prototype's `.dgh`): its name and how many entries
                   it holds. Its name is the group's; a tree holds rows and groups alone, so it
                   is no element with a role of its own. */}
-              <div
-                className="mt-[22px] mb-1 flex min-w-0 items-baseline gap-2.5 max-[761px]:mt-[18px]"
-                data-decisions-heading=""
-              >
+              <div className="mb-2 flex min-w-0 items-baseline gap-2.5" data-decisions-heading="">
                 <span
                   className={`text-xs leading-[18px] font-semibold tracking-[0.08em] uppercase ${pageInkText}`}
                   id={`${headings}-${part}`}
@@ -917,13 +956,23 @@ export function DecisionsFilterBody({
                   {entries.length}
                 </span>
               </div>
-              {entries.map((entry) => rowFor(entry, part))}
+              {entries.map((entry, at) => (
+                <Fragment key={entry.node.id}>
+                  {at === 0 ? null : <EntryGap />}
+                  {rowFor(entry, part)}
+                </Fragment>
+              ))}
             </div>
           );
         })}
       </div>
       {parts.agents.length === 0 ? null : (
-        <div className="flex min-w-0 flex-col" data-decisions-part="agents">
+        <div
+          className="mt-8 flex min-w-0 flex-col"
+          data-decisions-part="agents"
+          data-group="agents"
+          id={partId("agents")}
+        >
           {/* The foot (the prototype's `.minor-t`): one control that says how many decisions
               it holds and whether they are drawn, and unfolds them, at the page's control height
               with its hit area by touch (design part 4). It is a plain button in
@@ -933,7 +982,7 @@ export function DecisionsFilterBody({
               focus until the press is over (`press`), and the focus coming here closes the
               open body of the row that held it, so the control would move up from under the
               pointer before the release, and the click would be lost. */}
-          <div className="mt-[22px] mb-1 flex min-w-0 max-[761px]:mt-[18px]" data-decisions-foot="">
+          <div className="mb-2 flex min-w-0" data-decisions-foot="">
             <button
               aria-controls={footShown ? footRows : undefined}
               aria-expanded={footShown}
@@ -975,7 +1024,12 @@ export function DecisionsFilterBody({
               onKeyDown={footRowLeft}
               role="group"
             >
-              {parts.agents.map((entry) => rowFor(entry, "agents"))}
+              {parts.agents.map((entry, at) => (
+                <Fragment key={entry.node.id}>
+                  {at === 0 ? null : <EntryGap />}
+                  {rowFor(entry, "agents")}
+                </Fragment>
+              ))}
             </div>
           ) : null}
         </div>
@@ -998,6 +1052,97 @@ export function DecisionsFilterBody({
     </section>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
+}
+
+/** The words after a part's count in the header (design part 5.6): "1 open question",
+ *  "3 to review", "40 yours", "2 agent decisions that no statement rests on". */
+function partHeaderWords(part: IndexedPart, count: number): string {
+  switch (part) {
+    case "open_questions":
+      return count === 1 ? DECISIONS_WORDS.open_question_one : DECISIONS_WORDS.open_question_many;
+    case "review":
+      return FILTER_SIGNAL_WORDS.to_review;
+    case "yours":
+      return DECISIONS_WORDS.yours;
+    case "others":
+      return DECISIONS_WORDS.others;
+    case "agents":
+      return count === 1 ? DECISIONS_WORDS.agents_one : DECISIONS_WORDS.agents_many;
+  }
+}
+
+/**
+ * The Decisions view's header (design part 5.6): each part of root R2 that the view draws, with
+ * its count, each a link to its part, and what the list shows while a part of the view row's
+ * Filter menu is on. Holds no filter control; a part the view does not draw is not counted.
+ */
+function DecisionsHeader({
+  onJump,
+  partId,
+  parts,
+  shown,
+}: {
+  onJump: (part: IndexedPart) => void;
+  partId: (part: IndexedPart) => string;
+  parts: readonly DecisionsIndexLine[];
+  shown: FilterShown | undefined;
+}): ReactNode {
+  if (parts.length === 0 && shown === undefined) return null;
+  return (
+    <div
+      className={`flex min-w-0 flex-col gap-1 text-sm leading-5 ${pageMutedText}`}
+      data-decisions-header=""
+      data-view-header=""
+    >
+      {parts.length === 0 ? null : (
+        <p className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+          {parts.map(({ count, part }, at) => (
+            <Fragment key={part}>
+              {at === 0 ? null : (
+                <span aria-hidden="true" {...pageChrome}>
+                  {CONTROL_LABELS.target_separator}
+                </span>
+              )}
+              <a
+                className={`dispatch-inline-link underline decoration-page-hair underline-offset-[3px] hover:decoration-page-ink hover:text-page-ink ${pageMutedText} ${focusVisibleRing}`}
+                data-decisions-header-part={part}
+                href={`#${partId(part)}`}
+                onClick={(event) => {
+                  if (
+                    event.button !== 0 ||
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.altKey
+                  )
+                    return;
+                  event.preventDefault();
+                  onJump(part);
+                }}
+              >
+                <span className={pageInkText} {...authorText}>
+                  {count.toLocaleString()}
+                </span>{" "}
+                <span {...pageChrome}>{partHeaderWords(part, count)}</span>
+              </a>
+            </Fragment>
+          ))}
+        </p>
+      )}
+      <FilterShownLine shown={shown} />
+    </div>
+  );
+}
+
+/** The 24 px space with a 1 px line in its middle that the list sets between one entry and the
+ *  next, at every width, whatever draws the entry (`DecisionsRow` or INFRA-6758's card; design
+ *  part 5.6). */
+function EntryGap(): ReactNode {
+  return (
+    <div aria-hidden="true" className="flex h-6 shrink-0 items-center" data-decisions-gap="">
+      <span className={`block h-px w-full ${pageHairBg}`} />
+    </div>
+  );
 }
 
 /** The foot control's mark: a triangle that points right while the foot's decisions are folded

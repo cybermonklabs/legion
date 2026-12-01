@@ -415,6 +415,12 @@ export const DECISIONS_WORDS = joinWords("DECISIONS_WORDS", {
   in_conversation: "in the conversation",
   /** Before the spec's statements that an entry's links tie it to, as the picture draws it. */
   informs: "informs",
+  /** In the header, after the count of open questions: "1 open question" / "2 open questions"
+   *  (design part 5.6). */
+  open_question_many: "open questions",
+  open_question_one: "open question",
+  /** In the header, after the count of decisions decided by others, where that part is drawn. */
+  others: "by others",
   /** The headings of the headed parts, in the order the filter draws them (R2): the reader's
    *  own decisions are "his own decisions", and what another person answered, declined, kept or
    *  asked to change stands under a heading that says it is theirs. */
@@ -424,6 +430,8 @@ export const DECISIONS_WORDS = joinWords("DECISIONS_WORDS", {
     review: "Waiting for your review",
     yours: "Your decisions",
   },
+  /** In the header, after the count of the reader's decisions: "40 yours" (design part 5.6). */
+  yours: "yours",
 } as const);
 
 /**
