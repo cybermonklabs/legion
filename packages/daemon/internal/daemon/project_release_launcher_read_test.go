@@ -58,8 +58,7 @@ func TestProjectReleaseReadsAPodWithNoRunningRoleThroughItsLauncher(t *testing.T
 	refused := errors.New("read LEGION-208's workspace: no launcher of pod uid-208 that reads a workspace is connected")
 	for _, tc := range []struct {
 		name    string
-		work    *runtime.WorkspaceWork
-		err     error
+		answer  launcherAnswer
 		outcome api.ReleaseOutcome
 		// commits is the count the line carries, -1 for none, and changed its working-copy flag.
 		commits int
@@ -67,16 +66,16 @@ func TestProjectReleaseReadsAPodWithNoRunningRoleThroughItsLauncher(t *testing.T
 		reason  string
 	}{
 		{name: "the launcher's read finds work", outcome: api.ReleaseDeletedLost, commits: 2, changed: true, reason: releaseLauncherRead,
-			work: &runtime.WorkspaceWork{Head: passedOverHead, Changed: true, Commits: []string{passedOverCommit, launchReadCommit}, Count: 2}},
+			answer: launcherAnswer{work: runtime.WorkspaceWork{Head: passedOverHead, Changed: true, Commits: []string{passedOverCommit, launchReadCommit}, Count: 2}}},
 		{name: "the launcher's read finds none", outcome: api.ReleaseDeletedClean, commits: 0, reason: releaseLauncherRead,
-			work: &runtime.WorkspaceWork{Head: passedOverHead}},
-		{name: "control: the launcher refuses the read", outcome: api.ReleaseDeletedUnread, commits: -1, err: refused,
+			answer: launcherAnswer{work: runtime.WorkspaceWork{Head: passedOverHead}}},
+		{name: "control: the launcher refuses the read", outcome: api.ReleaseDeletedUnread, commits: -1, answer: launcherAnswer{err: refused},
 			reason: releaseLauncherUnread + refused.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			for _, dryRun := range []bool{false, true} {
-				pods := &releasePods{launcherWork: tc.work, launcherErr: tc.err}
+				pods := &releasePods{launcherAnswers: []launcherAnswer{tc.answer}}
 				line := launcherReadRelease(t, pods, dryRun)
 				counted := line.Commits != nil && line.WorkingCopyChanged != nil
 				switch {

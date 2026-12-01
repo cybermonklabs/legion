@@ -270,7 +270,7 @@ func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T)
 			}
 			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: launcherReadPod, Kind: runtime.ProjectSandboxIssue,
 				Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}},
-				acts: acts, actErr: tc.actErr, launcherWork: &runtime.WorkspaceWork{Head: passedOverHead}}
+				acts: acts, actErr: tc.actErr, launcherAnswers: []launcherAnswer{{work: runtime.WorkspaceWork{Head: passedOverHead}}}}
 			release := api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods)}
 			line := releaseLine(t, release, launcherReadPod)
 			pods.mu.Lock()

@@ -1,5 +1,10 @@
 package daemon
 
+// A project release's inventory: the result's first lines, one per Sandbox and one per claim of
+// the stop set (inventory, listSandboxes), each issue pod's class from its claims
+// (classifyReleasePod), and the reads of the claims the release decides by (heldBy,
+// runningClaims, inTurn, viewsByIssue, issueViews).
+
 import (
 	"slices"
 	"strings"
@@ -57,8 +62,8 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
 // (heldBy), with the roles and their holder named; read through its launcher (launcherRead) when
 // no role process of it has said it is ready — none ever started, every claim failed, retired or
 // suspended, or its role is starting again — and read through a role otherwise. A pod where only
-// the reviewer runs is classed so too, since its reviewer runs and is asked as any running role
-// is (asks); no shim reads it, so its launcher reads it before its delete (read, stopAndDelete).
+// the reviewer runs takes that class too (releaseReads), since its reviewer runs and can be asked
+// (asks); no shim reads it, so its launcher reads it before its delete (read, stopAndDelete).
 func classifyReleasePod(claims []supervise.ClaimView) (podClass, string) {
 	if why := heldBy(claims); why != "" {
 		return releaseLeaves, why

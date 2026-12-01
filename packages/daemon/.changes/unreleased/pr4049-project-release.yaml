@@ -6,7 +6,7 @@ body: |-
   the issue's commits no remote holds: those under a working copy or a local bookmark, those with a
   change and no description, and, until the issue's pull request merges, those whose
   `Omp-Session` trailer names a session the issue's claims hold or whose `Dispatch` trailer names
-  the issue. It asks each running role of a pod with such commits, a refused read or
+  the issue. It asks each running role of a pod with such commits, a read its shim refused or
   a turn in progress to push to `legion/<KEY>`, to let its subagents and background jobs finish
   and push what they made, and to answer; it tells the reviewer, which creates no commit, that it
   pushes nothing. It waits for the answers or the bound,

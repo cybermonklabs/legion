@@ -304,31 +304,6 @@ func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 						{Name: "legion-legion-legion-209", Kind: runtime.ProjectSandboxIssue, Issue: "LEGION-209", Tree: "LEGION-209", PodUID: "uid-209", ConfiguredImage: true},
 					}, launcherAnswers: []launcherAnswer{tc.answer}}
 					records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
-					// answered writes the release's asks as an outbox does, and has each asked role's
-					// session answer at once, as a role the ask reached answers it.
-					answered := func(r *projectReleaser) {
-						r.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-							for _, payload := range payloads {
-								ask, ok := payload.(record.UpdateAsk)
-								if !ok {
-									return false, fmt.Errorf("the release wrote %T, want only its asks", payload)
-								}
-								token, err := claim.NewToken("legion", issue, ask.Role)
-								if err != nil {
-									return false, err
-								}
-								m, ok := sup.Machine(token)
-								if !ok {
-									return false, fmt.Errorf("the release asked %s, which no machine supervises", token)
-								}
-								held := m.View()
-								if err := r.Answer(ctx, token, held.Session, held.Generation, passedOverHead); err != nil {
-									return false, err
-								}
-							}
-							return true, nil
-						}
-					}
 					release := api.ProjectReleaseResponse{}
 					if dryRun {
 						ctx, cancel := context.WithCancel(context.Background())
@@ -339,7 +314,7 @@ func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 						}
 						release = view
 					} else {
-						release.Result = runRelease(t, records, sup, pods, answered)
+						release.Result = runRelease(t, records, sup, pods, answerAtOnce(sup))
 					}
 
 					pods.mu.Lock()
@@ -380,13 +355,40 @@ func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 	}
 }
 
-// A pod where only the reviewer runs is read through its launcher once, before its delete, as a pod
-// where no role process runs. A release that read such a pod through its launcher at every read
-// asked the pod on the first read's count, and its last read, refused, left the line keeping that
-// count with the reason that no role process ran at the last read, though the reviewer did, after
-// two launcher reads. Here the launcher answers its first read with a commit and every later one
-// with a refusal: the idle reviewer is asked nothing, the one launcher read counts the commit, and
-// the line takes that read and its reason.
+// answerAtOnce has a release write its asks as an outbox does, and has each asked role's session
+// answer at once, as a role the ask reached answers it.
+func answerAtOnce(sup *supervisor) func(*projectReleaser) {
+	return func(r *projectReleaser) {
+		r.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+			for _, payload := range payloads {
+				ask, ok := payload.(record.UpdateAsk)
+				if !ok {
+					return false, fmt.Errorf("the release wrote %T, want only its asks", payload)
+				}
+				token, err := claim.NewToken("legion", issue, ask.Role)
+				if err != nil {
+					return false, err
+				}
+				m, ok := sup.Machine(token)
+				if !ok {
+					return false, fmt.Errorf("the release asked %s, which no machine supervises", token)
+				}
+				held := m.View()
+				if err := r.Answer(ctx, token, held.Session, held.Generation, passedOverHead); err != nil {
+					return false, err
+				}
+			}
+			return true, nil
+		}
+	}
+}
+
+// A pod where only the reviewer runs is read through no shim, so the release reads it through its
+// launcher once, before its delete, as a pod where no role process runs; an earlier version read
+// it through its launcher at every read. The launcher answers its first read with a commit and
+// every later one with a refusal, so only the one read before the delete counts the commit: the
+// idle reviewer is asked nothing, the launcher is read once, and the line is deleted_lost with
+// that commit and the launcher's read as its reason.
 func TestProjectReleaseReadsAPodWhereOnlyTheReviewerRunsThroughItsLauncherOnce(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -410,11 +412,96 @@ func TestProjectReleaseReadsAPodWhereOnlyTheReviewerRunsThroughItsLauncherOnce(t
 	if !slices.Equal(launcherReads, []string{"LEGION-209"}) {
 		t.Errorf("the release read the pod's launcher %d times (%v), want once, before its delete", len(launcherReads), launcherReads)
 	}
-	if line.Reason == releaseNoRoleAtLastRead {
-		t.Errorf("the pod's line is %s, whose reason says no role process ran at the last read, though its reviewer did", lineJSON(line))
-	}
 	if line.Outcome != api.ReleaseDeletedLost || line.Reason != releaseLauncherRead || line.Commits == nil || *line.Commits != 1 || len(line.Asked) != 0 {
 		t.Errorf("the pod's line is %s, want deleted_lost with the commit its launcher counted, that read as its reason, and nobody asked", lineJSON(line))
+	}
+}
+
+// A pod whose first read, through its implementer's shim, counts no commit while none of its roles
+// is in a turn is asked nothing then. Its implementer's process then ends and its reviewer starts a
+// turn, so its last read finds only the reviewer running and is made through no shim, and the
+// reviewer, in its turn, is asked. The line keeps the first read's count, as with an idle reviewer:
+// the launcher is never read, and the pod ends deleted_read_refused with releaseNoRoleAtLastRead as
+// its reason. An earlier version wrote that last read on the line once the reviewer was asked,
+// which cleared the count, so the pod was read through its launcher as one no role process had run
+// in. Both changes come at the release's read of the reviewer's activity report (activityRead): it
+// is the one call the release makes between its first read's decision and its last read. The dry
+// run reads the pod once, before both, and gives deleted_clean with the shim's count and nobody
+// asked.
+func TestProjectReleaseKeepsTheCountOfAPodWhereOnlyTheReviewerRunsAtItsLastRead(t *testing.T) {
+	t.Parallel()
+	for _, dryRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dry run %v", dryRun), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			implementer, reviewer := mustClaimToken(t, "LEGION-209", claim.RoleImplementer), mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
+			// A ready claim with a process is a running role, and one whose report since its last
+			// turn names nothing running holds no pod.
+			reported := time.Now()
+			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
+				token := mustClaimToken(t, "LEGION-209", role)
+				if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209",
+					Role: role, Generation: 1, Session: "ses_" + string(role), State: supervise.StateReady, Locator: workingPane(token),
+					ActivityAt: reported}, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-209", Kind: runtime.ProjectSandboxIssue,
+				Issue: "LEGION-209", Tree: "LEGION-209", PodUID: "uid-209", ConfiguredImage: true}}, unpushed: &runtime.UnpushedWork{}}
+			records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
+			// At the first read's decision, after its check for a turn: the implementer's process
+			// ends, and the reviewer starts a turn.
+			var once sync.Once
+			records.activityRead = func(token claim.Token) {
+				if token != reviewer {
+					return
+				}
+				once.Do(func() {
+					ended, _ := sup.Machine(implementer)
+					if err := ended.Handle(ctx, supervise.RequestExit{Claim: implementer, Generation: 1, Session: "ses_implementer",
+						Reason: "its work is done"}); err != nil || supervise.SaidReady(ended.View().State) {
+						t.Errorf("the implementer's exit answered %v and left it %s, want it no longer running", err, ended.View().State)
+					}
+					turn, _ := sup.Machine(reviewer)
+					if err := turn.Handle(ctx, supervise.StreamTurnStart{Claim: reviewer}); err != nil || turn.View().State != supervise.StateWorking {
+						t.Errorf("the reviewer's turn start answered %v and left it %s, want it in a turn", err, turn.View().State)
+					}
+				})
+			}
+			release := api.ProjectReleaseResponse{}
+			if dryRun {
+				ctx, cancel := context.WithCancel(ctx)
+				t.Cleanup(cancel)
+				view, started, err := testReleaser(ctx, &projectRelease{}, records, sup, pods).Start(ctx, time.Second, true)
+				if err != nil || started || !view.DryRun {
+					t.Fatalf("the dry run answered %+v, started %v, %v; want a dry run", view, started, err)
+				}
+				release = view
+			} else {
+				release.Result = runRelease(t, records, sup, pods, answerAtOnce(sup))
+			}
+
+			pods.mu.Lock()
+			roles, launcherReads := slices.Clone(pods.readRoles), slices.Clone(pods.launcherReads)
+			pods.mu.Unlock()
+			if !slices.Equal(roles, []claim.Role{claim.RoleImplementer}) || len(launcherReads) != 0 {
+				t.Errorf("the release read the pod through the shims of %v and the launchers of %v, want its implementer's shim once and no launcher: that read counted the pod",
+					roles, launcherReads)
+			}
+			line := releaseLine(t, release, "legion-legion-legion-209")
+			if dryRun {
+				if line.Outcome != api.ReleaseDeletedClean || line.Reason != "" || line.Commits == nil || *line.Commits != 0 || len(line.Asked) != 0 {
+					t.Errorf("the dry run's line is %s, want deleted_clean with its one read's count 0 and nobody asked", lineJSON(line))
+				}
+				return
+			}
+			if line.Outcome != api.ReleaseDeletedReadRefused || line.Reason != releaseNoRoleAtLastRead || line.Commits == nil || *line.Commits != 0 ||
+				line.Refusal != "" || !slices.Equal(askedRoles(line), []claim.Role{claim.RoleReviewer}) {
+				t.Errorf("the pod's line is %s, want deleted_read_refused with the first read's count 0, the reason %q, and its reviewer asked",
+					lineJSON(line), releaseNoRoleAtLastRead)
+			}
+		})
 	}
 }
 

@@ -195,7 +195,7 @@ func launcherReason(read releaseRead) string {
 // unpushed work, its shim refused the read, a role of it is in a turn, or a role of it holds the
 // pod by its activity report (background), as an update round's replacement is held since
 // cybermonklabs/legion#4556. A read not made found no work and no refusal: where only the reviewer
-// runs (read), the pod is asked on its roles' turn or reports alone, so a reviewer in a turn is
+// runs (read), the pod is asked on its roles' turns or reports alone, so a reviewer in a turn is
 // asked to end it, and where no role process runs, it is asked nothing. It answers that hold too,
 // read only of a pod that nothing else asks, so it names a role only where the hold is why the pod
 // is asked.
@@ -203,7 +203,7 @@ func (r *projectReleaser) asks(ctx context.Context, read releaseRead, claims []s
 	if !read.read && len(runningClaims(claims)) == 0 {
 		return false, backgroundHold{}
 	}
-	if (read.read && (read.work.Commits > 0 || read.refusal != "")) || inTurn(claims) {
+	if read.work.Commits > 0 || read.refusal != "" || inTurn(claims) {
 		return true, backgroundHold{}
 	}
 	hold := r.background(ctx, claims)
@@ -285,7 +285,7 @@ func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *rel
 	}
 	if lastAsks {
 		asked, err := r.ask(ctx, run, pod, hold)
-		if asked || err != nil {
+		if last.read && (asked || err != nil) {
 			r.noteRead(run, pod, last)
 		}
 		if asked {
@@ -612,8 +612,8 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 
 // unreached is whether no read of pod through a role's shim reached a role process: each such read
 // writes a count or a refusal on the pod's line (writeRead), and a read that found no role process
-// that works in the issue workspace writes nothing (read, writeDeleted), so a line with neither is
-// a pod no such read reached.
+// that works in the issue workspace writes nothing (read, takePod, writeDeleted), so a line with
+// neither is a pod no such read reached.
 func (run *releaseRun) unreached(pod *releasePod) bool {
 	run.mu.Lock()
 	defer run.mu.Unlock()
