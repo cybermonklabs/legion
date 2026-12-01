@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxy/way/waytest"
 )
 
-// field is a waytest.Field as the inventories below write it, a name and reflect's string of its
-// type.
-type field struct{ Name, Type string }
-
 // TestNoSharedTypeOfTheProxyHoldsAFieldOfOneWay: the proxy's shared types hold exactly the fields
 // listed here, each a field of every way, and none of the eight fields of one way main held. A
 // field a change adds fails here until it is listed with why it holds for every way, or moved into
@@ -23,86 +19,82 @@ func TestNoSharedTypeOfTheProxyHoldsAFieldOfOneWay(t *testing.T) {
 	banned := []string{"HashBudget", "AzureAuthority", "DPoPKey", "dpopKey", "hashBudget", "azureAuthority", "accessMu", "access"}
 	for _, c := range []struct {
 		t         reflect.Type
-		inventory []field
+		inventory []waytest.Field
 	}{
-		{reflect.TypeFor[Options](), []field{
-			{"Grants", "proxy.GrantSource"},
-			{"Hold", "*hold.Gate"},
-			{"CA", "*proxy.Authority"},
-			{"Idle", "time.Duration"},
-			{"Watch", "time.Duration"},
-			{"Log", "*slog.Logger"},
-			{"Answers", "*metrics.Counter"},
-			{"Dial", "func(context.Context, string, string) (net.Conn, error)"},
-			{"Clock", "clock.Clock"},
-			{"Resolve", "func(context.Context, string) ([]netip.Addr, error)"},
-			{"UpstreamRoots", "*x509.CertPool"},
-			{"DialAllow", "[]string"},
-			{"ClusterRanges", "[]netip.Prefix"},
+		{reflect.TypeFor[Options](), []waytest.Field{
+			{Name: "Grants", Type: "proxy.GrantSource"},
+			{Name: "Hold", Type: "*hold.Gate"},
+			{Name: "CA", Type: "*proxy.Authority"},
+			{Name: "Idle", Type: "time.Duration"},
+			{Name: "Watch", Type: "time.Duration"},
+			{Name: "Log", Type: "*slog.Logger"},
+			{Name: "Answers", Type: "*metrics.Counter"},
+			{Name: "Dial", Type: "func(context.Context, string, string) (net.Conn, error)"},
+			{Name: "Clock", Type: "clock.Clock"},
+			{Name: "Resolve", Type: "func(context.Context, string) ([]netip.Addr, error)"},
+			{Name: "UpstreamRoots", Type: "*x509.CertPool"},
+			{Name: "DialAllow", Type: "[]string"},
+			{Name: "ClusterRanges", Type: "[]netip.Prefix"},
 			// Sends a bound host to its private destination whatever its way.
-			{"PrivateUpstreams", "[]proxy.PrivateUpstream"},
-			{"KeepValues", "bool"},
+			{Name: "PrivateUpstreams", Type: "[]proxy.PrivateUpstream"},
+			{Name: "KeepValues", Type: "bool"},
 			// A control over every row; which rows keep their way under it is the row's
 			// KeptUnderNoKind.
-			{"NoKind", "bool"},
+			{Name: "NoKind", Type: "bool"},
 			// The table itself.
-			{"Ways", "way.Table"},
+			{Name: "Ways", Type: "way.Table"},
 		}},
-		{reflect.TypeFor[Server](), []field{
-			{"grants", "proxy.GrantSource"},
-			{"hold", "*hold.Gate"},
-			{"ca", "*proxy.Authority"},
-			{"idle", "time.Duration"},
-			{"watch", "time.Duration"},
-			{"log", "*slog.Logger"},
-			{"dial", "func(context.Context, string, string) (net.Conn, error)"},
-			{"clock", "clock.Clock"},
-			{"answers", "*metrics.Counter"},
-			{"resolve", "func(context.Context, string) ([]netip.Addr, error)"},
-			{"clusterRanges", "[]netip.Prefix"},
+		{reflect.TypeFor[Server](), []waytest.Field{
+			{Name: "grants", Type: "proxy.GrantSource"},
+			{Name: "hold", Type: "*hold.Gate"},
+			{Name: "ca", Type: "*proxy.Authority"},
+			{Name: "idle", Type: "time.Duration"},
+			{Name: "watch", Type: "time.Duration"},
+			{Name: "log", Type: "*slog.Logger"},
+			{Name: "dial", Type: "func(context.Context, string, string) (net.Conn, error)"},
+			{Name: "clock", Type: "clock.Clock"},
+			{Name: "answers", Type: "*metrics.Counter"},
+			{Name: "resolve", Type: "func(context.Context, string) ([]netip.Addr, error)"},
+			{Name: "clusterRanges", Type: "[]netip.Prefix"},
 			// Sends a bound host to its private destination whatever its way.
-			{"destinations", "map[string]*proxy.destination"},
-			{"dialAllow", "[]string"},
-			{"keepValues", "bool"},
+			{Name: "destinations", Type: "map[string]*proxy.destination"},
+			{Name: "dialAllow", Type: "[]string"},
+			{Name: "keepValues", Type: "bool"},
 			// A control over every row (Options.NoKind).
-			{"noKind", "bool"},
-			{"outer", "*http.Server"},
-			{"inner", "*http.Server"},
-			{"innerLn", "*proxy.chanListener"},
-			{"upstream", "*http.Transport"},
-			{"forward", "*http.Transport"},
-			{"errorLog", "*log.Logger"},
-			{"serveOne", "sync.Once"},
-			{"conns", "sync.Map"},
-			{"openMu", "sync.Mutex"},
-			{"open", "map[io.Closer]struct {}"},
-			{"valuesMu", "sync.Mutex"},
-			{"values", "map[string]*proxy.grantValues"},
+			{Name: "noKind", Type: "bool"},
+			{Name: "outer", Type: "*http.Server"},
+			{Name: "inner", Type: "*http.Server"},
+			{Name: "innerLn", Type: "*proxy.chanListener"},
+			{Name: "upstream", Type: "*http.Transport"},
+			{Name: "forward", Type: "*http.Transport"},
+			{Name: "errorLog", Type: "*log.Logger"},
+			{Name: "serveOne", Type: "sync.Once"},
+			{Name: "conns", Type: "sync.Map"},
+			{Name: "openMu", Type: "sync.Mutex"},
+			{Name: "open", Type: "map[io.Closer]struct {}"},
+			{Name: "valuesMu", Type: "sync.Mutex"},
+			{Name: "values", Type: "map[string]*proxy.grantValues"},
 			// The table itself.
-			{"ways", "way.Table"},
+			{Name: "ways", Type: "way.Table"},
 		}},
-		{reflect.TypeFor[connInfo](), []field{
-			{"target", "string"},
-			{"host", "string"},
-			{"port", "uint16"},
-			{"password", "string"},
-			{"grant", "requests.AirlockConnection"},
-			{"handledBy", "string"},
-			{"cut", "*proxy.cutConn"},
+		{reflect.TypeFor[connInfo](), []waytest.Field{
+			{Name: "target", Type: "string"},
+			{Name: "host", Type: "string"},
+			{Name: "port", Type: "uint16"},
+			{Name: "password", Type: "string"},
+			{Name: "grant", Type: "requests.AirlockConnection"},
+			{Name: "handledBy", Type: "string"},
+			{Name: "cut", Type: "*proxy.cutConn"},
 		}},
-		{reflect.TypeFor[pair](), []field{
-			{"name", "string"},
-			{"slot", "string"},
+		{reflect.TypeFor[pair](), []waytest.Field{
+			{Name: "name", Type: "string"},
+			{Name: "slot", Type: "string"},
 			// The binding's way name, which every request carries and the call line logs.
-			{"way", "string"},
+			{Name: "way", Type: "string"},
 		}},
 	} {
 		t.Run(c.t.Name(), func(t *testing.T) {
-			inventory := make([]waytest.Field, len(c.inventory))
-			for i, f := range c.inventory {
-				inventory[i] = waytest.Field(f)
-			}
-			waytest.HoldsNoFieldOfOneWay(t, c.t, inventory, banned)
+			waytest.HoldsNoFieldOfOneWay(t, c.t, c.inventory, banned)
 		})
 	}
 }

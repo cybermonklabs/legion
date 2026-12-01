@@ -21,119 +21,111 @@ func TestNoSharedTypeOfRequestsHoldsAFieldOfOneWay(t *testing.T) {
 	banned := []string{"Azure", "azure", "MintedTokens", "MintedKey"}
 	for _, c := range []struct {
 		t         reflect.Type
-		inventory []field
+		inventory []waytest.Field
 	}{
-		{reflect.TypeFor[AirlockSecret](), []field{
-			{"Slots", "map[string]string"},
-			{"Expires", "time.Time"},
+		{reflect.TypeFor[AirlockSecret](), []waytest.Field{
+			{Name: "Slots", Type: "map[string]string"},
+			{Name: "Expires", Type: "time.Time"},
 			// The policy type, which the call line and the mint line log for every way.
-			{"Type", "string"},
+			{Name: "Type", Type: "string"},
 			// The limit the release sets, which the proxy's shared code refuses for every row
 			// that does not hold a Limited secret to it (way.Row.Limits).
-			{"Limited", "bool"},
-			{"Channels", "[]string"},
+			{Name: "Limited", Type: "bool"},
+			{Name: "Channels", Type: "[]string"},
 			// The ids a value's document names, which any row may read.
-			{"Facts", "map[string]string"},
+			{Name: "Facts", Type: "map[string]string"},
 		}},
-		{reflect.TypeFor[airlockSplit](), []field{
-			{"values", "map[string]string"},
-			{"fill", "func(map[string]string) (string, error)"},
+		{reflect.TypeFor[airlockSplit](), []waytest.Field{
+			{Name: "values", Type: "map[string]string"},
+			{Name: "fill", Type: "func(map[string]string) (string, error)"},
 			// The ids a value's document names, which any row may read.
-			{"facts", "map[string]string"},
+			{Name: "facts", Type: "map[string]string"},
 		}},
-		{reflect.TypeFor[AirlockConnection](), []field{
-			{"GrantID", "string"},
-			{"EnrollmentID", "string"},
-			{"RequestID", "string"},
-			{"SessionID", "string"},
-			{"RuntimeID", "string"},
-			{"Issue", "string"},
-			{"CheckRunID", "string"},
+		{reflect.TypeFor[AirlockConnection](), []waytest.Field{
+			{Name: "GrantID", Type: "string"},
+			{Name: "EnrollmentID", Type: "string"},
+			{Name: "RequestID", Type: "string"},
+			{Name: "SessionID", Type: "string"},
+			{Name: "RuntimeID", Type: "string"},
+			{Name: "Issue", Type: "string"},
+			{Name: "CheckRunID", Type: "string"},
 			// Who made the grant, which mintedHostOnly and otherGrantsBinding read for every
 			// request of it.
-			{"Minted", "bool"},
-			{"Expires", "*time.Time"},
-			{"Names", "map[string]requests.AirlockGrantName"},
-			{"Operator", "string"},
+			{Name: "Minted", Type: "bool"},
+			{Name: "Expires", Type: "*time.Time"},
+			{Name: "Names", Type: "map[string]requests.AirlockGrantName"},
+			{Name: "Operator", Type: "string"},
 		}},
-		{reflect.TypeFor[AirlockGrantName](), []field{
-			{"Slots", "map[string]string"},
-			{"Type", "string"},
+		{reflect.TypeFor[AirlockGrantName](), []waytest.Field{
+			{Name: "Slots", Type: "map[string]string"},
+			{Name: "Type", Type: "string"},
 		}},
-		{reflect.TypeFor[Machine](), []field{
-			{"Store", "*store.Store"},
-			{"Policy", "*policy.Current"},
-			{"Secrets", "secretstore.Reader"},
-			{"PendingTTL", "time.Duration"},
-			{"SourcePrefix", "string"},
-			{"SecondSourcePrefix", "string"},
-			{"Audience", "string"},
-			{"EdgeAudience", "string"},
-			{"Skew", "time.Duration"},
-			{"Replay", "func(context.Context, string, time.Time) (bool, error)"},
-			{"Chain", "*record.ChainVerifier"},
-			{"MissRereads", "*ratelimit.Limit"},
-			{"NarrowingCheckBudget", "time.Duration"},
-			{"NarrowingCheckMint", "time.Duration"},
-			{"Clock", "clock.Clock"},
-			{"NarrowingChecks", "*ratelimit.Limit"},
-			{"ServicesByAccount", "map[string]string"},
-			{"PodOperators", "map[string]string"},
-			{"VMServicesByAccount", "map[string]string"},
-			{"VMPersonsByAccount", "map[string]string"},
-			{"Assignees", "requests.Assignees"},
+		{reflect.TypeFor[Machine](), []waytest.Field{
+			{Name: "Store", Type: "*store.Store"},
+			{Name: "Policy", Type: "*policy.Current"},
+			{Name: "Secrets", Type: "secretstore.Reader"},
+			{Name: "PendingTTL", Type: "time.Duration"},
+			{Name: "SourcePrefix", Type: "string"},
+			{Name: "SecondSourcePrefix", Type: "string"},
+			{Name: "Audience", Type: "string"},
+			{Name: "EdgeAudience", Type: "string"},
+			{Name: "Skew", Type: "time.Duration"},
+			{Name: "Replay", Type: "func(context.Context, string, time.Time) (bool, error)"},
+			{Name: "Chain", Type: "*record.ChainVerifier"},
+			{Name: "MissRereads", Type: "*ratelimit.Limit"},
+			{Name: "NarrowingCheckBudget", Type: "time.Duration"},
+			{Name: "NarrowingCheckMint", Type: "time.Duration"},
+			{Name: "Clock", Type: "clock.Clock"},
+			{Name: "NarrowingChecks", Type: "*ratelimit.Limit"},
+			{Name: "ServicesByAccount", Type: "map[string]string"},
+			{Name: "PodOperators", Type: "map[string]string"},
+			{Name: "VMServicesByAccount", Type: "map[string]string"},
+			{Name: "VMPersonsByAccount", Type: "map[string]string"},
+			{Name: "Assignees", Type: "requests.Assignees"},
 			// Each secret type's minter and its give-back, which the session's release, outside
 			// any way, and the proxy's read of every minted type use (a type's way is the table's
 			// Types).
-			{"Minters", "map[string]requests.Minter"},
-			{"GiveBacks", "map[string]requests.GiveBack"},
+			{Name: "Minters", Type: "map[string]requests.Minter"},
+			{Name: "GiveBacks", Type: "map[string]requests.GiveBack"},
 			// The proxy every airlock release names, whatever way.
-			{"AirlockProxyURL", "string"},
-			{"ProxyRoots", "func() string"},
+			{Name: "AirlockProxyURL", Type: "string"},
+			{Name: "ProxyRoots", Type: "func() string"},
 			// The capabilities the broker mints and holds, which the connection read and the
 			// leftover refusal read for a request of every way and the exchange path reads to
 			// refuse a minted grant.
-			{"Minted", "[]requests.MintedKind"},
-			{"Judge", "func(requests.PendingRequest)"},
+			{Name: "Minted", Type: "[]requests.MintedKind"},
+			{Name: "Judge", Type: "func(requests.PendingRequest)"},
 			// The project access and channels the release reads for every name; shared code
 			// refuses a Limited secret under a row without Limits.
-			{"Projects", "projectaccess.Access"},
+			{Name: "Projects", Type: "projectaccess.Access"},
 			// The token exchange of caller identities (internal/cipher/exchange), not the
 			// exchange way.
-			{"Exchange", "*exchange.Set"},
-			{"SignInOff", "bool"},
-			{"GitHubAppFieldOff", "bool"},
-			{"GitHubAppFieldRequesters", "string"},
-			{"GitHubAppFieldSecrets", "string"},
-			{"Groups", "record.Directory"},
+			{Name: "Exchange", Type: "*exchange.Set"},
+			{Name: "SignInOff", Type: "bool"},
+			{Name: "GitHubAppFieldOff", Type: "bool"},
+			{Name: "GitHubAppFieldRequesters", Type: "string"},
+			{Name: "GitHubAppFieldSecrets", Type: "string"},
+			{Name: "Groups", Type: "record.Directory"},
 			// The table itself.
-			{"Ways", "way.Table"},
-			{"missRereads", "*ratelimit.Keyed"},
-			{"missRereadsOnce", "sync.Once"},
-			{"channelsMissingLogged", "requests.logThrottle"},
-			{"rowsUnansweredLogged", "requests.logThrottle"},
-			{"narrowingChecks", "*ratelimit.Keyed"},
-			{"narrowingChecksOnce", "sync.Once"},
-			{"givingBack", "sync.WaitGroup"},
-			{"leftOutMu", "sync.Mutex"},
-			{"leftOut", "map[string]time.Time"},
-			{"testAdoptionHook", "func()"},
-			{"testRevokeHook", "func()"},
-			{"testCommitCut", "func() error"},
-			{"testHoldCommit", "func(uint32) error"},
-			{"testLandedRead", "func(uint32) error"},
+			{Name: "Ways", Type: "way.Table"},
+			{Name: "missRereads", Type: "*ratelimit.Keyed"},
+			{Name: "missRereadsOnce", Type: "sync.Once"},
+			{Name: "channelsMissingLogged", Type: "requests.logThrottle"},
+			{Name: "rowsUnansweredLogged", Type: "requests.logThrottle"},
+			{Name: "narrowingChecks", Type: "*ratelimit.Keyed"},
+			{Name: "narrowingChecksOnce", Type: "sync.Once"},
+			{Name: "givingBack", Type: "sync.WaitGroup"},
+			{Name: "leftOutMu", Type: "sync.Mutex"},
+			{Name: "leftOut", Type: "map[string]time.Time"},
+			{Name: "testAdoptionHook", Type: "func()"},
+			{Name: "testRevokeHook", Type: "func()"},
+			{Name: "testCommitCut", Type: "func() error"},
+			{Name: "testHoldCommit", Type: "func(uint32) error"},
+			{Name: "testLandedRead", Type: "func(uint32) error"},
 		}},
 	} {
 		t.Run(c.t.Name(), func(t *testing.T) {
-			inventory := make([]waytest.Field, len(c.inventory))
-			for i, f := range c.inventory {
-				inventory[i] = waytest.Field(f)
-			}
-			waytest.HoldsNoFieldOfOneWay(t, c.t, inventory, banned)
+			waytest.HoldsNoFieldOfOneWay(t, c.t, c.inventory, banned)
 		})
 	}
 }
-
-// field is a waytest.Field as the inventories above write it, a name and reflect's string of its
-// type.
-type field struct{ Name, Type string }
