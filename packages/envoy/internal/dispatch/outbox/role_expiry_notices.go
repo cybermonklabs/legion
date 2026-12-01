@@ -24,7 +24,7 @@ import (
 
 // keptExpiryNotices is the filter every expiry notice matches (bus.KeptExpiredSubject), whose
 // private form under any project the notices' read reads beside it (bus.NextInEitherForm): a
-// listener stores a notice in the form of the copy it reports on (D8 of dispatch://INFRA-6179).
+// listener stores a notice in the form of the copy it reports on.
 const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
 
 // readKeptExpiries reads the expiry notices the stream holds past the outbox's cursor

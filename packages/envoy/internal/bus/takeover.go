@@ -77,7 +77,7 @@ func TakeoverSuccessor(subject string) (string, bool) {
 // (HandoverSubject), and whether subject is one: the successor after handoverAttemptPrefix in its
 // last token, the previous session the token before it, and the role every token between the
 // lane's prefix and those two, one token or two (<project>.<role>). A subject in a private
-// project's form (private.<P>.<record subject>, D8 of dispatch://INFRA-6179) is read by the record
+// project's form (private.<P>.<record subject>) is read by the record
 // subject it wraps.
 func handoverOf(subject string) (role, previous, successor string, ok bool) {
 	rest, found := strings.CutPrefix(contracts.PublicForm(subject), TakeoverSubjectPrefix)

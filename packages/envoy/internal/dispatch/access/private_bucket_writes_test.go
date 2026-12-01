@@ -320,7 +320,8 @@ func (r *bucketRig) requireValue(what, key string, want []byte) {
 	}
 }
 
-// rewriteRow is one write of D4's table on a closing or private project: the write, the key it
+// rewriteRow is one access write that changes what the bucket holds, on a closing or private
+// project: the write, the key it
 // computes again, and what that key holds as the committed tables have it before the write
 // (committed), while the write's transaction is open (during), and once it has committed (after).
 // deletesAfterCommit marks the write that ends the project's closing or private state, which
@@ -392,13 +393,14 @@ func (r *bucketRig) rewrites(row rewriteRow) {
 	}
 }
 
-// TestEachAccessChangeRewritesTheBucketBeforeItCommits: each access write of D4's table computes
+// TestEachAccessChangeRewritesTheBucketBeforeItCommits: each access write that changes what the
+// bucket holds computes
 // again, from the tables its own transaction reads under the bucket's lock, each key of the bucket
 // envoy_private_projects it changes, and writes it before its transaction commits, so another
 // connection reads the new value while the transaction is open; a bucket that refuses the write
 // fails the write and rolls it back; a write that does not commit is settled from the committed
 // tables, never by deleting what it wrote; a write that reaches no key asks nothing of the bus;
-// and the start's reconcile makes the bucket equal to the tables (dispatch://INFRA-6179, D1-D5).
+// and the start's reconcile makes the bucket equal to the tables.
 func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 	hub := startBucketHub(t)
 	privChannels := []string{"C0PRIV0001"}

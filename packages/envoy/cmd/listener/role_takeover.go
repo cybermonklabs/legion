@@ -18,8 +18,8 @@
 // with the differences runTakeoverPass names; the claim route's side of it, its rule and its
 // direct copies are in role_handover.go.
 //
-// A closing or private project keeps all of this in its private form (D8 of
-// dispatch://INFRA-6179), as the view of envoy_private_projects reads it at each write: a role's
+// A closing or private project keeps all of this in its private form, as the view of
+// envoy_private_projects reads it at each write: a role's
 // takeover and handover records in the form of the role's project (roleForm), and each copy on its
 // kept lane in the form of the project the copied message's own subject names, else of the role's
 // (copyForm), under a message id that names the subject it is stored on (takenFrameMsgID). A pass

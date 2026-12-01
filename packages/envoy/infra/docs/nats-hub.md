@@ -270,7 +270,7 @@ listener refuses the same `%` and length at start. The refusal names the field i
 two listeners on one durable and queue group, so the later one is refused, as
 `users[2]: dispatchMachineId gives the same durable name as users[0].machineId` or
 `… as the hub's own listener`. Every `dispatchMachineId` user also binds Dispatch's fixed durables
-`delivery-events`, `delivery-jobs` and `legion-state-events`, so a second one is refused the same
+`delivery-events`, `delivery-jobs`, `legion-state-events` and `legion-state-private-events`, so a second one is refused the same
 way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
 So a machine's credential is rotated in its single entry, never beside it: the consumer declares
 a new secret, empty (see [Making a seed](../README.md#making-a-seed)); `envoy-infra seed generate`

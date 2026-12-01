@@ -313,24 +313,32 @@ No setting turns any of this on, and none turns it off.
 Every listener reads which Dispatch projects are closing or private, who sees each, and who is a limited member from the NATS key-value bucket `envoy_private_projects`, which Dispatch writes (`packages/envoy/cmd/dispatch/README.md`, "The bucket of closing and private projects"); a listener never writes or creates it.
 A closing or private project's messages are stored only as `private.<project>.<subject>`, and the listener relays them only to sessions whose broker token lists the project and, where the token acts for a person, whose person the project's value names.
 
-The listener's NATS user needs a read of the bucket for that; a user whose grant refuses it reads the refusal as no project being closing or private and no person limited, logs `private projects: the hub refuses the bucket under this connection's grant, …` at WARN, and opens the bucket again at its next connection.
-An edge listener's grant refuses it, so an edge listener serves as all-public.
-While the bucket does not exist the listener logs `private projects: the bucket does not exist, …` at INFO and asks again every 2 seconds.
+The listener answers each project public, private or unknown from its view of the bucket, and each person limited, not limited or unknown, and every route and the relay act on those answers alone.
+The listener's NATS user needs a read of the bucket for that.
+A refusal of the bucket, or a bucket that does not exist, reads as no project closing or private and no person limited only while the view holds no key, a project's or `limited-members`: none in its copy, none carried from a lost or recreated bucket, and none it held without seeing it go.
+A grant that refuses the bucket then logs `private projects: the hub refuses the bucket under this connection's grant, …` at WARN, and the listener serves as all-public and opens the bucket again at its next connection.
+An edge listener's grant refuses it, so an edge listener serves as all-public, and a listener that connects by an nkey seed asks for no bucket, logs `private projects: the listener connects by an nkey seed, …` at INFO, and serves as all-public too.
+While the bucket does not exist and the view holds no key, the listener logs `private projects: the bucket does not exist, …` at INFO and asks again every 2 seconds.
 Once it exists, the listener keeps a copy of it and confirms the copy every 2 seconds against the bucket's stream.
-With no confirmation for 30 seconds it logs `private projects: no confirmation of the bucket within 30s; failing closed until the next one` at ERROR, and until the next confirmation it answers `503` with `Retry-After: 2` and code `private_projects_unconfirmed`:
+With no confirmation for 30 seconds it logs `private projects: no confirmation of the bucket within 30s; failing closed until the next one` at ERROR, and every project and every person answers unknown until the next confirmation (`private projects: the bucket is confirmed again; …` at INFO).
+A refusal or a missing bucket once the view holds a key says nothing of which projects are private, and the view fails closed as a lost bucket: it logs `private projects: the hub refuses the bucket or holds it no longer while the view held keys of it, …` at WARN, keeps every value, answers every project and every person unknown, and asks again every 2 seconds until the bucket answers and the view has read it whole (`private projects: the bucket answers again and the view has read it whole; …` at INFO).
+Dispatch's reconcile creates a lost bucket again within 15 seconds, so the view carries each key it held for 15 seconds from the watch of the new bucket, and a carried key the new bucket does not yet hold with a valid value answers unknown; a bucket deleted and created again before the probe finds it gone is carried the same way.
+A value of the bucket that is no record of its key is logged at ERROR with its key and revision and removes or narrows nothing: the key keeps its last valid value, and a key that has had no valid value answers unknown.
 
-- `/v1/messages/publish` of a topic that names a project, public or not; a team topic passes;
+While a project answers unknown, the listener answers `503` with `Retry-After: 2` and code `private_projects_unconfirmed`:
 
-- `/v1/messages/send` that names a project or comes from a token held to one project;
+- `/v1/messages/publish` of a topic that names that project; a topic that names no project, a team topic, passes;
 
-- `/v1/roles/set` of a closing or private project's role;
+- `/v1/messages/send` of that project: the one project of a token held to one project, else the project the send names;
 
-- every Slack event, since only the copy can say whose channel it is.
+- `/v1/roles/set` of that project's role, which is any project's role while the view is unconfirmed or lost, and any claim by a token that names a person while the view cannot tell whether that person is limited;
 
-The relay meanwhile holds each message of a closing or private project unacknowledged, and every message to a limited member's session, and relays them once the copy is confirmed again (`private projects: the bucket is confirmed again; …` at INFO).
-A role message due to be forwarded to its role's holder meanwhile is kept on the role's kept lane instead (`listener kept role message for the role's next holder` with `"reason":"project_unconfirmed"`) and forwarded to the holder once the copy is confirmed again; a role's wake report, a delivery exception and a hand-off to a stopped Legion agent's daemon wait for that confirmation too.
-A value of the bucket that is no record of its key is logged at ERROR with its key and revision and changes nothing the listener holds.
-A start serves no `/v1` request and no webhook before the view's first answer, a refusal, a missing bucket or the copy's first read, and answers them `503` `service starting` until then.
+- every Slack event, while any project answers unknown, since only the copy can say whose channel it is.
+
+A send from a token held to one project that names another project is refused `403` with code `send_project_not_held`, and nothing is stored.
+The relay holds unacknowledged each message stored in the private form of a project that answers unknown, and, while the view cannot tell who is limited, every message to a session whose token names a person or that has neither registered nor claimed a role through this listener since it started; it relays them once the view answers.
+A role message of a project that answers unknown, due to be forwarded to its role's holder, is kept on the role's kept lane instead (`listener kept role message for the role's next holder` with `"reason":"project_unconfirmed"`) and forwarded to the holder once the view answers the project; a role's wake report, a delivery exception and a hand-off to a stopped Legion agent's daemon of such a project wait for that answer too.
+Every project answers unknown before the view's first answer too, but a start serves no `/v1` request and no webhook until then, a refusal, a missing bucket or the copy's first complete read, and answers them `503` `service starting`.
 
 A hub whose grants predate the private forms refuses the stream update that adds them.
 The listener then logs `envoy nats stream: the hub refused the update that adds this release's private forms of the stream's subjects; …` at WARN, at most once a minute, serves on the deployed stream and asks again every 30 seconds; each refused request of the private forms on such a hub, such as the bucket's open or the private role lanes' subscribe, is a WARN at most once a minute for each subject.

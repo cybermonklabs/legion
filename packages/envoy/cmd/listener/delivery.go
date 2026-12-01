@@ -910,8 +910,8 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 // context.Background(), and each of its two reads is bounded on its own by roleHolderReadTimeout:
 // the claim read by roleLaneClaims and the holder's session read by roleHolderSessions.Holder. A
 // live holder that does not see the message's closing or private project - the project its
-// arrival named, else the role's - is read as a holder that is not live (seeingHolder, D10 of
-// dispatch://INFRA-6179), so the message is kept for the role's next holder.
+// arrival named, else the role's - is read as a holder that is not live (seeingHolder), so the
+// message is kept for the role's next holder.
 func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role, project string) (string, session.SessionEntry, bool) {
 	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	resolved = seeingHolder(cfg.privateProjects, formProject(role, project), resolved)
@@ -1419,7 +1419,7 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 // recipient and is skipped with its WARN line (skipLeftOutInterest), where it would otherwise be
 // read as a session whose own consumer relays the message. A message stored in the private form of
 // a closing or private project (deliveryMessage.project) is for the followers that see that
-// project alone, read from each one's stored record (entrySees, D7 of dispatch://INFRA-6179): any
+// project alone, read from each one's stored record (entrySees): any
 // other follower is no recipient of it, counted nowhere, sent no exception and asking no retry,
 // and a refusal reported to one that sees it takes the project's form. A refusal whose exception
 // would take the form of a project the view cannot tell is reported in neither form: the message

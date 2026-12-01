@@ -2,9 +2,9 @@ package main
 
 // private_projects.go is the listener's view of the KV bucket envoy_private_projects
 // (privatebucket.Bucket): which projects are closing or private, who sees each of them, which
-// Slack channels each names, and who is a limited member, as Dispatch last wrote them (D6 of
-// dispatch://INFRA-6179). The listener reads the bucket and never writes or creates it, and it
-// reads no other source to decide a message: no mode flag, and no call to Dispatch or the broker.
+// Slack channels each names, and who is a limited member, as Dispatch last wrote them. The
+// listener reads the bucket and never writes or creates it, and it reads no other source to
+// decide a message: no mode flag, and no call to Dispatch or the broker.
 
 import (
 	"context"
@@ -39,15 +39,14 @@ const (
 	// privateProjectsRefused is a hub that refused the bucket under this connection's grant
 	// (bus.ErrPublishDenied, read at once from the server's refusal and not by a timeout) while the
 	// view held no key: no project is closing or private and no person is limited, since the same
-	// hub refuses
-	// Dispatch's write of the bucket and every access write fails with it (D15). It stands until
-	// the next connection, the only time a hub's grants change, when the view opens the bucket
-	// again; the view is current throughout. A view whose client connects by an nkey seed settles
-	// here without asking (settleBySeed) and stands for good, since every connection of its client
-	// presents the same seed.
+	// hub refuses Dispatch's write of the bucket and every access write fails with it. It stands
+	// until the next connection, the only time a hub's grants change, when the view opens the
+	// bucket again; the view is current throughout. A view whose client connects by an nkey seed
+	// settles here without asking (settleBySeed) and stands for good, since every connection of its
+	// client presents the same seed.
 	privateProjectsRefused
 	// privateProjectsMissing is a hub that answered that the bucket does not exist while the
-	// view held no key, of its copy or carried: no key exists (D6). The view asks again every
+	// view held no key, of its copy or carried: no key exists. The view asks again every
 	// privatebucket.ProbeEvery, and each answer is a confirmation. Dispatch creates the bucket
 	// before it writes its first key, so a new bucket's first key reaches the view at most
 	// ProbeEvery after the bucket's creation.
@@ -61,15 +60,14 @@ const (
 	// privateProjectsLost is a hub that refused the bucket or answered that it does not exist, or a
 	// watch whose stream is gone, while the view held a key, a project's or limited-members, of its
 	// copy, carried or in the held set: the hub lost a bucket Dispatch wrote, or the grant that read
-	// it, so its absence says nothing of which projects
-	// are private (dispatch://INFRA-6179/comment/a53f082f-52eb-4c97-ba4e-ce205843d5e7). The view
+	// it, so its absence says nothing of which projects are private. The view
 	// keeps every value it held and carries each key (carried), and is not current, so every
 	// project and every person's limitation answers unknown, as for a silent
 	// watch. It asks again every ProbeEvery; Dispatch's reconcile creates the bucket again within
 	// privatebucket.ReconcileEvery, and the view is watched again once the first read of a watch of
 	// that bucket completes. Dispatch creates the bucket empty and then puts each key, so the view
 	// keeps each carried key for one ReconcileEvery after that watch began, whatever the new
-	// bucket's first read found (dispatch://INFRA-6179/comment/edd24025-3c0b-402f-a40b-884a70ca0f27).
+	// bucket's first read found.
 	privateProjectsLost
 )
 
@@ -281,9 +279,8 @@ func (v *privateProjects) endCarry() {
 // one), and opens the bucket again after each reconnect of client's connection. A disconnect tells
 // the copy it stopped following its bucket, and the drain ends the copy's watcher. A client that
 // connects by an nkey seed (bus.Client.ConnectsBySeed) is a user the hub's own configuration
-// lists, and a hub that stores a client's seed holds no private project
-// (dispatch://INFRA-3862/spec#b-r-envoy-isolation), so it could only refuse the bucket: the view
-// asks it for nothing and settles at once (settleBySeed).
+// lists, and a hub that stores a client's seed holds no private project, so it could only refuse
+// the bucket: the view asks it for nothing and settles at once (settleBySeed).
 func (v *privateProjects) start(client *bus.Client) {
 	if client.ConnectsBySeed() {
 		v.settleBySeed()

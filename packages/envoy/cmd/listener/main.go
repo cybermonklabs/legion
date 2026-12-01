@@ -569,7 +569,7 @@ func roleLaneInactive(lane *bus.Client) bool {
 // (bus.Client.ResendRefusedCore, which sends nothing when none is refused), in the shared queue
 // group and then in the machine's: the public role lane, and the private one
 // (private.*.notifications.role.>), whose refusal leaves the public lane serving and so the lane
-// active (D13 of dispatch://INFRA-6179). The server applies a grant change by a reload of its
+// active. The server applies a grant change by a reload of its
 // configuration, which keeps the connection, so this send is what brings either back after a
 // reload gives its grant back. The probe reports the lane as it found it, and the next probe reads
 // the lane the send left; a failed send fails the probe only while the lane is inactive.
@@ -1422,7 +1422,7 @@ func runListener(credentialWait time.Duration) {
 	// The view of envoy_private_projects starts on the connected client, beside the rest of the
 	// start, so its first answer, which both gates wait for, comes while the stores below open. An
 	// edge listener's grant refuses the bucket, which the view reads as no project closing or
-	// private (D15 of dispatch://INFRA-6179). The client's drain ends its watcher.
+	// private. The client's drain ends its watcher.
 	privateProjects.start(client)
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until

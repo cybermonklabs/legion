@@ -34,8 +34,8 @@ import (
 // message's bytes, unchanged.
 const (
 	// relayHeaderSubject is the subject the stream stored the message on, in its public form: a
-	// message stored in a closing or private project's form, private.<P>.<S>, names S (D11 of
-	// dispatch://INFRA-6179), so a session's client reads one subject whichever form its message
+	// message stored in a closing or private project's form, private.<P>.<S>, names S, so a
+	// session's client reads one subject whichever form its message
 	// took.
 	relayHeaderSubject = "Envoy-Subject"
 	// relayHeaderStreamSeq is the message's stream sequence, in decimal.
@@ -1842,8 +1842,8 @@ func (m *sessionRelays) holdPrivateFrame(sessionID string, msg bus.SessionMessag
 // session's admission does not see (privateVerdict), to its role's kept lane when it is a role
 // message, through the end takeOverFrame's copy of a frame of a role another session holds takes
 // (copyRoleFrameToKeptLane: the copy in the frame's own form, the acknowledgement and a handover
-// of the lane), so the role's next holder that sees the project gets it (D10 of
-// dispatch://INFRA-6179): a holder whose token stopped listing the project, or whose person the
+// of the lane), so the role's next holder that sees the project gets it: a holder whose token
+// stopped listing the project, or whose person the
 // project's value stopped naming, after the message was forwarded to it, loses the message for the
 // role no more. It reports whether it took the frame: false for a frame that is no role message,
 // which the caller drops (dropPrivateFrame), and on an edge listener, whose grant publishes no kept
@@ -1893,8 +1893,8 @@ const filterAfterPrivateProjects = "private projects change"
 // listing a project built again from the session's stored row (sessionDelivery.storedFilterWrite)
 // at each change of the view of envoy_private_projects to that project's key, so a put that takes
 // the session's person out of the project's value, or a delete of its key, takes the project's
-// private filters away, and one that names the person gives them, with no new registration (D7 of
-// dispatch://INFRA-6179). A whole-view change - the view settled on a refusal or a missing bucket
+// private filters away, and one that names the person gives them, with no new registration. A
+// whole-view change - the view settled on a refusal or a missing bucket
 // and dropped every value it held - builds the filter of every session admitted on a token listing
 // any project again, and a change of the limited-members key builds none. The writes run
 // on a loop of their own, off the view's goroutine, one session at a time; a session asked for

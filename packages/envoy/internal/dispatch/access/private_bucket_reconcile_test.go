@@ -134,8 +134,7 @@ func logged(lines *logtest.Recorder, level slog.Level, prefix string) int {
 // and a run on a bucket that equals the tables writes nothing; a Dispatch process that has seen the
 // bucket creates it again, empty, when the access write that deletes the last key, or its
 // reconcile, finds it missing, while one that has never seen it creates nothing; and a run of
-// failures of the reconcile is logged once, and its end once (dispatch://INFRA-6179, comments
-// a53f082f-52eb-4c97-ba4e-ce205843d5e7 and 476cc48e-c926-4ea9-be32-fa27afd923c3).
+// failures of the reconcile is logged once, and its end once.
 func TestDispatchRecreatesALostBucket(t *testing.T) {
 	hub := startBucketHub(t)
 	priv := wantProject(t, "PRIV", []string{"C0PRIV0001"}, carol, dave, olga)

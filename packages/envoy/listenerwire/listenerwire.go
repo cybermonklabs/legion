@@ -233,7 +233,7 @@ type SendRequest struct {
 	// closing or private project of the event it delivers (a mention in a comment, a message on
 	// an issue), so the listener stores the message in that project's form,
 	// private.<P>.<S>, and keeps a role message under the same kept subject and id as Dispatch's
-	// outbox (D8 of dispatch://INFRA-6179). The listener reads its absence as no project, and the
+	// outbox. The listener reads its absence as no project, and the
 	// message then takes the form of the project its topic or its sender's token names, if any.
 	// packages/envoy-client's send body does not write it.
 	Project string `json:"project,omitempty"`
@@ -959,7 +959,7 @@ type LegionHandoff struct {
 // notifications.legion.<project>.agents.<session>, project being the Legion project token role
 // tokens carry (not the Dispatch project key). A closing or private Dispatch project's hand-off is
 // stored on its private form, private.<P>.notifications.legion.<project>.agents.<session>
-// (contracts.PrivateSubject, D8 of dispatch://INFRA-6179). The notification stream retains both
+// (contracts.PrivateSubject). The notification stream retains both
 // forms under the Legion lane, so every listener's durable takes each hand-off and acknowledges it
 // unread, relaying it to no session (cmd/listener's isLegionHandoffSubject); no consumer in
 // packages/daemon reads the subject today. It is legionAgentHandoffSubject in

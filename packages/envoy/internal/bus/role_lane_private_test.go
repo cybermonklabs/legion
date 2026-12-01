@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The role lane subscribes the private form of every role lane (private.*.notifications.role.>,
-// D13) beside the public one, in the same queue group, so a role message a private project's
+// The role lane subscribes the private form of every role lane (private.*.notifications.role.>)
+// beside the public one, in the same queue group, so a role message a private project's
 // writer sends over core NATS reaches the lane's handler. A hub whose static grant names no
 // private subject refuses that second subscription: the lane logs the refusal once, its public
 // lane serves as before (CoreSubOK) and delivers, and the refused subscription is asked again as
@@ -90,7 +90,7 @@ func TestTheRoleLaneSubscribesThePrivateRoleLanesBesideThePublicOnes(t *testing.
 
 // A role lane that connects by an nkey seed, a user the hub's own configuration lists, subscribes
 // no private role lane and never asks for one (ConnectsBySeed): a hub that stores a client's seed
-// holds no private project (dispatch://INFRA-3862/spec#b-r-envoy-isolation), so it could only
+// holds no private project, so it could only
 // refuse the subscription. On the grant of TestTheRoleLaneSubscribesThePrivateRoleLanesBesideThePublicOnes,
 // which names no private subject, the server's trace holds the public lane's subscribe and no
 // private one, and the lane logs nothing of the private lanes. After a reload that grants them,

@@ -176,8 +176,8 @@ type StoredKeptRoleCursor struct {
 // lane with nothing to read.
 //
 // The cursor is read in both forms (LastInEitherForm): KeptRoleCursorSubject and its private form
-// under any project, which a walk of a private project's lane writes (D8 of
-// dispatch://INFRA-6179), and the newer of the two, by stream sequence, is the cursor. It reads
+// under any project, which a walk of a private project's lane writes, and the newer of the two,
+// by stream sequence, is the cursor. It reads
 // no project for role: the role's own form is the bucket's to say, which this package does not
 // read.
 //

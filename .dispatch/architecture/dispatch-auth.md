@@ -16,7 +16,7 @@ The setting grants access only to the two answers.
 With no subjects configured, neither route serves any caller.
 
 `internal/dispatch/access` holds who may see a project and its writes: the viewer a request resolves (`Resolve`), the membership answer (`Answer`), the owner, visibility, access list, group, Slack channel and member kind writes, and the closing state a switch to private begins with (`StartClosing`, ended by `SetVisibility`).
-It is also the one writer of the KV bucket `envoy_private_projects` (`private_bucket.go`, `internal/privatebucket`), which every Envoy listener reads to hold a closing or private project's messages to the people who see it (dispatch://INFRA-6179).
+It is also the one writer of the KV bucket `envoy_private_projects` (`private_bucket.go`, `internal/privatebucket`), which every Envoy listener reads to hold a closing or private project's messages to the people who see it.
 A project is closing or private where `ClosedToDeveloperBoxesSQL` holds (`visibility = 'private'` or `closing_since` set), the one rule the membership answer, the outbox and the bucket read.
 The bucket holds one key for each such project, whose value names its Slack channels and its people, and the key `limited-members`, which names each limited member with every project, public or private, the person sees.
 A project's people are its owner, the people its access list names and the members of the groups its list names, each kept only where `store.PersonSeesProjectSQL` admits them.
@@ -47,7 +47,7 @@ A run that fails is logged at ERROR, naming each project and limited member it d
 An open of the bucket that creates nothing and that the hub refused is answered again, without a request, on the same connection.
 Such an open is a reconcile of tables that hold no closing or private project and no limited member, or a write that only deletes a key, of a process that has not seen the bucket; a hub whose grant names no subject of the bucket is asked such an open once for each connection, not at every `ReconcileEvery`.
 An open that would create the bucket asks the hub again at each run.
-A Dispatch that connects by an nkey seed (`BusClient.ConnectsBySeed`, which `*bus.Client` implements) makes no request for the bucket at all, since a hub that stores a client's seed holds no private project (dispatch://INFRA-3862/spec#b-r-envoy-isolation).
+A Dispatch that connects by an nkey seed (`BusClient.ConnectsBySeed`, which `*bus.Client` implements) makes no request for the bucket at all, since a hub that stores a client's seed holds no private project: a hub that holds one admits its clients only through its auth service.
 `Bucket.handle` answers `ErrBucketUnavailable` wrapping `bus.ErrPublishDenied` without a request for the bucket (a command still dials its connection first): the start's and 15-second reconciles read the bucket as refused, writing nothing and making no NATS request, and every write that must put or delete a key (the start of a closing state, an access change of a closing or private project, a switch back to public, and a member-kind change) fails as a refused bucket fails (`503 PRIVATE_BUCKET_UNAVAILABLE`).
 A Dispatch that connects with a service token, or with no credential, keeps asking for the bucket as above.
 `NoBucket` is the bucket of a Dispatch that runs with `DISPATCH_NATS_DISABLED=1`, which serves no bus a listener reads: every write through it writes nothing, takes no lock and needs no bus.

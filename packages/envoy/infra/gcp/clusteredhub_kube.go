@@ -140,8 +140,8 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	// service's) changes auth.conf when the same apply brings it, and each pod takes that change at
 	// its restart, which the auth-callout and no-auth-user annotations roll. So no server restarts
 	// on a private hub's configuration before the policy that closes 8222 is applied, and none does
-	// while that policy fails to apply. Without privateProjects nothing orders the two, as before
-	// (R9): the hub's docs (The auth service) turn privateProjects off only after every project is
+	// while that policy fails to apply. Without privateProjects nothing orders the two, as before:
+	// the hub's docs (The auth service) turn privateProjects off only after every project is
 	// public.
 	hubPods := clusteredHubSelector(s.name)
 	policy, err := networkPolicy(ctx, s.name, s.namespace, hubPods, clusteredHubIngress(s), child...)

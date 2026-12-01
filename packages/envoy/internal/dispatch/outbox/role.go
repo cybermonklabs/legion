@@ -81,7 +81,7 @@ type roleForward struct {
 	// private is the project of the forward's message when it is closing or private, and "" for a
 	// public one: the forward to the holder's agent subject, the copy kept on the role's kept lane
 	// and the handover behind a keep all go out in that project's private form
-	// (contracts.InProjectForm, D8 of dispatch://INFRA-6179), under the ids of those private
+	// (contracts.InProjectForm), under the ids of those private
 	// subjects. Whoever makes the forward sets it from what it read of the message's event: the
 	// batch (pendingEvent.private, resolveRoleHolders), the fallback pass (fallbackEvent.private)
 	// and the expiry pass (loadExpiryPrivateProjects).
@@ -795,8 +795,7 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 // contracts.InProjectForm), under the MsgId of that subject, with the envelope's own topic still
 // the role's. The stream's acknowledgement of that copy is the answer, and what counts the
 // forward as having reached the holder, for every holder alike: a holder is delivered its stored
-// copy from its own consumer by the listener's relay and answers the request with nothing
-// (INFRA-771).
+// copy from its own consumer by the listener's relay and answers the request with nothing.
 //
 // A forward whose resolution is roles.ForwardFenceAge old or older when its send starts sends
 // nothing (errStaleRoleResolution) and the destination stays pending, so the next read of the
@@ -848,7 +847,7 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 // A closing or private project's message is kept on the kept lane's private form,
 // private.<P>.notifications.envoy.kept.role.<role> (private, contracts.InProjectForm), and its id
 // is bus.KeptMsgID over that subject: the subject and the id the listener keeps the same message
-// under (D8 of dispatch://INFRA-6179). The listener reads the attempt back from that id when the
+// under. The listener reads the attempt back from that id when the
 // copy's hour ends and names it in the expiry notice it sends (cmd/listener/role_keep.go,
 // keptCopyExpiry). The envelope is stored with its topic the role's and its dedupe key the
 // original's, which is what the listener's own keep stores and what the drain's forward to the next

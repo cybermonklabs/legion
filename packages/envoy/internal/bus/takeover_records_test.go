@@ -129,7 +129,7 @@ func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 // record's, and this client reads both back from the subject. A role under a project, two tokens,
 // reads back whole; a second write of the handover record, a claim made again, lands nothing over
 // the first; a takeover record of a claim that named no session it replaces names no successor.
-// A record stored in a private project's form (private.<P>.<record subject>, D13) is read for the
+// A record stored in a private project's form (private.<P>.<record subject>) is read for the
 // role as the public form is, and its handover subject reads back the same way.
 func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 	uri := testnats.URL(t)
@@ -220,7 +220,7 @@ func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 // adds nothing, and a plain takeover record of the same session, and a handover record of another
 // session, name none. Each successor is named by records of one form alone, so a read that misses
 // either form misses a successor; so is the successor a record stored in a private project's form
-// names (private.<P>.<record subject>, D13). A session id no record can be written under answers
+// names (private.<P>.<record subject>). A session id no record can be written under answers
 // none.
 func TestHandoverSuccessorsAreTheSessionsTheHandoverRecordsOfASessionName(t *testing.T) {
 	uri := testnats.URL(t)

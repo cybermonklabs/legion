@@ -323,7 +323,7 @@ type sessionDelivery struct {
 
 // admit records r's verified caller, the projects its broker token lists and the person it acts
 // for (ciphertoken.Caller), as sessionID's latest admission on this replica (sessionAdmissions), on
-// every listener (D7 of dispatch://INFRA-6179): the session's private consumer filters come from it
+// every listener: the session's private consumer filters come from it
 // alone (privateFilterProjects), its relay holds its private frames to it, and at the edge every
 // frame (edgeWithholds). A request that presented no broker token is admitted with no project and
 // no person, so its session holds no private filter and is relayed no private frame. It does
@@ -393,7 +393,7 @@ func (m *sessionDelivery) privateFilterProjects(sessionID string) []string {
 // session's followed topics and its own agent subject, in every form a reader takes them in. The
 // forms are spelled out here because a name in the private form has one form of its own. They are
 // built from filter, which sessionFilter already judged, so a private-form topic a registration
-// names is never one of them (D12): sessionFilter leaves it out as a topic outside
+// names is never one of them: sessionFilter leaves it out as a topic outside
 // bus.NotificationTopicPrefix. A nil delivery adds nothing.
 func (m *sessionDelivery) withPrivateFilters(sessionID string, filter []string) []string {
 	if m == nil {

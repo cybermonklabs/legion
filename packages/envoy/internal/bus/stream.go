@@ -92,7 +92,7 @@ const (
 	// (internal/privatebucket, the values' one Go shape, whose Bucket this is). A project's key
 	// exists exactly while the project is closing or private: Dispatch writes the bucket, and the
 	// listeners read it to hold each message of such a project to the sessions that see it
-	// (dispatch://INFRA-6179). It is deliberately in no list of the buckets a static grant
+	// (cmd/listener/private_projects.go). It is deliberately in no list of the buckets a static grant
 	// reaches (ListenerBuckets): only the auth service grants its calls, so a hub that runs none
 	// refuses both its write and its read, which both sides read as no project being closing or
 	// private and no person being limited.
@@ -203,7 +203,7 @@ const NotificationTopicPrefix = "notifications."
 const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 
 // ExceptionSubject is the subject of the exception that reports on a message stored or sent on
-// subject, in the message's own form (D8 of dispatch://INFRA-6179): ExceptionTopicPrefix and
+// subject, in the message's own form: ExceptionTopicPrefix and
 // subject for a public one, and for a name in a private project's form, private.<P>.<S>
 // (contracts.SplitPrivate), private.<P>. then ExceptionTopicPrefix and S, so a private project's
 // failed delivery is reported in that project's form. It is the one builder of an exception's
@@ -228,7 +228,7 @@ func anyPrivateForm(subject string) string {
 
 // InEitherForm is subjects followed by the private form of each under any project
 // (private.*.<subject>): every name a message of one of them is stored under, whichever project's
-// form a writer gave it (D8 of dispatch://INFRA-6179). A reader that does not know the project of
+// form a writer gave it. A reader that does not know the project of
 // the session or role it reads for reads each of these, and the stream carries each subject it
 // carries in both forms (streamCarriedSubjects). Each call returns a fresh slice.
 func InEitherForm(subjects ...string) []string {
@@ -260,7 +260,7 @@ type FirstStoredSinceReader interface {
 
 // NextInEitherForm is the first message the stream holds at or after seq on subject in either of
 // its forms (InEitherForm): subject itself, and its private form under any project, which a
-// closing or private project's messages are stored under (D8 of dispatch://INFRA-6179). It is the
+// closing or private project's messages are stored under. It is the
 // read of a reader that does not know which form the project of what it reads took at each write.
 // One read is made of each form, one after the other and each through reader, so each is bounded
 // as reader bounds it, and the lower sequence is the answer; a read that answers a message at seq
@@ -331,8 +331,8 @@ func readInEitherForm(subject string, latest bool, floor uint64, read func(form 
 // readers of such a list on a session's consumer filter (RoleLane, OverlapsPrivateStreamSubject
 // and, through it, ReachesPrivateStreamSubject), which weigh every topic of the filter and every
 // filter its reduction makes, cut the list, so a topic in the public form, as nearly every one of
-// them is, is weighed against as many subjects as before the lists carried both forms
-// (dispatch://INFRA-6179), and its comparisons split no more subjects.
+// them is, is weighed against as many subjects as before the lists carried both forms, and its
+// comparisons split no more subjects.
 func formsInReach(both []string, topic string) []string {
 	if strings.HasPrefix(topic, NotificationTopicPrefix) {
 		return both[:len(both)/2]
@@ -374,7 +374,7 @@ const DispatchLegionStateDurable = "legion-state-events"
 // DispatchLegionStatePrivateDurable is the stream's durable consumer Dispatch's Legion state
 // intake binds beside DispatchLegionStateDurable, over every Legion daemon's state lane in a
 // private project's form, private.*.notifications.legion.*.state (internal/dispatch/legion,
-// intake.go; dispatch://INFRA-6179, D14). It is a durable of its own because a second filter on
+// intake.go). It is a durable of its own because a second filter on
 // DispatchLegionStateDurable would change that durable's create subject, which a grant that
 // predates this durable does not hold.
 const DispatchLegionStatePrivateDurable = "legion-state-private-events"
@@ -681,8 +681,8 @@ func listenerOwnLanePrefix(lane string) string {
 var publicCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes)
 
 // streamCarriedSubjects is every subject the stream itself carries: each of publicCarriedSubjects,
-// then the private form of each under any project (private.*.<subject>, D13 of
-// dispatch://INFRA-6179), which a private project's message of that family is stored under. No
+// then the private form of each under any project (private.*.<subject>), which a private
+// project's message of that family is stored under. No
 // role lane is carried in either form (roleLaneSubjects).
 var streamCarriedSubjects = InEitherForm(publicCarriedSubjects...)
 
@@ -1088,7 +1088,7 @@ var streamCfg = &nats.StreamConfig{
 
 // roleLaneSubjects are the role lanes and their exceptions twin, each in both forms
 // (InEitherForm): a role message of a private project travels on the private form of its role
-// lane (private.<P>.notifications.role.<role>, D13 of dispatch://INFRA-6179). They travel over
+// lane (private.<P>.notifications.role.<role>). They travel over
 // core NATS and the stream must never retain them, in either form.
 var roleLaneSubjects = InEitherForm(
 	contracts.RoleTopicPrefix+">",
@@ -1345,7 +1345,8 @@ const (
 // WARN and serves on (Client.ensureStream): that stream carries every subject a public message is
 // stored on, and a client refuses a publish whose name the deployed stream does not capture
 // (DeployedStreamCaptures), which no hub that refuses the update meets, since none holds a private
-// project (D15 of dispatch://INFRA-6179). The keeper asks again every period (keepStream). A
+// project: Dispatch writes no key on a hub that refuses the bucket. The keeper asks again every
+// period (keepStream). A
 // refusal of any other update - one that also raises the copies, the byte limit or the consumer
 // cap, adds the id, or drops or replaces a deployed subject, the role lanes' included - and a
 // refused create of a stream that does not exist still end the ensure, named as above.

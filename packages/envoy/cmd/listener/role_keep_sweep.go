@@ -247,7 +247,7 @@ type keptCopyWalk struct {
 
 // walkKeptCopies reads every kept copy of every role the stream holds at or after sequence from, in
 // both forms of the kept lanes (bus.InEitherForm of bus.KeptRoleSubject(">"): the public form, and
-// a private project's, private.<P>.<kept subject>, D8 of dispatch://INFRA-6179), one form at a time
+// a private project's, private.<P>.<kept subject>), one form at a time
 // (walkKeptForm): one stored-message read for each copy and one more that finds nothing past the
 // last of that form (nats.ErrMsgNotFound), each within storedMessageWait when ctx sets no deadline.
 // A sequence below the stream's first reads from its first. The role of a copy is its subject's

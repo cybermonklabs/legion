@@ -28,7 +28,7 @@ const (
 )
 
 // TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions holds every row of the Slack
-// route's rule for a closing or private project's channel (R4 of dispatch://INFRA-6179).
+// route's rule for a closing or private project's channel.
 func TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})

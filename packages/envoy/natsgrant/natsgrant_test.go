@@ -123,8 +123,8 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 
 // withLegionStateDurables is dispatch, a Dispatch set of the merge-base fixture, with the grants
 // Dispatch gained after the merge base: the Legion state intake's durable legion-state-events
-// (dispatch://INFRA-3931) and its private durable legion-state-private-events
-// (dispatch://INFRA-6179, D14), which DispatchDurables names in that order after the two the
+// and its private durable legion-state-private-events, which DispatchDurables names in that
+// order after the two the
 // fixture holds, so their four calls each follow delivery-jobs' in the publish list. Nothing else
 // of the set moves here: the listener state and last-seen buckets' subjects and the known-session
 // purge are withStateBuckets's and sinceMergeBase's.

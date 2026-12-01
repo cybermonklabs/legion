@@ -69,7 +69,7 @@ type HeldDurableOption func(*heldDurable)
 
 // WithRefusalWait is the option of a held durable whose grant may refuse it: Dispatch's private
 // Legion state durable (bus.DispatchLegionStatePrivateDurable), which a hub whose Dispatch user
-// holds the grant of a build before that durable refuses (dispatch://INFRA-6179, D14). Under it, a
+// holds the grant of a build before that durable refuses. Under it, a
 // take-over call the grant refuses (bus.ErrPublishDenied) - the durable's lookup, its delete or
 // its create - is logged at WARN as RefusedDurableLine, at once and then at most once per
 // refusalWaitFor (a minute), in place of the ERROR the held durable logs for a failed call, and

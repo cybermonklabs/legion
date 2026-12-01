@@ -11,7 +11,8 @@ import (
 )
 
 // A bucket that is lost and created again before the view's own probe finds it gone is a lost
-// bucket all the same (dispatch://INFRA-6179/comment/edd24025-3c0b-402f-a40b-884a70ca0f27):
+// bucket all the same, since its absence between the two says nothing of which projects are
+// private:
 // Dispatch's reconcile and an access write create it empty, then put each key, and the watch of
 // the view finds the new stream by itself (kvwatch reads a recreated bucket whole). A view that
 // held PRIV's key keeps it for one reconcile period after it finds the new bucket, so a message of

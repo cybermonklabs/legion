@@ -419,7 +419,7 @@ func options(logger *slog.Logger, name string, urls []string, reconnectCB func(*
 			// A refusal of a request of the private forms (privateFormRequest) is what every hub
 			// whose grants predate them answers - the bucket's open, the private role lanes'
 			// subscribe, which the role lane sends again at each self-health probe - and what the
-			// client reads as no project being private (D15 of dispatch://INFRA-6179): no fault, so
+			// client reads as no project being private: no fault, so
 			// a WARN, and one a privateFormsWarnEvery for each refused subject.
 			level, logged = slog.LevelWarn, privateRefusals.allow(subject)
 		}

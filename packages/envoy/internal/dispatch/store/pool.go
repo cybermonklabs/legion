@@ -567,8 +567,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // intake's legion-state-events and legion-state-private-events) and the server process
 // registry's prune (processes.RunPrune), the embeddings project_key fill
 // (api.RunEmbeddingProjectKeyFill), the display tree fill (texttreefill.fillLease), the merge
-// window reconcile (delivery.WindowReconcile, lease merge-window-reconcile) and R25's one-time
-// fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, lease parent-status-fix) - one
+// window reconcile (delivery.WindowReconcile, lease merge-window-reconcile) and the one-time fix
+// of parents' statuses at boot (api.RunParentStatusFixAtBoot, lease parent-status-fix) - one
 // caller each, since each intake takes its own durable's name from its own goroutine, so each of
 // them can be inside Exclusive at once. The fill is the one that is no loop of a cadence: it
 // labels in a single pass of one to two hours, holds its connection for the whole of it, tries
@@ -604,9 +604,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // and writes on the compaction pool (Pool.Compaction).
 //
 // The Legion state intake (legion.Intake) is six of those callers - for each of its two durables,
-// the public form's and the private form's (dispatch://INFRA-6179, D14), the consumer lease, the
+// the public form's and the private form's, the consumer lease, the
 // hold's statements and the hold's renewal (legion.ReserveLeases) - the keyword fill's hold two
-// more, the CI verify loop one more, R25's boot fix one more, the reference forms drain one more
+// more, the CI verify loop one more, the parents' status fix at boot one more, the reference
+// forms drain one more
 // and the merge window reconcile one more, and that is what they cost the instance: a serving
 // process opens at most 124 (ConnectionsPerProcess), where it opened 112 without them, and the
 // default tier's 500 connections less PostgreSQL's 3 reserved slots still admit four app pods

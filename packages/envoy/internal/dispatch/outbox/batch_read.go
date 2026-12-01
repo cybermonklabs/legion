@@ -41,7 +41,7 @@ type pendingEvent struct {
 	// private is the event's project (event.Project) when the batch's read found it closing or
 	// private (access.ClosedToDeveloperBoxesSQL), and "" for a public one: every subject the batch
 	// sends the event on then takes that project's private form, private.<P>.<S>
-	// (contracts.InProjectForm, D8 of dispatch://INFRA-6179), while published_destinations and every
+	// (contracts.InProjectForm), while published_destinations and every
 	// key the batch orders its sends by keep S. The read comes after the event's write, so an
 	// event that commits after the closing state begins is never sent in the public form.
 	private string
@@ -184,7 +184,7 @@ const eventProjectJoinSQL = `projects p on p.key = coalesce(e.project_key, i.pro
 
 // privateProjectSQL is p's key when that project is closing or private
 // (access.ClosedToDeveloperBoxesSQL), and null otherwise, which each read turns into "": the project
-// whose private form every send of the event takes (D8 of dispatch://INFRA-6179), over the projects
+// whose private form every send of the event takes, over the projects
 // row eventProjectJoinSQL joins.
 var privateProjectSQL = `case when ` + access.ClosedToDeveloperBoxesSQL("p") + ` then p.key end`
 

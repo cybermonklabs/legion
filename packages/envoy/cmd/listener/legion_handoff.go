@@ -54,7 +54,7 @@ func isLegionHandoffSubject(subject string) bool {
 // role's project is found to answer, and a false answer hands nothing off. The publish route's
 // role send sets it to its confirmation, from the buckets' stream leaders, that the role still has
 // no live holder (roleSend.missConfirmed), so a role whose project does not answer costs no leader
-// read. project is the project of the message (D8 of dispatch://INFRA-6179), whose form the
+// read. project is the project of the message, whose form the
 // hand-off is stored in: the project a send names or the one project of the token it came from
 // (sendHandler), the project of the subject a message on the bus was stored on
 // (offerAgentDeliveryToLegion), and for a role token's target, which leaves it empty, the role's

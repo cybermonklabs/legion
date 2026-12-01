@@ -11,8 +11,8 @@ import (
 
 // A session's agent subject has two forms while every reader takes both (dispatch://INFRA-3862):
 // the session alone and the session under a project (`_` for none), and a private project's
-// message for it is stored in the private form of either (private.<P>.<subject>,
-// dispatch://INFRA-6179). The count on a reaped session's log line is every message stored for it
+// message for it is stored in the private form of either (private.<P>.<subject>). The count on
+// a reaped session's log line is every message stored for it
 // after its last registration, in any of those forms, since each is a message for that session; a
 // message for another session in any form is not counted.
 func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {

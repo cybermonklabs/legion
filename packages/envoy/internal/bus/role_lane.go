@@ -39,7 +39,7 @@ var errRoleLaneRefused = errors.New("bus: NATS refused the role-lane subscriptio
 
 // privateRoleLane is the private form of every role lane under any project,
 // private.*.notifications.role.>: where a role message of a private project travels over core
-// NATS (private.<P>.notifications.role.<role>, D13 of dispatch://INFRA-6179), which the role lane
+// NATS (private.<P>.notifications.role.<role>), which the role lane
 // subscribes beside the public lanes (ConnectRoleLane).
 var privateRoleLane = anyPrivateForm(contracts.RoleTopicPrefix + ">")
 
@@ -76,7 +76,7 @@ const privateRoleLaneRefusedLine = "envoy role lane: the NATS user may not subsc
 // refused subscription, which Client.ResendRefusedCore sends again as it sends a refused public
 // lane, and CoreSubOK reads the public lanes alone. A lane that connects by an nkey seed
 // (Client.ConnectsBySeed) subscribes no private role lane and never asks for one: a hub that stores
-// a client's seed holds no private project (dispatch://INFRA-3862/spec#b-r-envoy-isolation), so it
+// a client's seed holds no private project (ConnectsBySeed), so it
 // could only refuse the subscription.
 func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, options ...ConnectOption) (*Client, string, error) {
 	queues := []string{RoleLaneQueue, ListenerQueue(machineID)}

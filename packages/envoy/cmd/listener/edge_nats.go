@@ -128,7 +128,7 @@ func (g *edgeGrant) connectOptions() []bus.ConnectOption {
 // publishesException reports whether the listener publishes item's delivery exception: whether
 // the exception's lane (bus.ExceptionSubject of item.Topic) is under one of its grant's publish
 // entries, which every other listener's (a nil grant) is. The lane is the public form: an edge
-// listener's grant refuses envoy_private_projects (natsgrant.Edge, D15 of dispatch://INFRA-6179),
+// listener's grant refuses envoy_private_projects (natsgrant.Edge),
 // so its view reads every project public and it publishes no exception in a private form. The
 // edge's grant publishes the exception lanes of the agent subjects and of its projects' role
 // subjects, so what it does not publish is the report of a fan-out refusal on any other topic a

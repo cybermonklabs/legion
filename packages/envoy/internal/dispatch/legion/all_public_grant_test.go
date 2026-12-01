@@ -44,11 +44,11 @@ const allPublicMachineID = "example-dispatch"
 // private state durable (mainsDispatchGrant), with no closing or private project: its delivery
 // intakes and the Legion state intake's public durable bind and read as they did, and the private
 // durable's refused take-over is logged once at WARN and tried again a minute later on the intake's
-// clock, while the public durable keeps reading and the intake logs no ERROR (D14); and the start's
+// clock, while the public durable keeps reading and the intake logs no ERROR; and the start's
 // reconcile of the bucket envoy_private_projects, by a client of Dispatch's grant that connects by
 // no nkey seed, which the hub refuses the bucket, with nothing closing, private or limited to
-// write, returns with no error, creates and writes nothing and logs no refusal of its own (D3)
-// (dispatch://INFRA-6179). The rows run in order on one hub, one database and one set of intakes,
+// write, returns with no error, creates and writes nothing and logs no refusal of its own. The
+// rows run in order on one hub, one database and one set of intakes,
 // as one Dispatch process would start on them.
 func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 	hub := startAllPublicHub(t)

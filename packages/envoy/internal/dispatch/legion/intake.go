@@ -3,8 +3,8 @@ package legion
 // intake.go is Dispatch's intake of each Legion daemon's state events (dispatch://INFRA-3931, the
 // plan's D9). A daemon publishes one message per transaction it committed that moved what
 // Dispatch observes, on notifications.legion.<token>.state, or on that lane's private form,
-// private.<project>.notifications.legion.<token>.state, for a private project
-// (dispatch://INFRA-6179, D14): the project, the daemon's run, the first and the last state
+// private.<project>.notifications.legion.<token>.state, for a private project: the project, the
+// daemon's run, the first and the last state
 // sequence of the transaction, its commit time and its events (a change of an issue's fields, the
 // admission block, a boot). The intake takes them from two held durables (delivery.HeldDurable),
 // bus.DispatchLegionStateDurable over the public form and bus.DispatchLegionStatePrivateDurable

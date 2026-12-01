@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The private form of a closing or private project's events (D8 of dispatch://INFRA-6179): every
+// The private form of a closing or private project's events: every
 // subject the outbox sends such an event on, a session copy, a role forward, a kept copy and a
 // fallback copy among them, is the subject's private form private.<P>.<S>, under the id of that
 // subject, while the envelope keeps S and published_destinations records S. The rows run the
@@ -306,7 +306,7 @@ func TestTheOutboxPublishesAPrivateProjectsEventsInThePrivateForm(t *testing.T) 
 
 		allPublished(t, rig.database, event)
 		kept := bus.KeptRoleSubject(role)
-		// The subject and the id the listener keeps the same message under (D8): its kept subject
+		// The subject and the id the listener keeps the same message under: its kept subject
 		// in PRIV's form, and bus.KeptMsgID over that subject.
 		item := onlyIn(t, rig.client, kept, inPrivate(kept), bus.KeptMsgID(dispatchKey(event), inPrivate(kept)))
 		if item.Topic != contracts.RoleTopicPrefix+role || item.DedupeKey != dispatchKey(event) {

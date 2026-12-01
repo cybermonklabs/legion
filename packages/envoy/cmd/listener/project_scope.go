@@ -150,7 +150,7 @@ type edgeHoldKey struct{}
 
 // edgeHold is the mark withEdgeHold or withLimitedHold puts on a held request: the logger that
 // gets what the scope's answers hide (edgeScope.confirmUnanswered), apiAuth's own, and for a
-// limited member's session (D9 of dispatch://INFRA-6179) limited set with projects (E) and the
+// limited member's session limited set with projects (E) and the
 // listener's view of envoy_private_projects.
 type edgeHold struct {
 	logger          *logging.Logger
@@ -166,8 +166,8 @@ func withEdgeHold(ctx context.Context, logger *logging.Logger) context.Context {
 	return context.WithValue(ctx, edgeHoldKey{}, edgeHold{logger: logger})
 }
 
-// withLimitedHold marks a request a limited member's session made (apiAuth, D9 of
-// dispatch://INFRA-6179): every rule here holds it to projects (E: the projects the person sees,
+// withLimitedHold marks a request a limited member's session made (apiAuth): every rule here
+// holds it to projects (E: the projects the person sees,
 // keeping each closing or private one only where the token lists it), while GitHub topics pass
 // with no repository reader and a Slack topic passes for one exact channel that a project of E
 // names in view.
@@ -887,8 +887,9 @@ func slackSubjectChannel(subject string) (channel string, ok bool) {
 	return tokens[1], true
 }
 
-// limitedTopicRule is the topic rule for a limited member's session held to projects (E of D9 of
-// dispatch://INFRA-6179): a GitHub topic passes, wildcards included, because GitHub events belong
+// limitedTopicRule is the topic rule for a limited member's session held to projects (E, as
+// privateProjects.limitation answers it): a GitHub topic passes, wildcards included, because
+// GitHub events belong
 // to no project; a Slack topic passes only for one exact channel that a project of projects names
 // in view while the view can tell each channel's project (slackChannel); every other topic follows
 // edgeTopicRule.

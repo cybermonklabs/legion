@@ -1,7 +1,7 @@
 package main
 
-// moved_alone_test.go is check c-infra-6179-listener-moved-alone of dispatch://INFRA-6179: a
-// listener of this release, deployed alone beside a hub, Dispatch and broker that still run main.
+// moved_alone_test.go checks a listener of this release deployed alone beside a hub, Dispatch
+// and broker that still run main.
 // The listener is this build's binary, started as main.go starts it, on a hub whose listener user
 // holds main's listener grant, natsgrant.Listener, which this change does not alter (it is the
 // clustered hub's session listener's grant, core.ListenerPermissions), admitted either way main's
@@ -112,7 +112,7 @@ var movedAloneOverlap = natsgo.StreamConfig{Name: "MOVED_ALONE_PRIVATE", Subject
 //   - mains_grant_and_stream_by_seed: the hub's own configuration stores the listener's nkey seed,
 //     as today's static-user hubs do, and holds its user to natsgrant.Listener, main's grant, and
 //     ENVOY_NOTIFICATIONS stands as main's generation 5 configured it. A hub that stores a client's
-//     seed holds no private project (dispatch://INFRA-3862/spec#b-r-envoy-isolation), so the
+//     seed holds no private project, so the
 //     listener asks it neither for envoy_private_projects nor for the private role lanes: the
 //     hub's log holds no refusal of either (movedAloneHub.privateRequestsRefused), and the listener
 //     says so in one INFO line (privateProjectsBySeedLine). The listener starts and /readyz answers

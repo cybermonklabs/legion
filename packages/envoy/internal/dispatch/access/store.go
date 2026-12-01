@@ -119,8 +119,8 @@ func (e *MemberOwns) Message(sees func(string) bool, listsGroups bool) string {
 
 // SetMemberKind registers an email or changes its membership. It reports whether it wrote a row.
 // The transaction must see all projects, not only the acting admin's. A change of a person's kind,
-// and a person registered limited, writes limited-members to bucket before the transaction commits
-// (D4).
+// and a person registered limited, writes limited-members to bucket before the transaction
+// commits.
 func SetMemberKind(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, email string, kind model.MemberKind) (model.Member, bool, error) {
 	login, err := PersonPrincipal(email)
 	if err != nil {
@@ -506,7 +506,7 @@ func OwnerAllowed(ctx context.Context, q Querier, owner string) (string, error) 
 // every session tied to them keeps it as a project it reached (store.RecordReachedProjects). A
 // project its owner already owns is answered as it is, and nothing is written: no event, no record.
 // It writes to bucket, before the transaction commits, the project's key when the project is closing
-// or private, and limited-members when the old or the new owner is a limited member (D4).
+// or private, and limited-members when the old or the new owner is a limited member.
 func SetOwner(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	// The previous owner is read under the project's owner lock, the lock updateProject takes
 	// before the row, so it is the owner the write replaces.
@@ -581,7 +581,7 @@ func OwnerNotAllowed(login string) error {
 //
 // It writes to bucket, before the transaction commits, the project's key on a switch to private,
 // and on a switch to public of a project that was closing or private records the key, which the
-// settle of the transaction deletes once it commits (WriteWithBucket; D3, D4).
+// settle of the transaction deletes once it commits (WriteWithBucket).
 func SetVisibility(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
@@ -636,7 +636,7 @@ var slackChannel = regexp.MustCompile(`^[CG][A-Z0-9]{8,20}$`)
 // (refuseSharedSlackChannel); a public project's write is never refused for it. by is the person
 // the write records, and viewer what the request's own caller sees, as the API resolved it for the
 // request, whom the refusal is written for. It appends project.access_changed in tx, and writes the
-// key of a closing or private project to bucket before the transaction commits (D4).
+// key of a closing or private project to bucket before the transaction commits.
 func SetSlackChannels(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key string, channels []string, by model.Actor, viewer *model.Viewer) (model.ProjectAccess, model.Event, error) {
 	named := make([]string, 0, len(channels))
 	for _, channel := range channels {
@@ -886,7 +886,7 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *event
 }
 
 // listChange is what a change of project key's access list naming name, a principal of kind,
-// changes in the bucket (D4): the project's key, where it is closing or private, and
+// changes in the bucket: the project's key, where it is closing or private, and
 // limited-members, where name is a limited member or a group that has one.
 func listChange(key, kind, name string) bucketChange {
 	if kind == PrincipalGroup {
@@ -1236,7 +1236,7 @@ func canonicalGroupMembers(members []string) ([]string, error) {
 // group who no longer sees a project whose list names the group leaves that project on every
 // session tied to them as a project it reached (store.RecordReachedProjects). It writes to bucket,
 // before the transaction commits, the key of each closing or private project whose list names the
-// group, and limited-members where a member before or after the write is a limited member (D4).
+// group, and limited-members where a member before or after the write is a limited member.
 // A limited member who loses a project also gets a machine-login revocation.
 func PutGroup(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, name, owner string, members []string, by model.Actor) (model.AccessGroup, []model.Event, error) {
 	if !ValidGroupName(name) {
@@ -1390,8 +1390,8 @@ func groupChangeEvent(name, change string, by model.Actor) model.Event {
 // one leaves it on every session tied to them as a project it reached
 // (store.RecordReachedProjects); the members are read before the delete, which takes them with the
 // group. It writes to bucket, before the transaction commits, the key of each closing or private
-// project the group was taken off, and limited-members where one of its members is a limited member
-// (D4). A limited member who loses a project also gets a machine-login revocation.
+// project the group was taken off, and limited-members where one of its members is a limited
+// member. A limited member who loses a project also gets a machine-login revocation.
 func DeleteGroup(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, name string, by model.Actor) ([]model.Event, error) {
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return nil, err

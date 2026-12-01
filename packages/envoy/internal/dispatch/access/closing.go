@@ -17,8 +17,7 @@ import (
 // projects row p: in its closing state (closing_since, the start of its owner's switch to private)
 // or private. The membership answer carries it (Answer), and the secrets broker mints and renews no
 // developer-box token that lists such a project. It is also the one rule of a project whose
-// messages Dispatch sends only in the private form, private.<P>.<S> (D8 of
-// dispatch://INFRA-6179).
+// messages Dispatch sends only in the private form, private.<P>.<S>.
 func ClosedToDeveloperBoxesSQL(p string) string {
 	return fragment("ClosedToDeveloperBoxesSQL", `(`+p+`.closing_since is not null or `+p+`.visibility = 'private')`)
 }
@@ -65,8 +64,9 @@ func ReadClosing(ctx context.Context, tx pgx.Tx, key string) (Closing, error) {
 // owner lock and then the Slack channel lock, it refuses a Slack channel another closing or private
 // project names (ErrSlackChannelShared, naming that project only to the request's viewer who sees
 // it), and then writes the project's key to bucket before the statement that sets closing_since, so
-// INFRA-6182's 60-second floor counts from after the key's write and every listener has the key, or
-// has failed closed, before the switch can complete (D4, D6).
+// the API's developerBoxSettle (api/project_closing.go), the least time a project's closing must
+// last, counts from after the key's write and every listener has the key, or has failed closed,
+// before the switch can complete.
 func StartClosing(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err

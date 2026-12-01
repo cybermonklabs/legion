@@ -145,8 +145,9 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 }
 
 // limitedFrameVerdict is the per-session frame rule for a limited member's session held to
-// projects (E of D9 of dispatch://INFRA-6179): dispatchFrameWithheld with E, a GitHub frame passes
-// with no repository reader, a Slack frame passes only for a channel a project of E names in view
+// projects, E, the projects privateProjects.limitation holds the member to: dispatchFrameWithheld
+// with E, a GitHub frame passes with no repository reader, a Slack frame passes only for a channel
+// a project of E names in view
 // and is held while the view cannot tell each channel's project (slackChannel), a private-form
 // frame unwraps its private.<P>. prefix only for P in E, and every other frame follows
 // edgeFrameVerdict.
@@ -654,9 +655,9 @@ func ownFrameAgentSubject(sessionID string, projects []string, subject string) b
 // sessionAdmissions is the verified caller of each session's latest registration or role claim on
 // this replica (subscribeHandler, and the claim's admit in api.go): the projects its broker token
 // lists (ciphertoken.Caller.Projects) and the person it acts for (ciphertoken.Caller.Person), none
-// of either for a request that presented no broker token. Every listener records it (D7 of
-// dispatch://INFRA-6179): each session's private consumer filters and the relay's private frames
-// are held to it (sessionDelivery.privateFilterProjects, sessionRelays.privateVerdict), and an edge
+// of either for a request that presented no broker token. Every listener records it: each
+// session's private consumer filters and the relay's private frames are held to it
+// (sessionDelivery.privateFilterProjects, sessionRelays.privateVerdict), and an edge
 // listener holds every frame of the session to its projects (sessionRelays.edgeWithholds). It is
 // memory only and is never read back from a record, which any writer of the bus could forge: a
 // session this replica admitted no registration or role claim of since it started has none here,

@@ -93,9 +93,9 @@ func gateEvent(n int) string {
 	return fmt.Sprintf("notifications.dispatch.issue.PRIV.PRIV-%d.comment.created", n)
 }
 
-// A frame of private.PRIV. reaches only a session this listener admitted (D7 of
-// dispatch://INFRA-6179) whose verified token lists PRIV and whose person PRIV's value names, and it
-// names the public subject in Envoy-Subject (D11); the fan-out, the send route, the session consumer
+// A frame of private.PRIV. reaches only a session this listener admitted whose verified token
+// lists PRIV and whose person PRIV's value names, and it names the public subject in
+// Envoy-Subject; the fan-out, the send route, the session consumer
 // filters, the role holder and the relay hold to the same rule, the relay holds private frames,
 // unacknowledged, while the view of envoy_private_projects has failed closed, and no forged value
 // widens anything. Each row, on one listener whose user holds the private form's grant
@@ -137,10 +137,10 @@ func gateEvent(n int) string {
 //     to a holder that refuses it until its token stops listing PRIV is copied to the role's kept
 //     lane in PRIV's form, reaches that holder no more, and reaches the next holder that sees PRIV;
 //   - fail_closed_holds_frames: with the probe's answers held and the view's clock moved past
-//     privatebucket.FailClosedAfter (S4), a publish of PRIV is 503, and to a session whose token
+//     privatebucket.FailClosedAfter, a publish of PRIV is 503, and to a session whose token
 //     lists PRIV and names no person (a token that names a person has every frame held while the
 //     view cannot tell who is limited) the frames of PRIV the stream stores are held
-//     unacknowledged while a team frame is relayed, and once the view is confirmed again (S5) each
+//     unacknowledged while a team frame is relayed, and once the view is confirmed again each
 //     held frame is relayed once and a publish of PRIV is 200;
 //   - forged_project_value: a value shaped as a JetStream API answer on PRIV's key changes no
 //     delivery, and the relay itself acknowledges undelivered the frame of PRIV that a filter
@@ -155,7 +155,7 @@ func gateEvent(n int) string {
 //     created again with PRIV's key, naming gateMember and gateOutsider, the view takes that value
 //     and is current, and a publish of PRIV is 200 and stored in PRIV's form;
 //   - empty_bucket_lost_reads_missing: a bucket the view holds no key of that the hub loses reads
-//     as one that does not exist (D6): the view is current, and a publish of PUB is 200 and stored
+//     as one that does not exist: the view is current, and a publish of PUB is 200 and stored
 //     in the public form;
 //   - recreated_empty_keeps_the_lost_keys: the hub loses the bucket while the view holds PRIV's
 //     key, and the bucket is created again empty, as Dispatch's reconcile creates it before it puts

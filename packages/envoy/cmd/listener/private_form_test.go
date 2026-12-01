@@ -71,7 +71,7 @@ const (
 )
 
 // A listener with no mode flag and no Dispatch stores a closing or private project's messages, and
-// every copy of them, only in the private form private.<P>.<S> (D8 of dispatch://INFRA-6179), on a
+// every copy of them, only in the private form private.<P>.<S>, on a
 // hub that grants the listener the bucket and the private form (listenerPrivateGrant). PRIV's key
 // is in the bucket, so PRIV is private, and PUB's is not. Each row asserts the subject the stream
 // stored each message on, and that the envelope's topic stays S:

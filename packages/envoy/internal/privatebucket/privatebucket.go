@@ -1,6 +1,6 @@
 // Package privatebucket is the one Go shape of the KV bucket envoy_private_projects (Bucket),
 // which Dispatch writes and every listener reads to decide which sessions a closing or private
-// project's messages reach (dispatch://INFRA-6179). The bucket holds one key per closing or
+// project's messages reach. The bucket holds one key per closing or
 // private project, the project's key, whose value is a Project, and the one key LimitedMembersKey,
 // whose value is LimitedMembers. Encode is the one encoder of a value and Decode the one decoder,
 // so the writer and the readers hold one form.
@@ -35,7 +35,8 @@ const LimitedMembersKey = "limited-members"
 const (
 	// FailClosedAfter is how old the listener's last confirmation of its copy of the bucket may
 	// be before the listener fails closed (cmd/listener/private_projects.go) until the next one.
-	// It is half of INFRA-6182's 60-second closing floor, the least time a project's closing
+	// It is half of the API's developerBoxSettle (internal/dispatch/api/project_closing.go), 60
+	// seconds, the least time a project's closing
 	// state lasts after Dispatch writes the project's key and before its switch to private
 	// completes, so a listener that has not applied the key has failed closed before the switch:
 	// the worst case from a key's write to a listener's fail-closed is FailClosedAfter +
@@ -71,8 +72,7 @@ var (
 	// ErrNotARecord is a value Decode refuses: anything but an exact record of the key it was
 	// read at. A reader takes nothing else because a client with a JetStream API grant can make
 	// the server store a JetStream answer on a key subject of the bucket by naming that subject
-	// as its request's reply (dispatch://INFRA-3862/artifact/decisions-md, "No third nats-server
-	// report for server writes to client-chosen subjects"), and such an answer, for example
+	// as its request's reply, and such an answer,
 	// {"type":"io.nats.jetstream.api.v1.consumer_create_response","error":{"code":400}}, is no
 	// record. The error Decode answers names the key and the rule the value breaks, never a
 	// person, channel or project the value holds.

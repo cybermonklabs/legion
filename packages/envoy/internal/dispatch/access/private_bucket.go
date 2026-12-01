@@ -24,9 +24,9 @@ import (
 
 // The bucket envoy_private_projects (internal/privatebucket) holds one key for each closing or
 // private project and the key limited-members, and every listener reads it to hold such a
-// project's messages to the people who see it (dispatch://INFRA-6179). Dispatch writes it inside
+// project's messages to the people who see it. Dispatch writes it inside
 // each access write that changes what it holds, before the write's transaction commits, and the
-// write fails when the bucket write fails (plan D3, D4). Each value is computed from the tables as
+// write fails when the bucket write fails. Each value is computed from the tables as
 // the write's own transaction reads them under bucketLockSQL, never patched from the bucket, so
 // two writes of one key each read the other's commit and the last one holds both.
 
@@ -56,7 +56,7 @@ const (
 // (*bus.Client), whose JetStream context and connection a handle on the bucket is opened on, and
 // again once the client has replaced them. ConnectsBySeed reports a client that connects by an
 // nkey seed (bus.Client.ConnectsBySeed): a hub that stores a client's seed holds no private
-// project (dispatch://INFRA-3862/spec#b-r-envoy-isolation), so the bucket asks it for nothing.
+// project, so the bucket asks it for nothing.
 type BusClient interface {
 	JS() nats.JetStreamContext
 	Connection() *nats.Conn
@@ -88,7 +88,7 @@ type Bucket struct {
 	// refused is the JetStream context of the connection on which the hub refused an open of the
 	// bucket that creates nothing, and refusal is that open's error: a later such open on the same
 	// connection is answered the same without a request, since a connection's grant stands until
-	// the client replaces it (D15). So an open that creates nothing (a reconcile of tables that
+	// the client replaces it. So an open that creates nothing (a reconcile of tables that
 	// hold no closing or private project and no limited member, and a write that only deletes a
 	// key, of a process that has not seen the bucket) asks a hub whose grant names no subject of
 	// the bucket once for each connection, not at every privatebucket.ReconcileEvery; an open that
@@ -194,8 +194,8 @@ func (seedRefusal) Is(target error) bool { return target == bus.ErrPublishDenied
 // no closing or private project and no limited member, create the bucket when it does not exist:
 // only once this process has seen the bucket since it started, and then empty, so a listener that
 // held a key of a bucket the hub lost finds a bucket again within one reconcile, whatever turned
-// public meanwhile (dispatch://INFRA-6179/comment/476cc48e-c926-4ea9-be32-fa27afd923c3). A Dispatch
-// that has never seen the bucket creates nothing, so an all-public deployment changes nothing (R3),
+// public meanwhile. A Dispatch
+// that has never seen the bucket creates nothing, so an all-public deployment changes nothing,
 // and a bucket that does not exist holds no key to delete.
 func (b *Bucket) createsEmpty() bool {
 	b.mu.Lock()
@@ -412,7 +412,8 @@ func lockBucket(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// BucketWrite is one transaction's writes of the bucket: each access write of D4's table takes it
+// BucketWrite is one transaction's writes of the bucket: each access write that changes what the
+// bucket holds takes it
 // and records on it the keys it wrote, and the transaction's end settles it (WriteWithBucket). It
 // is never nil; WriteWithBucket makes it, and NoBucket's records nothing.
 type BucketWrite struct {
@@ -428,7 +429,7 @@ func (b *Bucket) newWrite() *BucketWrite {
 	return &BucketWrite{bucket: b, written: map[string]struct{}{}, left: map[string]struct{}{}}
 }
 
-// bucketChange is what one access write of D4's table changes in the bucket.
+// bucketChange is what one access write changes in the bucket.
 type bucketChange struct {
 	// projects are the projects whose keys the write computes again, each where it is closing or
 	// private as the write's transaction reads it under the bucket's lock.
@@ -669,7 +670,8 @@ func (b *Bucket) settle(ctx context.Context, keys []string) error {
 // WriteWithBucket runs fn, one access write, in a transaction begin opens, with the BucketWrite
 // that records its writes of bucket; commits it when fn answers nil and rolls it back otherwise;
 // and settles bucket for the transaction's end (settling). It answers fn's error, or the commit's.
-// Every caller of an access write of D4's table ends its transaction here: the API's access
+// Every caller of an access write that changes what the bucket holds ends its transaction here:
+// the API's access
 // routes, the project-owner and member-kind commands, the boot's grant of an ownerless project (on
 // a savepoint of the boot's transaction) and the switch to private.
 //
@@ -721,7 +723,7 @@ func WriteWithBucket(ctx context.Context, begin func(context.Context) (pgx.Tx, e
 // among them, so a key a stopped process left after a switch to public goes; it creates a bucket
 // that does not exist, empty, only once this process has seen the bucket (createsEmpty), and
 // otherwise reads a bucket that does not exist, or that the hub refuses — or a client that connects
-// by an nkey seed, which asks the hub for nothing — as holding no key (D15) and writes nothing and
+// by an nkey seed, which asks the hub for nothing — as holding no key and writes nothing and
 // answers nil. An error is a read of the tables that failed, a bucket the reconcile could not read,
 // or a write the bucket did not take, naming each project and limited member the reconcile did not
 // write.

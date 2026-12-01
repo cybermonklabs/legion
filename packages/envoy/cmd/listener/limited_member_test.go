@@ -35,8 +35,8 @@ const (
 	limitedOtherRole = "legion-other-other-3-reviewer"
 )
 
-// TestLimitedMemberListenerIsolation holds every row for a limited member's session (D6, D9 of
-// dispatch://INFRA-6179): the person in limited-members with PUB and PRIV, the token listing PUB
+// TestLimitedMemberListenerIsolation holds every row for a limited member's session: the person
+// in limited-members with PUB and PRIV, the token listing PUB
 // only (no private project); and the person limited-members gives PUB alone, whose token lists
 // PRIV and whom PRIV's value names.
 func TestLimitedMemberListenerIsolation(t *testing.T) {
@@ -277,7 +277,8 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 
 		// While the view has failed closed it cannot tell who is limited, so the frames of every
 		// session whose token names a person, a full member's as a limited member's, are held
-		// unacknowledged in S4: each consumer delivers the message again (requireHeld).
+		// unacknowledged while it has failed closed: each consumer delivers the message again
+		// (requireHeld).
 		rig.requireHeld(t, full, seq, ev.EventID)
 		rig.requireHeld(t, lim, seq, ev.EventID)
 

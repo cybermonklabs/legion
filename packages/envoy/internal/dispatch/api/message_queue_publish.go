@@ -54,7 +54,7 @@ func (s *server) mayQueueForUnknownSession(
 //
 // A message on an issue of a closing or private project (privateProjectOf, read on the system
 // store) is published on that subject's private form instead,
-// private.<P>.notifications.agent.<session> (D8 of dispatch://INFRA-6179), with the envelope's own
+// private.<P>.notifications.agent.<session>, with the envelope's own
 // topic left the session's subject, as the listener's send that names the project stores it. Its
 // stream id follows the rule of a publish on the envelope's own topic (bus.EnvelopeMsgID of the
 // subject it is published on), so a public project's copy goes under the id it went under before

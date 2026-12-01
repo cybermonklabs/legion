@@ -8,8 +8,8 @@
 // last completed pass did not finish and hands over each lane among them with copies left, and
 // raises a role's wake report again while one of its copies waits, is in role_keep_sweep.go.
 //
-// A role's lane keeps a closing or private project's messages in that project's private form (D8
-// of dispatch://INFRA-6179), as the listener's view of envoy_private_projects reads it at each
+// A role's lane keeps a closing or private project's messages in that project's private form,
+// as the listener's view of envoy_private_projects reads it at each
 // write: each copy of one message - the kept copy, under bus.KeptMsgID of its subject in that form,
 // as Dispatch's outbox keeps the same message, its expiry notice, its dead letter and its forward to
 // the role's holder - takes the form of the message's project, else the role's (copyForm), and the
@@ -1151,7 +1151,7 @@ func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		cancelHolder()
 		// The walk forwards to a live holder alone, and walks with no holder for every other
 		// resolution, one that did not answer included, and one whose live holder does not see the
-		// role's closing or private project (seeingHolder, D10 of dispatch://INFRA-6179): the copy
+		// role's closing or private project (seeingHolder): the copy
 		// waits on the lane for a holder that sees it.
 		resolved = seeingHolder(cfg.privateProjects, roleProject(role), resolved)
 		var (
@@ -1297,7 +1297,7 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, role string) (kep
 //
 // A copy still inside roleKeepWindow that beforeForward allows is forwarded to the holder's agent
 // subject exactly as a live role send forwards it (roleForwardDedupePrefix,
-// contracts.LegacyAgentSubject, the old form every producer writes until slice C4), in the form of
+// contracts.LegacyAgentSubject, the old form every producer still writes), in the form of
 // the project the subject the copy is stored on names, else of the role's project, as the view
 // answered it when the walk judged the copy (judgeKeptRoleCopy, keptCopyVerdict.answer): the
 // public form for a project that answers public, the copy kept in its private form while the view

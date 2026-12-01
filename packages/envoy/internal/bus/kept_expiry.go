@@ -186,7 +186,7 @@ const keptAttemptSeparator = ":attempt:"
 
 // KeptAttemptMsgID is the Nats-Msg-Id Dispatch's outbox keeps the attempt'th copy of a role-routed
 // event under, whose dedupe key is dedupeKey, on keptSubject: the role's kept subject in the form
-// of the event's project (KeptMsgID, D8 of dispatch://INFRA-6179). The first keep is KeptMsgID,
+// of the event's project (KeptMsgID). The first keep is KeptMsgID,
 // the id the listener keeps the same message under, so the two writers of the lane still store one
 // copy of it. A later keep - the outbox keeping the event again after its copy's hour ended with
 // no session taking it (internal/dispatch/outbox, keepExpiredCopiesAgain) - adds the attempt,
@@ -262,7 +262,7 @@ func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 // PublishKeptCopyExpiry stores notice on subject, its role's expiry subject (KeptExpiredSubject)
 // in the form of the copy's project: KeptExpiredSubject(notice.Role) for a public one, and its
 // private form (contracts.PrivateSubject) for a closing or private project's copy, as the copy
-// itself is kept (D8 of dispatch://INFRA-6179). It stores it under the copy's own message id
+// itself is kept. It stores it under the copy's own message id
 // (KeptExpiryMsgID), which names no form, so the stream holds one notice for each copy whichever
 // form each listener's walk stored it in, within ctx's bound as every stored publish is. A notice
 // the stream already holds under that id is no error. Its refusals are those of every raw stored

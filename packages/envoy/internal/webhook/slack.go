@@ -63,8 +63,8 @@ type SlackPublisher interface {
 // a 401, whatever its body holds, and a handler built with an empty secret refuses every event
 // (verify.Slack).
 //
-// channelProject says whether a Slack channel belongs to a closing or private project (R4 of
-// dispatch://INFRA-6179): when it returns (project, true, nil), the event and its thread copy are
+// channelProject says whether a Slack channel belongs to a closing or private project: when it
+// returns (project, true, nil), the event and its thread copy are
 // stored only in that project's private form (contracts.PrivateSubject) with item.Topic kept in
 // its public form; when it returns an error the delivery is answered 503 via deliveryFailed.
 func SlackHandler(secret string, publisher SlackPublisher, bodies *BodyBudget, channelProject func(channel string) (project string, ok bool, err error)) http.HandlerFunc {

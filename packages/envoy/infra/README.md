@@ -5035,9 +5035,11 @@ starts. A daemon user that should delete that consumer takes `permissions` in pl
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
 `envoy-dispatch` and the listener beside it. It adds to the base entries of
 `ListenerPermissions(machineID)`, the session consumers' left out, the info, filtered create,
-delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
-`legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
-on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
+delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs`,
+`legion-state-events` and `legion-state-private-events` durables (`core.DispatchDurables()`; the
+last two are the Legion state intake's, `legion-state-events` on every Legion daemon's state lane
+and `legion-state-private-events` on the private form of that lane,
+`private.*.notifications.legion.*.state`); the key-value calls for `envoy_webhook_redelivery`;
 publication of every session's agent-stream control subject; and subscription to every session's
 agent-stream frames. A `gcp:NatsHub` user with `dispatchMachineId` holds it. No session shares the
 user, so it holds none of `SessionPermissions`: it is a direct publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.

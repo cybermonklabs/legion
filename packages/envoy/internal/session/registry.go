@@ -121,7 +121,7 @@ type SessionEntry struct {
 	// registration and claim refresh (cmd/listener's sessionEntryFromSubscribe, claimRefreshProjects),
 	// and an entry an earlier build wrote decodes it as "", which passes the person check of a closing
 	// or private project there. The send route and the fan-out read it with Projects to judge whether
-	// the session sees such a project (cmd/listener's entrySees, D7 of dispatch://INFRA-6179); the
+	// the session sees such a project (cmd/listener's entrySees); the
 	// relay never does, since any writer of the bucket can write it, and holds a session's frames to
 	// what its own replica admitted instead. It is the registry's own record: no answer of the
 	// listener's API carries it.

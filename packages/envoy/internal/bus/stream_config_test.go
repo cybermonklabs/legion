@@ -371,7 +371,7 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 }
 
 // The stream carries each notification subject and each lane of the listener's own in both forms,
-// the public one and the private one under any project (private.*.<subject>, D13), and no role
+// the public one and the private one under any project (private.*.<subject>), and no role
 // lane in either form: a role message travels over core NATS, in a private project's form too.
 func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 	t.Parallel()
@@ -418,7 +418,7 @@ func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 // read from the code under test.
 const privateStreamFormPrefix = "private.*."
 
-// The inventory of the families the stream stores (D13): for every subject the stream carries in
+// The inventory of the families the stream stores: for every subject the stream carries in
 // the public form it carries the private form too, which a private project's message of that
 // family is stored under, the listener's own lanes included; it carries the private form of no
 // role lane, which travels over core NATS in either form (roleLaneSubjects); and a consumer's
@@ -476,7 +476,7 @@ func prefixed(prefix string, subjects []string) []string {
 	return out
 }
 
-// An exception's subject keeps the form of the message it reports on (ExceptionSubject, D8): a
+// An exception's subject keeps the form of the message it reports on (ExceptionSubject): a
 // private project's message's exception is private.<P>.notifications.envoy.exceptions.<S>. The
 // stream stores it exactly where it stores the public form's, and classifies it the same way: an
 // agent subject's and a team topic's exceptions are stored and private stream subjects, a role
@@ -652,7 +652,7 @@ var streamGenerations = map[int]struct {
 	},
 	// Generation 6 adds the private form of every subject generation 5 carries,
 	// private.*.<subject>, which a private project's message of that family is stored under
-	// (D13); a role lane stays off the stream in either form (roleLaneSubjects).
+	// (streamCarriedSubjects); a role lane stays off the stream in either form (roleLaneSubjects).
 	6: {
 		maxAge:     72 * time.Hour,
 		duplicates: 72 * time.Hour,
@@ -733,8 +733,8 @@ func TestEveryStreamSubjectIsClassifiedForInterestRegistration(t *testing.T) {
 		// as its sender names the team and not a session.
 		"notifications.team.>",
 	}
-	// A private project's message of a family is stored under the family's private form (D13)
-	// by the same publisher, writing the form of its message's project (D8), and carries what the
+	// A private project's message of a family is stored under the family's private form
+	// by the same publisher, writing the form of its message's project, and carries what the
 	// public form carries: each private form is classified with its public twin, so the private
 	// forms of the subjects above are not private, and every other private form is in
 	// privateStreamSubjects.
@@ -961,7 +961,7 @@ func captureLogs() *capturedLogs {
 }
 
 // Every subject that can capture a role lane leaves the stream, whichever role it names and in
-// either form, a private project's (private.<P>.<role lane>, D13) included: the role lanes travel
+// either form, a private project's (private.<P>.<role lane>) included: the role lanes travel
 // over core NATS and a retained copy would be delivered twice.
 func TestEnsureStreamWithConfigDropsEveryRoleLaneSubject(t *testing.T) {
 	t.Parallel()

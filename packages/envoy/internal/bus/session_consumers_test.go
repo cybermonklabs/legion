@@ -1819,7 +1819,7 @@ func TestAResumeRecordOfAnotherStreamWithNothingStoredStartsAtTheStreamsEnd(t *t
 
 // A consumer created with no resume record starts at the first message the stream holds for its
 // session in any form: the old form, the new one under any project, and a private project's form
-// of either (private.<P>.<subject>, D13), which a session stored for before it could register is
+// of either (private.<P>.<subject>), which a session stored for before it could register is
 // handed as a public one is. Each row's first message is stored in a private form, after another
 // session's message and before a public one of its own, so a start that read the public forms
 // alone would start at that later message.

@@ -918,7 +918,7 @@ const senderStampReadTimeout = 1 * time.Second
 // stopped target gives, with nothing kept. A claim read that did not answer is the bus-unavailable
 // 503, and so is a resolution of the holder it names that did not answer.
 //
-// The message is stored in the form of its project (D8 of dispatch://INFRA-6179): the project
+// The message is stored in the form of its project: the project
 // its sender names (request.Project), else the one project of a token held to one project
 // (heldProject). While the view of envoy_private_projects reads that project closing or private,
 // the send is stored on private.<P>.notifications.agent.<target> (inForm), its envelope's topic
@@ -1472,11 +1472,11 @@ var publisherLanes = []struct{ prefix, publisher string }{
 // field.
 //
 // A topic that names a project (topicProject: a role's, a Legion notice lane's, the daemon's state
-// lane's, a controller notice lane's) is stored in that project's form (D8 of
-// dispatch://INFRA-6179): while the view of envoy_private_projects reads the project closing or
-// private, on private.<P>.<topic> (inForm), the envelope's topic staying the public one. A role
-// send forwards, keeps and reports its message in the role's project's form (sendToRole). A topic
-// of no project, a team topic among them, keeps its subject.
+// lane's, a controller notice lane's) is stored in that project's form: while the view of
+// envoy_private_projects reads the project closing or private, on private.<P>.<topic> (inForm),
+// the envelope's topic staying the public one. A role send forwards, keeps and reports its message
+// in the role's project's form (sendToRole). A topic of no project, a team topic among them, keeps
+// its subject.
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived := time.Now()
@@ -2537,10 +2537,9 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			return
 		}
 		// A claim of a role of a closing or private project works only for a session that sees
-		// the project by the token it claims with (privateRoleRefusal, D10 of
-		// dispatch://INFRA-6179): any other is refused 403 as the edge refuses a claim of another
-		// project's role, and one the view of envoy_private_projects cannot decide yet is 503
-		// private_projects_unconfirmed.
+		// the project by the token it claims with (privateRoleRefusal): any other is refused 403 as
+		// the edge refuses a claim of another project's role, and one the view of
+		// envoy_private_projects cannot decide yet is 503 private_projects_unconfirmed.
 		if privateRoleRefusal(w, r, d, body.Role) {
 			return
 		}

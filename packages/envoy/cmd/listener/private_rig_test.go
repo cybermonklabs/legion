@@ -1,7 +1,8 @@
 package main
 
-// private_rig_test.go is the rig of the listener tests of dispatch://INFRA-6179 (private.<project>.
-// and the listener's delivery gate): the listener's own /v1 routes, its Slack route, its session
+// private_rig_test.go is the rig of the listener tests of closing and private projects
+// (private.<project>. and the listener's delivery gate): the listener's own /v1 routes, its Slack
+// route, its session
 // relays and its view of envoy_private_projects, in this process, over a real nats-server with
 // JetStream whose listener user holds the grant a test chooses, with a broker stand-in for tokens
 // (ciphertokentest.StubBroker, as edge_rig_test.go uses it). No Dispatch runs, and no environment
@@ -63,8 +64,8 @@ const (
 	listenerBucketGrant
 	// listenerPrivateGrant is listenerBucketGrant and the private form of what the listener's
 	// grant names (listenerPrivateEntries), which a listener needs to store a closing or private
-	// project's messages: the static grant of this build names none of it, and INFRA-6180 builds
-	// the grant the auth service gives a listener of a hub that has such a project.
+	// project's messages: the static grant of this build names none of it, so a listener of a hub
+	// that has such a project takes it from the grant the auth service gives it.
 	listenerPrivateGrant
 )
 
@@ -117,8 +118,9 @@ type privateRigOptions struct {
 	knownSessions bool
 }
 
-// privateRig is the listener of a test of dispatch://INFRA-6179: the relay rig's /v1 routes and
-// session relays (relayRig) on a hub of its own, its view of the bucket (view) under a clock the
+// privateRig is the listener of a test of closing and private projects: the relay rig's /v1
+// routes and session relays (relayRig) on a hub of its own, its view of the bucket (view) under a
+// clock the
 // test moves (clock.advance moves it, edge_rig_test.go's edgeClock), its Slack route, the two
 // starting gates main puts in front of /v1 and the webhooks (handler), the broker stand-in
 // (broker, caller), and the hub's own user (admin), which writes the bucket as Dispatch does and

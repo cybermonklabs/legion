@@ -266,7 +266,7 @@ type SendInput struct {
 	// Project is the project the delivered event is of when that project is closing or private
 	// (access.ClosedToDeveloperBoxesSQL), and "" for a public one or an event of no project. It
 	// reaches the listener as listenerwire.SendRequest.Project, which stores the message in that
-	// project's private form (D8 of dispatch://INFRA-6179); unset, the field is left out of the
+	// project's private form; unset, the field is left out of the
 	// body.
 	Project string
 }

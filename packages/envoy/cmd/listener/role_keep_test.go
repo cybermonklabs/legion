@@ -1341,8 +1341,8 @@ func TestAPublishToTheListenersKeptLaneIsRefused(t *testing.T) {
 }
 
 // The kept-role sweep's walk (walkKeptCopies) reads the kept copies in both forms of the kept
-// lanes, the public one and a closing or private project's (private.<P>.<kept subject>, D8 of
-// dispatch://INFRA-6179): a role whose copies are kept in a private project's form is walked as its
+// lanes, the public one and a closing or private project's (private.<P>.<kept subject>): a role
+// whose copies are kept in a private project's form is walked as its
 // own role, and a role with copies in both forms has every copy under its one role, in stream
 // order. The walk's last copy, which the next pass's start rests on when no lane holds it
 // (keptRoleSweep.advance), is the newest copy of either form.

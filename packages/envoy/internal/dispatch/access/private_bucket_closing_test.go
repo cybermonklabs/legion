@@ -96,8 +96,7 @@ func (c *countedBusClient) Connection() *natsgo.Conn {
 // switch to public and a member-kind change fail as a refused bucket fails, change no table and
 // make no request; a reconcile while a project is closing or private reads the bucket as refused
 // and makes no request; and with nothing closing, private or limited the start's reconcile
-// succeeds, and neither it nor the periodic reconcile writes anything or makes a request
-// (dispatch://INFRA-6179).
+// succeeds, and neither it nor the periodic reconcile writes anything or makes a request.
 func TestASeedClientAsksTheHubForNoBucket(t *testing.T) {
 	hub := startBucketHub(t)
 	r := hub.rig(t)
@@ -175,11 +174,11 @@ func TestASeedClientAsksTheHubForNoBucket(t *testing.T) {
 
 // TestTheClosingStateWritesTheBucketKeyBeforeItCommits: StartClosing writes the project's key, its
 // Slack channels and its people, under the bucket's lock and before the statement that sets
-// closing_since, in its own transaction, so INFRA-6182's 60-second floor counts from after the
+// closing_since, in its own transaction, so the API's developerBoxSettle counts from after the
 // key's write; a bucket that refuses the write leaves the project out of the closing state; a
 // rolled-back start leaves no key; the owner's switch to public deletes the key once it commits,
 // and the completed switch to private keeps it; a Slack channel another closing or private project
-// names refuses the start (dispatch://INFRA-6179, D4, W14).
+// names refuses the start.
 func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 	hub := startBucketHub(t)
 	closing := wantProject(t, "CLOSE", []string{"C0CLOSE001"}, carol, olga)

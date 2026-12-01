@@ -1860,7 +1860,8 @@ func (c *Client) SubOK() bool {
 
 // ConnectsBySeed reports whether the client connects by an nkey seed (NATS_NKEY_SEED_FILE or
 // NATS_NKEY_SEED; credential), as a user the hub's own configuration lists. A hub that stores a
-// client's seed holds no private project (dispatch://INFRA-3862/spec#b-r-envoy-isolation), so it
+// client's seed holds no private project, since a hub that holds one admits its clients only
+// through its auth service, so it
 // could only refuse a request for one: a role lane that connects by a seed subscribes no private
 // role lane (ConnectRoleLane), and cmd/listener's view of the private projects' bucket asks for no
 // bucket on such a client.
@@ -2269,13 +2270,13 @@ func refusedPrivateForm(err error) (string, bool) {
 }
 
 // privateFormRequest reports whether subject, one a server refused a connection, is a request of
-// the private forms of dispatch://INFRA-6179: a name in a private form, under one project
+// the private forms of closing and private projects: a name in a private form, under one project
 // (contracts.SplitPrivate) or under every one (anyPrivateForm: the private role lanes,
 // private.*.notifications.role.>), or a request of the private projects bucket, a call of its
 // stream's API (a token KV_envoy_private_projects) or a key of it ($KV.envoy_private_projects.).
 // Every hub whose grants predate the private forms refuses each of them, as the static grants
 // natsgrant renders (natsgrant.Listener, natsgrant.Dispatch) do, and a client reads each such
-// refusal as no project being private (D15).
+// refusal as no project being private.
 func privateFormRequest(subject string) bool {
 	if _, _, private := contracts.SplitPrivate(subject); private || strings.HasPrefix(subject, anyPrivateForm("")) {
 		return true
@@ -3457,7 +3458,7 @@ func EnvelopeMsgID(item contracts.Envelope, subject string) string {
 
 // KeptMsgID is the Nats-Msg-Id of the kept copy of a role message whose dedupe key is dedupeKey,
 // kept on keptSubject: its forward id there (ForwardMsgID). keptSubject is the role's kept subject
-// in the form of the message's project (D8 of dispatch://INFRA-6179): KeptRoleSubject for a public
+// in the form of the message's project: KeptRoleSubject for a public
 // one, and its private form (contracts.PrivateSubject) for a private project's, so a private
 // copy's id covers its private subject. Every listener of the deployment takes the same raw role
 // publish on its own role-lane subscription, so each of them may find the role undeliverable and
