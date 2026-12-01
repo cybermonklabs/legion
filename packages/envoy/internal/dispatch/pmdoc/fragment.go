@@ -73,11 +73,19 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // nothing moves: to whitespace-delimited token edges, and over every code span and every inline
 // link it starts or ends strictly inside. A source of no more than SearchSnippetWords words is the
 // whole source, since ts_headline's window held it all and what it left out is the edge words it
-// trims. A headline that starts inside a fenced or indented code block is widened to whole lines,
-// with the fence's opening line in front of it when the cut left that line out, so it reads as
-// the code it is; the balancer never runs there, since it would take characters out of code.
-// Anywhere else the result is balanced when it is a cut of the source, and answered as it is when
-// it is the whole of it.
+// trims. A headline that starts inside what text.CodeRanges reads as a fenced or indented code
+// block is answered as the whole lines it stands on, with the fence's opening line in front of
+// them when the cut left that line out, so it reads as the code it is; the balancer never runs
+// there, since it would take characters out of code. Those lines draw as code no text that the
+// source does not, as every answer must, but a text they draw passes where a text the source
+// draws as code holds it, since they are a part of the source's code block. They can fail
+// because text.CodeRanges reads no block of HTML: a fence line inside one opens a code block to
+// it and none to the display read, so "<details>\n```\nx" draws no code, while the lines under
+// the fence, with the fence in front of them, draw a code block
+// (TestASearchSnippetDrawsNoCodeBlockAFenceInsideHTMLDoesNotOpen). Where they fail, the headline
+// is read as it is anywhere else: the result is balanced when it is a cut of the source, and
+// answered as it is when it is the whole of it, which draws only what the source draws and is
+// read for nothing.
 //
 // A cut draws as code no text that its source does not. Each text is read as a reader is shown
 // it (ReadForDisplay with DisplayLatest), without the sentinels, which are in the cut and not in
@@ -100,9 +108,10 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // paragraph of its own when it is read alone, so the run starts at the line that opens the
 // comment (TestASearchSnippetThatWouldDrawNewCodeIsWholeLinesOfItsSource).
 //
-// The rule costs one read of the answer for every cut; one of the source, which is the text
-// ts_headline read, where the answer draws some code; and one of each run tried where the answer
-// draws code that the source does not, which are at most twice as many as the source's lines.
+// The rule costs one read of the answer for every cut, and one of the code block's lines where
+// the headline starts in one; one of the source, which is the text ts_headline read, where an
+// answer draws some code, made once for both; and one of each run tried where the answer draws
+// code that the source does not, which are at most twice as many as the source's lines.
 //
 // The headline is found by the text ts_headline writes for the source: the source's own, but for
 // each tag its parser reads, which it writes as one space (placeTaggedHeadline), so
@@ -140,22 +149,33 @@ func SearchSnippet(headline, source, start, stop string) string {
 		return source[:at] + headline + source[end:]
 	}
 	code := text.CodeRanges(source)
+	// Each text is read once at most: the code block's lines, where the headline starts in one;
+	// the balanced cut; the cut, where the balanced cut is another text and draws some code; the
+	// source, where an answer draws some code, read once for both answers (heldRead); and the
+	// runs of lines snippetLines tries, where the answer draws code the source does not.
+	var held []string
+	heldRead := false
 	if block, ok := codeBlockHolding(code, at); ok {
 		from := strings.LastIndexByte(source[:at], '\n') + 1
 		fence := ""
 		if opener := source[block.Start:snippetLineEnd(source, block.Start)]; from > block.Start && opensFence(opener) {
 			fence = opener + "\n"
 		}
-		return fence + source[from:at] + headline + source[end:snippetLineEnd(source, end)]
+		lines := fence + source[from:at] + headline + source[end:snippetLineEnd(source, end)]
+		drawn := displayCodeTexts(unmarked.Replace(lines))
+		if len(drawn) == 0 {
+			return lines
+		}
+		held, heldRead = displayCodeTexts(source), true
+		if !drawsCodeOutside(drawn, held) {
+			return lines
+		}
 	}
 	from, to := widenSnippet(source, at, end, code)
 	snippet := source[from:at] + headline + source[end:to]
 	if from == 0 && to == len(source) {
 		return snippet
 	}
-	// Each text is read once at most: the balanced cut; the cut, where the balanced cut is another
-	// text and draws some code; the source, where the answer draws some code; and the runs of
-	// lines snippetLines tries, where the answer draws code the source does not.
 	answer := balanceCut(snippet)
 	drawn := displayCodeTexts(unmarked.Replace(answer))
 	if answer != snippet && len(drawn) > 0 {
@@ -166,7 +186,9 @@ func SearchSnippet(headline, source, start, stop string) string {
 	if len(drawn) == 0 {
 		return answer
 	}
-	held := displayCodeTexts(source)
+	if !heldRead {
+		held = displayCodeTexts(source)
+	}
 	if !drawsNewCode(drawn, held) {
 		return answer
 	}
@@ -469,9 +491,8 @@ func countWords(text string) int {
 // text - a text that fragment's own read does not draw as code, fragment comes back as it stands;
 // fragment is read only where the balanced text draws some code. A removal can draw code through
 // what the display read reads and the balancer does not: "```a`" without its last backtick opens
-// a fenced code block; a literal URL can hold the backticks after it, and the mend of a link's tail
-// takes the URL out; the mend of a `[` can leave the backslash before it right before a backtick,
-// which it then escapes (TestABalancedCutThatWouldDrawNewCodeComesBackAsItWasCut).
+// a fenced code block; a literal URL can hold the backticks after it, and the mend of a link's
+// tail takes the URL out (TestABalancedCutThatWouldDrawNewCodeComesBackAsItWasCut).
 func BalanceCutMarkdown(fragment string) string {
 	balanced := balanceCut(fragment)
 	if balanced == fragment {
@@ -569,6 +590,19 @@ func drawsNewCode(drawn, held []string) bool {
 	return false
 }
 
+// drawsCodeOutside reports whether drawn, every text the display read of a code block's lines
+// draws as code (displayCodeTexts), holds a text that no text of held, every text the source
+// draws as code, holds. The lines are a part of the source's code block, so where the source
+// draws that block, each text they draw is a part of one the source draws.
+func drawsCodeOutside(drawn, held []string) bool {
+	for _, code := range drawn {
+		if !slices.ContainsFunc(held, func(source string) bool { return strings.Contains(source, code) }) {
+			return true
+		}
+	}
+	return false
+}
+
 // displayCodeTexts is every text the display read of markdown draws as code, in document order:
 // each text an inline code mark marks, and each code block's text.
 func displayCodeTexts(markdown string) []string {
@@ -594,10 +628,13 @@ func displayCodeTexts(markdown string) []string {
 // text-search parser reads (headlineTags) that the destination does not hold whole, or where it
 // would join two runs of backticks. Nor is it one where a span of text (cutSpans) holds a byte of
 // that syntax, which is then the span's, or crosses an edge of the match: starts before the match
-// and ends inside it, or starts inside it and ends past it. A span or a tag the match holds whole
-// with none of that syntax is fine: one the words hold stays with them, and one the destination
-// holds is the destination's, as `<a.md>` right after `](` is a link's destination to CommonMark,
-// and goes with the rest.
+// and ends inside it, or starts inside it and ends past it. Nor is it one where a `[` or `]` of
+// that syntax stands after an odd run of backslashes (escapedByBackslashes): CommonMark reads an
+// escaped bracket as text, not as a link's syntax, so "alpha \[ and beta" is no cut link, and
+// taking its `[` out would leave the backslash to read as text. A span or a tag the match holds
+// whole with none of that syntax is fine: one the words hold stays with them, and one the
+// destination holds is the destination's, as `<a.md>` right after `](` is a link's destination
+// to CommonMark, and goes with the rest.
 func mendCutLink(text string, link *regexp.Regexp) string {
 	match := link.FindStringSubmatchIndex(text)
 	if match == nil {
@@ -626,6 +663,12 @@ func mendCutLink(text string, link *regexp.Regexp) string {
 		if text[end-1] == ')' {
 			syntax[3] = end - 1
 			destinationEnd = end - 1
+		}
+	}
+	// The brackets, syntax[0] and syntax[1], are no link's syntax where a backslash escapes one.
+	for _, at := range syntax[:2] {
+		if at >= 0 && escapedByBackslashes(text, at) {
+			return text
 		}
 	}
 	for _, tag := range headlineTags(text) {

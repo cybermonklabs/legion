@@ -86,6 +86,20 @@ func TestACutLinkMendThatWouldJoinTwoRunsOfBackticksIsNoMend(t *testing.T) {
 	balanced(t, "`a`[`b`](c", "`a`[`b`](c")
 }
 
+// A `[` or `]` after an odd number of backslashes is escaped, as CommonMark reads it: it is text,
+// not a link's syntax, so it is no cut link, and the mend leaves it and the backslash before it.
+// A mend that took it out would leave the backslash to read as text: "alpha \ and beta". Two
+// backslashes are one escaped backslash, which escapes nothing, so the `[` after them is a cut
+// link's, and the mend takes it out.
+func TestACutLinkMendTakesNoBracketABackslashEscapes(t *testing.T) {
+	t.Parallel()
+	// The `[` of a link whose text the cut left open.
+	balanced(t, "alpha \\[ and beta", "alpha \\[ and beta")
+	// The `]` of a closed link's tail.
+	balanced(t, "alpha \\](https://x.io) and beta", "alpha \\](https://x.io) and beta")
+	balanced(t, "alpha \\\\[ and beta", "alpha \\\\ and beta")
+}
+
 // A fragment whose marks are balanced is left exactly as it is.
 func TestABalancedFragmentIsLeftExactlyAsItIs(t *testing.T) {
 	t.Parallel()
@@ -180,9 +194,10 @@ func TestACutReadsABackslashBeforeADelimiterAsCommonMarkDoes(t *testing.T) {
 // the cut's own does not, the cut comes back as it stands. Without its last backtick "```a`"
 // opens a fenced code block at the text's start. In the second the literal URL holds the backticks
 // after it, so the cut draws no code, and the mend of the link's tail takes the URL out, which
-// leaves the double backticks opening a code span. In the third the mend of the `[` leaves the
-// backslash right before a backtick, which it then escapes, so the code span opens one backtick
-// later and reads `y-z` where the cut's reads "y-z`x ".
+// leaves the double backticks opening a code span. In the third a backslash escapes the `[`, which
+// is then no link's syntax, so no mend takes it (TestACutLinkMendTakesNoBracketABackslashEscapes):
+// a mend that did would leave the backslash right before a backtick, which it would then escape,
+// so the code span would open one backtick later and read `y-z` where the cut's reads "y-z`x ".
 func TestABalancedCutThatWouldDrawNewCodeComesBackAsItWasCut(t *testing.T) {
 	t.Parallel()
 	for _, fragment := range []string{
@@ -340,6 +355,24 @@ func TestASearchSnippetReadsAsTheSourceItQuotes(t *testing.T) {
 			want: "```sh\nstep two delta echo foxtrot\nstep three golf hotel india\nrun " + snippetStart + "gyroscope" +
 				snippetStop + " calibrate now\nstep four juliet kilo lima\nstep five mike november oscar",
 			check: inCodeBlock("gyroscope"),
+		},
+		{
+			// A blank line ends the block of HTML that `<details>` opens, so the fence under it
+			// opens a code block that the display read draws too, and the snippet is the code
+			// block's lines with the fence in front: the check that an answer draws as code only
+			// what its source does (TestASearchSnippetDrawsNoCodeBlockAFenceInsideHTMLDoesNotOpen)
+			// passes it. The headline is what PostgreSQL 18.7 answered for zqai.
+			name: "a fenced code block in a details block, after a blank line",
+			source: "<details>\n\n```\none two three four five six seven eight nine ten eleven twelve thirteen " +
+				"fourteen fifteen sixteen alpha zqai beta gamma seventeen eighteen nineteen twenty twentyone " +
+				"twentytwo twentythree twentyfour twentyfive twentysix\n```\n\n</details>",
+			headline: "seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen alpha " + snippetStart +
+				"zqai" + snippetStop + " beta gamma seventeen eighteen nineteen twenty twentyone twentytwo " +
+				"twentythree twentyfour twentyfive twentysix",
+			want: "```\none two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen " +
+				"sixteen alpha " + snippetStart + "zqai" + snippetStop + " beta gamma seventeen eighteen nineteen " +
+				"twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix",
+			check: inCodeBlock("zqai"),
 		},
 		{
 			// The window starts inside a bold run: the widened cut is still a cut, and the

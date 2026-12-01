@@ -146,6 +146,19 @@ const (
 //     indented line under the underline as code - the underline's own line is not in the
 //     range - muting a party both parsers draw as a link. Closing it needs that state rather
 //     than a condition, and the shapes are exotic, so they are recorded here rather than fixed.
+//   - A fence line inside a block of HTML. To CommonMark a line that opens a block of HTML - a
+//     tag such as `<details>`, or a comment - starts a block that runs to its own end, a blank
+//     line or the line holding `-->`, and no line inside it opens a code block; this reader
+//     reads no block of HTML, so a fence line there opens one. Measured on 2026-12-01 against
+//     the display read (pmdoc.ReadForDisplay with DisplayLatest):
+//     "<details>\n```\nx\n```\n</details>" draws one HTML node of the whole body and no code,
+//     where this reader answers a fenced code block from the first fence line through the
+//     second, [10, 20); and "<!-- note\n```\n-->\n\nprose" draws an HTML node of its first
+//     three lines and a paragraph `prose`, where this reader answers a fenced code block that
+//     nothing closes, from the fence line to the end of the body, [10, 24), `-->` and `prose`
+//     in it. So a reference written in those lines names nobody (Located.InCode) where the
+//     display read draws no code at all. It stays unread because the block of HTML around it
+//     is; pmdoc.SearchSnippet checks its answer against the display read instead.
 //   - Tab stops a container's marker splits. A tab is measured to the next four-column stop, but
 //     one straddling a container's own content column is taken whole by that container, so a tab
 //     after a list marker is the item's indentation rather than indented code inside it. All
