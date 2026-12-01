@@ -439,30 +439,43 @@ func TestARetargetOverAStaleStoreMovesNoAuthoredNode(t *testing.T) {
 }
 
 // A requirement's From: line is the last line opening with "From:" outside a code context (R3 and
-// R22 of the issue-tree spec, requirementFromLine): words quoting the label in code name no source,
-// a fenced or an indented code block is code too, and a label inside a word is no label.
+// R22 of the issue-tree spec, authoredSourcesOf over requirementFromLine and text.CodeRanges):
+// words quoting the label in code name no source, a fenced or an indented code block is code too,
+// and a label inside a word is no label. Reading through authoredSourcesOf exercises the product's
+// own code-range build over the whole document, with the requirement standing after another block
+// so block-local offsets would miss its code contexts.
 func TestTheFromLineIsTheLastOneOutsideACodeSpan(t *testing.T) {
-	for _, test := range []struct{ name, body, line string }{
-		{"a From: line", ":::requirement{#r1}\nIt is sized.\nFrom: dispatch://WIND-1/comment/c1\n:::", "From: dispatch://WIND-1/comment/c1"},
-		{"a From: quoted in code before the From: line", "It reads its `From:` line, as dispatch://WIND-1/comment/c2 said.\nFrom: dispatch://WIND-1/comment/c1",
-			"From: dispatch://WIND-1/comment/c1"},
-		{"the last of two From: lines", "From: dispatch://WIND-1/comment/c2\nFrom: dispatch://WIND-1/comment/c1", "From: dispatch://WIND-1/comment/c1"},
-		{"a From: quoted in code alone", "It reads its `From: dispatch://WIND-1/comment/c2` line.", ""},
-		{"a From: in a fenced code block", "```\nFrom: dispatch://WIND-1/comment/c2\n```\nIt is sized.", ""},
-		{"a code span of two backticks around one", "It reads ``a ` From: c2`` here.\nFrom: c1", "From: c1"},
-		{"a backtick no run closes", "It costs `5.\nFrom: c1", "From: c1"},
-		{"an escaped backtick opens no span", "It reads \\`From: c1", "From: c1"},
-		{"a label inside a word", "WhereFrom: c2", ""},
-		{"a From: in an indented code block, after a backtick its paragraph does not close", "It costs `5.\n\nFrom: c1 and `x`\n\n    From: c2", "From: c1 and `x`"},
+	const prefix = "Opening paragraph before the requirement block, long enough that block-local code offsets never overlap.\n\n"
+	c1 := text.Ref{Kind: "comment", IssueKey: "WIND-1", ID: "c1"}
+	for _, test := range []struct {
+		name string
+		body string
+		want []text.Ref
+	}{
+		{"a From: line", ":::requirement{#r1}\nIt is sized.\nFrom: dispatch://WIND-1/comment/c1\n:::", []text.Ref{c1}},
+		{"a From: quoted in code before the From: line", "It reads its `From:` line, as dispatch://WIND-1/comment/c2 said.\nFrom: dispatch://WIND-1/comment/c1", []text.Ref{c1}},
+		{"the last of two From: lines", "From: dispatch://WIND-1/comment/c2\nFrom: dispatch://WIND-1/comment/c1", []text.Ref{c1}},
+		{"a From: quoted in code alone", "It reads its `From: dispatch://WIND-1/comment/c2` line.", nil},
+		{"a From: in a fenced code block", "```\nFrom: dispatch://WIND-1/comment/c2\n```\nIt is sized.", nil},
+		{"a code span of two backticks around one", "It reads ``a ` From: dispatch://WIND-1/comment/c2`` here.\nFrom: dispatch://WIND-1/comment/c1", []text.Ref{c1}},
+		{"a backtick no run closes", "It costs `5.\nFrom: dispatch://WIND-1/comment/c1", []text.Ref{c1}},
+		{"an escaped backtick opens no span", "It reads \\`From: dispatch://WIND-1/comment/c1", []text.Ref{c1}},
+		{"a label inside a word", "WhereFrom: dispatch://WIND-1/comment/c2", nil},
+		{"a From: in an indented code block, after a backtick its paragraph does not close", "It costs `5.\n\nFrom: dispatch://WIND-1/comment/c1 and `x`\n\n    From: dispatch://WIND-1/comment/c2", []text.Ref{c1}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			start, end, written := requirementFromLine(test.body, 0, len(test.body), text.CodeRanges(test.body))
-			got := ""
-			if written {
-				got = test.body[start:end]
+			markdown := prefix + test.body
+			located := text.ExtractAt(markdown, "")
+			if len(located) == 0 {
+				t.Fatalf("ExtractAt(%q) found no reference", markdown)
 			}
-			if got != test.line {
-				t.Errorf("the From: line of %q is %q (written %t), want %q", test.body, got, written, test.line)
+			nodes := []model.ArtifactBlock{
+				{ID: "p0", Type: "paragraph", From: 0, To: len(prefix)},
+				{ID: "r1", Type: requirementType, From: len(prefix), To: len(markdown)},
+			}
+			sources := authoredSourcesOf(markdown, nodes, located, nil)
+			if got := sources.from["r1"]; !reflect.DeepEqual(got, test.want) {
+				t.Errorf("authoredSourcesOf read From: sources %+v for %q, want %+v", got, test.body, test.want)
 			}
 		})
 	}
