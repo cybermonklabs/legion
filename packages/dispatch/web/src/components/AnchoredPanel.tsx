@@ -216,7 +216,8 @@ export type PanelDismissal = "escape" | "gone" | "press" | "tab";
  * on the roomier side where it has room on neither, so it never covers its anchor - and kept
  * there while the page resizes or scrolls, and dismissed by the same rules everywhere — a
  * pointer press outside it or its anchor, Escape, or Tab or Shift+Tab past its last or first
- * control, the last three of which also return focus to the anchor. Opening moves focus to the
+ * control, the last three of which also return focus to the anchor (or `returnFocusRef`, where
+ * set). Opening moves focus to the
  * panel's first control that takes it, by the rule its edges and every dialog's trap follow
  * (`focusableIn`), else to the panel itself, unless the host opens it without (`focusOnOpen`).
  *
@@ -272,6 +273,7 @@ export function AnchoredPanel({
   onDismiss,
   overflowAnchor,
   pageKeys = false,
+  returnFocusRef,
   role,
 }: {
   align?: "left" | "right";
@@ -291,6 +293,9 @@ export function AnchoredPanel({
    *  checkbox or a radio inside it leaves the page's keys to the page, and only a control that
    *  takes typed text or a `<select>` keeps a key its own (`PAGE_KEYS_ATTRIBUTE`). */
   pageKeys?: boolean;
+  /** The element that takes the focus back when the panel closes by Escape or by Tab out of it.
+   *  Defaults to `anchorRef`. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
   role?: "dialog" | "menu";
 }): ReactNode {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -480,9 +485,9 @@ export function AnchoredPanel({
       }
       if (open === null) return;
       // From the panel, by Tab past its last control or Shift+Tab past its first, the reader is
-      // leaving it: it closes, and they are back on the anchor.
+      // leaving it: it closes, and they are back on the focus target.
       if (inside.current) {
-        anchorRef.current?.focus();
+        (returnFocusRef ?? anchorRef).current?.focus();
         dismiss.current("tab");
         return;
       }
@@ -515,19 +520,20 @@ export function AnchoredPanel({
       // cancels what the reader was composing in the panel's text box, and the panel stays open.
       if (event.key !== "Escape" || inputMethodKey(event)) return;
       // Escape belongs to whatever the reader is in. This panel takes it only while the press
-      // comes from inside the panel or from its anchor; a press in the command bar opened over
-      // the panel, or in any other layer, travels on to whoever owns that layer. The listener
-      // is still at the document's capture phase, so a panel inside a dialog closes itself and
-      // leaves the dialog open.
+      // comes from inside the panel, from its anchor or from `returnFocusRef`; a press in the
+      // command bar opened over the panel, or in any other layer, travels on to whoever owns that
+      // layer. The listener is still at the document's capture phase, so a panel inside a dialog
+      // closes itself and leaves the dialog open.
       const target = event.target;
       const mine =
         target instanceof Node &&
         (panelRef.current?.contains(target) === true ||
-          anchorRef.current?.contains(target) === true);
+          anchorRef.current?.contains(target) === true ||
+          returnFocusRef?.current?.contains(target) === true);
       if (!mine) return;
       event.preventDefault();
       event.stopPropagation();
-      anchorRef.current?.focus();
+      (returnFocusRef ?? anchorRef).current?.focus();
       dismiss.current("escape");
     };
     document.addEventListener("focusin", followFocus, true);
@@ -549,7 +555,7 @@ export function AnchoredPanel({
       stopPresses();
       document.removeEventListener("keydown", dismissOnEscape, true);
     };
-  }, [anchorRef, inner]);
+  }, [anchorRef, inner, returnFocusRef]);
 
   const named = role === undefined ? {} : { role, "aria-label": label };
   return createPortal(

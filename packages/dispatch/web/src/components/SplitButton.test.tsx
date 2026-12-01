@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -185,6 +185,29 @@ test("Escape, Tab and an item that moves no focus each leave the focus on the ch
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(chevron);
   } finally {
+    view.unmount();
+  }
+});
+
+test("the menu is placed under the whole split button rather than beside its chevron", async () => {
+  const user = userEvent.setup();
+  const view = render(<SplitButton groups={[[item("rewrite", "Rewrite", "r")]]} />);
+  const group = view.container.querySelector("[data-control='split-button']");
+  const chevron = screen.getByRole("button", { name: "More actions" });
+  const measure = Element.prototype.getBoundingClientRect;
+  const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this === group) return new DOMRect(40, 100, 140, 44);
+    if (this === chevron) return new DOMRect(140, 100, 40, 44);
+    return measure.call(this);
+  });
+  try {
+    await user.click(chevron);
+    const menu = screen.getByRole("menu", { name: "More actions" });
+    expect(menu.style.left).toBe("40px");
+  } finally {
+    spy.mockRestore();
     view.unmount();
   }
 });

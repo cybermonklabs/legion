@@ -114,6 +114,7 @@ export function SplitButton({
 }): ReactNode {
   const tooltips = useTooltips();
   const reasonId = useId();
+  const groupRef = useRef<HTMLDivElement>(null);
   const chevronRef = useRef<HTMLButtonElement>(null);
   const shown = groups.filter((group) => group.length > 0);
   const close = () => onMenuOpenChange(false);
@@ -166,6 +167,7 @@ export function SplitButton({
     <div
       className={`relative inline-flex shrink-0 rounded-lg border shadow-xs ${frameLook}`}
       data-control={CONTROL.splitButton}
+      ref={groupRef}
     >
       <button
         // While nothing can be sent it is `disabled` alone, on both sides of `NoTooltips`.
@@ -203,10 +205,11 @@ export function SplitButton({
       </button>
       {menuOpen ? (
         <AnchoredPanel
-          anchorRef={chevronRef}
+          anchorRef={groupRef}
           className={`z-50 w-60 rounded-lg border p-1 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.menu}`}
           label="More actions"
           onDismiss={close}
+          returnFocusRef={chevronRef}
           role="menu"
         >
           {/* biome-ignore lint/a11y/noStaticElementInteractions: the keys of the menu around it (the panel is its `role="menu"`): arrows walk its items and each item's key runs it; the items are its buttons */}
