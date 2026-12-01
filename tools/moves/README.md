@@ -46,21 +46,30 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 - `id` is `<YYYYMMDDHHMMSS>-<slug>`: the UTC second you made the move, and a lower-case slug.
   The registry directory has the same name.
   Maps apply in the order of `main`'s first-parent history, never by ID; maps one merge brings at once (a stacked parent's carry merge) keep the order of that merge's second parent's history, and one commit that adds two maps is refused (`unordered-move-map`).
+
 - `kind` is `file_rename`, `file_split` or `go_decl_extract`; anything else is refused.
+
 - A `file_rename` pairs each source (a file, or a directory and everything under it) with the destination at the same index.
   It moves every tracked path under the source, rewrites Go imports of the moved package and of the packages below it (the import path comes from the nearest `go.mod`), and, where the directory's last element changes, renames the package clause and names the import in each importer, so qualified references still compile.
+
 - `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
   `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
+
 - `reads` and `writes` are paths or globs (`**` matches any number of segments); a path with no glob character means itself and everything under it.
   `writes` is the move's whole write set: the map test refuses any change outside it.
+
 - Paths are repository-relative, clean, and never leave the tree.
   A destination under its own source, overlapping sources and an unknown field are refused.
 
 ## Make a move
 
 1. Write the map and commit it alone.
+
 2. Make the moved files with the map: `legion-carry apply <id>`, then commit what it left (`git commit`, or `jj describe` and `jj new`).
-3. Commit nothing else: the head must be exactly the map applied to its merge base. A generated file whose text names a moved path is rewritten by the map itself (list it in `non_go_targets`, and in `symbols` for a module-relative name); regenerating it by hand fails the map test when its output differs.
+
+3. Commit nothing else: the head must be exactly the map applied to its merge base.
+   A generated file whose text names a moved path is rewritten by the map itself (list it in `non_go_targets`, and in `symbols` for a module-relative name);
+   regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
 CI's text-checks job runs it with the rest of the tools module: it applies each map the head adds to the head's merge base with `origin/main` and requires the head to be exactly that tree, the map's own directory aside.
@@ -85,7 +94,8 @@ The map test then holds the new head to the map applied to its merge base with `
 A move M and each `priority` pull request P it would break merge in this order: P first, then M.
 `legion-carry` does not run this check, and no required check runs it; whoever enqueues M (the merger, in a Legion tree) does:
 
-1. **Would P break?** List the open `priority` pull requests that are approved or in the merge queue:
+1. **Would P break?**
+   List the open `priority` pull requests that are approved or in the merge queue:
 
    ```bash
    gh api graphql -f query='{repository(owner:"cybermonklabs",name:"legion"){pullRequests(labels:["priority"],states:OPEN,first:100){nodes{number headRefOid reviewDecision isInMergeQueue}}}}'
@@ -101,11 +111,17 @@ A move M and each `priority` pull request P it would break merge in this order: 
 
    P is broken when that merge conflicts, or when its tree fails `go build ./...` of the module and `go vet` of the packages P changes (for TypeScript, the package's typecheck).
    `.github/scripts/priority-conflicts.sh` sees only text conflicts, so it passes a P whose only overlap is a new caller of the moved package; this check catches it.
+
 2. **P merges** at whatever head its own review approves.
    Nothing pushes to P for the move, and P never contains M.
+
 3. **M takes `main`** with `legion-carry apply <id> origin/main`, committed as the merge of `main` into M (above).
+
 4. **M's reviewer approves the refreshed head by its SHA**: the refresh rewrote files P added.
-5. **Again**, steps 1 to 4, until no approved or queued priority pull request is broken by M. Then M enters the queue.
+
+5. **Again**, steps 1 to 4, until no approved or queued priority pull request is broken by M.
+   Then M enters the queue.
+
 6. **The others carry** over M after it merges, with M's map read from `main` (below), a pull request labelled `priority` later included.
 
 One race is left: a P approved after M's last check and after M's merge group passed `priority-conflicts.sh` is overtaken.
@@ -128,7 +144,7 @@ With no map in B..U it makes an ordinary merge, so it serves every forward merge
 | --- | --- | --- |
 | 0 | Clean: the merge is made with parents H then U (under jj, `@-` is the merge) | Push it as you push the branch. |
 | 1 | Refused or failed before anything was written | Do what the `Next:` line says, and run it again. |
-| 2 | Conflicts left for you, exactly the paths git's merge leaves conflicted | Resolve them. Under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target; the markers show the target's side first. Under jj `@` holds a jj conflict at each path, which `jj git push` refuses; the target's side is labelled `legion-carry: the target, <target>`. |
+| 2 | Conflicts left for you, exactly the paths git's merge leaves conflicted | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` holds a jj conflict at each path, which `jj git push` refuses, and the target's side is labelled `legion-carry: the target, <target>`. |
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
 
 Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then `Next: <command or edit>`: a dirty tree, a merge, rebase, cherry-pick or revert in progress (checked before any jj command in a colocated jj workspace), a criss-cross history with several merge bases, a `--base` the branch adds no commit past (`base-holds-branch`), maps whose order history does not give (`unordered-move-map`), and a branch that already holds a file where the move puts one (`occupied-destination`) among them.
