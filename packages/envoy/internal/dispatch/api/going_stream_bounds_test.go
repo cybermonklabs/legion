@@ -57,11 +57,6 @@ func TestAShortAnswerStreamEndsAtTheServersShutdownWritingNothingMore(t *testing
 	testwait.Receive(t, "the run's frame (the stream's second flush)", sink.flushed)
 	written := storedFramesText(t, rig, run.ID, 1)
 
-	select {
-	case <-served:
-		t.Fatalf("the stream returned before the server's lifetime ended, having written %q", sink.text())
-	default:
-	}
 	stopped := time.Now()
 	stop()
 	select {

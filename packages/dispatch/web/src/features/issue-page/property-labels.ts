@@ -1,5 +1,5 @@
 /**
- * The words the issue page shares with the command bar (dispatch://INFRA-1588): the name of each
+ * The words the issue page shares with the command bar: the name of each
  * property of an issue, which the page draws beside its value, and the word for a property with no
  * value. A plan's row names each field it writes, and says a value it finds empty, as the page
  * does (`features/going/plan-rows.ts`), and a block's table heads a column that is an issue's field

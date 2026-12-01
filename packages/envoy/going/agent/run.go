@@ -632,22 +632,23 @@ func emptyReply(step agentloop.Step) bool {
 // its level's bound (Level.spent) and not say that the model sent no answer. A step that saves
 // its model call makes the next empty reply a first one again.
 func (w *worker) emptied(usage agentloop.Usage) stepOutcome {
+	var reason string
 	switch {
 	case w.emptyReplied:
 		slog.Warn("agent: the chat model sent no answer to the call made again; the run stops",
 			"run", w.run.ID, "output_tokens", usage.Output, "reasoning_tokens", usage.Reasoning)
-		return stepOutcome{state: agentwire.StateStopped, offers: []string{agentwire.OfferContinue}, reason: codeModelEmpty +
-			": the chat model sent no answer, no text and no tool call, to a model call of this run twice in a row; Continue or a new question asks it again"}
+		reason = ": the chat model sent no answer, no text and no tool call, to a model call of this run twice in a row; Continue or a new question asks it again"
 	case w.level.spent(w.name, w.used) != "":
 		slog.Warn("agent: the chat model sent no answer to the last model call the run's level allows; the run stops",
 			"run", w.run.ID, "output_tokens", usage.Output, "reasoning_tokens", usage.Reasoning)
-		return stepOutcome{state: agentwire.StateStopped, offers: []string{agentwire.OfferContinue}, reason: codeModelEmpty +
-			": the chat model sent no answer, no text and no tool call, to the last model call this run's level allows; Continue or a new question asks it again"}
+		reason = ": the chat model sent no answer, no text and no tool call, to the last model call this run's level allows; Continue or a new question asks it again"
+	default:
+		w.emptyReplied = true
+		slog.Warn("agent: the chat model sent no answer, no text and no tool call; the call is made again",
+			"run", w.run.ID, "output_tokens", usage.Output, "reasoning_tokens", usage.Reasoning)
+		return stepOutcome{retry: true}
 	}
-	w.emptyReplied = true
-	slog.Warn("agent: the chat model sent no answer, no text and no tool call; the call is made again",
-		"run", w.run.ID, "output_tokens", usage.Output, "reasoning_tokens", usage.Reasoning)
-	return stepOutcome{retry: true}
+	return stepOutcome{state: agentwire.StateStopped, offers: []string{agentwire.OfferContinue}, reason: codeModelEmpty + reason}
 }
 
 // lastCallNote is what the run's last model call is told, which agentloop offers no tool: a model
