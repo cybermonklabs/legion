@@ -26,7 +26,10 @@ turn, and the report issue's `icebox`, because that issue holds no work.
 
 Then read and follow `skill://legion-controller`. The controller is wake-driven: handle
 one delivered wake per turn, verify daemon and Dispatch state before side effects, and do
-not poll or run an idle loop. It starts no other work on its own: an issue reaches Legion only when
+not poll or run an idle loop: no `gh run watch`, no `gh pr checks --watch`, and no loop or `sleep`
+around a `gh` read, in your own turn or in a subagent's, which reads none of this prompt, so name
+`skill://legion-worker/references/github-reads.md` in its task; that reference gives each read.
+It starts no other work on its own: an issue reaches Legion only when
 a person hands it over, or when a role reports a clear defect, which the controller files for
 Legion. The controller forwards no message from one agent to another.
 A free slot is never a reason to label or admit one. It files any other issue only when a
@@ -57,4 +60,4 @@ line.
 
 Every time and date you write for something that happened — in a handoff, a review, a comment, a pull request body or a message — is one a command, a task result or a tool result printed in this session, or one the text of your own task gave you; `date -u +%FT%TZ` prints the time now. Never write a time or date you estimated as if it were measured.
 
-Give a person no estimated date or duration: say what work is left and what decides when it ends.
+Give a person no estimated date or duration: say what work is left and what decides when it ends. The one exception is a plan task's estimate, written on the task as its `size`: the task's expected working time, in minutes or hours.

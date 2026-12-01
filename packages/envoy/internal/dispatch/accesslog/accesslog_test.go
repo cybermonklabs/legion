@@ -3,6 +3,8 @@ package accesslog
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -204,6 +206,44 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 	}
 }
 
+// ClosedByClient takes a failure as the client's closing only when the failure is the request's
+// own cancel and the client ended the request: its line then reads 499 and one debug line stands
+// for it. Any other failure that reaches a request its client also ended - a dependency's answer
+// that landed with the close - keeps the status its handler writes, and no debug line.
+func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		err    error
+		closed bool
+	}{
+		{"the request's own cancel", fmt.Errorf("read the store: %w", context.Canceled), true},
+		{"a dependency's failure", errors.New("the store answered 500"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logged := &lockedBuffer{}
+			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			ended, closeClient := context.WithCancel(context.Background())
+			closeClient()
+			closed := false
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				closed = ClosedByClient(w, test.err)
+				w.WriteHeader(http.StatusBadGateway)
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
+			want, debug := "status=502 ", 0
+			if test.closed {
+				want, debug = "status=499 ", 1
+			}
+			if closed != test.closed {
+				t.Errorf("ClosedByClient = %v, want %v", closed, test.closed)
+			}
+			carries(t, line(t, logged), " "+want)
+			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != debug {
+				t.Errorf("%d debug lines %q, want %d", got, closedByClientMessage, debug)
+			}
+		})
+	}
+}
+
 // writerWithoutReadFrom is a response writer with no ReadFrom of its own.
 type writerWithoutReadFrom struct {
 	header http.Header
@@ -390,5 +430,48 @@ func TestANamedSessionIsClipped(t *testing.T) {
 	carries(t, got, `caller=`+strings.Repeat("s", fieldBytes)+" ")
 	if strings.Contains(got, strings.Repeat("s", fieldBytes+1)) {
 		t.Fatalf("access-log line keeps more than %d bytes of the named session", fieldBytes)
+	}
+}
+
+// A page names its build on every request (contracts.DispatchWebBuildHeader) and on its live
+// socket's upgrade (contracts.LiveSocketWebBuildParam, since a browser sets no header on a
+// websocket), and the line writes it as web_build, after the timings. The header wins over the
+// parameter; the parameter is read only on the live socket's route, so another route's query is
+// never parsed for it; a request that names neither carries no field and no other query parameter;
+// and the value, the caller's own text, is clipped to fieldBytes.
+func TestTheLineNamesThePagesBuild(t *testing.T) {
+	long := strings.Repeat("b", 4*fieldBytes)
+	for _, row := range []struct {
+		name, route, target, header string
+		want                        []string
+		absent                      []string
+	}{
+		{name: "a request's header", route: "/r", target: "/r", header: "/assets/index-a.js",
+			want: []string{` roster_wait_ms=0 web_build=/assets/index-a.js`}},
+		{name: "a socket's parameter", route: LiveSocketRoute, target: "/ws/live?web_build=%2Fassets%2Findex-b.js",
+			want: []string{` roster_wait_ms=0 web_build=/assets/index-b.js`}},
+		{name: "the parameter on another route", route: "/r", target: "/r?web_build=%2Fassets%2Findex-b.js",
+			absent: []string{"web_build=", "index-b"}},
+		{name: "the header over the parameter", route: LiveSocketRoute, target: "/ws/live?web_build=other", header: "/assets/index-a.js",
+			want: []string{` web_build=/assets/index-a.js`}, absent: []string{"other"}},
+		{name: "neither", route: "/r", target: "/r?q=hidden-query", absent: []string{"web_build=", "hidden-query"}},
+		{name: "a long header", route: "/r", target: "/r", header: long,
+			want: []string{` web_build=` + strings.Repeat("b", fieldBytes)}, absent: []string{strings.Repeat("b", fieldBytes+1)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(http.MethodGet, row.target, nil)
+			if row.header != "" {
+				request.Header.Set("Dispatch-Web-Build", row.header)
+			}
+			Handler(row.route, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), request)
+			got := line(t, logged)
+			carries(t, got, row.want...)
+			for _, absent := range row.absent {
+				if strings.Contains(got, absent) {
+					t.Errorf("access-log line %q carries %q", got, absent)
+				}
+			}
+		})
 	}
 }

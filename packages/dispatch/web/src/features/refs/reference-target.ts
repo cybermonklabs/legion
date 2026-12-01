@@ -349,25 +349,58 @@ export const blockQuery = (reference: string | undefined) =>
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
-/** `GET /api/v1/references/questions?kind=&id=`: the question map a `#id` in one source's text
- *  resolves against, which is the server's own map (`refs.ScopeOf` for the document that text
- *  belongs to, `refs.QuestionMap` for the questions that document's latest version declares) -
- *  the one map the page and the reference graph share. Keyed by the source, so two texts of one
- *  source read it once. A source whose text belongs to no document answers 404, which leaves
- *  its `#id`s as plain text, so the read is not retried. */
+/** `GET /api/v1/references/questions?kind=&id=` for one source: the server's own question map
+ *  for that source's text (`refs.ScopeOf` for the document the text belongs to, `refs.QuestionMap`
+ *  for the questions that document's latest version declares) - the one map the page and the
+ *  reference graph share. Keyed by the source, so two texts of one source read it once. A text
+ *  reads it to learn which document it belongs to, and draws its `#id`s from that document's own
+ *  read (`useQuestionMap`). A source whose text belongs to no document answers 404, which leaves
+ *  its `#id`s as plain text, so the read is not retried. Events keep it fresh (`EVENT_FRESH`,
+ *  `questionMapTargets` in `api/event-refresh.ts`): a change of project access reads every source's
+ *  read again; a document's own read, which every text bound to it draws from, is read again by a
+ *  version of the document and by an ask event of its block asks or of an ask its map holds; and
+ *  the whole-cache refresh after a gap in the feed reads them all. */
 export const questionsQuery = (source: TextSource | undefined) =>
   queryOptions({
     queryKey: ["references", "questions", source?.kind, source?.id] as const,
     queryFn: async () => {
-      // `useTextReferences` enables the read only for a text that names its source, so an
-      // absent one never reaches Dispatch.
+      // `useQuestionMap` enables the read only for a text that names its source, so an absent
+      // one never reaches Dispatch.
       if (source === undefined) {
         throw new Error("the question map is read for one named source");
       }
       return await api.getReferenceQuestions(source.kind, source.id);
     },
     retry: false,
+    ...EVENT_FRESH,
   });
+
+/**
+ * The question map a `#id` in `source`'s text resolves against, read while `enabled` (the text
+ * writes a `#id`); undefined until it answers, and for a text that names no source or belongs to
+ * no document. The read of the source (`questionsQuery`) names the document its text belongs to.
+ * A text of a document is that document's read itself; any other text then reads the document
+ * named as a source of its own, under the key a text of the document reads it by, so every text
+ * bound to the document shares that one read, and an event that changes the map costs one read
+ * for the document rather than one for each source (`questionMapTargets` in
+ * `api/event-refresh.ts`). It answers the document's map once that read has answered, and the
+ * source's until then. Both are reads a drawn reference makes (`useReferenceQuery`).
+ */
+export function useQuestionMap(
+  source: TextSource | undefined,
+  enabled: boolean
+): ReferenceQuestions | undefined {
+  const sourceRead = useReferenceQuery(
+    enabled && source !== undefined ? questionsQuery(source) : undefined
+  );
+  const document = source?.kind === "artifact" ? undefined : sourceRead?.data?.document;
+  const documentRead = useReferenceQuery(
+    document === undefined
+      ? undefined
+      : questionsQuery({ id: document, issue: undefined, kind: "artifact" })
+  );
+  return documentRead?.data ?? sourceRead?.data;
+}
 
 /** The question map of a read's answer: each question block id its document declares to the
  *  `dispatch://` reference of the ask settled for it, as the server writes that address. A

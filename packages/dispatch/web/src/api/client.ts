@@ -4,7 +4,9 @@ import {
   AUTH_NO_IDENTITY,
   answerNotKept,
   type CommentThreadPage,
+  DISPATCH_ASKS_HEADER,
   DISPATCH_LOGIN_HEADER,
+  DISPATCH_WEB_BUILD_HEADER,
   everyBuildReadsSearch,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -23,6 +25,7 @@ import {
   sleep,
 } from "@legion/contracts";
 
+import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -230,6 +233,12 @@ export type ReferenceSourceKind = NonNullable<
  *  policy, as a dropped connection is. A body that keeps moving, either way, goes on however long
  *  it takes: the deadline is on the silence, not the transfer. */
 export const REQUEST_DEADLINE_MS = 30_000;
+
+/** What a read of the text routes sends beside the page's own headers: `Dispatch-Asks: 1`
+ *  (`DISPATCH_ASKS_HEADER`), which says the page reads each ask's state and answer from the
+ *  answer's `asks` member, so Dispatch serves markdown with none of an ask block's server-owned
+ *  attributes rather than the form it keeps for one release for the readers of the release before. */
+const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
 
 /** How many references one `getReferenceTargets` may name: `REFERENCE_TARGETS_MAX`, the literal in
  *  `@legion/contracts` that is generated into Go and that the server reads as its own cap
@@ -512,6 +521,17 @@ export function isSearchTimeout(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "SEARCH_TIMEOUT";
 }
 
+// A GitHub read of a repository Dispatch holds no GitHub App installation for (`503
+// GITHUB_TOKEN_UNAVAILABLE`): no read changes it until a person installs the App, and each one
+// costs the server an installation lookup on the App's own rate limit. It gets no automatic retry
+// (`isRetryableQueryError`), and a GitHub query asks it no more on its interval (`GITHUB` in
+// `api/queries.ts`).
+export function isGitHubTokenUnavailable(error: unknown): boolean {
+  return (
+    error instanceof ApiError && error.status === 503 && error.code === "GITHUB_TOKEN_UNAVAILABLE"
+  );
+}
+
 // A stored document holding an element this Dispatch process's build cannot read: a newer build
 // wrote it while two builds serve one database during a release. It is not a repairable state, and
 // a replacement would delete the element. A later read can reach a build that reads it, so the read
@@ -566,10 +586,11 @@ export function isAgentListRefilling(error: unknown): boolean {
 
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
 // source, an unconfigured credential broker or delivery timeline, a stored document outside
-// Proof's schema, a stored history that cannot load, or a reference closure or a search cut at its
-// bound is definitive or too costly to send again at once; any other failure (dropped connection,
-// a read past its deadline, 5xx, a document holding content this build cannot read yet) is worth
-// a couple of automatic attempts before surfacing a Retry affordance to the user.
+// Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
+// bound, or a GitHub read of a repository without the App installed is definitive or too costly to
+// send again at once; any other failure (dropped connection, a read past its deadline, 5xx, a
+// document holding content this build cannot read yet) is worth a couple of automatic attempts
+// before surfacing a Retry affordance to the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
@@ -579,7 +600,8 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isDocumentSchemaError(error) &&
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
-    !isSearchTimeout(error)
+    !isSearchTimeout(error) &&
+    !isGitHubTokenUnavailable(error)
   );
 }
 
@@ -1004,11 +1026,18 @@ export class DispatchApiClient {
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
-    // sends it, and no other client's bytes change.
+    // sends it, and no other client's bytes change. It also names the page's build, which
+    // Dispatch writes on the request's log line and grants nothing by; a page with no build names
+    // none.
+    const build = runningBuild();
     const sent = {
       credentials: "same-origin",
       ...init,
-      headers: [...new Headers(init.headers), ["Dispatch-Trees", "1"]],
+      headers: [
+        ...new Headers(init.headers),
+        ["Dispatch-Trees", "1"],
+        ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
+      ],
     } satisfies RequestInit;
     const progress = (part?: UploadProgress) => {
       arrived?.();
@@ -1763,6 +1792,17 @@ export class DispatchApiClient {
     return this.read("/api/v1/handoffs/{id}", { id });
   }
 
+  /** `GET /api/v1/issues/{key}/handoffs/bodies`: the bodies of `ids`, handoffs of the issue, in one
+   *  answer: one entry for each id answered, in the order asked, its `body` `null` for an id that is
+   *  no handoff of the issue, and `left`, the ids the answer stopped before so as to stay within
+   *  `HANDOFF_BODIES_MAX_BYTES`, for a later call. The first id is always answered. At most
+   *  `HANDOFF_BODIES_MAX_IDS` ids, each a whole uuid named once: past that the server answers
+   *  `400 INVALID_QUERY`. Each entry carries the trees of its body's texts (`field_trees`), but a
+   *  first entry whose trees would pass the limit, which this page then reads itself. */
+  getHandoffBodies(key: string, ids: readonly string[]) {
+    return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
+  }
+
   listArtifacts(key: string) {
     return this.read("/api/v1/issues/{key}/artifacts", { key });
   }
@@ -1828,20 +1868,33 @@ export class DispatchApiClient {
     return this.read("/api/v1/agents/{session_id}/artifacts", { session_id: sessionId });
   }
 
+  /** `GET /api/v1/artifacts/{id}/text`: the document's live markdown, token, version and asks.
+   *  The page reads each ask's state and answer from `asks`, so it sends `Dispatch-Asks: 1`
+   *  (`readsAsks`) and is served markdown with none of an ask block's server-owned attributes. */
   getArtifactText(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id });
+    return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
   }
 
   /** `GET …/artifacts/{slug}/text`: the markdown, version and whole-document token of the
-   *  document `owner` holds under `slug`, which may be its slug or its filename. `404
-   *  ARTIFACT_NOT_FOUND` when the owner holds no such document, which is what the first upload
-   *  of a name reads. A conversation holds files and pictures and no document at all, and
-   *  serves no such route, which is why its owner is not one this takes. */
+   *  document `owner` holds under `slug`, which may be its slug or its filename, read as
+   *  `getArtifactText` reads it. `404 ARTIFACT_NOT_FOUND` when the owner holds no such document,
+   *  which is what the first upload of a name reads. A conversation holds files and pictures and
+   *  no document at all, and serves no such route, which is why its owner is not one this takes. */
   ownerArtifactText(owner: { issue: string } | { project: string }, slug: string) {
     if ("issue" in owner) {
-      return this.read("/api/v1/issues/{key}/artifacts/{slug}/text", { key: owner.issue, slug });
+      return this.read(
+        "/api/v1/issues/{key}/artifacts/{slug}/text",
+        { key: owner.issue, slug },
+        undefined,
+        readsAsks
+      );
     }
-    return this.read("/api/v1/projects/{key}/artifacts/{slug}/text", { key: owner.project, slug });
+    return this.read(
+      "/api/v1/projects/{key}/artifacts/{slug}/text",
+      { key: owner.project, slug },
+      undefined,
+      readsAsks
+    );
   }
 
   rebuildArtifact(id: string, markdown: string | undefined, bounds: WriteBounds) {

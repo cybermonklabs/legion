@@ -405,13 +405,21 @@ func searchAsOfDocumentLegs(cut string) string {
 }
 
 // searchAsOfTexts is the page's texts at a cut (searchPageAndTailReading): a document hit's
-// newest version at the cut (the artifact_versions shadow), and every other hit's version in the
-// keyword table at the cut, the text its arm matched.
-const searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut,
-  -- and every other kind's version in the keyword table, which its arm matched.
+// newest version at the cut (the artifact_versions shadow); an ask hit's text as the present
+// reads it (askSearchTextOf), over the ask as the asks shadow gives it at the cut, whose answer is
+// the one its newest state event at the cut carries, so an ask resolved at the cut shows no answer,
+// as the present shows none for an ask resolved now; and every other hit's version in the keyword
+// table at the cut, the text its arm matched. The keyword table's version of an ask holds the
+// answer of the event that wrote it, and a resolution writes no version, so that version shows the
+// answer of an ask resolved after it was answered. It is a var, not a const, because
+// askSearchTextOf builds it, as it builds searchPresentTexts.
+var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
+  -- ask's text from the asks shadow, as the present reads it, and every other kind's version in
+  -- the keyword table, which its arm matched.
   left join lateral (
     select case r.kind
       when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
+      when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
   ) txt on true
@@ -519,7 +527,7 @@ func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, exclud
 func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int) string {
 	project := meaningOneProjectJoined.candidateProject
 	return `meaning_issue_candidates as (
-  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at, w.r
+  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at, w.distance
     from ` + searchAsOfWindows("issue", cut, `e.id`, `
                 from issues i
                 join text_versions v on v.kind = 'issue' and v.id = i.key
@@ -534,7 +542,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
 ),
 ` + searchMeaningIssueProjection + `meaning_document_candidates as (
   select a.issue_key, a.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, v.created_at) as updated_at, w.r
+         coalesce(i.updated_at, v.created_at) as updated_at, w.distance
     from ` + searchAsOfWindows("document_block", cut, windowOwnerUUID, `
                 from artifacts a
                 left join issues i on i.key = a.issue_key
@@ -551,7 +559,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
 ),
 ` + searchMeaningDocumentProjection + `meaning_comment_candidates as (
   select c.issue_key, c.artifact_id, c.anchor, c.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, c.created_at) as updated_at, w.r
+         coalesce(i.updated_at, c.created_at) as updated_at, w.distance
     from ` + searchAsOfWindows("comment_block", cut, windowItemUUID, `
                 from comments c
                 join text_versions v on v.kind = 'comment' and v.id = c.id::text
@@ -572,7 +580,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
 meaning_ask_candidates as (
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, ` + askBlockNodeSQL + ` as block_id, w.window_id, w.covers,
          i.title as issue_title, i.status as issue_status,
-         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at, w.r
+         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at, w.distance
     from ` + searchAsOfWindows("ask_part", cut, windowItemUUID, `
                 from asks k
                 join text_versions v on v.kind = 'ask' and v.id = k.id::text
@@ -590,7 +598,7 @@ meaning_ask_candidates as (
     left join projects p on p.key = a.project_key
 ),
 ` + searchMeaningAskProjection + `meaning_message_candidates as (
-  select m.issue_key, m.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, i.updated_at, w.r
+  select m.issue_key, m.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, i.updated_at, w.distance
     from ` + searchAsOfWindows("message_block", cut, windowItemUUID, `
                 from messages m
                 join text_versions v on v.kind = 'message' and v.id = m.id::text
@@ -611,7 +619,7 @@ meaning_ask_candidates as (
 // embedding ($9) first, each kept only when check holds of it, until limit of them are kept. check
 // is the from list and the where clause of a select over the window e: the window's item, its
 // version at the cut, its present row and the arm's filters, which the arm joined and filtered
-// before. Each kept window carries its id, its covers, its similarity r and item, an expression
+// before. Each kept window carries its id, its covers, its distance and item, an expression
 // over e that gives the key the arm joins its item by.
 //
 // The walk is two levels. The inner one reads the kind's windows with their cheap filters alone,
@@ -642,7 +650,7 @@ meaning_ask_candidates as (
 // at the corpus's newest event ended at searchStatementBound and answered 503 SEARCH_TIMEOUT.
 func searchAsOfWindows(kind, cut, item, check, limit string) string {
 	return `(
-      select e.id as window_id, e.covers, ` + item + ` as item, 1 - e.distance as r
+      select e.id as window_id, e.covers, ` + item + ` as item, e.distance
         from (
           select x.id, x.covers, x.embedding <=> $9::vector as distance
             from embeddings x
@@ -675,8 +683,8 @@ const searchAskBlocksMovedStatement = `select k.id::text from asks k
 //     one the graph gave at the cut.
 //   - the snippet, and its tree where the answer carries display trees (trees), where the ask's
 //     wording at the cut no record gives (reason E, asof.AsksWordingUnknownStatement). The snippet
-//     is cut from the keyword table's version of the ask at the cut (searchAsOfTexts), which holds
-//     the wording of the ask's newest event at the cut, and a restore changed that wording with
+//     is cut from the ask as the asks shadow gives it at the cut (searchAsOfTexts), whose wording
+//     is that of the ask's newest state event at the cut, and a restore changed that wording with
 //     no event at a time no record gives. The keyword arm finds such an ask by that wording. The
 //     meaning arm keeps an ask's window only where the ask's text at the cut is its present text
 //     (searchAsOfWindows("ask_part", ...), v.body = present_ask.question || ' ' ||

@@ -31,6 +31,7 @@ type layerRefusal struct {
 // the request that layer refuses, and the code answered is held to that operation's list in the
 // document.
 func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	_, document := readOpenAPI(t, apiV2)
 	asPerson := func(request *http.Request) *http.Request {

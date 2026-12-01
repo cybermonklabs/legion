@@ -213,8 +213,8 @@ func walkOpenAPI(node any, path string, visit func(path string, m map[string]any
 
 // A test hook is a route a deployment may leave out, so each document marks each one and nothing
 // else: a client generated from it keeps the hooks out of the API it offers, and a hook that lost
-// its mark would be offered as an ordinary route. Each version serves the 15 hooks, /api/v2 at
-// /api/v2/_test/....
+// its mark would be offered as an ordinary route. Each version serves each hook testHookNames
+// names, /api/v2 at /api/v2/_test/....
 func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 	t.Parallel()
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
@@ -228,9 +228,7 @@ func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 			}
 		}
 		hooks := openAPIHookRoutes(version)
-		if len(hooks) != 15 {
-			t.Fatalf("the table mounts %d test hooks with Deps.TestHooksEnabled, want 15", len(hooks))
-		}
+		requireRouteNames(t, "the test hooks the table mounts with Deps.TestHooksEnabled and not without", hooks, testHookNamesAt(version))
 		for name := range hooks {
 			if !marked[name] {
 				t.Errorf("%s is a test hook and its operation carries no x-test-hook", name)
@@ -348,6 +346,7 @@ func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 // no route. So a client sends every other member, as_of among them, to the second path
 // (everyBuildReadsSearch in packages/contracts), and the second path declares as_of.
 func TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument(t *testing.T) {
+	t.Parallel()
 	type parameter struct {
 		Name string `json:"name"`
 		In   string `json:"in"`
@@ -675,6 +674,7 @@ func openAPITaggedRequired(goType reflect.Type) []string {
 // opened_event_id is required on every ask shape, and each transition body (PUT …/state) is a
 // union keyed by state.
 func TestTheV2DocumentRequiresWhatTheStructsTag(t *testing.T) {
+	t.Parallel()
 	documents, err := openAPIDocuments()
 	if err != nil {
 		t.Fatalf("emit the documents: %v", err)
@@ -929,6 +929,7 @@ func openAPIAt(node map[string]any, path ...string) map[string]any {
 // only /api/v1 answers is no code of the list. Each operation's own list is drawn from it, at the
 // same statuses.
 func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
+	t.Parallel()
 	var document openAPIDocumentForTest
 	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &document); err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)
@@ -992,6 +993,7 @@ func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
 // or with a member the list's item
 // does not hold, fails here.
 func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
+	t.Parallel()
 	var document map[string]any
 	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &document); err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)

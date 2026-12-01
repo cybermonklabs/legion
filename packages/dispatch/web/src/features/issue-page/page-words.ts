@@ -128,6 +128,8 @@ export const NODE_TYPE_NAMES = joinWords("NODE_TYPE_NAMES", {
   issue: "issue",
   message: "message",
   plan_task: "plan task",
+  /** A `reading`: an agent's reading of a person's answer, inside the ask it reads. */
+  reading: "reading",
   /** A `requirement` block, drawn by his word for it (R22, the Design's "The words"): a
    *  sentence that must be true of the software. */
   requirement: "statement",
@@ -698,6 +700,14 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
    *  read, and when they could not be (`HistoryHandoff.tsx`). */
   loading_handoff: "Loading handoff…",
   handoff_unreadable: "Could not load the handoff.",
+  /** What the history says where the handoff an address names is no handoff of the issue, and
+   *  when the list of the issue's handoffs, which Details opening reads, could not be read
+   *  (`IssueHistory.tsx`). */
+  handoff_missing: "No such handoff exists.",
+  handoffs_unreadable: "Could not load the handoffs.",
+  /** What the Legion block says when the page's own read of the issue's Legion state, which
+   *  Details opening subscribes, failed, with Retry beside it (`LegionBlock.tsx`). */
+  legion_unreadable: "Could not load the Legion status.",
   /** What the list of what references the focused row says while its read, which the reader
    *  opened, is out, and when it failed (`node-references/NodeReferences.tsx`). */
   references_loading: "Loading references…",
@@ -739,7 +749,7 @@ export const CHECK_WHEN_WORDS = joinWords("CHECK_WHEN_WORDS", {
  *  added there is a compile error here rather than a result that silently draws no word.
  *
  *  A result whose check's words moved since it was recorded is older work too, whatever its
- *  commit (`check-facts.ts`). That word is the one its check's `older` state reads: a check's
+ *  commit (`check-node-facts.ts`). That word is the one its check's `older` state reads: a check's
  *  row and its result's fact read one standing, the server's for that check, so one fact has
  *  one word, on the result and on its check. */
 export const RESULT_STANDS_WORDS = joinWords("RESULT_STANDS_WORDS", {
@@ -999,6 +1009,32 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** Opens the list of the page's keys, at the right of the filter row (the 1440 px picture):
    *  what `?` opens. */
   keys: "Keys",
+  /** The Legion block of Details, above the history (dispatch://INFRA-4870/spec#b-r-block), in
+   *  the words of the parent's "Words for the state" (dispatch://INFRA-1336/spec). Its heading is
+   *  no part of `collaborators_legion`'s. The time the phase began follows "since", or "since
+   *  before" where Dispatch did not see the phase start. Its place: "At work" while the issue
+   *  holds a slot; "3rd of 5 in line", its place in the line, as a number with the ending
+   *  English gives it (`legion-block.ts`'s `ordinalEnding`), and the line's length; "Waits for"
+   *  and the keys of the issues it waits on; "Waits on a person"; "Past review" in `accepting`,
+   *  `retro` and `merging`; "Not started" in `admitted` with none of these. Its read: "Read from
+   *  Legion at" and the time, or, where that read failed, "Legion's read at", the time and
+   *  "failed". Each number, key and time is the author's text. The phase's word and each claim
+   *  state's word are `PHASE_WORDS` and `ROLE_STATE_WORDS` (`page-words-dashboard.ts`). */
+  legion: {
+    heading: "Legion status",
+    since: "since",
+    since_before: "since before",
+    at_work: "At work",
+    place_of: "of",
+    in_line: "in line",
+    ordinal_endings: { one: "st", two: "nd", three: "rd", other: "th" },
+    waits_for: "Waits for",
+    waits_on_person: "Waits on a person",
+    past_review: "Past review",
+    not_started: "Not started",
+    read_at: "Read from Legion at",
+    read_failed: { before: "Legion's read at", after: "failed" },
+  },
   /** Lets a node kept open close again (R2). */
   let_close: "Let it close",
   /** Says what the reader may do with their pins, which the panel lists (R14). */
@@ -1215,8 +1251,16 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   ci_check: "CI check",
   copied_from: "copied from",
   copied_from_document: "copied from document",
+  /** The author of a decision, which the server writes from who wrote the block. */
+  decided_by: "decided by",
+  /** The question an agent's decision settles. An ask is drawn as a question (R34). */
+  from_ask: "from question",
   /** Why the block cannot be answered as written; "invalid" names a verdict, not the reason. */
   invalid: "problem",
+  /** The person who kept the decision as it reads; the server writes it. */
+  kept_by: "kept by",
+  /** The sum of the words that person kept, which the server compares with the words now. */
+  kept_text_sum: "sum of the kept words",
   kind: "kind",
   merges: "merges",
   /** Whether the reader may choose more than one option. */
@@ -1230,16 +1274,23 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   /** The one block a plan task stands directly under (`parent`, read from block schema version 7). */
   parent: "stands under",
   program: "program",
+  /** Whether a newer decision stands in this one's place. */
+  replaced: "replaced",
   run: "run",
   selected: "selected",
   /** The requirements a check or a plan task is there for; the spec's own verb for the edge. */
   serves: "serves",
+  /** The spec blocks a decision, or the answer of an ask, shaped. */
+  shaped: "shaped",
   state: "state",
   /** The steps of Legion a plan task runs, in their order. */
   steps: "steps",
   subject: "subject",
   surface: "surface",
   title: "title",
+  /** How unsure the agent was of a decision, and in the next one why. */
+  uncertainty: "uncertainty",
+  uncertainty_reason: "why unsure",
   urgency: "urgency",
   when: "when",
 } as const);
@@ -1257,7 +1308,7 @@ export function blockAttributeLabel(name: string): string {
 
 /**
  * A plain label for every fact a node's body draws that is no attribute of a block: what a
- * recorded result says of itself (`check-facts.ts`). A check's own attributes
+ * recorded result says of itself (`check-node-facts.ts`). A check's own attributes
  * keep the labels their document's header draws them under, so a check reads the same in the
  * tree and in the document it lives in, and only what the schema has no name for is here.
  *
@@ -1400,6 +1451,7 @@ export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
     issue: "issue",
     message: "message",
     plan_task: "plan-task",
+    reading: "reading",
     requirement: "requirement",
     result: "result",
   },
