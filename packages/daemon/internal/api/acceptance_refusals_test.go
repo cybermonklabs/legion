@@ -32,9 +32,9 @@ var acceptanceRoutes = []acceptanceRoute{
 		body: map[string]any{"reason": "The human decided no change is needed."}},
 }
 
-// setBackUnqueued is a record store whose every queue of an outbox row fails with err
-// (EnqueueID). An acceptance queues no row before its request's set-back (queueSetBack), so the
-// set-back is the queue that fails.
+// setBackUnqueued is a record store whose EnqueueID fails with err; every other queue of an outbox
+// row goes through the embedded store. An acceptance queues no row before its request's set-back
+// (queueSetBack), so the set-back is the queue that fails.
 type setBackUnqueued struct {
 	record.Store
 	err error
@@ -44,19 +44,21 @@ func (s setBackUnqueued) EnqueueID(context.Context, pgx.Tx, record.OutboxRow) (i
 	return 0, s.err
 }
 
-// Every refusal sign_off and close_root answer from their read of Dispatch on (acceptStatus), the
-// workflow's own refusal aside, names its cause and what the architect does next, for each act: a
-// read of the record to judge the act that failed, a move of the issue the daemon has not taken, a
-// move since the act's read, a change under each write, each read or write of Dispatch that failed
-// or that Dispatch left unsettled, Dispatch's refusal under its own code or none, a child that
-// holds the act, a set-back that could not be queued, and a fact that could not be applied, its
-// write back made or failed. A read after Dispatch refused the write ISSUE_CHANGED that fails is
-// answered as that read's failure, DISPATCH_FAILED, whatever code the read carries: Dispatch
-// refused no write for it. Dispatch shows LEGION-208 in needs_review at sequence 7 to each act, and
-// the record has taken that event (newAcceptanceHarness), until a row's arrange changes it. A fact
-// whose apply fails is none the fake keeps (factRecorder.err), so every row holds that no fact was
-// applied. A refusal that loses its cause still has its step checked, so a row reports each one it
-// lost.
+// Every refusal sign_off and close_root answer from their read of Dispatch on (acceptStatus), for an
+// act that writes its status in Dispatch ahead of its fact, the workflow's own refusal aside, names
+// its cause and what the architect does next, for each act: a read of the record to judge the act
+// that failed, a move of the issue the daemon has not taken, a move since the act's read, a change
+// under each write, each read or write of Dispatch that failed or that Dispatch left unsettled,
+// Dispatch's refusal under its own code or none, a child that holds the act, a set-back that could
+// not be queued, and a fact that could not be applied, its write back made or failed. A sign-off
+// its plan moves to a later step writes nothing ahead and is applied as any fact (applyFact), whose
+// answers are the fact routes' own and no row of this test. A read after Dispatch refused the write
+// ISSUE_CHANGED that fails is answered as that read's failure, DISPATCH_FAILED, whatever code the
+// read carries: Dispatch refused no write for it. Dispatch shows LEGION-208 in needs_review at
+// sequence 7 to each act, and the record has taken that event (newAcceptanceHarness), until a
+// row's arrange changes it. A fact whose apply fails is none the fake keeps (factRecorder.err), so
+// every row holds that no fact was applied. A refusal that loses its cause still has its step
+// checked, so a row reports each one it lost.
 func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 	refusedConnection := errors.New("dial tcp 127.0.0.1:8080: connect: connection refused")
 	unavailable := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is starting"}
