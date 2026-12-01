@@ -14409,48 +14409,6 @@
         ]
       }
     },
-    "/api/v1/settings/repo-projects": {
-      "get": {
-        "description": "Read only: the GitHub repository to project mappings as the last release left them, each marked whether it is its project's default and what repository it was renamed to, null for one that was never renamed. Nothing writes them: PUT /api/v1/projects/{key}/default-repository sets a project's default repository. The route stays for the Legion daemons that read it at boot, and the next release removes it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
-        "operationId": "getApiV1SettingsRepoProjects",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/RepoProject"
-                  },
-                  "type": "array"
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any"
-      }
-    },
     "/api/v1/signins": {
       "get": {
         "description": "List the caller's own sign-ins on their machines (`agent-secrets login`), one per box key they have not revoked, each naming the machine's account, the key's thumbprint, when the person signed in there and when that machine last used it. Nobody lists another person's: Dispatch names the person from its own session. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -30862,41 +30820,6 @@
           "block_id",
           "text",
           "removed"
-        ],
-        "type": "object"
-      },
-      "RepoProject": {
-        "properties": {
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "created_by": {
-            "$ref": "#/components/schemas/Actor"
-          },
-          "default": {
-            "type": "boolean"
-          },
-          "project": {
-            "type": "string"
-          },
-          "renamed_to": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "repo": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "repo",
-          "project",
-          "default",
-          "renamed_to",
-          "created_by",
-          "created_at"
         ],
         "type": "object"
       },

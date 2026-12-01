@@ -658,14 +658,18 @@ NOTICES_STEP = "Check every Go release archive's third-party notices can be writ
 def go_notices_runs():
     """Every go command .github/scripts/go-release-notices.sh starts, one per release target of
     each list it reads. The lines are the script's, not the step's: lint's notices step runs the
-    script, and ci-caches.yaml's notices job runs the same one to fill the cache lint restores."""
+    script, and ci-caches.yaml's notices job runs the same one to fill the cache lint restores. The
+    legion build is started through release-build-legion.sh's link mode, so its line is that
+    script's, with the environment its for_target gives the target."""
     started_by = at("lint", NOTICES_STEP)
     out = []
     for target in targets(GO_TARGETS, "legion"):
         goos, goarch = target.split("/")
+        env = {"CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch}
+        out.append(script_run(RELEASE_BUILD_LEGION, 'for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion',
+                              started_by, DAEMON, ["./cmd/legion"], mode="build", env=env))
         out.append(script_run(NOTICES_LOOPS, '../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion',
-                              started_by, DAEMON, ["./cmd/legion"], mode="build",
-                              env={"CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch}))
+                              started_by, DAEMON, ["./cmd/legion"], mode="build", env=env))
     for arch in targets(GO_TARGETS, "envoy"):
         out.append(script_run(NOTICES_LOOPS, '../../scripts/go-third-party-notices.sh "$notices/legion-envoy-$arch" ./cmd/listener',
                               started_by, ENVOY, ["./cmd/listener"], mode="build", env={"GOOS": "linux", "GOARCH": arch}))
@@ -776,8 +780,8 @@ TWO_BUILDS_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} twobuild ./cmd/dispatch)
 {gotestsum_prefix('dispatch-two-builds')} -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch"""
 # The same suite in the same file's dispatch-two-builds-same job, with this tree's own build as
-# the previous build, which a merge-group run alone runs (that job's comment says why). Its gates
-# and its TAG_RUNS entry are the Go step's.
+# the previous build, on the runs that job's `if:` admits (its comment says why). Its gates and its
+# TAG_RUNS entry are the Go step's.
 TWO_BUILDS_SAME_JOB = "dispatch-two-builds-same"
 TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own build"
 BROKER_MP_STEP = "Two-process tests of the secrets broker"

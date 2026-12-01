@@ -360,8 +360,11 @@ test("an Inbox card gains its count when a document edit cites the ask", async (
 });
 
 // An ask's question is indexed like any other body, so opening one that cites an issue moves
-// that issue's own header count on the page already showing it.
-test("an issue header's count follows an ask whose question cites it", async ({ page }) => {
+// that issue's own header count on the page already showing it. The count is the issue read's
+// `referenced_by_count`, whose statement the server counts the issue's backlinks with. It carries
+// `@phone`: under 768 px today's page draws its header's controls in another layout, and the
+// count is read there from the same answer.
+test("an issue header's count follows an ask whose question cites it @phone", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Operations" });
   const target = await createIssue({ project: "CORE", title: "Cited by a question" });
