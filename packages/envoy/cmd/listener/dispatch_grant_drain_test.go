@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -47,7 +48,7 @@ func TestAFreshListenersStopLetsAHandlerEightSecondsInAcknowledge(t *testing.T) 
 		t.Fatalf("start the durable: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := awaitDurableBound(t.Context(), client, durable, 100*time.Millisecond, 10*time.Second); err != nil {
+	if err := awaitDurableBound(t.Context(), clock.Real(), client, durable, 100*time.Millisecond, 10*time.Second); err != nil {
 		t.Fatalf("the durable is not bound: %v", err)
 	}
 	publisher, err := hub.admin.JetStream()

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -63,7 +64,7 @@ func TestTheListenerBesideDispatchStartsOnDispatchsGrantInTheFreshMode(t *testin
 		t.Fatalf("the listener beside Dispatch did not start its durable: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := awaitDurableBound(t.Context(), client, durable, 100*time.Millisecond, 10*time.Second); err != nil {
+	if err := awaitDurableBound(t.Context(), clock.Real(), client, durable, 100*time.Millisecond, 10*time.Second); err != nil {
 		t.Fatalf("the durable is not bound: %v", err)
 	}
 	if !durableSubOK(client, durable) {

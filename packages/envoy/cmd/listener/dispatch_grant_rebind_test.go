@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -72,7 +73,7 @@ func TestAFreshListenerOnDispatchsGrantFollowsItsDurableThroughADroppedConnectio
 		}
 	}
 	logger := logging.NewWithWriter("test", io.Discard)
-	if _, err := bindListenerDurable(ctx, client, durable, handler, logger, 100*time.Millisecond, 30*time.Second); err != nil {
+	if _, err := bindListenerDurable(ctx, clock.Real(), client, durable, handler, logger, 100*time.Millisecond, 30*time.Second); err != nil {
 		t.Fatalf("the bind loop did not bind the durable on Dispatch's grant: %v", err)
 	}
 	terminated, _ := startUnboundDurableMonitor(t, client, durable, logger, handler)
