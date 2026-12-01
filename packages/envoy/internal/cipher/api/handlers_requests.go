@@ -667,7 +667,7 @@ func airlockReleaseOf(release *requests.AirlockRelease) *oauthwire.AirlockReleas
 	}
 	names := make(map[string]oauthwire.AirlockName, len(release.Names))
 	for name, held := range release.Names {
-		names[name] = oauthwire.AirlockName{Value: held.Value, Slots: held.Slots, Hosts: held.Hosts}
+		names[name] = oauthwire.AirlockName{Value: held.Value, Slots: held.Slots, Hosts: held.Hosts, Variables: held.Variables}
 	}
 	return &oauthwire.AirlockRelease{ProxyURL: release.ProxyURL, CACertificate: release.CACertificate, ProxyPassword: release.ProxyPassword, Names: names}
 }

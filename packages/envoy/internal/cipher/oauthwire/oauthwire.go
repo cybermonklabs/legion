@@ -257,7 +257,10 @@ type AirlockName struct {
 	Slots map[string]string `json:"slots"`
 	// The hosts the secret's airlock entry allows, which the command keeps off its NO_PROXY so
 	// their requests reach the proxy.
-	Hosts     []string `json:"hosts"`
+	Hosts []string `json:"hosts"`
+	// The variables the name's kind declares, in the kind's order, which the client puts the
+	// name's placeholder in: [] for a kind that declares none. It is absent from a capability's
+	// name, which keeps its own variable alone, and from a broker from before the field.
 	Variables []string `json:"variables,omitzero"`
 }
 

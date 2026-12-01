@@ -55,8 +55,15 @@ type settingsResponse struct {
 	// APPROVER_REPLACED). It is for a Dispatch that records accounts, which would send them only
 	// to a broker that says this, since a broker from before them refuses a decision body carrying
 	// any of them 400 INVALID_DECISION. Dispatch in this tree sends none of them.
-	ApproverFields bool           `json:"approver_fields"`
-	Kinds          []settingsKind `json:"kinds"`
+	ApproverFields bool `json:"approver_fields"`
+	// Kinds is each kind the profiles file declares, in the file's order, with the variables it
+	// declares, [] for a kind that declares none: a client reads it to find a dotted name's kind,
+	// and where that name's placeholder goes, before it asks for the name. It lists neither the
+	// kind a file that declares no kind serves each transitional proxy block behind nor a dpop
+	// block's inline rule, since no dotted name may start with one, and so it is [] for such a
+	// file, as for a broker with no profiles file or no policy. Always written: a broker from
+	// before this field writes none.
+	Kinds []settingsKind `json:"kinds"`
 	// Fields are the store's own fields (Deps.SettingsFields), written after the ones above by
 	// MarshalJSON. Each store documents its fields in its SettingsFields struct.
 	Fields map[string]string `json:"-" refgen:"store-settings"`
@@ -103,21 +110,32 @@ type judgeKey struct {
 
 // settingsKind is one kind in settingsResponse.Kinds.
 type settingsKind struct {
-	Name      string   `json:"name"`
+	// The kind's name, one lowercase word, as a secret's proxy tag names it.
+	Name string `json:"name"`
+	// The variables the kind declares, in the kind's order, which a client puts the placeholder of
+	// a name behind the kind in; [] for a kind that declares none.
 	Variables []string `json:"variables"`
 }
 
 // readSettings is GET /v1/settings: public, since it answers only the broker's own configuration —
-// where the secrets live, and which names the judge decides and on what guidance — and no secret's
-// value, and since two of its callers hold no credential of the broker's when they read it: a
-// machine's `agent-secrets` reads google_exchange_audience to mint the identity token it trades
-// for its first credential (machineSource), and the secret forms read the store, the prefix and
-// the key under the cloud credential alone, with no identity at the broker at all.
+// where the secrets live, which names the judge decides and on what guidance, and which kinds the
+// profiles file declares — and no secret's value, and since two of its callers hold no credential
+// of the broker's when they read it: a machine's `agent-secrets` reads google_exchange_audience to
+// mint the identity token it trades for its first credential (machineSource), and the secret forms
+// read the store, the prefix and the key under the cloud credential alone, with no identity at the
+// broker at all.
 func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
 	resp := settingsResponse{Store: s.deps.SecretsStore, SecretsPrefix: s.deps.SecretsPrefix,
-		GoogleExchangeAudience: s.deps.GoogleExchangeAudience, SecretTypeTag: true, ApproverFields: true, Fields: s.deps.SettingsFields}
+		GoogleExchangeAudience: s.deps.GoogleExchangeAudience, SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields}
 	if m := s.deps.Machine; m != nil && m.Policy != nil {
 		set := m.Policy.Get()
+		for _, kind := range set.Kinds() {
+			variables := kind.Variables
+			if variables == nil {
+				variables = []string{}
+			}
+			resp.Kinds = append(resp.Kinds, settingsKind{Name: kind.Name, Variables: variables})
+		}
 		for name, secret := range set.Secrets {
 			seconds, judged := set.JudgeSeconds(name)
 			if !judged {
