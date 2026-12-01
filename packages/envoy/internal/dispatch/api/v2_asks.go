@@ -661,21 +661,26 @@ func askListOrder(sort querySort) string {
 	return refs.IssuePriorityResolved + " asc nulls last, waiting_on desc, coalesce(lr.created_at, a.created_at) desc, a.id desc"
 }
 
-// askStateCondition is the condition of an ask list's state, the state written in as a literal so
-// the partial index an open read can use stays eligible under a generic plan (asks.go,
-// listIssueAsksQuery*). An open ask on the list across projects is one whose issue is open too, as
-// the Inbox and GET /api/v1/asks/open read it; acrossProjects says which list it is.
+// askStateCondition is the condition of an ask list's state, the state written in as a literal. A
+// state is the ask's node's (askNodeStateOf), which every row the list shows carries
+// (scanAskRead), so a list by state is picked by the state it shows (R3), as the owner lists of
+// /api/v1 pick it. Only the open list across projects keeps the partial index of open asks
+// (asks_open) usable, since a generic plan reads its row's state as that literal: an open ask
+// there is one whose row and node are both open (askOpenOf), so the index picks the candidates by
+// the row's state, and whose issue is open too, as the Inbox and GET /api/v1/asks/open read it;
+// acrossProjects says which list it is. Every other list filters on the node's state alone, which
+// no index of asks holds, as the same lists of /api/v1 do (asks.go, listIssueAsksQuery*).
 func askStateCondition(state string, acrossProjects bool) string {
 	switch state {
 	case "open":
 		if acrossProjects {
-			return "a.state = 'open' and (i.key is null or i.closed_at is null)"
+			return askOpenOf("a") + " and (i.key is null or i.closed_at is null)"
 		}
-		return "a.state = 'open'"
+		return askNodeStateOf("a") + " = '" + asks.StateOpen + "'"
 	case "answered":
-		return "a.state = 'answered'"
+		return askNodeStateOf("a") + " = '" + asks.StateAnswered + "'"
 	case "resolved":
-		return "a.state = 'resolved'"
+		return askNodeStateOf("a") + " = '" + asks.StateResolved + "'"
 	}
 	return ""
 }
@@ -800,9 +805,11 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			rows, err = s.askV2Rows(r.Context(), tx, read, nil)
 			return err
 		}
+		// An open ask is counted by the state its row shows, its node's (askNodeStateOf), as the
+		// rows of a question map count it below.
 		if err := tx.QueryRow(r.Context(), `select count(*),
-				count(*) filter (where a.state = 'open' and `+waitingOnExpression+` = 'human'),
-				count(*) filter (where a.state = 'open' and `+waitingOnExpression+` = 'agent')
+				count(*) filter (where `+askNodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
+				count(*) filter (where `+askNodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
 			`+askReadFrom+`
 			where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
 			return fmt.Errorf("count the asks: %w", err)

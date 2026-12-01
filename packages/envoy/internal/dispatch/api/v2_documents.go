@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -65,7 +66,12 @@ const artifactRowText = "Each artifact is one row: its own fields " +
 // artifactIncludeText is what a description of a read of documents says include= adds.
 const artifactIncludeText = "include=text adds to each document its canonical markdown, its whole-document token, " +
 	"its version, the newest version whose stored markdown is that markdown, and unsettled, false there; " +
-	unsettledText + " (unsettled is null on a row read without include=text); include=blocks adds its blocks; " +
+	unsettledText + " (unsettled is null on a row read without include=text); and asks, one entry per ask block in " +
+	"document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown " +
+	"with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without " +
+	"that header is served the form kept for one release, with selected, answer and invalid taken off every ask block " +
+	"and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms " +
+	"answer the same token. include=blocks adds its blocks; " +
 	"include=text,blocks " +
 	"reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown " +
 	"they index. A file or an image carries neither."
@@ -235,6 +241,10 @@ type artifactV2 struct {
 	// include=text or a file or an image, so it never says false of text the read did not answer.
 	// A pointer with no omitempty: the member is on every row, required and nullable.
 	Unsettled *bool `json:"unsettled"`
+	// Asks is each ask block of Markdown, in document order, its state and answer read from its
+	// ask, as the text routes of /api/v1 answer them (artifactText.Asks): with include=text, and
+	// absent for a document with no ask block.
+	Asks []model.TextAsk `json:"asks,omitzero"`
 	// Blocks are a document's blocks, with include=blocks: from the tree Markdown was rendered
 	// from where include names text too, each as /api/v2 answers a block (artifactBlockV2).
 	Blocks *[]artifactBlockV2 `json:"blocks,omitempty"`
@@ -290,11 +300,13 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		}
 		switch {
 		case include.text:
-			text, err := s.documentText(ctx, row.ID, include.blocks, at(index))
+			// kept for one release: stored-ask-state
+			text, err := s.documentText(ctx, row.ID, include.blocks, !readsAsks(r), at(index))
 			if err != nil {
 				return nil, err
 			}
 			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, newArtifactBlocksV2(text.Blocks)
+			row.Asks = text.Asks
 		case include.blocks:
 			var blocks []model.ArtifactBlock
 			var err error
@@ -487,6 +499,8 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // made after the cut being 404 ISSUE_NOT_FOUND (requireIssueV2); include=text is refused before
 // the handler runs (refuseCutElements).
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
+	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
+	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -509,6 +523,8 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // the cut being 404 PROJECT_NOT_FOUND; include=text and issue=<key> are refused before the handler
 // runs (refuseCutElements).
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
+	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
+	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -539,6 +555,8 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 // and the blocks of the document's newest version then (artifactRowsV2), as GET
 // /api/v1/artifacts/{id}/text?blocks=true answers them at the cut.
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
+	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
+	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
