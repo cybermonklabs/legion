@@ -12,6 +12,7 @@ import (
 )
 
 func TestApprovalAskSummaryRoundTripsTheSharedQuestion(t *testing.T) {
+	t.Parallel()
 	documents := []model.AskApprovalDocument{{ArtifactID: "artifact-1", Name: "spec.md", Version: 2, RequestedVersion: 2}}
 	ask := model.Ask{
 		ID:       "approval-1",
@@ -26,6 +27,7 @@ func TestApprovalAskSummaryRoundTripsTheSharedQuestion(t *testing.T) {
 // A request naming a spec and its issue's Verification document asks for both, each at its own
 // version, and the summary parses back out of that question too.
 func TestApprovalAskSummaryRoundTripsATwoDocumentQuestion(t *testing.T) {
+	t.Parallel()
 	documents := []model.AskApprovalDocument{
 		{ArtifactID: "artifact-1", Name: "spec.md", Version: 3, RequestedVersion: 3},
 		{ArtifactID: "artifact-2", Name: "verification.md", Version: 2, RequestedVersion: 2},
@@ -53,6 +55,7 @@ func TestApprovalAskSummaryRoundTripsATwoDocumentQuestion(t *testing.T) {
 // are in the context of the writes they own, so the only context refused here is one with no
 // ledger at all.
 func TestRewritingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	ctx := context.Background()
@@ -84,7 +87,7 @@ func TestRewritingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing
 	// What a version move would reword the request to: its one document at a second version,
 	// with the version its agent last handed to the human unchanged.
 	moved := []model.AskApprovalDocument{{ArtifactID: artifactID, Name: "document.md", Version: 2, RequestedVersion: 1}}
-	if err := RewriteApprovalAsk(ctx, tx, events.NewBroker(), ask, mover, moved, "The second cut.", "https://dispatch.example"); !errors.Is(err, errUnjoined) {
+	if err := RewriteApprovalAsk(ctx, tx, events.NewBroker(), ask, mover, moved, "The second cut.", testOrigins); !errors.Is(err, errUnjoined) {
 		t.Fatalf("rewording an approval request with no ledger = %v, want errUnjoined", err)
 	}
 	var stored string

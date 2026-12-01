@@ -57,8 +57,11 @@ type allowance struct {
 var allowances = []allowance{
 	// The boundary's own begin.
 	{"internal/store", "TransactWith", "R2", 1},
-	// The guarded pool's BeginTx, which TransactWith opens through, forwarding to pgx's pool.
-	{"internal/store", "(*Pool).BeginTx", "R2", 1},
+	// The guarded pool's BeginTx, which TransactWith opens through: the two steps of pgxpool's own
+	// BeginTx on pgx's pool, the take of a connection from the queue and the begin on it, so that
+	// a bounded transaction (store.BoundAfterAcquire) waits in the queue under its acquire bound
+	// and sends its BEGIN under its write bound.
+	{"internal/store", "(*Pool).BeginTx", "R2", 2},
 	// The connection a migration runs on and resets before it goes back.
 	{"internal/store", "(*Pool).acquire", "R2", 1},
 	// The guarded pool's forwarders of their caller's SQL to pgx's pool. No production code calls
@@ -78,10 +81,12 @@ var allowances = []allowance{
 // excludedPackages are the packages the guard does not walk, each with its reason.
 var excludedPackages = map[string]string{
 	// The session database is one *pgx.Conn that the CLI and the launcher hold, with no second
-	// connection on which Transact could read a lost commit's outcome. Its two transactions do no
-	// work after their COMMIT beyond returning their answer: an import's answer is read back from
-	// the committed row, so its retry answers Identical, and an append's retry meets its
-	// compare-and-set, which the launcher's keeper reads as its own save landing.
+	// connection on which Transact could read a lost commit's outcome. The client runs a transaction
+	// again only on a server connection it could not repair and only before it sent COMMIT, where
+	// nothing of the transaction can have committed, and on a lost COMMIT it closes the connection
+	// and returns the error, running nothing again: the launcher's keeper reads that error as a save
+	// that may have landed, which a later refusal that the row moved to it adopts, and an import run
+	// again answers Identical.
 	"internal/ompsessions": "one connection, and no second one to read an outcome on",
 }
 

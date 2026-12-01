@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -51,11 +52,12 @@ func publishOnce(t *testing.T, client *bus.Client, name string) {
 
 // With no seed configured, a client connects to a server that asks for no credential, as every
 // client did before servers required one. The shared server asks for a password, so the test
-// starts one of its own.
+// starts one of its own. The connect's environment names nothing (WithEnvironment), whatever the
+// shell running the test set.
 func TestAClientWithNoSeedConnectsToAServerWithoutAuthorization(t *testing.T) {
-	unsetNkeyEnvironment(t)
+	t.Parallel()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(lookupOf(nil)))...)
 	if err != nil {
 		t.Fatalf("connect without a seed: %v", err)
 	}
@@ -65,16 +67,20 @@ func TestAClientWithNoSeedConnectsToAServerWithoutAuthorization(t *testing.T) {
 
 // A server that admits only its nkey users accepts the client that names the user's seed, from
 // the file or the variable, and every connection the client dials later to recover is that user's
-// too.
+// too. Each connect reads the seed from an environment of its own (WithEnvironment). The subtests
+// run one after the other: the second's Connect owns no stream and publishes into the stream the
+// first's client ensured.
 func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
+	t.Parallel()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyAuthorized(t, public)
 
 	t.Run("NATS_NKEY_SEED_FILE, which wins over NATS_NKEY_SEED", func(t *testing.T) {
-		unsetNkeyEnvironment(t)
-		t.Setenv("NATS_NKEY_SEED_FILE", seedFile(t, "  "+seed+"\n"))
-		t.Setenv("NATS_NKEY_SEED", "not a seed")
-		client, err := bus.ConnectOwningStream([]string{uri})
+		environment := lookupOf(map[string]string{
+			"NATS_NKEY_SEED_FILE": seedFile(t, "  "+seed+"\n"),
+			"NATS_NKEY_SEED":      "not a seed",
+		})
+		client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment))...)
 		if err != nil {
 			t.Fatalf("connect with the seed file: %v", err)
 		}
@@ -87,10 +93,8 @@ func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 	})
 
 	t.Run("NATS_NKEY_SEED", func(t *testing.T) {
-		unsetNkeyEnvironment(t)
-		t.Setenv("NATS_NKEY_SEED", seed)
 		// Connect, which owns no stream, publishes into the stream the first client ensured.
-		client, err := bus.Connect([]string{uri})
+		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...)
 		if err != nil {
 			t.Fatalf("connect with the seed variable: %v", err)
 		}
@@ -100,13 +104,22 @@ func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 }
 
 // With no seed configured, the server that requires one refuses the client, and the error says so.
+// The connect makes the bus's ten tries, its wait after each refused one on the client's dial
+// clock (WithDialClock), which the row moves past each wait once the connect has armed it
+// (connectOnClock).
 func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
-	unsetNkeyEnvironment(t)
+	t.Parallel()
 	_, public := testnats.User(t)
 	uri := testnats.StartNkeyAuthorized(t, public)
-	client, err := bus.Connect([]string{uri})
+	clock := clocktest.New(time.Now())
+	err := connectOnClock(t, clock, "the connect with no seed", func() error {
+		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(lookupOf(nil)), bus.WithDialClock(clock))
+		if err == nil {
+			client.Close()
+		}
+		return err
+	})
 	if err == nil {
-		client.Close()
 		t.Fatal("a client with no seed connected to a server that requires an nkey user")
 	}
 	if !strings.Contains(strings.ToLower(err.Error()), "authorization violation") {
@@ -114,10 +127,13 @@ func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	}
 }
 
-// A seed configured but unusable is an error before any dial, naming the variable and the path,
-// never a fallback to NATS_NKEY_SEED or to connecting without a credential. The URL is one nothing
-// listens on, so an attempted dial would fail differently.
+// A seed configured but unusable is an error before any dial, naming the variable, and the path of
+// a file that was read (a file that could not be read is named by the variable and the system's
+// reason alone), never a fallback to NATS_NKEY_SEED or to connecting without a credential. The URL
+// is one nothing listens on, so an attempted dial would fail differently. Each row's connects read
+// an environment holding the row's variables and nothing else (WithEnvironment, Dial's environment).
 func TestAnUnusableSeedIsAnErrorNamingItsVariable(t *testing.T) {
+	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "missing.seed")
 	blank := seedFile(t, " \n")
 	notASeed := seedFile(t, "SUNOTASEED")
@@ -138,7 +154,7 @@ func TestAnUnusableSeedIsAnErrorNamingItsVariable(t *testing.T) {
 		env  map[string]string
 		want string
 	}{
-		{"a missing file", map[string]string{"NATS_NKEY_SEED_FILE": missing, "NATS_NKEY_SEED": userSeed}, "NATS_NKEY_SEED_FILE names " + missing + ", which could not be read"},
+		{"a missing file", map[string]string{"NATS_NKEY_SEED_FILE": missing, "NATS_NKEY_SEED": userSeed}, "NATS_NKEY_SEED_FILE names a file that could not be read: open: no such file or directory"},
 		{"a blank file", map[string]string{"NATS_NKEY_SEED_FILE": blank}, "NATS_NKEY_SEED_FILE names " + blank + ", which is empty"},
 		{"an empty pointer", map[string]string{"NATS_NKEY_SEED_FILE": ""}, "NATS_NKEY_SEED_FILE is set but empty"},
 		{"a file holding no seed", map[string]string{"NATS_NKEY_SEED_FILE": notASeed}, "NATS_NKEY_SEED_FILE (" + notASeed + ") does not hold a valid nkey seed"},
@@ -147,11 +163,9 @@ func TestAnUnusableSeedIsAnErrorNamingItsVariable(t *testing.T) {
 		{"a variable holding no seed", map[string]string{"NATS_NKEY_SEED": "hunter2"}, "NATS_NKEY_SEED does not hold a valid nkey seed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			unsetNkeyEnvironment(t)
-			for name, value := range tc.env {
-				t.Setenv(name, value)
-			}
-			client, err := bus.Connect([]string{"nats://127.0.0.1:1"})
+			t.Parallel()
+			environment := lookupOf(tc.env)
+			client, err := bus.Connect([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(environment))
 			if err == nil {
 				client.Close()
 				t.Fatal("connected with an unusable seed")
@@ -162,7 +176,7 @@ func TestAnUnusableSeedIsAnErrorNamingItsVariable(t *testing.T) {
 			if strings.Contains(err.Error(), userSeed) || strings.Contains(err.Error(), "hunter2") {
 				t.Fatalf("error %q carries the seed", err)
 			}
-			if _, err := bus.Dial("nkey-test", []string{"nats://127.0.0.1:1"}, os.LookupEnv); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := bus.Dial("nkey-test", []string{"nats://127.0.0.1:1"}, environment); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Dial error = %v, want it to contain %q", err, tc.want)
 			}
 		})
@@ -172,15 +186,23 @@ func TestAnUnusableSeedIsAnErrorNamingItsVariable(t *testing.T) {
 // A seed against a server with no users is refused, never silently dropped: the server sends no
 // nonce, and nats.go refuses the nkey. This pins the deploy order (a process gets a seed only after
 // its server has nkey users) and catches a change that falls back to connecting without it. The
-// shared server has users, so the test starts one of its own.
+// shared server has users, so the test starts one of its own. The connect reads the seed from an
+// environment of its own (WithEnvironment) and makes the bus's ten tries, its wait after each
+// refused one on the client's dial clock (WithDialClock), which the row moves past each wait once
+// the connect has armed it (connectOnClock).
 func TestASeedAgainstAServerWithoutUsersIsRefused(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	seed, _ := testnats.User(t)
-	unsetNkeyEnvironment(t)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.Connect([]string{uri})
+	clock := clocktest.New(time.Now())
+	err := connectOnClock(t, clock, "the connect with a seed", func() error {
+		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithDialClock(clock))
+		if err == nil {
+			client.Close()
+		}
+		return err
+	})
 	if err == nil {
-		client.Close()
 		t.Fatal("a seed connected to a server with no users")
 	}
 	if !strings.Contains(err.Error(), "nkeys not supported by the server") {
@@ -295,8 +317,8 @@ func TestHoldsSeed(t *testing.T) {
 			}
 		})
 	}
-	// Seeds of every type nkeys knows, as #1961's check takes them (nkeys.DecodeSeed), 100 of each,
-	// so the window check's own letter and checksum tests are shown to keep every seed nkeys reads.
+	// Seeds of every type nkeys knows, as nkeys.DecodeSeed takes them, 100 of each, so the window
+	// check's own letter and checksum tests are shown to keep every seed nkeys reads.
 	for name, create := range map[string]func() (nkeys.KeyPair, error){
 		"operator": nkeys.CreateOperator, "server": nkeys.CreateServer, "cluster": nkeys.CreateCluster,
 		"account": nkeys.CreateAccount, "user": nkeys.CreateUser, "curve": nkeys.CreateCurveKeys,
@@ -380,6 +402,8 @@ func TestHoldsSeedCostIsLinear(t *testing.T) {
 			done := make(chan bool, 1)
 			start := time.Now()
 			go func() { done <- bus.HoldsSeed(in.text) }()
+			// The bound under test, not a wait: costBound separates a linear cost from a quadratic
+			// one (above), so it stays a fixed span.
 			select {
 			case found := <-done:
 				if found {

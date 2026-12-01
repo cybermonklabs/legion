@@ -3,6 +3,7 @@ package fake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -258,6 +259,32 @@ func TestProbeAnswersTheScriptedVerdictOrTheScriptedFailure(t *testing.T) {
 	}
 }
 
+// A probe scripted for one claim answers a probe of that claim alone, before the shared script. So
+// a test that ends one claim's process hands its answer to no other claim's probe.
+func TestAProbeScriptedForOneClaimAnswersThatClaimAlone(t *testing.T) {
+	ctx := context.Background()
+	fake := NewRuntime()
+	ended, err := fake.Spawn(ctx, spec("legion-omp-LEGION-208-tester"))
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	other, err := fake.Spawn(ctx, spec("legion-omp-LEGION-208-reviewer"))
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	fake.ScriptProbeOf(ended.Claim, ProbeResult{Kind: runtime.Gone})
+	fake.ScriptProbe(ProbeResult{Kind: runtime.Uncertain})
+	if got, err := fake.Probe(ctx, other); err != nil || got.Kind != runtime.Uncertain {
+		t.Fatalf("the probe of %s = %+v, %v; want the shared script's %s, never the answer scripted for %s", other.Claim, got, err, runtime.Uncertain, ended.Claim)
+	}
+	if got, err := fake.Probe(ctx, ended); err != nil || got.Kind != runtime.Gone {
+		t.Fatalf("the probe of %s = %+v, %v; want %s, its own script's answer", ended.Claim, got, err, runtime.Gone)
+	}
+	if got, err := fake.Probe(ctx, ended); err != nil || got.Kind != runtime.Alive {
+		t.Fatalf("the probe of %s once both scripts are spent = %+v, %v; want %s", ended.Claim, got, err, runtime.Alive)
+	}
+}
+
 func TestAScriptedFailureReachesTheMethodItWasSetOn(t *testing.T) {
 	ctx := context.Background()
 	fake := NewRuntime()
@@ -292,7 +319,7 @@ func TestPodDriftAnswersTheScriptAndReplacePodEndsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	reasons := []string{"image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"}
+	reasons := runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"}}
 	fake.ScriptPodDrift(drifted.Claim, reasons...)
 	known := runtime.Known{Claim: drifted.Claim, Locator: &drifted}
 	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, reasons) {
@@ -334,6 +361,75 @@ func TestPodDriftAnswersTheScriptAndReplacePodEndsIt(t *testing.T) {
 	}
 }
 
+// A round's own replacement takes the pod, not the claim or issue it was made through: every claim
+// recorded in that pod reads drifted from nothing from then on, as the Sandbox runtime reads the
+// drift of every claim of a pod off its one Sandbox, which the round's replacement suspended under
+// its own mark. That holds for a ReplacePod that replaced the pod, for one whose suspension landed
+// before its error, for a ReplaceIssuePod, and for a launch whose RoundPodEnds answered yes. A claim
+// in another pod still reads its script.
+// Before this, a claim the call did not name kept reading the replaced pod's drift, and a sweep
+// after the round's end opened the round again over the pod its replacement took
+// (TestARoundWhoseNoticeTheStoreRefusedIsToldWhatItsReplacementFound, in internal/daemon).
+func TestARoundsReplacementLeavesEveryClaimOfThePodDriftedFromNothing(t *testing.T) {
+	inPod := func(token claim.Token, pod string) runtime.Locator {
+		return runtime.Locator{
+			Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(pod, 1),
+			Sandbox: &runtime.SandboxLocator{
+				Namespace: "legion", Name: "legion-omp-legion-208", PodUID: pod, Container: "roles", Generation: 1,
+			},
+		}
+	}
+	landed := errors.New("the pod outlived the replacement's wait")
+	for _, tc := range []struct {
+		name    string
+		replace func(*Runtime, runtime.Locator) error
+		want    error
+	}{
+		{"a_ReplacePod_that_replaced_it", func(fake *Runtime, l runtime.Locator) error {
+			return fake.ReplacePod(context.Background(), runtime.Known{Claim: l.Claim, Locator: &l}, stillDue)
+		}, nil},
+		{"a_ReplacePod_whose_suspension_landed", func(fake *Runtime, l runtime.Locator) error {
+			fake.FailReplacePodAfterItsSuspension(landed)
+			return fake.ReplacePod(context.Background(), runtime.Known{Claim: l.Claim, Locator: &l}, stillDue)
+		}, landed},
+		{"a_ReplaceIssuePod", func(fake *Runtime, l runtime.Locator) error {
+			return fake.ReplaceIssuePod(context.Background(), "LEGION-208", l.Sandbox.PodUID, stillDue)
+		}, nil},
+		{"a_launch_whose_round_is_over", func(fake *Runtime, l runtime.Locator) error {
+			fake.RoundPodEnds = func(context.Context, claim.Token, string) (bool, error) { return true, nil }
+			fake.ScriptSpawn(SpawnResult{Locator: l})
+			moved, err := fake.Spawn(context.Background(), spec(l.Claim))
+			if err == nil && moved.Sandbox.PodUID == l.Sandbox.PodUID {
+				return fmt.Errorf("the launch came up in %s, the pod its round replaced", moved.Sandbox.PodUID)
+			}
+			return err
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			fake := NewRuntime()
+			through := inPod("legion-omp-LEGION-208-implementer", "pod-uid")
+			beside := inPod("legion-omp-LEGION-208-tester", "pod-uid")
+			elsewhere := inPod("legion-omp-LEGION-209-tester", "other-pod-uid")
+			reasons := []runtime.DriftReason{{Kind: runtime.DriftAccount, Text: "account default, now legion-worker"}}
+			for _, l := range []runtime.Locator{through, beside, elsewhere} {
+				fake.ScriptPodDrift(l.Claim, reasons...)
+			}
+			if err := tc.replace(fake, through); !errors.Is(err, tc.want) {
+				t.Fatalf("replace the pod: %v, want %v", err, tc.want)
+			}
+			for _, l := range []runtime.Locator{through, beside} {
+				if got, err := fake.PodDrift(ctx, runtime.Known{Claim: l.Claim, Locator: &l}); err != nil || len(got) > 0 {
+					t.Fatalf("%s, a claim of the pod the round's replacement took, still reads %q, %v; want drifted from nothing", l.Claim, got, err)
+				}
+			}
+			if got, err := fake.PodDrift(ctx, runtime.Known{Claim: elsewhere.Claim, Locator: &elsewhere}); err != nil || !slices.Equal(got, reasons) {
+				t.Fatalf("%s, a claim of another pod, reads %q, %v; want its script %q", elsewhere.Claim, got, err, reasons)
+			}
+		})
+	}
+}
+
 // A ReplacePod over a pod the runtime finds no longer there answers nil as the Sandbox runtime
 // does, without asking due: the last word is asked only of a pod there is to replace. It records
 // a ReplacePodNoPod call and no ReplacePod one, and leaves the claim's drift as it was. Cleared,
@@ -345,7 +441,8 @@ func TestReplacePodOfAPodThatIsNotThereAsksNothingAndReplacesNothing(t *testing.
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	fake.ScriptPodDrift(drifted.Claim, "image")
+	image := runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image"}}
+	fake.ScriptPodDrift(drifted.Claim, image...)
 	known := runtime.Known{Claim: drifted.Claim, Locator: &drifted}
 	asked := 0
 	due := func(context.Context) error { asked++; return nil }
@@ -363,7 +460,7 @@ func TestReplacePodOfAPodThatIsNotThereAsksNothingAndReplacesNothing(t *testing.
 	if calls := fake.CallsOf("ReplacePodNoPod"); len(calls) != 1 || calls[0].Pod.Claim != drifted.Claim {
 		t.Fatalf("ReplacePodNoPod recorded %+v, want the one call of the claim", calls)
 	}
-	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, []string{"image"}) {
+	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, image) {
 		t.Fatalf("the claim's drift after no replacement = %q, %v; want it as scripted", got, err)
 	}
 

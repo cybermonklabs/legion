@@ -30,14 +30,15 @@ import (
 // the document does not reflect fails the emit, so the table cannot rot.
 var schemaNames = map[reflect.Type]string{
 	// GET /api/v1/issues/{key}/summary's answer, against model.IssueSummary, the row GET
-	// /api/v1/issues lists. The list row holds the name, since the dashboard reads its issues
-	// through it; this is the reference card, which its TypeScript consumers already import as
-	// IssueReferenceSummary (packages/contracts/src/dispatch-api.ts).
+	// /api/v1/issues and GET /api/v2/issues list. The list row holds the name, since the dashboard
+	// reads its issues through it; this is the reference card, which its TypeScript consumers
+	// already import as IssueReferenceSummary (packages/contracts/src/dispatch-api.ts).
 	reflect.TypeOf(issueSummary{}): "IssueReferenceSummary",
-	// The owner of a GET /api/v1/asks/open row, against model.OpenAskOwner, which three routes
-	// answer (GET /api/v1/me/answers, /me/replies and /agents/{session_id}/answers) and whose
-	// shape is what the TypeScript OpenAskOwner says. This one carries the issue's assignee
-	// besides, so the two are not one schema.
+	// The owner of a GET /api/v1/asks/open row, against model.OpenAskOwner, which three /api/v1
+	// routes answer (GET /api/v1/me/answers, /me/replies and /agents/{session_id}/answers), as
+	// GET /api/v2/me/answers and GET /api/v2/agents/{session_id}/answers do, and whose shape is
+	// what the TypeScript OpenAskOwner says. This one carries the issue's assignee besides, so the
+	// two are not one schema.
 	reflect.TypeOf(openAskOwner{}): "OpenAskItemOwner",
 
 	// This package's own shapes, whose Go names say what the handler called them and whose
@@ -61,9 +62,11 @@ var schemaNames = map[reflect.Type]string{
 	// The shaped reads: the body a route answers a caller who sent `Dispatch-Trees: 1`, which
 	// is the stored row with the display tree of every text it shows beside that text. Their Go
 	// names say that this package shaped them; the names here are the TypeScript names a client
-	// imports. The eleven `WithTrees` names are new with this change, which
-	// packages/contracts/.changes/unreleased/pr2712-Added-20261104-000317.yaml announces; the last
-	// two below are names main already exports. Declared under their Go names, every one of these
+	// imports. The eleven `WithTrees` names from AskWithTrees to ArtifactApprovalWithTrees are
+	// announced by packages/contracts/.changes/unreleased/pr2712-Added-20261104-000317.yaml, and
+	// the two after them, a backlink's excerpt and its edge, by
+	// packages/contracts/.changes/unreleased/pr3125-Added-20261116-081717.yaml; the ones after
+	// them are names main already exports. Declared under their Go names, every one of these
 	// shapes would reach a client under two exported names at once.
 	reflect.TypeOf(shapedAsk{}):               "AskWithTrees",
 	reflect.TypeOf(askOptionRead{}):           "AskOptionWithTrees",
@@ -76,11 +79,20 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(replyBlockRead{}):          "ReplyBlockWithTrees",
 	reflect.TypeOf(artifactRead{}):            "ArtifactWithTrees",
 	reflect.TypeOf(artifactApprovalRead{}):    "ArtifactApprovalWithTrees",
-	// The two whose published name is the model's own rather than a `WithTrees` of it: the
-	// shaping is the whole body either route answers, so a client that reads an architecture
-	// tree or a node's references reads one of these and never the model behind it.
+	reflect.TypeOf(graphExcerptRead{}):        "GraphExcerptWithTrees",
+	reflect.TypeOf(graphEdgeRead{}):           "GraphEdgeWithTrees",
+	// The ones whose published name is the model's own rather than a `WithTrees` of it: the
+	// shaping is the whole body each route answers, so a client that reads an architecture tree,
+	// a node's references, an issue's references or a handoff with its body reads one of these
+	// and never the model behind it. An architecture tree's components and Not architectural rows
+	// are published under their Go names (ArchitectureComponentRead, ArchitectureTreeNoneRead)
+	// beside the model's own, which the tree still embeds (architectureTreeRead). An issue's
+	// references row is published as the model's ReferenceLink, which no other shape names.
 	reflect.TypeOf(architectureTreeRead{}): "ArchitectureTree",
 	reflect.TypeOf(graphReferencesRead{}):  "GraphReferences",
+	reflect.TypeOf(handoffRead{}):          "Handoff",
+	reflect.TypeOf(issueReferencesRead{}):  "IssueReferences",
+	reflect.TypeOf(referenceLinkRead{}):    "ReferenceLink",
 
 	// The members of the collaborators answer, whose Go names say which handler built them and
 	// whose names here are the ones main's TypeScript exported and a consumer imports
@@ -134,11 +146,13 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(delivery.DeliveryWaitingPRView{}):     "DeliveryWaitingPR",
 	reflect.TypeOf(itemblocks.Carried{}):                 "CarriedBlock",
 
-	// The Legion daemon setting's shape, whose Go package carries the word `Legion` in its import
-	// path and not in its type name: `Settings` is what legion calls it, and `LegionSetting` is
-	// what a client imports. The board's own types (legionBoardResponse and its members) already
-	// carry the word and take their Go names.
-	reflect.TypeOf(legion.Settings{}): "LegionSetting",
+	// The Legion package's shapes an answer carries, whose Go package carries the word `Legion` in
+	// its import path and not in their type names: `Settings` and `RoleClaim` are what legion calls
+	// them, and `LegionSetting` and `LegionRoleClaim` are what a client imports. The board's own
+	// types (legionBoardResponse and its members) and one issue's (legionIssueResponse and its
+	// members) already carry the word and take their Go names.
+	reflect.TypeOf(legion.Settings{}):  "LegionSetting",
+	reflect.TypeOf(legion.RoleClaim{}): "LegionRoleClaim",
 }
 
 // rawFieldKeyOf names one field of one Go type: the owner by its reflect.Type rather than by an
@@ -191,11 +205,13 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(createIssueInput{}), "priority"}: rawField{Fragment: openAPIIssuePriority, Nullable: true},
 	{reflect.TypeOf(updateIssueInput{}), "priority"}: rawField{Fragment: openAPIIssuePriority, Nullable: true},
 	// parseIssueRepo (issue_repo.go): null clears the repository, a string is "owner/name". The
-	// project's default repository is read by the same rule; its handler refuses a body without
-	// the field, which the field's own `required:"true"` says.
-	{reflect.TypeOf(createIssueInput{}), "repo"}:              rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(updateIssueInput{}), "repo"}:              rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(projectDefaultRepositoryInput{}), "repo"}: rawField{Fragment: openAPIRepository, Nullable: true},
+	// project's default repository is read by the same rule; its PUT refuses a body without the
+	// field, which the field's own `required:"true"` says, and PATCH /api/v2/projects/{key} reads
+	// absent as leaving it.
+	{reflect.TypeOf(createIssueInput{}), "repo"}:                  rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(updateIssueInput{}), "repo"}:                  rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(projectDefaultRepositoryInput{}), "repo"}:     rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(patchProjectV2Input{}), "default_repository"}: rawField{Fragment: openAPIRepository, Nullable: true},
 	// An upload refuses `primary` whenever it carries one, JSON or multipart (artifacts.go):
 	// primary is fixed at issue creation. The field is described so a client reading the document
 	// knows what the bytes would have to be, never because one may send them.
@@ -212,6 +228,28 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
 			"key is the Idempotency-Key header and never a body member",
 	}},
+	// expectedValues (priorities.go): absent or null is no precondition on the attribute, a string
+	// the value the edit began from, and a list the values the write may go over.
+	{reflect.TypeOf(patchPriorityExpected{}), "title"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(patchPriorityExpected{}), "description"}: rawField{Fragment: openAPIExpectedValues, Nullable: true},
+}
+
+// itemUnion is a request type whose JSON is a union of arms its Go type cannot state
+// (itemUnions): Key is the member whose value picks the arm, and Arms the arm types by the values
+// that pick them.
+type itemUnion struct {
+	Key  string
+	Arms map[string]any
+}
+
+// itemUnions names the request types whose JSON carries, beside the type's own members, the
+// members of the arm its key picks, which the handler reads out of the bytes rather than through
+// a field: an item of PATCH /api/v2/me/marks is {kind, id, ...fields}, its fields its kind's mark
+// write (markArms), read by markItemWrite as PATCH /api/v2/me/marks/{kind}/{id} reads its body by
+// the path's kind. The document declares such a type as that union (writeItemUnions). An entry
+// naming a type neither document declares fails the emit.
+var itemUnions = map[reflect.Type]itemUnion{
+	reflect.TypeOf(markItemV2{}): {Key: "kind", Arms: markArms},
 }
 
 // The schemas rawFieldSchemas writes out, where no Go type names what a field's bytes hold.
@@ -235,6 +273,13 @@ var (
 	openAPIRepository = map[string]any{
 		"type":        "string",
 		"description": `a GitHub repository as "owner/name"`,
+	}
+	openAPIExpectedValues = map[string]any{
+		"anyOf": []any{
+			map[string]any{"type": "string"},
+			map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1},
+		},
+		"description": "the value the edit began from, or a list of the values the write may go over",
 	}
 )
 

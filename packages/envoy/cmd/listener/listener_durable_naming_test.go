@@ -20,6 +20,7 @@ import (
 // the naming row, and so does a creator whose key rule is the session's (CheckKey), on its own key,
 // or any durable's (CheckDurableKey), on another family's durable.
 func TestTheDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
+	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)
 	names, _ := durableNames(r.client, r.durable)
 	key := consumernames.DurableKey(r.durable)

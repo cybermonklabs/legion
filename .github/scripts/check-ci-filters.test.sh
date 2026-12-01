@@ -6,7 +6,8 @@
 # must say what ci.yaml and the workflows its jobs call say, a claimed go command the check does
 # not reduce (another form, a
 # step that is more than the go line, a shell, a container, a BASH_ENV) counts as reading every
-# Go file of the repository and every file under a Go module's directory, a step off its exact
+# Go file of the repository and every file under a Go module's directory, but for a module with
+# its own go.work that it neither runs in nor names and no other go.work uses, a step off its exact
 # entry's pinned script or directory is refused naming the first line that differs, or both
 # directories, and on a -run or -skip list each test one side names and the other lacks, a step
 # an exact entry pins under an env, shell, container or job that could move it is refused naming
@@ -20,32 +21,46 @@
 # dispatch of any ref but exactly refs/heads/main apart, no other job may carry one, the ci-ok
 # job's reconcile step must carry its one if:, the changes job's ref step must test the ref with
 # the shell's case-sensitive `=`, and a PUSH_WORKFLOWS workflow's
-# on.push.paths must equal its filter, no `if:` of ci.yaml may test for a push event or compare
+# on.push.paths must equal its filter, no if: condition of ci.yaml may test for a push event or compare
 # github.ref with a branch ref, every job's if: but those two jobs' must hold the term that skips
-# it on a re-run attempt of a merge-group run and theirs must not, ci-caches.yaml's save of a
-# cache family must carry
+# it on a re-run attempt of a merge-group run and theirs must not, a fill workflow's
+# (ci-caches.yaml's or ci-caches-changes.yaml's) save of a cache family must carry
 # the key and the paths every restore of that family names, ci.yaml's and any other workflow's,
 # or that key followed by the commit, its own restores being lookups but those of a family it
-# saves under the commit, which download the newest entry,
-# ci-caches.yaml's race build must compile exactly the packages ci_job_reads.py's
-# DAEMON_RACE_PACKAGES names,
+# saves under the commit, which download the newest entry, no family may be saved both under the
+# commit and without it, in one fill workflow or across two, every restore of any workflow must
+# name a family some workflow saves,
+# each race build of a ci-caches.yaml job ci_job_reads.py's RACE_FILLS names must compile
+# exactly the packages of that entry's lane (DAEMON_RACE_PACKAGES, ENVOY_RACE_LANE),
 # ci_job_reads.py's WORKSPACES must name exactly the workspaces of the root package.json, and no
 # workflow but ci.yaml may run on a merge group, the job TAG_RUNS pairs with a tag step that
 # passes -run must have a filter covering every file the tag step reads, every dorny/paths-filter
 # step of every workflow must hand the action exactly the generated file, after the step that
-# writes it, every output of the changes job must name that step and a filter the gates declare,
-# and a hand-written read that matches no file is refused. A script's go command is read under
-# every step of each job that may run it, a workflow several jobs of ci.yaml call runs each job of it
-# named for a caller under that caller alone, and the header's run recipe runs the check, or says why
-# it stops.
+# writes it, every output of the changes job must name that step and a filter the gates declare
+# (but for the list of matched filters, held to its one value), a step reading its filter out of
+# that list must read it in its one shape and is the gate on that filter, a hand-written read that
+# matches no file is refused, every spec file the `references)` arm of
+# .github/scripts/dispatch-browser-shard-suite.sh lists in lane_files must be one the
+# dispatch_references filter matches, and a job of any workflow that runs the results action must
+# run go test only as a line of the report rule's list.
+# A script's go command is read under every step of each job
+# that may run it, a workflow several jobs of ci.yaml call runs each job of it named for a caller
+# under that caller alone and reads its other jobs under every caller whose filter is not
+# EXCLUDED, every gated step that names a declared script must have a Run that cites it in a gate
+# of each filter that gates the step, a run that changes a file of the tree, but those its mode
+# writes (the PUSH_WORKFLOWS workflows, generate's output and its .inputs file), fails naming each,
+# as one does that cannot read the tree through git, and the header's run recipe runs the check,
+# or says why it stops.
 #
 # Each case builds a miniature repository under a temporary directory - a go.work binding one
 # module, a ci.yaml whose `changes` job gates one job, the gate of that job and two excluded
 # filters in .github/ci-gates, a //ci:reads line in the one test that reads outside its package, a
 # root package.json with one workspace, and a ci_job_reads.py that loads them - and symlinks the
 # real script, its engine (ci_filter_coverage.py), the loader of the gates and the //ci: lines
-# (ci_filter_sources.py), the rules of ci.yaml it runs (ci_workflow_rules.py), the path model they
-# import (workflow_paths.py) and the generation's fail-open wrapper (ci-filters-generate.sh) into it,
+# (ci_filter_sources.py), the rules of ci.yaml it runs (ci_workflow_rules.py), the report rule
+# (ci_report_rule.py), the path model they
+# import (workflow_paths.py), the generation's fail-open wrapper (ci-filters-generate.sh) and the
+# fetch it takes a base it lacks through (fetch-depth-if-shallow.sh) into it,
 # so the code under test is the code CI runs. It needs go and a python3 with PyYAML.
 #
 # Run from anywhere: .github/scripts/check-ci-filters.test.sh
@@ -59,6 +74,11 @@ trap 'rm -rf "$work"' EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
+
+# colon is the colon of a path:line that the check under test prints. It is built at run
+# time so that this file's text holds no path followed by a colon and a line number, which
+# ci_citations.py refuses wherever it stands under .github.
+colon=':'
 
 # Importing ci_job_reads.py walks the repository and runs go list. The cases at the end of this
 # file that read its race walk and its files_but_tests ask it fourteen questions, and as fourteen
@@ -108,7 +128,44 @@ def refused(root, spelling):
     return ""
 
 
-questions = {"derived": derived, "listed": listed, "refused": refused}
+def legs_held(text):
+    import yaml
+    try:
+        reads.hold_daemon_legs(yaml.safe_load(text))
+    except ValueError as refusal:
+        return f"RAISED: {refusal}"
+    return "held"
+
+
+def envoy_legs_held(text, root=""):
+    import yaml
+    try:
+        if root:
+            reads.hold_envoy_legs(yaml.safe_load(text), root)
+        else:
+            reads.hold_envoy_legs(yaml.safe_load(text))
+    except ValueError as refusal:
+        return f"RAISED: {refusal}"
+    return "held"
+
+
+def plain_run(module, job, text):
+    import yaml
+    entry = yaml.safe_load(text)
+    return " ".join(reads.leg_run_packages(entry, job, reads.go_legs.go_packages(module)))
+
+
+def alone_held(root, alone, packages):
+    import json
+    try:
+        reads.hold_unit_alone_tests(json.loads(alone), packages.split(), root)
+    except ValueError as refusal:
+        return f"RAISED: {refusal}"
+    return "held"
+
+
+questions = {"derived": derived, "listed": listed, "refused": refused, "legs_held": legs_held,
+             "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held}
 
 
 def field():
@@ -160,15 +217,18 @@ ask() {
 # report step; its filter is kept by hand (.github/ci-gates/image.py). The lint job is the
 # fixture's always-run one:
 # no output of changes gates it, CI_OK_ALWAYS_RUN names it beside `changes`, and ci-ok holds it
-# to success. pr-title and ci-ok are the two jobs named for
-# a check main's ruleset requires: CI_OK_EXEMPT holds both outside ci-ok's accounting, so neither
-# carries the report step and neither may carry the term that skips a job on a re-run attempt of
-# a merge-group run. Every job of the fixture is thus in exactly one of ci-ok's three classes.
+# to success. pr-title and ci-ok are two of the jobs named for a check main's ruleset requires:
+# CI_OK_EXEMPT holds both outside ci-ok's accounting, so neither carries the report step and
+# neither may carry the term that skips a job on a re-run attempt of a merge-group run. The third,
+# private-names, is posted on a merge group alone: exempt too, with the name and `if:` of a
+# merge-group check, the attempt term among them. Every job of the fixture is thus in exactly one
+# of ci-ok's three classes.
 # The site filter gates no job and is kept by hand too (.github/ci-gates/site.py): site.yaml,
 # which PUSH_WORKFLOWS pairs with it, runs on a push whose paths are that filter. The root
 # package.json has the one workspace packages/widget, which WORKSPACES names, since rule 13 holds
 # those two lists to each other; no job here runs Bun, so that manifest is nothing the app gate
-# reads. Echoes the fixture root.
+# reads. The changes job has the scope step, and every output but ref_is_main opens with the
+# every-job term that reads it, as ci.yaml's do and rule 19 requires. Echoes the fixture root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -177,8 +237,8 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/ci-gates" "$root/mod/cmd/app" \
     "$root/mod/lib" "$root/mod/other" "$root/fixtures" "$root/docs" "$root/packages/widget"
-  for linked in check-ci-filters.sh ci_filter_coverage.py ci_filter_sources.py ci_workflow_rules.py workflow_paths.py \
-    go_build_tags.py ci-filters-generate.sh ci_ts_listing.py; do
+  for linked in check-ci-filters.sh ci_filter_coverage.py ci_filter_sources.py ci_workflow_rules.py ci_report_rule.py \
+    workflow_paths.py go_build_tags.py ci-filters-generate.sh fetch-depth-if-shallow.sh ci_ts_listing.py audited_scripts.py; do
     ln -s "$script_dir/$linked" "$root/.github/scripts/$linked"
   done
   printf 'PROGRAMS = []\nBUNDLES = []\nLISTED = []\n' > "$root/.github/scripts/ci_ts_programs.py"
@@ -216,6 +276,10 @@ WORKSPACES = ["packages/widget"]
 DAEMON_RACE_PACKAGES = ["lib"]
 DAEMON_RACE_FILL_JOB = "fill"
 RACE_FILL_SCRIPTS = []
+BINARIES_FILLS = []
+RACE_FILLS = [(DAEMON_RACE_FILL_JOB, "DAEMON_RACE_FILL_JOB", [f"./{p}/" for p in DAEMON_RACE_PACKAGES],
+               "DAEMON_RACE_PACKAGES", ".github/workflows/ci.yaml's race step", ".github/workflows/ci.yaml",
+               ".github/workflows/ci.yaml's two race steps follow it already")]
 TAG_RUNS = []
 READ_SETS = {}
 GATES, EXCLUDED = load_gate_files(globals())
@@ -240,15 +304,15 @@ env:
   CI_OK_SELECTED_BY: '{"app": "app", "image": "image"}'
   CI_OK_PULL_REQUEST_ONLY: '["image"]'
   CI_OK_ALWAYS_RUN: '["changes", "lint"]'
-  CI_OK_EXEMPT: '["ci-ok", "pr-title"]'
+  CI_OK_EXEMPT: '["ci-ok", "pr-title", "private-names"]'
 jobs:
   changes:
     if: (github.event_name != 'merge_group' || github.run_attempt == '1')
     runs-on: ubuntu-24.04
     outputs:
-      app: ${{ steps.filter.outputs.app }}
-      image: ${{ steps.filter.outputs.image }}
-      site: ${{ steps.filter.outputs.site }}
+      app: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.app }}
+      image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.image }}
+      site: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.site }}
       ref_is_main: ${{ steps.ref.outputs.is_main }}
     steps:
       - run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"
@@ -260,6 +324,9 @@ jobs:
       - name: Read whether this run's ref is exactly refs/heads/main
         id: ref
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
+      - name: Read whether this run selects every job
+        id: scope
+        run: echo every_job= >> "$GITHUB_OUTPUT"
   app:
     needs: changes
     if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -302,11 +369,18 @@ jobs:
           job-status: ${{ job.status }}
   pr-title:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || 'pr-title' }}
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check the pull request's text
         run: echo text
+  private-names:
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || 'private-names (not run)' }}
+    if: github.event_name == 'merge_group' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the tree's names
+        run: echo names
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs: [changes, app, image, lint]
@@ -337,6 +411,10 @@ YAML
   git -C "$root" init -q
   echo "$root"
 }
+
+# every_job_output <name>: the changes output <name> as the fixture writes each of its outputs, the
+# every-job term in front of the paths filter's verdict of that name, on one line.
+every_job_output() { printf "      %s: \${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.%s }}" "$1" "$1"; }
 
 # run_check <root> [mode]: the check in the fixture, in its ordinary mode unless a mode is given.
 run_check() {
@@ -514,8 +592,11 @@ root=$(fixture fail-open-go)
 mkdir -p "$root/bin"
 printf '#!/bin/sh\necho "go: broken on purpose" >&2\nexit 1\n' > "$root/bin/go"
 chmod +x "$root/bin/go"
-run_generate "$root" PATH="$root/bin:$PATH"
+: > "$root.github-output"
+run_generate "$root" PATH="$root/bin:$PATH" GITHUB_OUTPUT="$root.github-output"
 check "the wrapper exits 0" "$(is "$status" 0)"
+check "and writes every_filter=true to the step's outputs, which makes the list of matched filters all" \
+  "$(is "$(cat "$root.github-output")" every_filter=true)"
 check "and says the filters could not be computed" "$(contains "$out" 'the filters could not be computed')"
 check "the file opens with the fail-open line" "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
 check "every filter the changes job hands on is '**'" \
@@ -540,6 +621,8 @@ commit_all() {
   git -C "$1" add -A >/dev/null && git -C "$1" -c user.name=fixture -c user.email=fixture@example.invalid \
     commit -q -m "$2" && git -C "$1" rev-parse HEAD
 }
+# holds <repository> <sha>: true when the commit is in the repository, for the check to read.
+holds() { git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null && echo true || echo false; }
 # shared_read <root>: the app gate takes its read of docs/** from a helper of the read table.
 shared_read() {
   replace "$1/.github/scripts/ci_job_reads.py" 'READ_SETS = {}' $'READ_SETS = {}\nSHARED = [Read("docs/**", "the shared helper reads the docs")]'
@@ -553,8 +636,11 @@ shared_read "$root"
 base_commit=$(commit_all "$root" base)
 replace "$root/.github/scripts/ci_job_reads.py" 'SHARED = [Read("docs/**", "the shared helper reads the docs")]' 'SHARED = []'
 commit_all "$root" head >/dev/null
-run_generate "$root" CI_FILTERS_BASE="$base_commit"
+: > "$root.github-output"
+run_generate "$root" CI_FILTERS_BASE="$base_commit" GITHUB_OUTPUT="$root.github-output"
 check "the wrapper exits 0" "$(is "$status" 0)"
+check "and writes no every_filter output: every filter is in the file, the changed ones as every path" \
+  "$(is "$(cat "$root.github-output")" "")"
 check "names the file the filters are computed with that the change touches" \
   "$(contains "$out" '^  .github/scripts/ci_job_reads.py$')"
 check "prints the filter and the pattern only the base tree has" \
@@ -571,8 +657,10 @@ shared_read "$root"
 base_commit=$(commit_all "$root" base)
 echo 'changed' > "$root/docs/readme.md"
 commit_all "$root" head >/dev/null
-run_generate "$root" CI_FILTERS_BASE="$base_commit"
+: > "$root.github-output"
+run_generate "$root" CI_FILTERS_BASE="$base_commit" GITHUB_OUTPUT="$root.github-output"
 check "the wrapper exits 0" "$(is "$status" 0)"
+check "and writes no every_filter output" "$(is "$(cat "$root.github-output")" "")"
 check "says the filters stand as computed" \
   "$(contains "$out" 'this change touches no file the filters are computed with; the filters stand as computed')"
 check "and the paths-filter step reads the computed filters" "$(is "$(cat "$root.generated.yaml")" "$(cat "$root.generated.computed.yaml")")"
@@ -584,17 +672,77 @@ printf 'raise RuntimeError("broken on purpose")\n' >> "$root/.github/scripts/ci_
 base_commit=$(commit_all "$root" base)
 replace "$root/.github/scripts/ci_job_reads.py" 'raise RuntimeError("broken on purpose")' ''
 commit_all "$root" head >/dev/null
-run_generate "$root" CI_FILTERS_BASE="$base_commit"
+: > "$root.github-output"
+run_generate "$root" CI_FILTERS_BASE="$base_commit" GITHUB_OUTPUT="$root.github-output"
 check "the wrapper exits 0" "$(is "$status" 0)"
+check "and writes every_filter=true to the step's outputs" "$(is "$(cat "$root.github-output")" every_filter=true)"
 check "says the base tree's filters could not be computed" \
   "$(contains "$out" "the base tree's filters could not be computed")"
 check "every filter is every path" \
   "$(is "$(for name in app image site; do filter_of "$name"; done | tr '\n' ' ')" '** ** ** ')"
 check "and the computed filters stand" "$(contains "$(cat "$root.generated.computed.yaml")" "^  - 'mod/cmd/\*\*'$")"
 
-# What tsc and bun resolve with is a file the filters are computed with too: a tsconfig edit (a
-# `paths` map, an `extends`) can move a listed block while no file of the block changes. The stand-in
-# bunx prints the program's `listed` file, which stands for tsc's new answer to the new tsconfig.
+# The base's filters as a push of that commit to main generated them
+# (.github/workflows/ci-caches-changes.yaml), which the changes job restores into the directory
+# CI_FILTERS_BASE_COMPUTED names: the script reads them only when the directory's commit file names
+# the base. The base tree's own generation fails in both cases below, so a run that generated it
+# would make every filter every path.
+# base_cache <root> <commit>: such a directory for <commit> beside the fixture, holding the filters
+# this head computes with the read of docs/** the base's shared helper gave app.
+base_cache() {
+  mkdir -p "$1.base-cache"
+  run_generate "$1"
+  awk '{ print } $0 == "app:" { print "  - '"'"'docs/**'"'"'" }' "$1.generated.computed.yaml" > "$1.base-cache/ci-filters.yaml"
+  printf '%s\n' "$2" > "$1.base-cache/commit"
+}
+# cached_fixture <name>: a fixture whose base commit cannot generate its filters and whose head
+# drops the shared read; echoes the root, and the base commit in $base_commit.
+cached_fixture() {
+  local root
+  root=$(fixture "$1")
+  shared_read "$root"
+  printf 'raise RuntimeError("broken on purpose")\n' >> "$root/.github/scripts/ci_job_reads.py"
+  commit_all "$root" base > "$root.base-commit"
+  replace "$root/.github/scripts/ci_job_reads.py" 'raise RuntimeError("broken on purpose")' ''
+  replace "$root/.github/scripts/ci_job_reads.py" 'SHARED = [Read("docs/**", "the shared helper reads the docs")]' 'SHARED = []'
+  commit_all "$root" head >/dev/null
+  echo "$root"
+}
+
+echo "case: the base's filters a push to main computed stand in for generating the base tree"
+root=$(cached_fixture base-cached)
+base_commit=$(cat "$root.base-commit")
+base_cache "$root" "$base_commit"
+: > "$root.github-output"
+run_generate "$root" CI_FILTERS_BASE="$base_commit" CI_FILTERS_BASE_COMPUTED="$root.base-cache" GITHUB_OUTPUT="$root.github-output"
+check "the wrapper exits 0" "$(is "$status" 0)"
+check "and writes no every_filter output" "$(is "$(cat "$root.github-output")" "")"
+check "says it read the filters the push of the base computed" \
+  "$(contains "$out" "^the base tree's filters are the ones the push of $base_commit to main computed")"
+check "and generated no base tree" "$(is "$(grep -c "the base tree's filter generation took" <<<"$out" || true)" 0)"
+check "prints the filter and the pattern only the base has" \
+  "$(contains "$out" '^app: 1 pattern(s) only in the base tree, 0 only in this one$')"
+check "the paths-filter step reads app as every path" "$(is "$(filter_of app | tr '\n' ' ')" '** ')"
+check "and the filters no difference touches as computed" "$(is "$(filter_of site | tr '\n' ' ')" 'go.work mod/go.mod docs/** ')"
+
+echo "case: an entry whose commit file names another commit is not read (control)"
+root=$(cached_fixture base-cached-other)
+base_commit=$(cat "$root.base-commit")
+base_cache "$root" "$(git -C "$root" rev-parse HEAD)"
+: > "$root.github-output"
+run_generate "$root" CI_FILTERS_BASE="$base_commit" CI_FILTERS_BASE_COMPUTED="$root.base-cache" GITHUB_OUTPUT="$root.github-output"
+check "the wrapper exits 0" "$(is "$status" 0)"
+check "generates the base tree" "$(contains "$out" "^the base tree's filter generation took [0-9]* s and exited 1$")"
+check "whose failure makes every filter every path" \
+  "$(is "$(for name in app image site; do filter_of "$name"; done | tr '\n' ' ')" '** ** ** ')"
+
+# What the compiler and bun resolve with is a file the filters are computed with too: a tsconfig
+# edit (a `paths` map, an `extends`) can move a listed block while no file of the block changes. The
+# stand-in bunx prints the program's `listed` file, which stands for the compiler's new answer to
+# the new tsconfig. The generation lists a program with `bunx --no-install tsgo` (ci_ts_listing.BUNX
+# and ci_ts_listing.COMPILER), so each stand-in bunx here answers `--no-install tsgo -p` alone and
+# refuses any other argv: a generation that listed with tsc, or without --no-install, would fail
+# these cases.
 echo "case: a tsconfig edit that moves a listed block selects every path through that filter"
 root=$(fixture base-tsconfig)
 mkdir -p "$root/pkg/app" "$root/pkg/lib" "$root/bin"
@@ -606,8 +754,8 @@ printf 'pkg/lib/one.ts\n' > "$root/pkg/app/listed"
 cat > "$root/bin/bunx" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
-[ "$1 $2" = "tsc -p" ] || { echo "stand-in bunx: unexpected argv: $*" >&2; exit 64; }
-sed "s|^|$PWD/|" "$3/listed"
+[ "$1 $2 $3" = "--no-install tsgo -p" ] || { echo "stand-in bunx: unexpected argv: $*" >&2; exit 64; }
+sed "s|^|$PWD/|" "$4/listed"
 SH
 chmod +x "$root/bin/bunx"
 printf 'PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]\nBUNDLES = []\nLISTED = [("app", "pkg/lib", ("app",), "app loads what its program compiles")]\n' \
@@ -692,6 +840,51 @@ run_generate "$root" PATH="$root/bin:$PATH" CI_FILTERS_BASE="$base_commit"
 check "the wrapper exits 0" "$(is "$status" 0)"
 check "names the old tsconfig as touched" "$(contains "$out" '^  pkg/lib/tsconfig.json$')"
 check "the paths-filter step reads app as every path" "$(is "$(filter_of app | tr '\n' ' ')" '** ')"
+
+# CI's checkout is one commit deep, so the generation fetches a base it does not hold, through
+# fetch-depth-if-shallow.sh: one commit deep in a shallow checkout, and with no depth in a whole
+# clone, which a depth would make shallow. Here the base is a commit of the origin that the tree
+# under test lacks: a sibling of the head, on the commit the head grew from, so no fetch of the
+# head brings it. The base keeps the shared read the head drops, as in the first base case.
+echo "case: a base a whole clone does not hold is fetched with no depth, and the clone stays whole"
+root=$(fixture base-fetched-whole)
+shared_read "$root"
+commit_all "$root" start >/dev/null
+git clone -q --bare "$root" "$root.origin.git"
+git -C "$root.origin.git" config uploadpack.allowReachableSHA1InWant true
+git -C "$root" remote add origin "file://$root.origin.git"
+git clone -q "file://$root.origin.git" "$work/base-fetched-sibling"
+echo 'changed' > "$work/base-fetched-sibling/docs/readme.md"
+base_commit=$(commit_all "$work/base-fetched-sibling" base)
+git -C "$work/base-fetched-sibling" push -q origin HEAD:refs/heads/base
+replace "$root/.github/scripts/ci_job_reads.py" 'SHARED = [Read("docs/**", "the shared helper reads the docs")]' 'SHARED = []'
+head_commit=$(commit_all "$root" head)
+git -C "$root" push -q origin HEAD:refs/heads/main
+check "the clone does not hold the base before the run" "$(is "$(holds "$root" "$base_commit")" false)"
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the wrapper exits 0" "$(is "$status" 0)"
+check "the base tree's filters are computed: the paths-filter step reads app as every path" \
+  "$(is "$(filter_of app | tr '\n' ' ')" '** ')"
+check "  and the pattern only the base tree has is printed" \
+  "$(contains "$out" '^app: 1 pattern(s) only in the base tree, 0 only in this one$')"
+check "the clone is still not shallow" "$(is "$(git -C "$root" rev-parse --is-shallow-repository)" false)"
+check "  the head's whole history still reads: 2 commits" "$(is "$(git -C "$root" rev-list --count "$head_commit")" 2)"
+check "  and so does the base's, fetched with its parent: 2 commits" "$(is "$(git -C "$root" rev-list --count "$base_commit")" 2)"
+
+echo "case: a base a shallow checkout does not hold is fetched one commit deep, as in CI's checkout"
+shallow="$work/base-fetched-shallow"
+git clone -q --depth=1 --branch main "file://$root.origin.git" "$shallow"
+check "the checkout is shallow before the run" "$(is "$(git -C "$shallow" rev-parse --is-shallow-repository)" true)"
+check "  and does not hold the base" "$(is "$(holds "$shallow" "$base_commit")" false)"
+run_generate "$shallow" CI_FILTERS_BASE="$base_commit"
+check "the wrapper exits 0" "$(is "$status" 0)"
+check "the base tree's filters are computed: the paths-filter step reads app as every path" \
+  "$(is "$(filter_of app | tr '\n' ' ')" '** ')"
+check "  and the pattern only the base tree has is printed" \
+  "$(contains "$out" '^app: 1 pattern(s) only in the base tree, 0 only in this one$')"
+check "the checkout is still shallow" "$(is "$(git -C "$shallow" rev-parse --is-shallow-repository)" true)"
+check "  and the base came one commit deep: its history reads 1 commit" \
+  "$(is "$(git -C "$shallow" rev-list --count "$base_commit")" 1)"
 
 # The go commands run in a pool (CI_FILTERS_JOBS); each answer is keyed by what it asks, so the
 # filters are one text whatever the pool's size, and a command that fails in the pool fails the
@@ -832,34 +1025,683 @@ check "and keeps main's file" "$(contains "$out" '^kept$')"
 echo "case: the converter names the remedy of each filter edit it cannot carry"
 root=$(fixture convert-uncarried)
 out=$(convert "$root" "
-for row in cv.uncarried_patterns('a:\n  - x/**\n  - \"!x/y/**\"\nb:\n  - z/**\n', 'a:\n  - x/**\n'):
-    print(row)
+for edit in cv.uncarried_patterns('a:\n  - x/**\n  - \"!x/y/**\"\nb:\n  - z/**\n', 'a:\n  - x/**\n'):
+    print(f'{edit.filter} | {edit.did} | {edit.pattern} | {edit.remedy}')
 ")
-check "a removed ! pattern is a read to add" "$(contains "$out" "^('a', 'removed', '!x/y/\*\*', .add a read of the files it kept out")"
-check "a deleted filter is named" "$(contains "$out" "^('b', 'deleted the filter', '', .delete its gate file")"
+check "a removed ! pattern is a read to add" "$(contains "$out" '^a | removed | !x/y/\*\* | add a read of the files it kept out')"
+check "a deleted filter is named" "$(contains "$out" '^b | deleted the filter |  | delete its gate file')"
+
+# The judgement of a filter edit reads its inputs as required parameters: uncarried_patterns the two
+# filters files only, as before the filters step judged against the computed filters, and
+# not_carried the filters computed now and the engine's Expander, neither of them optional.
+echo "case: the converter's filter-edit judgement takes every input it needs, none optional"
+root=$(fixture convert-signatures)
+out=$(convert "$root" "
+import inspect
+def params(f):
+    return ' '.join(n + ('=' if p.default is not inspect.Parameter.empty else '')
+                    for n, p in inspect.signature(f).parameters.items())
+print('uncarried_patterns:', params(cv.uncarried_patterns))
+print('not_carried:', params(getattr(cv, 'not_carried', lambda: None)))
+")
+check "uncarried_patterns reads the two filters files and nothing else" "$(contains "$out" '^uncarried_patterns: base_text branch_text$')"
+check "not_carried takes the filters computed now and the expander, none optional" \
+  "$(contains "$out" '^not_carried: edits branch_filters computed expander$')"
 
 # Most `!` patterns a branch adds to the old filters file are the generated excludes of its new test
 # files, which the computation makes as well: judged against the filters computed now, such an edit
-# is carried already, and naming it would be a conflict with nothing to do.
+# is carried already, and naming it would be a conflict with nothing to do. The files a pattern
+# names are the ones the engine's Expander gives, as in the filters step: `x/*` names x's own files
+# and none of x/y's, which a matcher whose `*` crosses `/` would add, and judge otherwise.
 echo "case: the converter leaves out a filter edit the computed filters already carry"
 root=$(fixture convert-carried)
 out=$(convert "$root" "
-import fnmatch
-files = ['x/a.go', 'x/a_test.go', 'x/y/b.go', 'z/c.go']
-expand = lambda p: {f for f in files if fnmatch.fnmatch(f, p.replace('**', '*'))}
+engine, _ = cv.new_engine()
+expander = engine.Expander(['x/a.go', 'x/a_test.go', 'x/y/b.go', 'z/c.go'])
 base = 'a:\n  - x/**\nb:\n  - z/**\nc:\n  - z/**\n'
-branch = 'a:\n  - x/**\n  - \"!x/a_test.go\"\n  - \"!x/y/**\"\n  - \"!x/gone_test.go\"\n'
-computed = {'a': ['x/**', '!x/a_test.go'], 'c': ['z/**']}
-for row in cv.uncarried_patterns(base, branch, computed, expand):
-    print(row)
-print('rows', len(cv.uncarried_patterns(base, branch, computed, expand)))
+branch = 'a:\n  - x/**\n  - \"!x/a_test.go\"\n  - \"!x/y/**\"\n  - \"!x/gone_test.go\"\n  - \"!x/*\"\n'
+filters = {'a': ['x/**', '!x/a_test.go', '!x/y/**', '!x/gone_test.go', '!x/*']}
+computed = {'a': ['x/**', '!x/a.go', '!x/a_test.go'], 'c': ['z/**']}
+edits = cv.not_carried(cv.uncarried_patterns(base, branch), filters, computed, expander)
+for edit in edits:
+    print(f'{edit.filter} | {edit.did} | {edit.pattern}')
+print('rows', len(edits))
 ")
 check "an added ! pattern the computed filter applies too is left out" "$(is "$(contains "$out" "x/a_test.go")" false)"
 check "and one that matches no file" "$(is "$(contains "$out" "x/gone_test.go")" false)"
-check "one the computed filter does not apply is still named" "$(contains "$out" "^('a', 'added', '!x/y/\*\*', .drop or narrow")"
-check "a deleted filter nothing computes now is left out" "$(is "$(contains "$out" "^('b', ")" false)"
-check "and one the computed filters still hold is named" "$(contains "$out" "^('c', 'deleted the filter', '', .delete its gate file")"
+check "and one whose files the computed filter keeps out alike, x/* naming x's own" "$(is "$(contains "$out" '!x/\*$')" false)"
+check "one the computed filter does not apply is still named" "$(contains "$out" '^a | added | !x/y/\*\*$')"
+check "a deleted filter nothing computes now is left out" "$(is "$(contains "$out" '^b | ')" false)"
+check "and one the computed filters still hold is named" "$(contains "$out" '^c | deleted the filter | $')"
 check "two rows in all" "$(contains "$out" '^rows 2$')"
+
+# old_filters <root> <base> <branch>: the fixture committed as main, then the old filters file as the
+# merge base and the branch held it (the texts given), and main checked out again, as the filters
+# step runs: main, base and branch name the three commits.
+old_filters() {
+  local root=$1
+  main=$(commit_all "$root" main)
+  printf '%s' "$2" > "$root/.github/ci-filters.yaml"
+  base=$(commit_all "$root" base)
+  printf '%s' "$3" > "$root/.github/ci-filters.yaml"
+  branch=$(commit_all "$root" branch)
+  git -C "$root" checkout -q --detach "$main"
+}
+# filters_step <root> [python]: the converter's filters step from base to branch in <root>, after
+# <python>, and its report.
+filters_step() {
+  convert "$1" "
+${2:-}
+report = []
+cv.convert_filters('$base', '$branch', report)
+print('\n'.join(report))
+"
+}
+# A gate file the converter appends a read to binds `GATE = with_reads(GATE, [...])`, which the
+# fixture's table defines as ci_job_reads.py does.
+table_with_reads() {
+  replace "$1/.github/scripts/ci_job_reads.py" 'READ_SETS = {}' $'READ_SETS = {}\n\n\ndef with_reads(gate_, extra):\n    import dataclasses\n    return dataclasses.replace(gate_, reads=tuple(gate_.reads) + tuple(extra))\n'
+}
+
+# The old filters file wrote some lists once, under an anchor - a key no output of the changes job
+# hands on, as legion_command was - and took them into filters by alias. An anchor's removal of a
+# pattern that matches no file changes no filter, and is no conflict; a computed filter's removal of
+# a pattern whose files that filter still selects is one. Each file a pattern matches is judged by
+# the engine's own selected(), never by a second evaluator of the paths-filter quantifier.
+echo "case: the converter's filters step names no conflict for an anchor's removal of a pattern matching no file"
+root=$(fixture convert-anchor)
+old_filters "$root" $'legion_command: &legion_command\n  - mod/gone/**\n  - fixtures/**\napp:\n  - *legion_command\n  - mod/cmd/**\n  - mod/lib/**\n' \
+  $'legion_command: &legion_command\n  - fixtures/**\napp:\n  - *legion_command\n  - mod/cmd/**\n'
+out=$(filters_step "$root" "
+import ci_filter_coverage, workflow_paths
+evaluators, selections = [], []
+built = workflow_paths.PathsFilter.__init__
+def counted(self, *args, **kwargs):
+    evaluators.append(1)
+    built(self, *args, **kwargs)
+workflow_paths.PathsFilter.__init__ = counted
+selected = ci_filter_coverage.selected
+def spied(*args, **kwargs):
+    selections.append(1)
+    return selected(*args, **kwargs)
+ci_filter_coverage.selected = spied
+import atexit
+atexit.register(lambda: print(f'evaluators built {len(evaluators)}, selected() called {bool(selections)}'))
+")
+check "an anchor's removal of a pattern that matches no file is no conflict" \
+  "$(is "$(contains "$out" '^CONFLICT filter legion_command')" false)"
+check "  nor is that removal from the filter that took it by alias" "$(is "$(contains "$out" 'removed mod/gone/')" false)"
+check "a computed filter's removal of a pattern whose files it still selects is one" \
+  "$(contains "$out" '^CONFLICT filter app: the branch removed mod/lib/\*\* in .github/ci-filters.yaml, which no gate read carries')"
+check "the edits are judged through the engine's selected(), with no evaluator of their own" \
+  "$(contains "$out" '^evaluators built 0, selected() called True$')"
+
+# A pattern the branch kept is main's own, which main carried when it computed its filters. A file of
+# it that the filter main's tree computes selects, and the filter computed now leaves out, is one the
+# branch's other edits took out - a read it moved to another job, in a gate file or in a helper of the
+# table - while the filter it committed kept the pattern: such a file is carried as an added
+# pattern's is. A file main's own filter leaves out is main's choice, whatever the branch did to the
+# gate.
+echo "case: the converter's filters step judges a pattern the branch kept while it moved the gate read behind it"
+kept_filters=$'app:\n  - mod/cmd/**\n  - mod/lib/**\n  - docs/**\n'
+root=$(fixture convert-kept)
+table_with_reads "$root"
+replace "$root/.github/ci-gates/app.py" 'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")]' \
+  'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition"), Read("docs/readme.md", "the app reads it")]'
+old_filters "$root" "$kept_filters" "# the branch moved the read of the docs to another job"$'\n'"$kept_filters"
+replace "$root/.github/ci-gates/app.py" ', Read("docs/readme.md", "the app reads it")' ''
+out=$(filters_step "$root")
+check "a read moved out of the gate file: carries the kept pattern's file as a read of the gate" \
+  "$(contains "$out" "^added 1 read(s) to .github/ci-gates/app.py, 1 file(s) the branch's patterns docs/\*\* selected (docs/\*\* kept while the branch's edit moved the gate read behind it)")"
+check "  saying so" \
+  "$(contains "$(<"$root/.github/ci-gates/app.py")" "Read('docs/\*\*', \"filter app held docs/\*\* by hand before the filters were computed, and the branch's edit kept it while it moved the gate read behind it: it selected 1 file(s)")"
+run_generate "$root"
+check "  and the filter computed then selects it again" "$(contains "$(filter_of app)" '^docs/')"
+# Where main's filter selects only part of the kept pattern's files, the files it lost are carried,
+# not the pattern: a file of it main's filter leaves out stays out.
+root=$(fixture convert-kept-partial)
+table_with_reads "$root"
+echo 'another page' > "$root/docs/other.md"
+replace "$root/.github/ci-gates/app.py" 'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")]' \
+  'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition"), Read("docs/readme.md", "the app reads it")]'
+old_filters "$root" "$kept_filters" "# the branch moved the read of the docs to another job"$'\n'"$kept_filters"
+replace "$root/.github/ci-gates/app.py" ', Read("docs/readme.md", "the app reads it")' ''
+out=$(filters_step "$root")
+check "main's filter selects part of the kept pattern: carries the file it lost" \
+  "$(contains "$(<"$root/.github/ci-gates/app.py")" "^    Read('docs/readme.md', \"filter app held docs/\*\* by hand")"
+check "  and not the pattern" "$(is "$(contains "$(<"$root/.github/ci-gates/app.py")" "Read('docs/\*\*'")" false)"
+run_generate "$root"
+check "  so the filter computed then selects that file and not the one main's filter leaves out" \
+  "$(is "$(filter_of app | grep -c '^docs/readme.md$') $(filter_of app | grep -c 'other\|^docs/\*\*$')" '1 0')"
+root=$(fixture convert-kept-helper)
+table_with_reads "$root"
+replace "$root/.github/scripts/ci_job_reads.py" 'READ_SETS = {}' $'READ_SETS = {}\n\n\ndef app_reads():\n    return [Read("docs/readme.md", "the app reads it")]\n'
+replace "$root/.github/ci-gates/app.py" 'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")]' \
+  'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition"), *app_reads()]'
+old_filters "$root" "$kept_filters" "# the branch moved the read of the docs out of the table's helper"$'\n'"$kept_filters"
+replace "$root/.github/scripts/ci_job_reads.py" '    return [Read("docs/readme.md", "the app reads it")]' '    return []'
+out=$(filters_step "$root")
+check "a read moved out of a helper of the table, the gate file as main has it: carried too" \
+  "$(contains "$out" "^added 1 read(s) to .github/ci-gates/app.py, 1 file(s) the branch's patterns docs/\*\* selected (docs/\*\* kept")"
+root=$(fixture convert-kept-main-narrowed)
+old_filters "$root" "$kept_filters" "# the branch only reworded the gate's comment"$'\n'"$kept_filters"
+replace "$root/.github/ci-gates/app.py" 'GATE = gate("app", "app", runs=[' $'# The app job, reworded by the branch.\nGATE = gate("app", "app", runs=['
+out=$(filters_step "$root")
+check "a file main's own computed filter leaves out adds no read, though the branch edited the gate file" \
+  "$(is "$(contains "$out" '^added ')" false)"
+check "  the kept pattern judged against main's filters, not passed over" \
+  "$(contains "$out" "^judged 3 pattern(s) the branch kept, in 1 filter(s), against the filters main computes$")"
+check "  and the gate is as the branch left it, one line added" \
+  "$(is "$(git -C "$root" diff --numstat -- .github/ci-gates)" $'1\t0\t.github/ci-gates/app.py')"
+# In a merge the tree converted into is MERGE_HEAD, main, whose filters differ from HEAD's, the
+# branch's: the branch moved the read out of the gate file, and git's merge brings that edit here.
+root=$(fixture convert-kept-merge)
+table_with_reads "$root"
+replace "$root/.github/ci-gates/app.py" 'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")]' \
+  'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition"), Read("docs/readme.md", "the app reads it")]'
+printf '%s' "$kept_filters" > "$root/.github/ci-filters.yaml"
+base=$(commit_all "$root" base)
+replace "$root/.github/ci-gates/app.py" ', Read("docs/readme.md", "the app reads it")' ''
+branch=$(commit_all "$root" branch)
+git -C "$root" checkout -q --detach "$base"
+git -C "$root" rm -q .github/ci-filters.yaml
+main=$(commit_all "$root" main)
+git -C "$root" checkout -q --detach "$branch"
+git -C "$root" -c user.name=fixture -c user.email=fixture@example.invalid merge -q --no-ff --no-commit "$main" >/dev/null
+out=$(filters_step "$root")
+check "in a merge, judged against the filters MERGE_HEAD computes, not HEAD's" \
+  "$(contains "$out" "^added 1 read(s) to .github/ci-gates/app.py, 1 file(s) the branch's patterns docs/\*\* selected (docs/\*\* kept")"
+# Main's filters are computed after a frozen install in main's own checkout: a listed block resolves
+# a workspace package through node_modules, and another tree's node_modules would resolve it into
+# that tree, whose files the listing leaves out. The stand-in bunx lists the package by the path its
+# link resolves to; the stand-in bun install links it, as bun does.
+root=$(fixture convert-kept-workspace)
+table_with_reads "$root"
+mkdir -p "$root/pkg/app" "$root/pkg/lib" "$root/bin"
+printf 'node_modules/\n' > "$root/.gitignore"
+printf 'export const one = 1;\n' > "$root/pkg/lib/index.ts"
+printf '{}\n' > "$root/pkg/app/tsconfig.json"
+cat > "$root/bin/bunx" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1 $2 $3" = "--no-install tsgo -p" ] || { echo "stand-in bunx: unexpected argv: $*" >&2; exit 64; }
+echo "$(cd node_modules/@x/lib && pwd -P)/index.ts"
+SH
+cat > "$root/bin/bun" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" = install ] || exit 0
+mkdir -p node_modules/@x && ln -sfn ../../pkg/lib node_modules/@x/lib
+SH
+chmod +x "$root/bin/bunx" "$root/bin/bun"
+printf 'PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]\nBUNDLES = []\nLISTED = [("app", "pkg/lib", ("app",), "app loads what its program compiles")]\n' \
+  > "$root/.github/scripts/ci_ts_programs.py"
+(cd "$root" && PATH="$root/bin:$PATH" bun install)
+workspace_filters=$'app:\n  - mod/cmd/**\n  - mod/lib/**\n  - pkg/lib/**\n'
+old_filters "$root" "$workspace_filters" "# the branch moved the listed block to another job"$'\n'"$workspace_filters"
+printf 'PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]\nBUNDLES = []\nLISTED = []\n' > "$root/.github/scripts/ci_ts_programs.py"
+out=$(PATH="$root/bin:$PATH" filters_step "$root")
+check "a file main lists through a workspace package's link: carried" \
+  "$(contains "$out" "^added 1 read(s) to .github/ci-gates/app.py, 1 file(s) the branch's patterns pkg/lib/\*\* selected (pkg/lib/\*\* kept")"
+# Where main's filters cannot be computed, the patterns the branch kept are named as not judged, and
+# nothing is carried on a guess.
+root=$(fixture convert-kept-main-unknown)
+printf 'GATE = gate("broken",\n' > "$root/.github/ci-gates/broken.py"
+old_filters "$root" "$kept_filters" "# the branch removed main's broken gate"$'\n'"$kept_filters"
+rm "$root/.github/ci-gates/broken.py"
+out=$(filters_step "$root")
+check "main's filters unknown: names the kept patterns as not judged" \
+  "$(contains "$out" "^CONFLICT .github/ci-filters.yaml: the patterns the branch kept are not judged, since the filters main computes are unknown")"
+check "  and carries nothing" "$(is "$(contains "$out" '^added ')" false)"
+# A frozen install that fails in main's checkout gives no filters of main's, though the generation
+# after it would succeed: the kept patterns are named as not judged, and nothing is carried.
+root=$(fixture convert-kept-install-fails)
+table_with_reads "$root"
+mkdir -p "$root/bin"
+printf '#!/bin/sh\n[ "$1" = install ] && { echo "a planted install failure" >&2; exit 37; }\nexit 0\n' > "$root/bin/bun"
+chmod +x "$root/bin/bun"
+replace "$root/.github/ci-gates/app.py" 'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")]' \
+  'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition"), Read("docs/readme.md", "the app reads it")]'
+old_filters "$root" "$kept_filters" "# the branch moved the read of the docs to another job"$'\n'"$kept_filters"
+replace "$root/.github/ci-gates/app.py" ', Read("docs/readme.md", "the app reads it")' ''
+out=$(PATH="$root/bin:$PATH" filters_step "$root")
+check "main's install fails: names the kept patterns as not judged, and the install's exit" \
+  "$(contains "$out" '^CONFLICT .github/ci-filters.yaml: the patterns the branch kept are not judged, since the filters main computes are unknown: `bun install --frozen-lockfile` exited 37')"
+check "  and carries nothing" "$(is "$(contains "$out" '^added ')" false)"
+# A file of a filter's listed tree is the listed block's to say: a kept pattern's lost file there is
+# named, and no read is written for it or for a pattern that matches one; a lost file outside the
+# tree is carried as a read of its own. Main's listing gives pkg/lib/one.ts; this tree's gives
+# pkg/lib/two.ts, the block kept.
+root=$(fixture convert-kept-listed)
+table_with_reads "$root"
+mkdir -p "$root/pkg/app" "$root/pkg/lib" "$root/bin"
+printf 'export const one = 1;\n' > "$root/pkg/lib/one.ts"
+printf 'export const two = 2;\n' > "$root/pkg/lib/two.ts"
+printf 'export const other = 3;\n' > "$root/pkg/other.ts"
+printf '{}\n' > "$root/pkg/app/tsconfig.json"
+printf 'pkg/lib/one.ts\n' > "$root/pkg/app/listed"
+cat > "$root/bin/bunx" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1 $2 $3" = "--no-install tsgo -p" ] || { echo "stand-in bunx: unexpected argv: $*" >&2; exit 64; }
+sed "s|^|$PWD/|" "$4/listed"
+SH
+printf '#!/bin/sh\nexit 0\n' > "$root/bin/bun"
+chmod +x "$root/bin/bunx" "$root/bin/bun"
+printf 'PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]\nBUNDLES = []\nLISTED = [("app", "pkg/lib", ("app",), "app loads what its program compiles")]\n' \
+  > "$root/.github/scripts/ci_ts_programs.py"
+replace "$root/.github/ci-gates/app.py" 'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")]' \
+  'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition"), Read("pkg/other.ts", "the app reads it")]'
+listed_filters=$'app:\n  - mod/cmd/**\n  - mod/lib/**\n  - pkg/**\n'
+old_filters "$root" "$listed_filters" "# the branch changed one import and moved a read"$'\n'"$listed_filters"
+replace "$root/.github/ci-gates/app.py" ', Read("pkg/other.ts", "the app reads it")' ''
+printf 'pkg/lib/two.ts\n' > "$root/pkg/app/listed"
+out=$(PATH="$root/bin:$PATH" filters_step "$root")
+check "a kept pattern's lost file of the listed tree: named, no read written" \
+  "$(contains "$out" '^CONFLICT filter app: the branch.s patterns pkg/\*\* selected 1 file(s) of its listed tree pkg/lib/ the computed filter does not (pkg/lib/one.ts)')"
+check "  the lost file outside the tree carried as a read of its own" \
+  "$(contains "$(<"$root/.github/ci-gates/app.py")" "^    Read('pkg/other.ts', ")"
+check "  and no read matches a file of the tree" \
+  "$(is "$(grep -cE "Read\('pkg/(\*\*|lib)" "$root/.github/ci-gates/app.py")" 0)"
+
+# An excluded filter's file takes a pattern the branch added inside its list, after its last
+# element and before any comment that follows that element, whatever text follows the call, a
+# character of more than one byte before the list's `]` included.
+echo "case: the converter adds a branch's pattern inside an excluded filter's list, whatever follows it"
+excluded_of() {
+  (cd "$1/.github/scripts" && PYTHONDONTWRITEBYTECODE=1 python3 -c "
+from ci_filter_sources import excluded
+scope = {'excluded': excluded}
+exec(open('../ci-gates/image.py').read(), scope)
+print(scope['EXCLUDED'].patterns, scope.get('AFTER'))
+" 2>&1)
+}
+root=$(fixture convert-excluded-comment)
+printf 'EXCLUDED = excluded("image", "an image build \xe2\x80\x93 checked \xc2\xabelsewhere\xc2\xbb", ["docs/**"])\nAFTER = "the line after the call"\n' \
+  > "$root/.github/ci-gates/image.py"
+old_filters "$root" $'image:\n  - docs/**\n' $'image:\n  - docs/**\n  - fixtures/**\n'
+out=$(filters_step "$root")
+check "adds the pattern" "$(contains "$out" '^added 1 pattern(s) to .github/ci-gates/image.py: fixtures/\*\*$')"
+check "  inside the list, the line after the call as it was" \
+  "$(is "$(excluded_of "$root")" "('docs/**', 'fixtures/**') the line after the call")"
+root=$(fixture convert-excluded-element-comment)
+printf 'EXCLUDED = excluded("image", "an image build another check proves", [\n    "docs/**"  # the documentation\n])\n' \
+  > "$root/.github/ci-gates/image.py"
+old_filters "$root" $'image:\n  - docs/**\n' $'image:\n  - docs/**\n  - fixtures/**\n'
+out=$(filters_step "$root")
+check "a comment after the last element and no comma: the pattern is an element of its own" \
+  "$(is "$(excluded_of "$root")" "('docs/**', 'fixtures/**') None")"
+root=$(fixture convert-excluded-parenthesized)
+printf 'EXCLUDED = excluded("image", "an image build another check proves", [\n    ("docs/**")\n])\n' \
+  > "$root/.github/ci-gates/image.py"
+old_filters "$root" $'image:\n  - docs/**\n' $'image:\n  - docs/**\n  - fixtures/**\n'
+out=$(filters_step "$root")
+check "a parenthesized last element: the comma after its parentheses, not inside them" \
+  "$(is "$(excluded_of "$root")" "('docs/**', 'fixtures/**') None")"
+
+# The converter finishes a merge, so every path it writes, creates or deletes is staged and the
+# merge's commit takes it: a gate file main added that the branch's gate rewrites, or deletes, a gate
+# file the branch added, the //ci: lines it writes into a test file. A path it did not write stays as
+# it was. A plain `git commit` after it once kept main's copy of the first and none of the others.
+echo "case: the converter stages every path it writes, and only those"
+root=$(fixture convert-stage)
+commit_all "$root" branch >/dev/null
+out=$(convert "$root" "
+import pathlib, subprocess
+# Main added j.f1.py and m.py: the merge's index holds them beside the branch's tree.
+pathlib.Path('.github/ci-gates/j.f1.py').write_text(cv.gate_text(g('f1', 'j', 'S')))
+pathlib.Path('.github/ci-gates/m.py').write_text(cv.gate_text(g('m', 'm')))
+subprocess.run(['git', 'add', '.github/ci-gates'], check=True)
+# An edit this run does not make, which stays as it is.
+pathlib.Path('docs/readme.md').write_text('an edit of my own\n')
+report = []
+cv.write_gates({'gates': [g('f1', 'j', 'S'), g('m', 'm')]},
+               {'gates': [g('f1', 'j', 'S', 'gate(\"the branch\")'), g('k', 'k')]}, {}, report)
+
+class Old:
+    def text(self, path):
+        return None
+
+cv.insert_rows({'mod/lib/lib_test.go': {'directives': [{'kind': 'reads', 'globs': ['docs/readme.md'],
+                                                        'why': 'TestData reads it'}]}}, Old(), report)
+cv.settle_merge(report, [])
+print('\n'.join(report))
+")
+status=$(git -C "$root" status --porcelain)
+check "stages the gate file main added, as the branch's gate rewrote it" "$(contains "$status" '^A  .github/ci-gates/j.f1.py$')"
+check "stages the gate file the branch added" "$(contains "$status" '^A  .github/ci-gates/k.py$')"
+check "stages the test file it wrote //ci: lines into" "$(contains "$status" '^M  mod/lib/lib_test.go$')"
+check "stages the delete of a gate file main added and the branch deleted" "$(is "$(contains "$status" 'm\.py')" false)"
+check "leaves a file it did not write as it was" "$(contains "$status" '^ M docs/readme.md$')"
+git -C "$root" -c user.name=fixture -c user.email=fixture@example.invalid commit -q -m merge
+check "a plain commit then holds the branch's gate" \
+  "$(contains "$(git -C "$root" show HEAD:.github/ci-gates/j.f1.py)" '^GATE = gate("the branch")$')"
+check "  the gate the branch added" "$(contains "$(git -C "$root" ls-tree --name-only HEAD .github/ci-gates/)" 'k\.py$')"
+check "  and the //ci: line" "$(contains "$(git -C "$root" show HEAD:mod/lib/lib_test.go)" '^//ci:reads docs/readme.md TestData reads it$')"
+
+# A path the converter leaves in conflict is unmerged in the index - the merge base's text, the
+# branch's and main's in its three stages - so `git commit` refuses until it is resolved and added,
+# and main's copy never stands in for a resolution nobody made.
+echo "case: the converter leaves each path it left in conflict unmerged"
+root=$(fixture convert-stage-conflict)
+commit_all "$root" branch >/dev/null
+out=$(convert "$root" "
+import pathlib, subprocess
+pathlib.Path('.github/ci-gates/j.f1.py').write_text(cv.gate_text(g('f1', 'j', 'S', 'gate(\"main\")')))
+pathlib.Path('.github/ci-gates/k.py').write_text('# main\'s own gate of k\n')
+subprocess.run(['git', 'add', '.github/ci-gates'], check=True)
+report = []
+cv.write_gates({'gates': [g('f1', 'j', 'S', 'gate(\"base\")')]},
+               {'gates': [g('f1', 'j', 'S', 'gate(\"the branch\")'), g('k', 'k')]}, {}, report)
+cv.settle_merge(report, [])
+print('\n'.join(report))
+")
+status=$(git -C "$root" status --porcelain)
+check "a gate both sides changed is a conflict" "$(contains "$out" '^CONFLICT .github/ci-gates/j.f1.py$')"
+check "  left unmerged" "$(contains "$status" '^UU .github/ci-gates/j.f1.py$')"
+check "  its markers the branch's side first, as git marks HEAD's" \
+  "$(is "$(grep -m1 '^<<<<<<< ' "$root/.github/ci-gates/j.f1.py")" '<<<<<<< .github/ci-gates/j.f1.py (branch)')"
+check "  its stages the base's gate, the branch's and main's" "$(is "$(git -C "$root" show :1:.github/ci-gates/j.f1.py | tail -1) $(
+  git -C "$root" show :2:.github/ci-gates/j.f1.py | tail -1) $(git -C "$root" show :3:.github/ci-gates/j.f1.py | tail -1)" \
+  'GATE = gate("base") GATE = gate("the branch") GATE = gate("main")')"
+check "a gate the branch added over main's own file is unmerged" "$(contains "$status" '^AA .github/ci-gates/k.py$')"
+set +e
+git -C "$root" -c user.name=fixture -c user.email=fixture@example.invalid commit -q -m merge >/dev/null 2>&1
+committed=$?
+set -e
+check "and a plain commit is refused" "$(is "$committed" 128)"
+
+# A test file git left unmerged is the branch's own forward merge: the //ci: lines the converter
+# writes into it leave git's conflict and its stages as they were, and `git commit` still refuses.
+echo "case: the converter leaves a test file git left unmerged as git left it, its //ci: lines written"
+root=$(fixture convert-stage-git-conflict)
+base=$(commit_all "$root" base)
+printf '\n// the branch edits the test\n' >> "$root/mod/lib/lib_test.go"
+branch=$(commit_all "$root" branch)
+git -C "$root" checkout -q --detach "$base"
+git -C "$root" rm -q mod/lib/lib_test.go
+main=$(commit_all "$root" main)
+git -C "$root" checkout -q --detach "$branch"
+git -C "$root" -c user.name=fixture -c user.email=fixture@example.invalid merge -q --no-ff --no-commit "$main" \
+  >/dev/null 2>&1 || true
+stages=$(git -C "$root" ls-files --stage -- mod/lib/lib_test.go)
+out=$(convert "$root" "
+class Old:
+    def text(self, path):
+        return None
+
+report = []
+cv.insert_rows({'mod/lib/lib_test.go': {'directives': [{'kind': 'reads', 'globs': ['docs/readme.md'],
+                                                        'why': 'TestData reads it'}]}}, Old(), report)
+cv.settle_merge(report, [])
+print('\n'.join(report))
+")
+check "the test file stays unmerged, as git left it" "$(contains "$(git -C "$root" status --porcelain)" '^UD mod/lib/lib_test.go$')"
+check "  its stages byte for byte as git left them" "$(is "$(git -C "$root" ls-files --stage -- mod/lib/lib_test.go)" "$stages")"
+check "  holding the //ci: line written into it" \
+  "$(contains "$(<"$root/mod/lib/lib_test.go")" '^//ci:reads docs/readme.md TestData reads it$')"
+set +e
+git -C "$root" -c user.name=fixture -c user.email=fixture@example.invalid commit -q -m merge >/dev/null 2>&1
+committed=$?
+set -e
+check "  and a plain commit is refused" "$(is "$committed" 128)"
+
+# A refused write of the push paths leaves a push workflow's paths other than the filters computed
+# now: the run stops, and so exits non-zero, rather than reading as done.
+echo "case: the converter stops when the write of the push paths is refused"
+root=$(fixture convert-write-refused)
+commit_all "$root" branch >/dev/null
+replace "$root/.github/workflows/ci.yaml" "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"]'" "CI_OK_ALWAYS_RUN: '[\"changes\"]'"
+out=$(convert "$root" "
+report = []
+cv.settle_merge(report, [])
+print('\n'.join(report))
+")
+check "names the refusal as a stop" "$(contains "$out" '^STOPPED after the filters file: `check-ci-filters.sh write` exited 1')"
+
+# The run's exit says whether the write went through: 1 when it is refused, 0 when it is not.
+echo "case: the converter exits 1 when the write of the push paths is refused, and 0 when it is not"
+root=$(fixture convert-exit)
+old_filters "$root" $'app:\n  - mod/**\n' $'# the branch\napp:\n  - mod/**\n'
+set +e
+(cd "$root" && python3 "$script_dir/ci-reads-convert" --base "$base" --from "$branch" --filters) >/dev/null 2>&1
+passed=$?
+replace "$root/.github/workflows/ci.yaml" "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"]'" "CI_OK_ALWAYS_RUN: '[\"changes\"]'"
+out=$(cd "$root" && python3 "$script_dir/ci-reads-convert" --base "$base" --from "$branch" --filters 2>&1)
+refused=$?
+set -e
+check "exits 0 when the write goes through (control)" "$(is "$passed" 0)"
+check "exits 1 when it is refused" "$(is "$refused" 1)"
+check "  naming the refusal" "$(contains "$out" '^STOPPED after the filters file: `check-ci-filters.sh write` exited 1')"
+
+# A write that goes through names each push workflow whose paths it rewrote, which is staged, and
+# says so when it rewrote none.
+echo "case: a write of the push paths that goes through names the workflows it rewrote"
+root=$(fixture convert-write-unchanged)
+commit_all "$root" branch >/dev/null
+out=$(convert "$root" "
+report = []
+cv.settle_merge(report, [])
+print('\n'.join(report))
+")
+check "a write that changes no workflow names none as rewritten" \
+  "$(contains "$out" '^ran .check-ci-filters.sh write., which left the push paths of .github/workflows/site.yaml as they were$')"
+root=$(fixture convert-write-rewrites)
+replace "$root/.github/workflows/site.yaml" "      - 'docs/**'" "      - 'old/**'"
+commit_all "$root" branch >/dev/null
+out=$(convert "$root" "
+report = []
+cv.settle_merge(report, [])
+print('\n'.join(report))
+")
+check "a write that rewrites a workflow's paths names it" \
+  "$(contains "$out" '^ran .check-ci-filters.sh write., which rewrote the push paths of .github/workflows/site.yaml$')"
+check "  and stages it" "$(contains "$(git -C "$root" status --porcelain)" '^M  .github/workflows/site.yaml$')"
+
+# Where the filters cannot be computed now, every edit of the filters file is reported, judged
+# against nothing: one the computed filters would carry too.
+echo "case: the converter's filters step reports every filter edit when the filters cannot be computed now"
+root=$(fixture convert-generate-fails)
+old_filters "$root" $'app:\n  - mod/**\n  - mod/gone/**\n  - "!mod/other/**"\n' $'app:\n  - mod/**\n'
+printf 'GATE = gate("app",\n' > "$root/.github/ci-gates/app.py"
+out=$(filters_step "$root")
+check "stops before the filters file" "$(contains "$out" '^STOPPED before the filters file: .check-ci-filters.sh generate. failed')"
+check "  naming an edit the computed filters would carry" \
+  "$(contains "$out" '^CONFLICT filter app: the branch removed mod/gone/\*\* in .github/ci-filters.yaml')"
+check "  and every other" "$(contains "$out" '^CONFLICT filter app: the branch removed !mod/other/\*\* in .github/ci-filters.yaml')"
+
+# A deleted filter is a name the branch's filters file lacks, never a pattern that reads as empty;
+# an edit of a name nothing computes is carried only where its pattern matches no file.
+echo "case: the converter judges a deleted filter by its name, and an uncomputed name's edit by its files"
+root=$(fixture convert-boundaries)
+old_filters "$root" $'app:\n  - mod/cmd/**\n  - ""\nother:\n  - docs/**\n  - fixtures/**\nimage:\n  - docs/**\n' \
+  $'app:\n  - mod/cmd/**\nother:\n  - docs/**\n'
+out=$(filters_step "$root")
+check "an empty pattern removed from a filter the branch kept is no deleted filter, and no conflict" \
+  "$(is "$(contains "$out" '^CONFLICT filter app:')" false)"
+check "a removal of a pattern matching a file, from a name nothing computes, is a conflict" \
+  "$(contains "$out" '^CONFLICT filter other: the branch removed fixtures/\*\* in .github/ci-filters.yaml')"
+check "a deleted filter the changes job still computes is one (control)" \
+  "$(contains "$out" '^CONFLICT filter image: the branch deleted the filter in .github/ci-filters.yaml')"
+
+# Each kind of conflict the converter leaves is unmerged in the index, and a plain commit refused:
+# a gate the branch renamed away or deleted whose file main changed (deleted by the branch, kept by
+# main), and a test file whose RULES row the branch changed or deleted (the file as written, and
+# main's, with no base).
+echo "case: every path the converter leaves in conflict is unmerged, and a plain commit refused"
+root=$(fixture convert-conflict-kinds)
+printf 'package other\n\n//ci:reads docs/readme.md TestOther reads it\n\nimport "testing"\n\nfunc TestOther(t *testing.T) {}\n' \
+  > "$root/mod/other/other_test.go"
+commit_all "$root" branch >/dev/null
+out=$(convert "$root" "
+import pathlib, subprocess
+pathlib.Path('.github/ci-gates/j.f1.py').write_text(cv.gate_text(g('f1', 'j', 'S')) + '# main edited this\n')
+pathlib.Path('.github/ci-gates/d.py').write_text(cv.gate_text(g('d', 'd')) + '# main edited this\n')
+subprocess.run(['git', 'add', '.github/ci-gates'], check=True)
+report = []
+cv.write_gates({'gates': [g('f1', 'j', 'S'), g('d', 'd')]}, {'gates': [g('f2', 'j', 'S')]}, {}, report)
+
+class Old:
+    def text(self, path):
+        return None
+
+row = {'text': 'the new row', 'entries': [{'read': 'docs/readme.md'}], 'comments': [],
+       'directives': [{'kind': 'reads', 'globs': ['docs/readme.md'], 'why': 'TestData reads it'}]}
+cv.convert_rows({'rows': {'mod/lib/lib_test.go': {'text': 'the old row'}, 'mod/other/other_test.go': {'text': 'a row'}}},
+                {'rows': {'mod/lib/lib_test.go': row}, 'files': cv.new_engine()[0].repo_files()}, Old(), report)
+cv.settle_merge(report, [])
+print('\n'.join(report))
+")
+status=$(git -C "$root" status --porcelain)
+check "a gate renamed away whose file main changed: the old file unmerged" "$(contains "$status" '^DU .github/ci-gates/j.f1.py$')"
+check "  the renamed one staged" "$(contains "$status" '^A  .github/ci-gates/j.f2.py$')"
+check "a deleted gate whose file main changed: unmerged" "$(contains "$status" '^DU .github/ci-gates/d.py$')"
+check "a test file whose row the branch changed: unmerged" "$(contains "$status" '^AA mod/lib/lib_test.go$')"
+check "a test file whose row the branch deleted: unmerged" "$(contains "$status" '^AA mod/other/other_test.go$')"
+set +e
+git -C "$root" -c user.name=fixture -c user.email=fixture@example.invalid commit -q -m merge >/dev/null 2>&1
+committed=$?
+set -e
+check "and a plain commit is refused" "$(is "$committed" 128)"
+
+# The index takes a path whose name holds a newline: records go to git NUL-ended.
+echo "case: the converter leaves a conflict on a path with a newline in its name unmerged"
+root=$(fixture convert-newline-path)
+commit_all "$root" branch >/dev/null
+out=$(convert "$root" "
+import pathlib, subprocess
+path = pathlib.Path('.github/ci-gates/k\nx.py')
+path.write_text('# main\\'s own gate\n')
+subprocess.run(['git', 'add', str(path)], check=True)
+report = []
+cv.write_gates({'gates': []}, {'gates': [g('k\nx', 'k\nx')]}, {}, report)
+cv.settle_merge(report, [])
+entries = subprocess.run(['git', 'ls-files', '-u', '-z'], capture_output=True, text=True).stdout.split('\0')
+print('stages', ' '.join(sorted(e.split('\t', 1)[0].split()[2] for e in entries if e.endswith('k\nx.py'))))
+")
+check "its stages are the branch's and main's" "$(contains "$out" '^stages 2 3$')"
+
+# push_conflict <root>: a merge in progress in which git left the table and site.yaml, a push
+# workflow, unmerged: the branch and main each changed site.yaml's push paths, and the branch its
+# name too; the branch added a line to the table and main took one out of it.
+push_conflict() {
+  local root=$1
+  cp "$root/.github/scripts/ci_job_reads.py" "$root.table"
+  printf '\nRULES = {}\n' >> "$root/.github/scripts/ci_job_reads.py"
+  replace "$root/.github/workflows/site.yaml" "      - 'docs/**'" $'      - \'docs/**\'\n      - \'old/**\''
+  base=$(commit_all "$root" base)
+  printf 'X_OF_THE_BRANCH = 1\n' >> "$root/.github/scripts/ci_job_reads.py"
+  replace "$root/.github/workflows/site.yaml" "      - 'old/**'" "      - 'branch/**'"
+  replace "$root/.github/workflows/site.yaml" "name: Site" "name: Site build"
+  branch=$(commit_all "$root" branch)
+  git -C "$root" checkout -q --detach "$base"
+  { cat "$root.table"; printf '\n'; } > "$root/.github/scripts/ci_job_reads.py"
+  replace "$root/.github/workflows/site.yaml" "      - 'old/**'" "      - 'main/**'"
+  main=$(commit_all "$root" main)
+  git -C "$root" checkout -q --detach "$branch"
+  git -C "$root" -c user.name=fixture -c user.email=fixture@example.invalid merge -q --no-ff --no-commit "$main" \
+    >/dev/null 2>&1 || true
+}
+# staged_paths <root> <path>: the on.push.paths a workflow's staged copy holds, one line.
+staged_paths() {
+  git -C "$1" show ":$2" | python3 -c 'import sys, yaml; d = yaml.safe_load(sys.stdin); print(" ".join(d[True]["push"]["paths"]))'
+}
+
+# A table and a push workflow git left unmerged are files the converter resolves: the table merged
+# outside its old regions, the workflow merged with its push paths out of the merge, which the write
+# then gives the filters computed now. Both are staged, every edit outside the push paths kept.
+echo "case: the converter resolves the table and a push workflow git left unmerged, and stages both"
+root=$(fixture convert-resolve)
+push_conflict "$root"
+unmerged=$(git -C "$root" diff --name-only --diff-filter=U | tr '\n' ' ')
+out=$(convert "$root" "
+report = []
+merged = cv.merge_push_workflows(report)
+cv.merge_table('$base', '$branch', '$main', report)
+cv.settle_merge(report, merged)
+print('\n'.join(report))
+")
+check "git left both unmerged (the case's own control)" \
+  "$(is "$unmerged" '.github/scripts/ci_job_reads.py .github/workflows/site.yaml ')"
+check "neither is unmerged after" "$(is "$(git -C "$root" diff --name-only --diff-filter=U)" "")"
+check "the table holds the branch's edit, staged" \
+  "$(is "$(git -C "$root" show :.github/scripts/ci_job_reads.py | grep -c '^X_OF_THE_BRANCH = 1$')" 1)"
+check "the push workflow's staged paths are exactly the computed filter's" \
+  "$(is "$(staged_paths "$root" .github/workflows/site.yaml)" 'go.work mod/go.mod docs/**')"
+check "  and it keeps the branch's edit outside its push paths" \
+  "$(is "$(git -C "$root" show :.github/workflows/site.yaml | grep -c '^name: Site build$')" 1)"
+
+# A run that stops before the push paths are written leaves a push workflow git left unmerged so,
+# its push paths main's and its other edits merged, and a plain commit refused; a copy someone
+# resolved by hand before the run is left as it is.
+echo "case: a run that stops leaves a push workflow git left unmerged, and a hand resolution as it is"
+root=$(fixture convert-push-stopped)
+push_conflict "$root"
+# The table resolved and added, so the push workflow is the one path a commit can be refused for.
+git -C "$root" checkout -q --theirs -- .github/scripts/ci_job_reads.py
+git -C "$root" add .github/scripts/ci_job_reads.py
+check "the push workflow is the one unmerged path (the case's own control)" \
+  "$(is "$(git -C "$root" diff --name-only --diff-filter=U)" .github/workflows/site.yaml)"
+out=$(convert "$root" "
+report = []
+merged = cv.merge_push_workflows(report)
+report.append('STOPPED before the filters file: a stand-in for any stop')
+cv.settle_merge(report, merged)
+print('\n'.join(report))
+")
+check "the push workflow stays unmerged" "$(contains "$(git -C "$root" status --porcelain)" '^UU .github/workflows/site.yaml$')"
+check "  holding the branch's edit outside its push paths, and main's paths" \
+  "$(is "$(grep -c '^name: Site build$' "$root/.github/workflows/site.yaml") $(grep -c "main/" "$root/.github/workflows/site.yaml")" '1 1')"
+set +e
+git -C "$root" -c user.name=fixture -c user.email=fixture@example.invalid commit -q -m merge >/dev/null 2>&1
+committed=$?
+set -e
+check "  and a plain commit is refused" "$(is "$committed" 128)"
+root=$(fixture convert-push-hand)
+push_conflict "$root"
+printf 'name: resolved by hand\non:\n  push:\n    branches: [main]\n    paths:\n      - hand/**\njobs: {}\n' \
+  > "$root/.github/workflows/site.yaml"
+cp "$root/.github/workflows/site.yaml" "$root.hand"
+out=$(convert "$root" "
+report = []
+merged = cv.merge_push_workflows(report)
+report.append('STOPPED before the filters file: a stand-in for any stop')
+cv.settle_merge(report, merged)
+print('\n'.join(report))
+")
+check "a resolution made by hand is left as it is" "$(is "$(cat "$root/.github/workflows/site.yaml")" "$(cat "$root.hand")")"
+check "  and unmerged" "$(contains "$(git -C "$root" status --porcelain)" '^UU .github/workflows/site.yaml$')"
+# A hand resolution that differs from the converter's merge only in its push paths is someone's too,
+# after a stop and after a refused write alike.
+for stop in stopped refused; do
+  root=$(fixture "convert-push-hand-paths-$stop")
+  push_conflict "$root"
+  git -C "$root" show :3:.github/workflows/site.yaml | sed -e 's/^name: Site$/name: Site build/' -e "s|'main/\*\*'|'hand/**'|" \
+    > "$root/.github/workflows/site.yaml"
+  cp "$root/.github/workflows/site.yaml" "$root.hand"
+  [ "$stop" = refused ] && replace "$root/.github/workflows/ci.yaml" "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"]'" "CI_OK_ALWAYS_RUN: '[\"changes\"]'"
+  out=$(convert "$root" "
+report = []
+merged = cv.merge_push_workflows(report)
+if '$stop' == 'stopped':
+    report.append('STOPPED before the filters file: a stand-in for any stop')
+cv.settle_merge(report, merged)
+print('\n'.join(report))
+")
+  check "a hand resolution of the push paths only, then $stop: left as it is" \
+    "$(is "$(cat "$root/.github/workflows/site.yaml" | grep -c "'hand/\*\*'") $(grep -c '^<<<<<<<' "$root/.github/workflows/site.yaml")" '1 0')"
+  check "  and unmerged" "$(contains "$(git -C "$root" status --porcelain)" '^UU .github/workflows/site.yaml$')"
+done
+
+echo "case: the converter's --help says what it stages, what it leaves unmerged and what --filters does"
+root=$(fixture convert-help)
+out=$(cd "$root" && python3 "$script_dir/ci-reads-convert" --help)
+check "names the files it leaves unmerged in the index" \
+  "$(contains "$out" '^leaves unmerged in the index each path it leaves in conflict')"
+check "says the stages of a conflict it makes are the texts it merged" \
+  "$(contains "$out" 'texts it merged, not the blobs of the merge.s three commits')"
+check "says --filters writes the push workflows' paths again" \
+  "$(contains "$out" "^  --filters .*the push workflows'$")"
 
 echo "case: a gate file that cannot be read is named, and the generation falls open"
 root=$(fixture gate-file-broken)
@@ -879,8 +1721,7 @@ check "names the line and the kinds it reads" \
 
 echo "case: an output of the changes job naming a filter no gate declares"
 root=$(fixture output-unknown)
-replace "$root/.github/workflows/ci.yaml" "      site: \${{ steps.filter.outputs.site }}" \
-  $'      site: ${{ steps.filter.outputs.site }}\n      gone: ${{ steps.filter.outputs.gone }}'
+replace "$root/.github/workflows/ci.yaml" "$(every_job_output site)" "$(every_job_output site)"$'\n'"$(every_job_output gone)"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the output and says no gate declares the filter" \
@@ -1148,7 +1989,7 @@ check "and the command nothing claims" "$(contains "$out" 'runs `go test ./...`,
 
 echo "case: a gate whose filter the changes job does not hand on"
 root=$(fixture no-filter)
-replace "$root/.github/workflows/ci.yaml" "      app: \${{ steps.filter.outputs.app }}" "      app: \${{ steps.filter.outputs.application }}"
+replace "$root/.github/workflows/ci.yaml" "$(every_job_output app)" "$(every_job_output app | sed 's/outputs\.app }}$/outputs.application }}/')"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and the filter" "$(contains "$out" 'app has no filter app in the changes job')"
@@ -1246,7 +2087,7 @@ check "and says what the value must be" \
 
 # A value that names the changes job nowhere carries no filter, so this rule has nothing to
 # resolve and leaves it alone; what refuses the fixture is the gate on that step, whose `if:`
-# then tests no filter. That is the shape dispatch-browser.yaml's `lane` takes in the real
+# then tests no filter. That is the shape `.github/workflows/dispatch-browser.yaml#lane` takes in the real
 # tree, where no gate is declared on such a condition and the check passes over it.
 echo "case: a called step's input the caller passes a literal for"
 root=$(fixture called-input-literal)
@@ -1288,6 +2129,398 @@ run_check "$root"
 check "passes" "$(is "$status" 0)"
 check "reads the one gate on app" \
   "$(contains "$out" '^report: called step "Test the library": 6 files (filter app)$')"
+
+# list_gate <root>: the called step reads its filter out of the changes job's one list of the
+# filters that matched, as the test job's harness steps do: ci.yaml's changes job hands on the
+# paths filter's own `changes` output as matched_filters, `all` on a run that selects every job
+# (the scope step's every_job, the every-job term every output opens with) and on one whose
+# filters fell open (the generate step's every_filter output), the calling job passes it as one
+# input, and the step reads `"app"` out of it beside the `all` term and the changes result
+# (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates). list_value is the one value rule
+# 19 holds the list to, word for word as ci.yaml writes it.
+list_value="\${{ steps.scope.outputs.every_job && 'all' || steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}"
+list_gate() {
+  called_input_gate "$1"
+  replace "$1/.github/workflows/called.yaml" "      ci-ok-changes:" \
+    $'      matched-filters:\n        type: string\n        required: true\n      ci-ok-changes:'
+  replace "$1/.github/workflows/called.yaml" "        if: inputs.app == 'true'" \
+    "        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '\"app\"')"
+  replace "$1/.github/workflows/ci.yaml" "      ref_is_main: \${{ steps.ref.outputs.is_main }}" \
+    "      matched_filters: $list_value"$'\n      ref_is_main: ${{ steps.ref.outputs.is_main }}'
+  replace "$1/.github/workflows/ci.yaml" '      - run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"' \
+    $'      - id: generate\n        run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"'
+  replace "$1/.github/workflows/ci.yaml" "      app: \${{ needs.changes.outputs.app }}" \
+    $'      changes-result: ${{ needs.changes.result }}\n      matched-filters: ${{ needs.changes.outputs.matched_filters }}'
+}
+
+echo "case: a called step reading its filter out of the list of matched filters is the gate on that filter"
+root=$(fixture list-gate)
+list_gate "$root"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "reads the one gate on app" \
+  "$(contains "$out" '^report: called step "Test the library": 6 files (filter app)$')"
+
+# The list hands on every filter that matched, so a step reading its filter out of it needs no
+# output of the changes job for that filter, as none of the test job's harness filters has one.
+# The same filter read through an output the changes job does not have is still refused.
+echo "case: a step reading out of the list a filter no output of the changes job hands on"
+root=$(fixture list-gate-no-output)
+list_gate "$root"
+replace "$root/.github/ci-gates/called.app.py" 'GATE = gate("app", "called",' 'GATE = gate("library_test", "called",'
+replace "$root/.github/workflows/called.yaml" "'\"app\"'" "'\"library_test\"'"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "reads the one gate on library_test" \
+  "$(contains "$out" '^report: called step "Test the library": [0-9][0-9]* files (filter library_test)$')"
+
+# On a list gate whose list step's filter, list_test, has no output either, a second step of the
+# called job gated through an input on a filter no output hands on: that step reads no `contains`
+# of the list, so the list does not hand its filter on, and it is refused, while the list's own
+# step beside it is not. Each step is judged by its own condition.
+echo "case: beside a list gate, a step reading through an input a filter no output of the changes job hands on"
+root=$(fixture list-gate-input-no-output)
+list_gate "$root"
+replace "$root/.github/ci-gates/called.app.py" 'GATE = gate("app", "called",' 'GATE = gate("list_test", "called",'
+replace "$root/.github/workflows/called.yaml" "'\"app\"'" "'\"list_test\"'"
+replace "$root/.github/workflows/called.yaml" "      ci-ok-changes:" \
+  $'      other:\n        type: string\n        required: false\n        default: ""\n      ci-ok-changes:'
+replace "$root/.github/workflows/called.yaml" "      - name: Report ci-ok when this job decides a merge-group run" \
+  $'      - name: Test the other library\n        if: inputs.other == \'true\'\n        run: go test ./lib\n        working-directory: mod\n      - name: Report ci-ok when this job decides a merge-group run'
+replace "$root/.github/workflows/ci.yaml" "      matched-filters: \${{ needs.changes.outputs.matched_filters }}" \
+  $'      matched-filters: ${{ needs.changes.outputs.matched_filters }}\n      other: ${{ needs.changes.outputs.library_test }}'
+cat > "$root/.github/ci-gates/called.library_test.py" <<'PY'
+CALLED = ".github/workflows/called.yaml"
+GATE = gate("library_test", "called", runs=[
+    run("mod", ["./lib"], at("called", "Test the other library", CALLED) + ": go test ./lib",
+        step="Test the other library", text="go test ./lib"),
+], step="Test the other library", workflow=CALLED)
+PY
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the job and the filter no output hands on" \
+  "$(contains "$out" 'called has no filter library_test in the changes job: no output of it hands on')"
+check "and not the filter its list step reads out of the list" "$(is "$(contains "$out" 'has no filter list_test in')" false)"
+
+# When the filters cannot be computed the wrapper writes a file whose every filter is every path,
+# named from the changes job's outputs. No filter a step reads out of the list is among them, so
+# the wrapper's every_filter output makes the list all, and the file holds no filter named changes,
+# under which the paths filter would write no list.
+echo "case: a list gate's tree whose filters fall open"
+root=$(fixture list-gate-fail-open)
+list_gate "$root"
+mkdir -p "$root/bin"
+printf '#!/bin/sh\necho "go: broken on purpose" >&2\nexit 1\n' > "$root/bin/go"
+chmod +x "$root/bin/go"
+: > "$root.github-output"
+run_generate "$root" PATH="$root/bin:$PATH" GITHUB_OUTPUT="$root.github-output"
+check "the wrapper exits 0" "$(is "$status" 0)"
+check "the file opens with the fail-open line" "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
+check "it holds the filter of each job output, every path" \
+  "$(is "$(for name in app image site; do filter_of "$name"; done | tr '\n' ' ')" '** ** ** ')"
+check "and no filter named changes" "$(is "$(grep -c '^changes:$' <<<"$generated" || true)" 0)"
+check "the step's output makes the list all" "$(is "$(cat "$root.github-output")" every_filter=true)"
+
+echo "case: a list output whose fall-open term reads no generate step"
+root=$(fixture list-gate-no-generate-id)
+list_gate "$root"
+replace "$root/.github/workflows/ci.yaml" $'      - id: generate\n        run: .github/scripts/ci-filters-generate.sh' \
+  '      - run: .github/scripts/ci-filters-generate.sh'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the output, the step id and the run it must have" \
+  "$(contains "$out" "the changes job's output matched_filters reads steps.generate.outputs.every_filter, and the job has no one step of id generate that runs")"
+
+echo "case: a filter named after another filter's count, which the paths filter writes under that name too"
+root=$(fixture filter-count-name)
+printf 'EXCLUDED = excluded("app_count", "a filter named after app'"'"'s count", ["docs/readme.md"])\n' > "$root/.github/ci-gates/app_count.py"
+replace "$root/.github/workflows/ci.yaml" "$(every_job_output site)" "$(every_job_output site)"$'\n'"$(every_job_output app_count)"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the filter and the output it shares a name with" \
+  "$(contains "$out" "declares a filter named app_count, and dorny/paths-filter writes filter app's count under that name too")"
+
+echo "case: a filter named changes, with no list output"
+root=$(fixture changes-filter-no-list)
+printf 'EXCLUDED = excluded("changes", "a filter of that name", ["docs/readme.md"])\n' > "$root/.github/ci-gates/changes.py"
+replace "$root/.github/workflows/ci.yaml" "$(every_job_output site)" "$(every_job_output site)"$'\n'"$(every_job_output changes)"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "says the fallback file leaves the name out" \
+  "$(contains "$out" 'declares a filter named changes, and dorny/paths-filter writes its list .* and the fallback file of .github/scripts/ci-filters-generate.sh leaves the name out')"
+
+echo "case: a step reading a filter the table does not know out of the list"
+root=$(fixture list-gate-unknown)
+list_gate "$root"
+replace "$root/.github/workflows/called.yaml" "'\"app\"'" "'\"apx\"'"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the filter it reads as the step's gate" \
+  "$(contains "$out" 'job called step "Test the library" is gated on filter apx, which no file of .github/ci-gates declares as a gate or as EXCLUDED')"
+check "and the gate the step no longer reads" \
+  "$(contains "$out" 'nor one reading app out of needs.changes.outputs.matched_filters')"
+
+# list_shape_refused <fixture> <old> <new>: the list gate with <old> replaced by <new> in the
+# called step's if:, and the check refusing that step by rule 23's shape sentence.
+list_shape_refused() {
+  root=$(fixture "$1")
+  list_gate "$root"
+  replace "$root/.github/workflows/called.yaml" "$2" "$3"
+  run_check "$root"
+  check "fails" "$(is "$status" 1)"
+  check "names the step and the one shape" \
+    "$(contains "$out" "job called step \"Test the library\" reads needs.changes.outputs.matched_filters outside its one shape")"
+}
+
+echo "case: a step reading the list without the quotes around its filter"
+list_shape_refused list-gate-unquoted "'\"app\"'" "'app'"
+
+echo "case: a step reading its filter out of the list without the all term"
+list_shape_refused list-gate-no-all "inputs.matched-filters == 'all' || " ""
+
+echo "case: a step reading its filter out of the list without the changes result term"
+list_shape_refused list-gate-no-result "inputs.changes-result != 'success' || " ""
+
+# A `!` before the `contains` runs the step when its filter did not match, and an `&& false` after
+# it never runs it; both name the filter in the right shape, which a search for that shape's
+# pieces passed.
+echo "case: a step reading its filter out of the list with a ! before the contains"
+list_shape_refused list-gate-negated "|| contains(inputs.matched-filters" "|| !contains(inputs.matched-filters"
+
+echo "case: a step reading its filter out of the list with a term after the contains"
+list_shape_refused list-gate-and-false "'\"app\"')" "'\"app\"') && false"
+
+# A step that runs when either of two filters matched reads each out of the list in a `contains`
+# of its own, joined by `||`: the shape of the test job's fetch of the computed filters, which
+# either of the two harnesses that read them needs. Each filter it names is a gate of the step.
+echo "case: a step reading two filters out of the list, either of which runs it"
+root=$(fixture list-gate-either)
+list_gate "$root"
+replace "$root/.github/workflows/called.yaml" "contains(inputs.matched-filters, '\"app\"')" \
+  "contains(inputs.matched-filters, '\"app\"') || contains(inputs.matched-filters, '\"apx\"')"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "reads the second contains as a gate of the step" \
+  "$(contains "$out" 'job called step "Test the library" is gated on filter apx, which no file of .github/ci-gates declares as a gate or as EXCLUDED')"
+check "and the whole condition as the one shape" \
+  "$(is "$(contains "$out" 'outside its one shape')" false)"
+
+echo "case: a step reading two filters out of the list with a term after the last contains"
+list_shape_refused list-gate-either-and-false "'\"app\"')" \
+  "'\"app\"') || contains(inputs.matched-filters, '\"app\"') && false"
+
+echo "case: a step reading the list with contains spelt in capitals and spaced, as GitHub reads it"
+root=$(fixture list-gate-spelling)
+list_gate "$root"
+replace "$root/.github/workflows/called.yaml" "|| contains(inputs.matched-filters, '\"app\"')" \
+  "|| CONTAINS ( inputs.matched-filters , '\"app\"' )"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "and reads the one gate on app" \
+  "$(contains "$out" '^report: called step "Test the library": 6 files (filter app)$')"
+
+echo "case: a caller handing the list on under another spelling of the changes job"
+root=$(fixture list-gate-indexed)
+list_gate "$root"
+replace "$root/.github/workflows/ci.yaml" "      matched-filters: \${{ needs.changes.outputs.matched_filters }}" \
+  "      matched-filters: \${{ needs['changes'].outputs['matched_filters'] }}"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the with: value and the spelling" \
+  "$(contains "$out" "job called's with: matched-filters names the changes job as needs\['changes'\]")"
+
+echo "case: a step reading an input spelt in capitals"
+root=$(fixture list-gate-inputs-case)
+list_gate "$root"
+replace "$root/.github/workflows/called.yaml" "|| inputs.matched-filters == 'all'" "|| INPUTS.matched-filters == 'all'"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step and the spelling" \
+  "$(contains "$out" "job called step \"Test the library\" reads an input as INPUTS.matched-filters")"
+
+# GitHub reads an input's name in any case, so `inputs.GATES` reads the input the caller passes as
+# gates: the check resolves it so, and a filter it reads out of the list is that step's gate. The
+# name holds no `matched`, so only that resolution finds the list in the condition.
+echo "case: a step reading the list through an input of another name, spelt in capitals"
+root=$(fixture list-gate-name-case)
+list_gate "$root"
+replace "$root/.github/workflows/called.yaml" $'      matched-filters:\n' $'      gates:\n'
+replace "$root/.github/workflows/ci.yaml" "      matched-filters: \${{ needs.changes.outputs.matched_filters }}" \
+  "      gates: \${{ needs.changes.outputs.matched_filters }}"
+replace "$root/.github/workflows/called.yaml" \
+  "|| inputs.matched-filters == 'all' || contains(inputs.matched-filters, '\"app\"')" \
+  "|| inputs.GATES == 'all' || contains(inputs.GATES, '\"apx\"')"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "resolves it and names the filter it reads as the step's gate" \
+  "$(contains "$out" 'job called step "Test the library" is gated on filter apx, which no file of .github/ci-gates declares as a gate or as EXCLUDED')"
+
+echo "case: a step reading an input with a space after the dot"
+root=$(fixture list-gate-dot-space)
+list_gate "$root"
+replace "$root/.github/workflows/called.yaml" "|| inputs.matched-filters == 'all'" "|| inputs. matched-filters == 'all'"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step and the spelling" \
+  "$(contains "$out" "job called step \"Test the library\" reads an input as inputs. matched-filters")"
+
+echo "case: a list output that is not all on a run that selects every job"
+root=$(fixture list-gate-no-dispatch)
+list_gate "$root"
+replace "$root/.github/workflows/ci.yaml" "$list_value" \
+  "\${{ steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the output and the value it must have" \
+  "$(contains "$out" "the changes job's output matched_filters is \${{ steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}, and it must be exactly $list_value")"
+
+# The shape before the fall-open term: on a run whose filters fell open the file holds none of the
+# filters the steps read out of the list, so every such step would be skipped there.
+echo "case: a list output that is not all on a run whose filters fell open"
+root=$(fixture list-gate-no-fall-open)
+list_gate "$root"
+replace "$root/.github/workflows/ci.yaml" "$list_value" \
+  "\${{ steps.scope.outputs.every_job && 'all' || steps.filter.outputs.changes }}"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the output and the value it must have" \
+  "$(contains "$out" "the changes job's output matched_filters is \${{ steps.scope.outputs.every_job && 'all' || steps.filter.outputs.changes }}, and it must be exactly $list_value")"
+
+echo "case: a filter named changes, under which the paths filter writes no list"
+root=$(fixture list-gate-changes-filter)
+list_gate "$root"
+printf 'EXCLUDED = excluded("changes", "a filter of that name", ["docs/readme.md"])\n' > "$root/.github/ci-gates/changes.py"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "says the list would be that filter's verdict" \
+  "$(contains "$out" 'a file of .github/ci-gates declares a filter named changes, and dorny/paths-filter writes its list of the filters that matched under that name only while no filter has it')"
+
+echo "case: a job of ci.yaml gated on the list"
+root=$(fixture list-gate-job)
+list_gate "$root"
+replace "$root/.github/workflows/ci.yaml" \
+  "    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/called.yaml" \
+  "    if: (needs.changes.outputs.matched_filters == 'all' || contains(needs.changes.outputs.matched_filters, '\"app\"')) && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/called.yaml"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "says a job is selected by an output of its own" \
+  "$(contains "$out" "job called's if: reads needs.changes.outputs.matched_filters, a list that gates steps")"
+
+# The ci-ok payload (toJSON(needs.changes)) and the list name every filter, so a step that reads
+# either for a filter anywhere but rule 23's one shape is gated on a filter no rule reads. These
+# cases add a step to the list gate's called file, before its report step.
+# add_called_step <root> <step>: <step>, a whole step's YAML at the steps' indent, in called.yaml.
+add_called_step() {
+  replace "$1/.github/workflows/called.yaml" "      - name: Report ci-ok when this job decides a merge-group run" \
+    "$2"$'\n'"      - name: Report ci-ok when this job decides a merge-group run"
+}
+
+echo "case: a step gated on the ci-ok payload for a filter"
+root=$(fixture carrier-payload-if)
+list_gate "$root"
+add_called_step "$root" $'      - name: Note apx\n        if: contains(inputs.ci-ok-changes, \'apx\')\n        run: echo apx'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step and what it reads" \
+  "$(contains "$out" "job called step \"Note apx\" reads the changes job's verdicts other than as the list of matched filters in its one shape")"
+
+echo "case: a step testing only that the ci-ok payload is there passes"
+root=$(fixture carrier-payload-presence)
+list_gate "$root"
+add_called_step "$root" $'      - name: Note the caller\n        if: always() && inputs.ci-ok-changes != \'\'\n        run: echo ci.yaml called'
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+
+echo "case: a step whose run: script reads the list"
+root=$(fixture carrier-list-run)
+list_gate "$root"
+add_called_step "$root" $'      - name: Note apx\n        run: case \'${{ inputs.matched-filters }}\' in *apx*) echo apx;; esac'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step, its run and the read" \
+  "$(contains "$out" "job called step \"Note apx\"'s run reads \${{ inputs.matched-filters }}, which carries every filter's verdict")"
+
+echo "case: a step whose run: script reads the ci-ok payload"
+root=$(fixture carrier-payload-run)
+list_gate "$root"
+add_called_step "$root" $'      - name: Note apx\n        run: echo \'${{ inputs.ci-ok-changes }}\' | grep -q apx'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step, its run and the read" \
+  "$(contains "$out" "job called step \"Note apx\"'s run reads \${{ inputs.ci-ok-changes }}, which carries every filter's verdict")"
+
+echo "case: a step of a job of ci.yaml whose run: script reads the list"
+root=$(fixture carrier-list-ci-run)
+list_gate "$root"
+replace "$root/.github/workflows/ci.yaml" "        run: echo lint" "        run: echo '\${{ needs.changes.outputs.matched_filters }}'"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the job, its step and the read" \
+  "$(contains "$out" "job lint step \"Lint everything\"'s run reads \${{ needs.changes.outputs.matched_filters }}")"
+
+# The same reads under the other spellings GitHub reads, each of which a check that knew one
+# spelling passed: rule 23's spelling half runs over every scanned expression, not only conditions.
+# spelled_read <fixture> <file> <text> <replacement> <refusal pattern>: the list gate with <text>
+# in <file> (ci.yaml or called.yaml) replaced, refused with a line matching the pattern.
+spelled_read() {
+  root=$(fixture "$1")
+  list_gate "$root"
+  if [ "$2" = called.yaml ]; then
+    add_called_step "$root" $'      - name: Note apx\n        run: echo \'apx\''
+  fi
+  replace "$root/.github/workflows/$2" "$3" "$4"
+  run_check "$root"
+  check "fails" "$(is "$status" 1)"
+  check "names the step and the read" "$(contains "$out" "$5")"
+}
+
+echo "case: a ci.yaml step's run: reading the list as outputs['matched_filters']"
+spelled_read spelt-outputs-index ci.yaml "        run: echo lint" \
+  "        run: echo '\${{ needs.changes.outputs['matched_filters'] }}'" \
+  "job lint step \"Lint everything\"'s run names the changes job as needs\.changes\.outputs\['matched_filters'\]"
+
+echo "case: a ci.yaml step's run: reading the list through needs['changes']"
+spelled_read spelt-needs-index ci.yaml "        run: echo lint" \
+  "        run: echo '\${{ needs['changes'].outputs.matched_filters }}'" \
+  "job lint step \"Lint everything\"'s run names the changes job as needs\['changes'\]\.outputs\.matched_filters"
+
+echo "case: a ci.yaml step's run: reading every job's list through needs.*"
+spelled_read spelt-needs-star ci.yaml "        run: echo lint" \
+  "        run: echo '\${{ join(needs.*.outputs.matched_filters, ',') }}'" \
+  "job lint step \"Lint everything\"'s run reads [$]{{ join(needs\.\*\.outputs\.matched_filters, ',') }}, which carries every filter's verdict"
+
+echo "case: a called step's run: reading the list as INPUTS."
+spelled_read spelt-inputs-case called.yaml "        run: echo 'apx'" \
+  "        run: echo '\${{ INPUTS.matched-filters }}'" \
+  "job called step \"Note apx\"'s run reads an input as INPUTS\.matched-filters"
+
+echo "case: a called step's run: reading the list as inputs['...']"
+spelled_read spelt-inputs-index called.yaml "        run: echo 'apx'" \
+  "        run: echo '\${{ inputs['matched-filters'] }}'" \
+  "job called step \"Note apx\"'s run reads an input as inputs\['matched-filters'\]"
+
+echo "case: a called step's run: reading every input at once"
+spelled_read spelt-inputs-whole called.yaml "        run: echo 'apx'" \
+  "        run: echo '\${{ toJSON(inputs) }}'" \
+  "job called step \"Note apx\"'s run reads an input as inputs: this check resolves an input spelt inputs\.<name> alone"
+
+echo "case: a ci.yaml step's run: reading every job's result through needs.* passes"
+root=$(fixture spelt-needs-star-result)
+list_gate "$root"
+replace "$root/.github/workflows/ci.yaml" "        run: echo lint" "        run: echo '\${{ join(needs.*.result, ',') }}'"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+
+echo "case: two filters whose names differ only in case, beside the list"
+root=$(fixture list-gate-name-cases)
+list_gate "$root"
+printf 'EXCLUDED = excluded("APP", "a filter of that name in capitals", ["docs/readme.md"])\n' > "$root/.github/ci-gates/APP.py"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names both filters" \
+  "$(contains "$out" "the files of .github/ci-gates declare filters APP, app, one name in different cases")"
 
 # Rule 6: a generated filter keeps test files out with `!` patterns, which only
 # some-with-excludes reads as an exclusion; under `some` a `!` pattern matches every file outside
@@ -1441,8 +2674,8 @@ YAML
 echo "case: a job CI_OK_EXEMPT names passes without the ci-ok report step"
 root=$(fixture ci-ok-exempt)
 cancel_job "$root"
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'" \
-  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"cancel\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
+  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"cancel\"]'"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it checked" "$(contains "$out" 'every ci.yaml filter is computed from what its job reads (1 gates)')"
@@ -1471,8 +2704,8 @@ echo "case: a merge-group-only job with no attempt-1 term"
 root=$(fixture rerun-guard-cancel)
 cancel_job "$root"
 replace "$root/.github/workflows/ci.yaml" \
-  "    if: github.event_name == 'merge_group' && github.run_attempt == '1'" \
-  "    if: github.event_name == 'merge_group'"
+  $'  cancel:\n    if: github.event_name == \'merge_group\' && github.run_attempt == \'1\'' \
+  $'  cancel:\n    if: github.event_name == \'merge_group\''
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and the term it lacks" \
@@ -1635,12 +2868,24 @@ done
 echo "case: a job named for a required check holding the re-run term"
 root=$(fixture pr-title-rerun-guard)
 replace "$root/.github/workflows/ci.yaml" \
-  "    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'" \
+  "    if: \${{ !github.event.pull_request.draft }}" \
   "    if: (github.event_name != 'merge_group' || github.run_attempt == '1')"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "says a skipped required check passes" \
   "$(contains "$out" "job pr-title is named for a check main's ruleset requires and its if: holds a term that skips it on a re-run attempt of a merge-group run")"
+
+echo "case: pr-title skipped on a dispatch, so its check run carries the name expression's text"
+# The shape before #5231: a dispatched run skipped pr-title, and GitHub, which evaluates a skipped
+# job's name nowhere, named its check run by the expression's literal text.
+root=$(fixture pr-title-skips-dispatch)
+replace "$root/.github/workflows/ci.yaml" \
+  "    if: \${{ !github.event.pull_request.draft }}" \
+  "    if: \${{ !github.event.pull_request.draft && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the if: it must carry and why" \
+  "$(contains "$out" "job pr-title carries \`if: \${{ !github.event.pull_request.draft && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}\`: give it \`if: \${{ !github.event.pull_request.draft }}\`, so that it runs on a dispatch too")"
 
 echo "case: the verdict job holding the re-run term"
 root=$(fixture ci-ok-rerun-guard)
@@ -1653,7 +2898,7 @@ check "names the verdict and what a skip would hand the group" \
 
 echo "case: a job CI_OK_EXEMPT does not name the pr-title job"
 root=$(fixture pr-title-not-exempt)
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'" "CI_OK_EXEMPT: '[\"ci-ok\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"private-names\"]'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "asks it for the report step no exempt job carries" \
@@ -1663,8 +2908,8 @@ check "and asks the verdict to need it" \
 
 echo "case: the file has no pr-title job"
 root=$(fixture pr-title-absent)
-replace "$root/.github/workflows/ci.yaml" $'  pr-title:\n    name: ${{ github.event_name == \'workflow_dispatch\' && \'pr-title (dispatch)\' || \'pr-title\' }}\n    if: github.event_name == \'pull_request\' || github.event_name == \'merge_group\'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the pull request\'s text\n        run: echo text\n' ""
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'" "CI_OK_EXEMPT: '[\"ci-ok\"]'"
+replace "$root/.github/workflows/ci.yaml" $'  pr-title:\n    name: ${{ github.event_name == \'workflow_dispatch\' && \'pr-title (dispatch)\' || \'pr-title\' }}\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the pull request\'s text\n        run: echo text\n' ""
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"private-names\"]'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the check nothing would carry" \
@@ -1681,8 +2926,8 @@ check "names the job it would judge nothing of" \
 echo "case: the ci-ok job needs a job CI_OK_EXEMPT names"
 root=$(fixture ci-ok-needs-exempt)
 cancel_job "$root"
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'" \
-  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"cancel\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
+  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"cancel\"]'"
 replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" "    needs: [changes, app, image, lint, cancel]"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
@@ -1691,13 +2936,37 @@ check "names the exempt job and why the verdict cannot read it" \
 
 echo "case: CI_OK_EXEMPT does not name the ci-ok job"
 root=$(fixture ci-ok-not-exempt)
-replace "$root/.github/workflows/ci.yaml" "  CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'" "  CI_OK_EXEMPT: '[\"pr-title\"]'"
+replace "$root/.github/workflows/ci.yaml" "  CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "  CI_OK_EXEMPT: '[\"pr-title\", \"private-names\"]'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "says the verdict reports nothing to itself" \
   "$(contains "$out" "CI_OK_EXEMPT does not name ci-ok, which reports no verdict to itself")"
 check "and asks it for the report step no exempt job carries" \
   "$(contains "$out" "job ci-ok's last step is not \`uses: ./.github/actions/ci-ok-report\`")"
+
+echo "case: the private-names job, a required check posted on a merge group alone"
+names_name="    name: \${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || 'private-names (not run)' }}"
+names_if="    if: github.event_name == 'merge_group' && github.run_attempt == '1'"
+root=$(fixture merge-group-check-plain-name)
+replace "$root/.github/workflows/ci.yaml" "$names_name" "    name: private-names"
+run_check "$root"
+check "a plain name: fails" "$(is "$status" 1)"
+check "asks for the merge-group name" \
+  "$(contains "$out" "job private-names carries \`name: private-names\`, and private-names is a check main's ruleset requires that another workflow posts on a pull request's head")"
+root=$(fixture merge-group-check-no-attempt)
+replace "$root/.github/workflows/ci.yaml" "$names_if" "    if: github.event_name == 'merge_group'"
+run_check "$root"
+check "an if: with no attempt term: fails" "$(is "$status" 1)"
+check "asks for the merge-group if:" \
+  "$(contains "$out" "job private-names carries \`if: github.event_name == 'merge_group'\`: give it \`if: github.event_name == 'merge_group' && github.run_attempt == '1'\`")"
+check "and the re-run attempt term" \
+  "$(contains "$out" "job private-names runs on merge_group and its if: has no \`github.run_attempt == '1'\`")"
+root=$(fixture merge-group-check-absent)
+replace "$root/.github/workflows/ci.yaml" $'  private-names:\n'"$names_name"$'\n'"$names_if"$'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the tree\'s names\n        run: echo names\n' ""
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'"
+run_check "$root"
+check "no private-names job: fails" "$(is "$status" 1)"
+check "names the check nothing would carry on a merge group" "$(contains "$out" "this file has no private-names job")"
 
 echo "case: the file has no ci-ok job"
 # The job is the last of the fixture, and `replace` reads the file without its trailing newline,
@@ -1792,15 +3061,14 @@ check "with the tag step's files covered" \
 # The tag step's filter can hold a listed block: the contracts modules that the dispatch command
 # the two-build Go step runs loads, in the real repository. Those files are no declared read of
 # the step's gate, so rule 15 puts them in the untagged job's filter from the block itself. The
-# fixture's tsc program is a `bunx` on PATH that lists docs/readme.md, which is how the listing
-# reads a real one (`bunx tsc -p <project> --noEmit --listFilesOnly`).
+# fixture's program is a `bunx` on PATH that lists docs/readme.md, which is how the listing reads
+# a real one (`bunx --no-install tsgo -p <project> --noEmit --listFilesOnly`).
 # listed_tag_run <root>: a tagged job, gated on the filter tagged, whose step runs ./lib under the
 # live tag with -run, pinned whole, whose filter's listed block lists docs/ from the program
 # PROGRAMS pairs it with, and TAG_RUNS pairing the step with the app job.
 listed_tag_run() {
   local root=$1
-  replace "$root/.github/workflows/ci.yaml" '      image: ${{ steps.filter.outputs.image }}' \
-    $'      image: ${{ steps.filter.outputs.image }}\n      tagged: ${{ steps.filter.outputs.tagged }}'
+  replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" "$(every_job_output image)"$'\n'"$(every_job_output tagged)"
   replace "$root/.github/workflows/ci.yaml" '{"app": "app", "image": "image"}' \
     '{"app": "app", "image": "image", "tagged": "tagged"}'
   replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" \
@@ -1905,6 +3173,86 @@ replace "$root/.github/workflows/ci.yaml" "        run: go build ./..." \
 run_check "$root"
 check "passes" "$(is "$status" 0)"
 
+# A step whose run: is a script audited_scripts.AUDITED_SCRIPTS reads is read through that entry's
+# reading of the script, on both sides of the rule: envoy-infra-go's natslive step runs
+# packages/envoy/infra/scripts/natslive.sh, whose reading holds the go test lines that carry -tags
+# and -run, and read from the run: alone such a step runs no go test at all.
+# audited_scripts.reading_of says whether a run: is such a script, for this rule and for
+# go-test-step-expansion.py alike. These cases use that real entry - its module and its argument
+# list - so no reading is planted and the path under test is the one CI takes; no script file is
+# needed, since nothing here reads one.
+audited_step() { # audited_step <root> <the run: line> [<the step's working-directory>]
+  replace "$1/.github/workflows/ci.yaml" "        run: go build ./..." \
+    "        run: $2${3:+
+        working-directory: $3}"
+}
+echo "case: a step whose run: names an audited script is read through that entry"
+root=$(fixture tag-run-audited)
+audited_step "$root" 'scripts/natslive.sh ./core ./seed ./gcp' packages/envoy/infra
+tag_run "$root" "$entry"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "and its entry is not called stale" \
+  "$(is "$(grep -c 'which passes no -run' <<<"$out" || true)" 0)"
+echo "case: a step whose run: names an audited script, which TAG_RUNS does not name"
+root=$(fixture tag-run-audited-undeclared)
+audited_step "$root" 'scripts/natslive.sh ./core ./seed ./gcp' packages/envoy/infra
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step and the table it must be declared in" \
+  "$(contains "$out" 'image step "Build" runs only what its tag adds (-run), but no TAG_RUNS entry of .github/scripts/ci_job_reads.py names it')"
+# The script moves into its module itself, so a step may run it from the repository root, by its
+# path from there. The expansion tool reads that step; so must this rule, or a tag step run that way
+# would pass with no entry, and one with an entry would be told to drop it.
+echo "case: a step that runs an audited script from the repository root, which TAG_RUNS does not name"
+root=$(fixture tag-run-audited-from-root)
+audited_step "$root" 'packages/envoy/infra/scripts/natslive.sh ./core ./seed ./gcp'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step and the table it must be declared in" \
+  "$(contains "$out" 'image step "Build" runs only what its tag adds (-run), but no TAG_RUNS entry of .github/scripts/ci_job_reads.py names it')"
+echo "case: a step that runs an audited script from the repository root, named by an entry"
+root=$(fixture tag-run-audited-from-root-declared)
+audited_step "$root" 'packages/envoy/infra/scripts/natslive.sh ./core ./seed ./gcp'
+tag_run "$root" "$entry"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "and its entry is not called stale" \
+  "$(is "$(grep -c 'which passes no -run' <<<"$out" || true)" 0)"
+# A form no entry reads fails by name, on either side of the rule: read as if it named no script,
+# the step would run no go test the rule can see, and the entry would be called stale.
+echo "case: a step whose run: names an audited script with an argument list no entry reads"
+root=$(fixture tag-run-audited-other-arguments)
+audited_step "$root" 'scripts/natslive.sh ./core' packages/envoy/infra
+tag_run "$root" "$entry"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the entry's step and why the rule cannot read it" \
+  "$(contains "$out" 'TAG_RUNS names image step "Build", whose run: names packages/envoy/infra/scripts/natslive.sh in a form no AUDITED_SCRIPTS entry reads')"
+check "and does not call the entry stale" \
+  "$(is "$(grep -c 'drop the entry' <<<"$out" || true)" 0)"
+echo "case: the same step, which TAG_RUNS does not name"
+root=$(fixture tag-run-audited-other-arguments-undeclared)
+audited_step "$root" 'scripts/natslive.sh ./core' packages/envoy/infra
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step and why the rule cannot read it" \
+  "$(contains "$out" 'image step "Build" names packages/envoy/infra/scripts/natslive.sh in a form no AUDITED_SCRIPTS entry reads')"
+# The -run both sides look for is on a `go test` line, never elsewhere in the step's text: a
+# `--dry-run` in an echo is no selection, and a step that runs its package's tests whole needs no
+# entry.
+echo "case: a --dry-run in a step's own echo is no -run"
+root=$(fixture tag-run-dry-run-word)
+replace "$root/.github/workflows/ci.yaml" "        run: go build ./..." \
+  "        run: |
+          echo \"pass --dry-run to preview\"
+          go test -tags live -count=1 ./..."
+tag_run "$root" "$entry"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step: its go test selects nothing, so it runs the untagged tests itself" \
+  "$(contains "$out" 'TAG_RUNS names image step "Build", which passes no -run, so it runs the package.s untagged tests itself')"
+
 # A job that calls a reusable workflow keeps its gate in ci.yaml and gives its steps away, so a
 # why cites the step in the file that holds it. ci.yaml's docs job does that with docs-site.yaml.
 echo "case: a why cites a step of another workflow file"
@@ -1929,8 +3277,7 @@ check "names the step, its job and the file that does not have it" \
 # builds ./cmd/app, with the output, the ci-ok map entry and the gate that go with it.
 calls_workflow() {
   local root=$1
-  replace "$root/.github/workflows/ci.yaml" '      image: ${{ steps.filter.outputs.image }}' \
-    $'      image: ${{ steps.filter.outputs.image }}\n      suite: ${{ steps.filter.outputs.suite }}'
+  replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" "$(every_job_output image)"$'\n'"$(every_job_output suite)"
   replace "$root/.github/workflows/ci.yaml" '{"app": "app", "image": "image"}' \
     '{"app": "app", "image": "image", "suite": "suite"}'
   # The verdict job waits for every job of the file, and a job of ci.yaml carries the term that
@@ -2014,6 +3361,98 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "asks for the Run" \
   "$(contains "$out" 'job rows of .github/workflows/suite.yaml, which job suite calls step "Vet the library" runs `go vet ./lib`, which no Run of a gate in .github/ci-gates lists')"
+
+# A workflow a gate's job calls can have a second caller whose filter is EXCLUDED (the fixture's
+# image, a file of .github/ci-gates), as ci.yaml's dispatch-references calls dispatch-browser.yaml
+# beside its dispatch-browser job: that caller hands its skip to the jobs it runs, so the check
+# reads them under the gated caller alone and asks the EXCLUDED one for no Run. The second caller
+# passes no ci-ok-changes, so the called report step skips under it, as dispatch-browser.yaml's
+# does under dispatch-references.
+echo "case: a called workflow a job with an EXCLUDED filter calls too is read under the gated caller alone"
+root=$(fixture called-workflow-excluded-caller)
+calls_workflow "$root"
+replace "$root/.github/workflows/suite.yaml" "        if: always()" "        if: always() && inputs.ci-ok-changes != ''"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
+  "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"preview\"]'"
+cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
+  preview:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/suite.yaml
+YAML
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "asks the EXCLUDED caller for no Run" "$(is "$(contains "$out" 'which job preview calls')" false)"
+replace "$root/.github/workflows/suite.yaml" "        run: go build ./cmd/app" "        run: go build ./cmd/app ./other"
+run_check "$root"
+check "a package outside the gated caller's filter still fails" "$(is "$status" 1)"
+check "naming the gated caller" \
+  "$(contains "$out" 'job rows of .github/workflows/suite.yaml, which job suite calls step "Build the app" runs `go build ./cmd/app ./other`')"
+check "and not the EXCLUDED one" "$(is "$(contains "$out" 'which job preview calls')" false)"
+
+# ci.yaml's dispatch-references runs only where the run's full lane does not
+# (.github/ci-notes/ci.md#the-reference-rows-preview-job): its if: also tests the gated caller's
+# output for not being 'true'. That term holds the job back where the other filter selected its
+# own job; it reads none of that filter's paths, so it gates the job on no filter of its own and
+# the EXCLUDED caller still hands its skip to the jobs it runs. Read as a gate, the term would make
+# the check ask the preview for a Run of every go command of the called file.
+# preview_not_true <name> <term>: a fixture whose suite job calls suite.yaml, as calls_workflow
+# writes it, beside a `preview` job that CI_OK_EXEMPT names and whose if: gates on the EXCLUDED
+# image filter and also holds <term>; echoes the fixture root.
+preview_not_true() {
+  local root
+  root=$(fixture "$1")
+  calls_workflow "$root"
+  replace "$root/.github/workflows/suite.yaml" "        if: always()" "        if: always() && inputs.ci-ok-changes != ''"
+  replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" \
+    "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\", \"preview\"]'"
+  cat >> "$root/.github/workflows/ci.yaml" <<YAML
+  preview:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true' && $2 && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/suite.yaml
+YAML
+  echo "$root"
+}
+
+echo "case: an EXCLUDED caller's if: that tests the gated caller's output for not being 'true' is still read under the gated caller alone"
+root=$(preview_not_true called-workflow-excluded-caller-not-true "needs.changes.outputs.suite != 'true'")
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "asks the EXCLUDED caller for no Run" "$(is "$(contains "$out" 'which job preview calls')" false)"
+replace "$root/.github/workflows/suite.yaml" "        run: go build ./cmd/app" "        run: go build ./cmd/app ./other"
+run_check "$root"
+check "a package outside the gated caller's filter still fails" "$(is "$status" 1)"
+check "naming the gated caller" \
+  "$(contains "$out" 'job rows of .github/workflows/suite.yaml, which job suite calls step "Build the app" runs `go build ./cmd/app ./other`')"
+check "and not the EXCLUDED one" "$(is "$(contains "$out" 'which job preview calls')" false)"
+
+echo "case: a test for not being 'true' of a name the changes job writes no output for is refused"
+# needs.changes.outputs of a name the job does not write is empty on every run, so `!= 'true'`
+# always holds and the term holds nothing back; a misspelt name would read as a term that works.
+root=$(preview_not_true called-workflow-excluded-caller-not-true-misspelt "needs.changes.outputs.suitx != 'true'")
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the job, the output and why the term holds nothing back" \
+  "$(contains "$out" "job preview tests needs.changes.outputs.suitx for not being 'true', and the changes job has no output suitx, so needs.changes.outputs.suitx is empty on every run and the test always holds")"
+
+echo "case: a test for not being 'true' of an output that carries no filter, ref_is_main, passes"
+# ref_is_main is an output of the changes job that no file of .github/ci-gates declares: the term
+# reads a real value, so it is no term that always holds.
+root=$(preview_not_true called-workflow-excluded-caller-not-true-ref "needs.changes.outputs.ref_is_main != 'true'")
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "refuses no term" "$(is "$(contains "$out" 'for not being')" false)"
+
+echo "case: a test for not being 'true' of a declared filter the changes job hands on no output for is refused"
+# Declaring a filter in .github/ci-gates does not make the changes job write it: the fixture's site
+# filter, its output taken away, is declared and still empty on every run.
+root=$(preview_not_true called-workflow-excluded-caller-not-true-declared "needs.changes.outputs.site != 'true'")
+replace "$root/.github/workflows/ci.yaml" "$(every_job_output site)"$'\n' ""
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the declared filter as an output the changes job does not write" \
+  "$(contains "$out" "job preview tests needs.changes.outputs.site for not being 'true', and the changes job has no output site")"
 
 # The rule of .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # for a step's `env:` rests on this: the called file's env: and shell: reach the gate's go commands,
@@ -2173,7 +3612,7 @@ for written in "expression:\${{ inputs.job == 'tooling-checks' }}" "conjunction:
     "$(has "$out" "::error file=.github/workflows/shared.yaml::job tooling-checks of .github/workflows/shared.yaml, which jobs test, tooling-checks of .github/workflows/ci.yaml all call, carries \`if: ${written#*:}\`: give it \`if: inputs.job == 'tooling-checks'\`")"
 done
 
-# dispatch-browser.yaml's merge job reports under whichever of its two callers ran it by reading
+# dispatch-browser.yaml's merge job reports under whichever of its callers ran it by reading
 # `job:` from the input, and a shared file's jobs may do the same, since each caller passes its
 # own id there.
 echo "case: a shared workflow's report steps that read the caller's id from the input"
@@ -2199,8 +3638,7 @@ check "and says no report goes out under the caller's own id" \
 # pins that step there.
 split_callers() {
   local root=$1
-  replace "$root/.github/workflows/ci.yaml" '      image: ${{ steps.filter.outputs.image }}' \
-    $'      image: ${{ steps.filter.outputs.image }}\n      fast: ${{ steps.filter.outputs.fast }}'
+  replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" "$(every_job_output image)"$'\n'"$(every_job_output fast)"
   replace "$root/.github/workflows/ci.yaml" $'  tooling-checks:\n    needs: changes\n    if: needs.changes.outputs.app ' \
     $'  tooling-checks:\n    needs: changes\n    if: needs.changes.outputs.fast '
   replace "$root/.github/workflows/ci.yaml" '"tooling-checks": "app"' '"tooling-checks": "fast"'
@@ -2363,11 +3801,32 @@ check "and the filter takes every Go file" "$(widened app)"
 # the script is nothing this check can prove: a step can start it through another script, from
 # another directory or by a test it compiles, and a step that only names its path (to chmod or
 # lint it) starts nothing. So a write anywhere in such a job may reach the script's commands.
-# script_job <root>: script-line's Run of build.sh, its line the text alone.
+# write_build_script <root> <script>: write the common fixture script under its declared path.
+write_build_script() {
+  mkdir -p "$(dirname "$1/$2")"
+  printf '#!/bin/sh\ngo build ./cmd/app\n' > "$1/$2"
+}
+
+# script_run <source> [at() expression ...]: a Run of the fixture's build, with its citations.
+script_run() {
+  local script=$1 ref why="\"$1\""
+  shift
+  for ref in "$@"; do why+=" + \", run by \" + $ref"; done
+  printf 'run("mod", ["./cmd/app"], %s + ": go build ./cmd/app", mode="build", source="%s", text="go build ./cmd/app")' \
+    "$why" "$script"
+}
+
+# script_job <root> <script> [step...]: script-line's Run of <script>, a path from the root whose
+# file it writes, its line the text alone, its why citing each step of job app given, which rule 4
+# holds every gated step that names the script to.
 script_job() {
-  printf '#!/bin/sh\ngo build ./cmd/app\n' > "$1/build.sh"
-  replace "$1/.github/ci-gates/app.py" 'text="go test ./cmd/app ./lib"),' \
-    'text="go test ./cmd/app ./lib"), run("mod", ["./cmd/app"], "build.sh: go build ./cmd/app", mode="build", source="build.sh", text="go build ./cmd/app"),'
+  local root=$1 script=$2 step
+  local -a refs=()
+  shift 2
+  for step in "$@"; do refs+=("at(\"app\", \"$step\")"); done
+  write_build_script "$root" "$script"
+  replace "$root/.github/ci-gates/app.py" 'text="go test ./cmd/app ./lib"),' \
+    'text="go test ./cmd/app ./lib"), '"$(script_run "$script" "${refs[@]}")"','
 }
 path_write=$'      - name: Put a tool on the path of the steps after\n        run: echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"\n'
 build_step=$'      - name: Build the app\n        run: sh build.sh\n'
@@ -2376,7 +3835,7 @@ widened_by='build.sh, which job app runs, runs `go build ./cmd/app`, which this 
 
 echo "case: a write before the step that runs a script widens the script's commands"
 root=$(fixture script-write-before)
-script_job "$root"
+script_job "$root" build.sh "Build the app"
 replace "$root/.github/workflows/ci.yaml" "$report_step" "$path_write$build_step$report_step"
 run_check "$root"
 check "passes" "$(is "$status" 0)"
@@ -2384,7 +3843,7 @@ check "the report names the script's command and the write" "$(contains "$out" "
 
 echo "case: a write after the step that runs a script widens the script's commands too"
 root=$(fixture script-write-after)
-script_job "$root"
+script_job "$root" build.sh "Build the app"
 replace "$root/.github/workflows/ci.yaml" "$report_step" "$build_step$path_write$report_step"
 run_check "$root"
 check "passes" "$(is "$status" 0)"
@@ -2393,23 +3852,23 @@ check "the report names the script's command and the write, since a later step m
 
 echo "case: a write anywhere in a job no step of which names the script widens the script's commands"
 root=$(fixture script-write-unnamed)
-script_job "$root"
+script_job "$root" build.sh
 replace "$root/.github/workflows/ci.yaml" "$report_step" "$path_write$report_step"
 run_check "$root"
 check "passes" "$(is "$status" 0)"
 check "the report names the script's command and the write" "$(contains "$out" "$widened_by")"
 
-# Jobs that start the script again after a write, in a form no step's text shows as a start of it:
-# through a wrapper script that runs it, or by a cd into its directory and a start by its name
-# there. The write comes after the job's plain start of the script, or after a step that only
-# names its path. The check reads neither the wrapper nor the cd: it widens because it reads every
-# step of the job, which is the only reading that does not miss such a start.
+# Jobs that start the script again after a write: through a wrapper script that runs it, or by a
+# cd into its directory and a start by its name there. The write comes after the job's plain
+# start of the script, or after a step that only names its path. The check reads neither the
+# wrapper nor the cd: it widens because it reads every step of the job, which is the only reading
+# that does not miss such a start.
 wrap_step=$'      - name: Build through the wrapper\n        run: sh wrap.sh\n'
 chmod_step=$'      - name: Make the script executable\n        run: chmod +x build.sh\n'
 
 echo "case: a write after the script's start, then a start through a wrapper script, widens the script's commands"
 root=$(fixture script-start-wrapper)
-script_job "$root"
+script_job "$root" build.sh "Build the app"
 printf '#!/bin/sh\nsh build.sh\n' > "$root/wrap.sh"
 replace "$root/.github/workflows/ci.yaml" "$report_step" "$build_step$path_write$wrap_step$report_step"
 run_check "$root"
@@ -2417,10 +3876,7 @@ check "the report names the script's command and the write" "$(contains "$out" "
 
 echo "case: a write after the script's start, then a start from the script's own directory, widens the script's commands"
 root=$(fixture script-start-cd)
-mkdir -p "$root/scripts"
-printf '#!/bin/sh\ngo build ./cmd/app\n' > "$root/scripts/build.sh"
-replace "$root/.github/ci-gates/app.py" 'text="go test ./cmd/app ./lib"),' \
-  'text="go test ./cmd/app ./lib"), run("mod", ["./cmd/app"], "scripts/build.sh: go build ./cmd/app", mode="build", source="scripts/build.sh", text="go build ./cmd/app"),'
+script_job "$root" scripts/build.sh "Build the app" "Build the app from its directory"
 replace "$root/.github/workflows/ci.yaml" "$report_step" \
   $'      - name: Build the app\n        run: sh scripts/build.sh\n'"$path_write"$'      - name: Build the app from its directory\n        run: cd scripts && ./build.sh\n'"$report_step"
 run_check "$root"
@@ -2429,7 +3885,7 @@ check "the report names the script's command and the write" \
 
 echo "case: a write after a step that only names the script, then a start through a wrapper script, widens the script's commands"
 root=$(fixture script-mention-wrapper)
-script_job "$root"
+script_job "$root" build.sh "Make the script executable"
 printf '#!/bin/sh\nsh build.sh\n' > "$root/wrap.sh"
 replace "$root/.github/workflows/ci.yaml" "$report_step" "$chmod_step$path_write$wrap_step$report_step"
 run_check "$root"
@@ -2440,7 +3896,7 @@ check "the report names the script's command and the write" "$(contains "$out" "
 # file, so the filter selects mod/other/other.go with the rest.
 echo "case: a GOFLAGS write after a step that only names the script widens the job's filter to the file it compiles"
 root=$(fixture script-mention-goflags)
-script_job "$root"
+script_job "$root" build.sh "Make the script executable"
 printf '#!/bin/sh\nsh build.sh\n' > "$root/wrap.sh"
 printf '//go:build probe\n\npackage main\n\nimport _ "example.com/m/other"\n' > "$root/mod/cmd/app/probe.go"
 replace "$root/.github/workflows/ci.yaml" "$report_step" \
@@ -2455,9 +3911,13 @@ check "and the filter selects the file the tagged build compiles" "$(contains "$
 echo "case: every job of the called workflow is read whole, one that runs nothing of the script's among them"
 root=$(fixture called-script-other-job)
 called_input_gate "$root"
-printf '#!/bin/sh\ngo build ./cmd/app\n' > "$root/build.sh"
-replace "$root/.github/ci-gates/called.app.py" 'text="go test ./lib"),' \
-  'text="go test ./lib"), run("mod", ["./cmd/app"], "build.sh: go build ./cmd/app", mode="build", source="build.sh", text="go build ./cmd/app"),'
+write_build_script "$root" build.sh
+cat > "$root/.github/ci-gates/called.py" <<PY
+CALLED = ".github/workflows/called.yaml"
+GATE = gate("app", "called", runs=[
+    $(script_run build.sh 'at("called", "Build the app", CALLED)'),
+], workflow=CALLED)
+PY
 replace "$root/.github/workflows/called.yaml" "$report_step" "$build_step$report_step"
 run_check "$root"
 check "passes while no job of the file writes the path" "$(is "$status" 0)"
@@ -2467,6 +3927,583 @@ replace "$root/.github/workflows/called.yaml" "  called:" \
 run_check "$root"
 check "and widens it once another job of the file writes the path" \
   "$(contains "$out" 'build.sh, which job called runs, runs `go build ./cmd/app`, which this check does not reduce (step "Put a tool on the path of the steps after" runs `$GITHUB_PATH`, which every later step inherits)')"
+
+# Each filter that can skip a step must cover what the step's declared script compiles.
+# A Run of that script in a gate of that filter must cite the step.
+again_step=$'      - name: Build the app again\n        run: sh build.sh -v\n'
+script_refusal='a script a Run of .github/ci-gates lists go commands of'
+
+# script_step_address <workflow> <job> <step> <script> [caller]: the start of a rule 4 error.
+script_step_address() {
+  local path=$1 job=$2 step=$3 script=$4 caller=${5:-}
+  if [ -n "$caller" ] && [ "$job" != "$caller" ]; then
+    job="$job of $path, which job $caller calls"
+  fi
+  printf '::error file=%s::job %s step "%s" runs %s' "$path" "$job" "$step" "$script"
+}
+
+# uncited_refusal <workflow> <job> <step> <script> <filter> [caller]: a gate lacks the step's citation.
+uncited_refusal() {
+  local path=$1 job=$2 step=$3 script=$4 filter=$5 caller=${6:-}
+  printf '%s, %s, but no Run of it in gate %s on job %s, which gates this step, cites the step' \
+    "$(script_step_address "$path" "$job" "$step" "$script" "$caller")" "$script_refusal" "$filter" "${caller:-$job}"
+}
+
+ci_path=.github/workflows/ci.yaml
+called_path=.github/workflows/called.yaml
+called_build_address=$(script_step_address "$called_path" called "Build the app" build.sh)
+undeclared="^$(uncited_refusal "$ci_path" app "Build the app again" build.sh app)"
+
+echo "case: a second step starts a script the table declares for one step"
+root=$(fixture script-step-undeclared)
+script_job "$root" build.sh "Build the app"
+replace "$root/.github/workflows/ci.yaml" "$report_step" "$build_step$again_step$report_step"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, the job, the step and the script" "$(contains "$out" "$undeclared")"
+check "and not the step the Run cites" "$(is "$(contains "$out" 'step "Build the app" runs build.sh, a script')" false)"
+replace "$root/.github/ci-gates/app.py" "$(script_run build.sh 'at("app", "Build the app")')" \
+  "$(script_run build.sh 'at("app", "Build the app")' 'at("app", "Build the app again")')"
+run_check "$root"
+check "passes once the Run cites it too" "$(is "$status" 0)"
+
+# Both a longer word ending in the script path and a shorter word after a cd name the script.
+# The working directory is not part of the name test.
+echo "case: a step names the script from its working directory, or by its name after a cd"
+root=$(fixture script-step-forms)
+script_job "$root" scripts/build.sh "Build the app"
+replace "$root/.github/workflows/ci.yaml" "$report_step" \
+  $'      - name: Build the app\n        run: sh scripts/build.sh\n      - name: Build the app from mod\n        run: sh ../scripts/build.sh\n        working-directory: mod\n      - name: Build the app from its directory\n        run: cd scripts && ./build.sh\n'"$report_step"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step that runs it from its working directory" \
+  "$(contains "$out" "$(uncited_refusal "$ci_path" app "Build the app from mod" scripts/build.sh app)")"
+check "and the step that runs it by its name after a cd" \
+  "$(contains "$out" "$(uncited_refusal "$ci_path" app "Build the app from its directory" scripts/build.sh app)")"
+
+# The text is never parsed, so a step that names the script only to chmod it is held like a start.
+echo "case: a step that only names the script is held to a citation too"
+root=$(fixture script-step-chmod)
+script_job "$root" build.sh "Build the app"
+replace "$root/.github/workflows/ci.yaml" "$report_step" "$chmod_step$build_step$report_step"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step" \
+  "$(contains "$out" "$(uncited_refusal "$ci_path" app "Make the script executable" build.sh app)")"
+
+# A Run of the script in another job's gate holds that gate's filter, not the one that can skip
+# this step, so it does not declare the step though its why cites it.
+echo "case: the only Run that cites the step is in a gate on another job"
+root=$(fixture script-step-other-gate)
+called_input_gate "$root"
+write_build_script "$root" build.sh
+replace "$root/.github/ci-gates/called.app.py" 'text="go test ./lib"),' \
+  'text="go test ./lib"), '"$(script_run build.sh 'at("app", "Build the app")')"','
+replace "$root/.github/workflows/ci.yaml" "$report_step" "$build_step$report_step"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step and the gate that gates it" \
+  "$(contains "$out" "$(uncited_refusal "$ci_path" app "Build the app" build.sh app)")"
+
+# Which filters gate a step is read off the workflow: called.yaml's build step has no if: of its
+# own and runs under the calling job's if: on app. A Run of the script in a gate of app on that
+# job declares it, whichever step that gate names, since that gate's reads are what filter app is
+# held to.
+echo "case: a step a filter gates through its caller alone"
+root=$(fixture script-step-caller-gated)
+called_input_gate "$root"
+write_build_script "$root" build.sh
+replace "$root/.github/workflows/called.yaml" "$report_step" "$build_step$report_step"
+replace "$root/.github/ci-gates/called.app.py" 'text="go test ./lib"),' \
+  'text="go test ./lib"), '"$(script_run build.sh 'at("called", "Build the app again", CALLED)')"','
+add_called_step "$root" $'      - name: Build the app again\n        run: echo again'
+run_check "$root"
+check "fails while the Run cites another step" "$(is "$status" 1)"
+check "names the step and the gate of app on its job" \
+  "$(contains "$out" "^$(uncited_refusal "$called_path" called "Build the app" build.sh app)")"
+replace "$root/.github/ci-gates/called.app.py" 'at("called", "Build the app again", CALLED)' 'at("called", "Build the app", CALLED)'
+run_check "$root"
+check "passes once a Run of app's gate on that job cites it" "$(is "$status" 0)"
+
+# A citation counts whole: long+ci.yaml's step of the same job and name is another step, and a
+# `+` can stand before a file name's end as any other character can.
+echo "case: the Run cites a step of the same name in another workflow whose name ends in the step's"
+root=$(fixture script-step-longer-file)
+cat > "$root/.github/workflows/long+ci.yaml" <<'YAML'
+name: Long
+on: workflow_dispatch
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Build the app
+        run: echo build
+YAML
+write_build_script "$root" build.sh
+replace "$root/.github/ci-gates/app.py" 'text="go test ./cmd/app ./lib"),' \
+  'text="go test ./cmd/app ./lib"), '"$(script_run build.sh 'at("app", "Build the app", ".github/workflows/long+ci.yaml")')"','
+replace "$root/.github/ci-gates/app.py" 'Read(".github/workflows/ci.yaml", "a job reads its own definition")' \
+  'Read(".github/workflows/ci.yaml", "a job reads its own definition, " + at("app", "Build the app") + " among it")'
+replace "$root/.github/workflows/ci.yaml" "$report_step" "$build_step$report_step"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step of ci.yaml" \
+  "$(contains "$out" "^$(uncited_refusal "$ci_path" app "Build the app" build.sh app)")"
+
+# shared_callers <root> <a filter> <b filter>: shared.yaml, whose work job runs build.sh behind
+# `if: inputs.enabled == 'true'`, called by ci.yaml's called-a and called-b; each caller's if:
+# tests the filter given ("" for none: the job runs on every change), and passes 'true' for
+# enabled. Each also has the job of shared.yaml named for it, which a file two jobs call needs.
+shared_callers() {
+  local root=$1 caller filter if
+  write_build_script "$root" build.sh
+  {
+    printf 'name: Shared\non:\n  workflow_call:\n    inputs:\n      job:\n        type: string\n        required: true\n      enabled:\n        type: string\n        required: true\n      ci-ok-changes:\n        type: string\n        required: true\njobs:\n'
+    for caller in called-a called-b; do
+      printf '  %s:\n    if: inputs.job == '"'"'%s'"'"'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Say which caller\n        run: echo %s\n' "$caller" "$caller" "$caller"
+      printf '      - name: Report ci-ok when this job decides a merge-group run\n        if: always()\n        uses: ./.github/actions/ci-ok-report\n        with:\n          job: %s\n          changes: ${{ inputs.ci-ok-changes }}\n          job-status: ${{ job.status }}\n' "$caller"
+    done
+    printf '  work:\n    if: inputs.enabled == '"'"'true'"'"'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Build the app\n        run: sh build.sh\n'
+  } > "$root/.github/workflows/shared.yaml"
+  local selected="" always=""
+  for caller in called-a called-b; do
+    [ "$caller" = called-a ] && filter=$2 || filter=$3
+    if [ -n "$filter" ]; then
+      if="needs.changes.outputs.$filter == 'true' && "
+      selected+=", \"$caller\": \"$filter\""
+    else
+      if=""
+      always+=", \"$caller\""
+    fi
+    printf '  %s:\n    needs: changes\n    if: %s(github.event_name != '"'"'merge_group'"'"' || github.run_attempt == '"'"'1'"'"')\n    uses: ./.github/workflows/shared.yaml\n    with:\n      job: %s\n      enabled: '"'"'true'"'"'\n      ci-ok-changes: ${{ toJSON(needs.changes) }}\n' \
+      "$caller" "$if" "$caller" >> "$root/.github/workflows/ci.yaml"
+  done
+  replace "$root/.github/workflows/ci.yaml" "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\"}'" \
+    "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\"$selected}'"
+  replace "$root/.github/workflows/ci.yaml" "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"]'" \
+    "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"$always]'"
+  replace "$root/.github/workflows/ci.yaml" "needs: [changes, app, image, lint]" "needs: [changes, app, image, lint, called-a, called-b]"
+}
+
+# shared_gate <root> <job> <runs>: a gate of filter app on ci.yaml's <job>, holding <runs>, in a
+# gate file of its own, which a later call replaces.
+shared_gate() {
+  printf 'GATE = gate("app", "%s", runs=[%s], workflow=".github/workflows/shared.yaml")\n' "$2" "$3" \
+    > "$1/.github/ci-gates/$2.py"
+}
+shared_run=$(script_run build.sh 'at("work", "Build the app", ".github/workflows/shared.yaml")')
+shared_refusal="^$(script_step_address .github/workflows/shared.yaml work "Build the app" build.sh called-a), $script_refusal"
+
+# A job of a workflow two ci.yaml jobs call runs under each, gated by what that caller passes:
+# shared.yaml's work job runs build.sh under called-a, which runs on every change and passes
+# 'true', and under called-b, which passes the app output and whose gate declares the step.
+echo "case: a job two callers run is gated under each by that caller's own value"
+root=$(fixture script-step-two-callers)
+shared_callers "$root" "" app
+replace "$root/.github/workflows/ci.yaml" $'      job: called-b\n      enabled: \'true\'' \
+  $'      job: called-b\n      enabled: ${{ needs.changes.outputs.app }}'
+# The ordinary app job does not select cmd/app in this fixture. Only the caller's script does.
+replace "$root/.github/ci-gates/app.py" \
+  $'["./cmd/app", "./lib"], at("app", "Test the app") + ": go test ./cmd/app ./lib", step="Test the app",\n        text="go test ./cmd/app ./lib"' \
+  $'["./lib"], at("app", "Test the app") + ": go test ./lib", step="Test the app",\n        text="go test ./lib"'
+replace "$root/.github/workflows/ci.yaml" 'run: go test ./cmd/app ./lib' 'run: go test ./lib'
+shared_gate "$root" called-b "$shared_run"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "and reports the gated caller under filter app" \
+  "$(contains "$out" '^report: called-b: [0-9][0-9]* files (filter app)$')"
+run_generate "$root"
+check "generates filters" "$(is "$status" 0)"
+check "and holds the gated caller's filter to what the script compiles" \
+  "$(contains "$(filter_of app)" '^mod/cmd/\*\*$')"
+replace "$root/.github/workflows/ci.yaml" $'      job: called-a\n      enabled: \'true\'' \
+  $'      job: called-a\n      enabled: ${{ needs.changes.outputs.app }}'
+run_check "$root"
+check "fails once the always-run caller passes the app output too" "$(is "$status" 1)"
+check "naming the step under that caller" \
+  "$(contains "$out" "$shared_refusal, and filter app gates the step, but no gate of .github/ci-gates covers it")"
+
+# The other way round: called-b's if: tests image, which EXCLUDED leaves to another check, and it
+# passes the image output for enabled, so the work job's own if: names image too; called-a's
+# if: tests app, and it passes 'true'. The work job is that other check's under called-b alone;
+# under called-a the app filter gates it, and the app gate on called-a cites no Run of build.sh.
+echo "case: a job two callers run, one of them gated on an EXCLUDED filter"
+root=$(fixture script-step-excluded-caller)
+shared_callers "$root" app image
+replace "$root/.github/workflows/ci.yaml" $'      job: called-b\n      enabled: \'true\'' \
+  $'      job: called-b\n      enabled: ${{ needs.changes.outputs.image }}'
+shared_gate "$root" called-a ""
+script_job "$root" build.sh "Build the app"
+replace "$root/.github/workflows/ci.yaml" "$report_step" "$build_step$report_step"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the step under the caller the app filter gates" \
+  "$(contains "$out" "^$(uncited_refusal .github/workflows/shared.yaml work "Build the app" build.sh app called-a)")"
+check "and not under the EXCLUDED one" "$(is "$(contains "$out" 'which job called-b calls step "Build the app" runs build.sh')" false)"
+shared_gate "$root" called-a "$shared_run"
+run_check "$root"
+check "passes once that gate's Run cites the step" "$(is "$status" 0)"
+
+# lint is gated by no filter: it runs on every change, so what its step compiles is held to none.
+echo "case: a step of a job no gate gates starts the script undeclared"
+root=$(fixture script-step-ungated)
+script_job "$root" build.sh
+replace "$root/.github/workflows/ci.yaml" "        run: echo lint" "        run: sh build.sh"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+
+# Action inputs can contain commands even when the step itself has no run: text.
+echo "case: a step names a script in an action's with: value"
+root=$(fixture script-step-with)
+script_job "$root" build.sh "Build the app"
+replace "$root/.github/workflows/ci.yaml" "$report_step" \
+  "$build_step"$'      - name: Build the app again\n        uses: example/retry@v1\n        with:\n          command: sh build.sh -v\n'"$report_step"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step that passes the value" "$(contains "$out" "$undeclared")"
+
+# Match path endings in both directions, without resolving variables or directories.
+forced_script=packages/envoy/scripts/forced-order.sh
+for word in scripts/forced-order.sh ./forced-order.sh '$GITHUB_WORKSPACE/packages/envoy/scripts/forced-order.sh'; do
+  echo "case: $word names $forced_script"
+  root=$(fixture "script-word-forced-${word//\//_}")
+  script_job "$root" "$forced_script"
+  replace "$root/.github/workflows/ci.yaml" "$report_step" \
+    $'      - name: Run the forced-order tests\n        run: |\n          "'"$word"$'"\n'"$report_step"
+  run_check "$root"
+  check "fails for an undeclared step (exit $status, expected 1)" "$(is "$status" 1)"
+  check "names the workflow, job, step, script and filter" \
+    "$(has "$out" "$(uncited_refusal "$ci_path" app "Run the forced-order tests" "$forced_script" app)")"
+done
+
+# Neither a shared basename in another directory nor a suffix inside a basename is a match.
+rig_script=packages/pi-legion/scripts/skill-scenarios/rig.sh
+for word in scripts/e2e/lib/rig.sh namespace-rig.sh; do
+  echo "case: $word does not name $rig_script"
+  root=$(fixture "script-word-rig-${word//\//_}")
+  script_job "$root" "$rig_script"
+  replace "$root/.github/workflows/ci.yaml" "$report_step" \
+    $'      - name: Run the other rig\n        run: '"$word"$'\n'"$report_step"
+  run_check "$root"
+  check "passes because the word names no declared script" "$(is "$status" 0)"
+done
+
+for script_and_word in 'scripts/build.sh ts/build.sh' 'build.sh rebuild.sh'; do
+  read -r script word <<<"$script_and_word"
+  echo "case: $word does not name $script without a / boundary"
+  root=$(fixture "script-word-boundary-${word//\//_}")
+  script_job "$root" "$script"
+  replace "$root/.github/workflows/ci.yaml" "$report_step" \
+    $'      - name: Name another build script\n        run: sh '"$word"$'\n'"$report_step"
+  run_check "$root"
+  check "passes because the word names no declared script" "$(is "$status" 0)"
+done
+
+separator_case=0
+for command in 'X=build.sh' 'true;build.sh' 'true&&build.sh' 'true|build.sh' \
+    '(build.sh)' 'cat<build.sh' 'echo>build.sh' "sh 'build.sh'"; do
+  echo "case: a separator exposes build.sh in $command"
+  separator_case=$((separator_case + 1))
+  root=$(fixture "script-word-separator-$separator_case")
+  script_job "$root" build.sh "Build the app"
+  replace "$root/.github/workflows/ci.yaml" "$report_step" \
+    "$build_step"$'      - name: Name the script after splitting\n        run: |\n          '"$command"$'\n'"$report_step"
+  run_check "$root"
+  check "fails" "$(is "$status" 1)"
+  check "names the workflow, job, step, script and filter" \
+    "$(has "$out" "$(uncited_refusal "$ci_path" app "Name the script after splitting" build.sh app)")"
+done
+
+# script_output <ci.yaml> <filter>: a changes output in the same form as the existing outputs.
+script_output() {
+  local line
+  line=$(every_job_output image)
+  replace "$1" "$line" "$(every_job_output "$2")"$'\n'"$line"
+}
+
+# script_caller <root> <caller> <filter> <script>: mirror ci.yaml's reusable job gate.
+# A Run declares the script for one step only, so a second step needs its own citation.
+script_caller() {
+  local root=$1 caller=$2 filter=$3 script=$4
+  local ci="$root/.github/workflows/ci.yaml" path=".github/workflows/ci-job-$2.yaml"
+  script_output "$ci" "$filter"
+  replace "$ci" "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\"}'" \
+    "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\", \"$caller\": \"$filter\"}'"
+  replace "$ci" "needs: [changes, app, image, lint]" "needs: [changes, app, image, lint, $caller]"
+  cat >> "$ci" <<YAML
+  $caller:
+    needs: changes
+    if: needs.changes.outputs.$filter == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./$path
+    with:
+      ci-ok-changes: \${{ toJSON(needs.changes) }}
+YAML
+  cat > "$root/$path" <<YAML
+name: $caller
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        type: string
+        required: true
+jobs:
+  $caller:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run the declared script
+        run: sh $script
+$report_step
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: $caller
+          changes: \${{ inputs.ci-ok-changes }}
+          job-status: \${{ job.status }}
+YAML
+  write_build_script "$root" "$script"
+  cat > "$root/.github/ci-gates/$caller.py" <<PY
+CALLED = "$path"
+GATE = gate("$filter", "$caller", runs=[
+    $(script_run "$script" "at(\"$caller\", \"Run the declared script\", CALLED)"),
+], workflow=CALLED)
+PY
+}
+
+# Check the complete address of a step in a reusable workflow, including its caller and filter.
+check_undeclared_script() {
+  local caller=$1 job=$2 step=$3 script=$4 filter=$5
+  local path=".github/workflows/ci-job-$caller.yaml"
+  check "names $job, its workflow, step, script and filter $filter" \
+    "$(has "$out" "$(uncited_refusal "$path" "$job" "$step" "$script" "$filter" "$caller")")"
+}
+
+ceiling_script=.github/scripts/pg-connection-ceiling.sh
+ceiling_step="Check the service allows this lane's Dispatch processes"
+# Each Envoy Go lane has an unconditional ceiling step inside the reusable workflow.
+# Only the envoy-go caller's condition gates these steps.
+for job in envoy-go-alone envoy-go-race-impossible envoy-go-skips envoy-go-natslive; do
+  echo "case: $job has an undeclared pg-connection-ceiling.sh step"
+  root=$(fixture "script-step-$job")
+  script_caller "$root" envoy-go envoy_go "$ceiling_script"
+  cat >> "$root/.github/workflows/ci-job-envoy-go.yaml" <<YAML
+  $job:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: $ceiling_step
+        run: $ceiling_script "\${{ job.services.postgres.id }}"
+YAML
+  run_check "$root"
+  check "fails for an undeclared step (exit $status, expected 1)" "$(is "$status" 1)"
+  check_undeclared_script envoy-go "$job" "$ceiling_step" "$ceiling_script" envoy_go
+done
+
+# The same-build job's condition reads the second changes output through the caller's input.
+# Both filters must have a Run that cites its ceiling step.
+echo "case: dispatch-two-builds-same has an undeclared pg-connection-ceiling.sh step"
+root=$(fixture script-step-dispatch-two-builds-same)
+script_caller "$root" dispatch-two-builds dispatch_two_builds "$ceiling_script"
+script_output "$root/.github/workflows/ci.yaml" dispatch_two_builds_go
+cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
+      dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
+YAML
+path=.github/workflows/ci-job-dispatch-two-builds.yaml
+replace "$root/$path" '    inputs:' $'    inputs:\n      dispatch_two_builds_go:\n        type: string\n        required: true'
+replace "$root/$path" "$report_step" \
+  $'      - name: Run the two-build Go tests\n        if: inputs.dispatch_two_builds_go == \'true\'\n        run: echo testing\n'"$report_step"
+cat > "$root/.github/ci-gates/dispatch-two-builds.dispatch_two_builds_go.py" <<'PY'
+GATE = gate("dispatch_two_builds_go", "dispatch-two-builds", step="Run the two-build Go tests",
+            workflow=".github/workflows/ci-job-dispatch-two-builds.yaml")
+PY
+cat >> "$root/$path" <<YAML
+  dispatch-two-builds-same:
+    if: github.event_name == 'merge_group' && inputs.dispatch_two_builds_go == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: $ceiling_step
+        run: $ceiling_script "\${{ job.services.postgres.id }}"
+YAML
+run_check "$root"
+check "fails for an undeclared step (exit $status, expected 1)" "$(is "$status" 1)"
+check_undeclared_script dispatch-two-builds dispatch-two-builds-same "$ceiling_step" "$ceiling_script" dispatch_two_builds
+check_undeclared_script dispatch-two-builds dispatch-two-builds-same "$ceiling_step" "$ceiling_script" dispatch_two_builds_go
+
+# The extra version is a new step even though a Run already cites another use of the same script.
+echo "case: envoy-go-race-legs has an undeclared forced-order.sh step for NATS 2.15.3"
+root=$(fixture script-step-forced-order-nats)
+script_caller "$root" envoy-go-race envoy_go_race "$forced_script"
+forced_step="Forced-order tests on the hooked nats-server v2.15.3"
+cat >> "$root/.github/workflows/ci-job-envoy-go-race.yaml" <<YAML
+  envoy-go-race-legs:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      matrix:
+        leg: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: $forced_step
+        if: matrix.leg == 6
+        run: scripts/forced-order.sh -server 2.15.3 ./internal/testnats/hooktest/
+        working-directory: packages/envoy
+YAML
+run_check "$root"
+check "fails for an undeclared step (exit $status, expected 1)" "$(is "$status" 1)"
+check_undeclared_script envoy-go-race envoy-go-race-legs "$forced_step" "$forced_script" envoy_go_race
+
+# Read through nested composite steps. A missing action contributes no text, and a cycle must
+# not prevent the reader from reaching the following run: step.
+echo "case: a step starts the script through a composite action of the repository"
+root=$(fixture script-step-action)
+script_job "$root" build.sh "Build the app"
+mkdir -p "$root/.github/actions/build" "$root/.github/actions/inner"
+cat > "$root/.github/actions/build/action.yml" <<'YAML'
+name: Build
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/missing
+    - uses: ./.github/actions/inner
+YAML
+cat > "$root/.github/actions/inner/action.yaml" <<'YAML'
+name: Inner build
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/build/
+    - shell: bash
+      run: sh build.sh -v
+YAML
+replace "$root/.github/workflows/ci.yaml" "$report_step" \
+  "$build_step"$'      - name: Build through the action\n        uses: ./.github/actions/build\n'"$report_step"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step that uses the action" \
+  "$(contains "$out" "^$(uncited_refusal "$ci_path" app "Build through the action" build.sh app)")"
+replace "$root/.github/ci-gates/app.py" "$(script_run build.sh 'at("app", "Build the app")')" \
+  "$(script_run build.sh 'at("app", "Build the app")' 'at("app", "Build through the action")')"
+run_check "$root"
+check "passes once the Run cites that step" "$(is "$status" 0)"
+
+# A step's walk reads each local action once: in a chain of 30 actions that each use the next
+# twice, a walk that read an action again on each path would read the last one 2^29 times.
+echo "case: a chain of 30 composite actions each uses the next twice"
+root=$(fixture script-step-action-chain)
+script_job "$root" build.sh "Build the app"
+for ((action=1; action<=30; action++)); do
+  action_dir="$root/.github/actions/build-$action"
+  mkdir -p "$action_dir"
+  {
+    printf 'name: Build %s\nruns:\n  using: composite\n  steps:\n' "$action"
+    if ((action < 30)); then
+      printf '    - uses: ./.github/actions/build-%s\n    - uses: ./.github/actions/build-%s\n' \
+        "$((action + 1))" "$((action + 1))"
+    else
+      printf '    - shell: bash\n      run: sh build.sh -v\n'
+    fi
+  } > "$action_dir/action.yml"
+done
+replace "$root/.github/workflows/ci.yaml" "$report_step" \
+  "$build_step"$'      - name: Build through the action chain\n        uses: ./.github/actions/build-1\n'"$report_step"
+# The bound leaves the check its ordinary time many times over, and a walk of 2^29 paths none.
+set +e
+out=$(timeout 120s "$root/.github/scripts/check-ci-filters.sh" 2>&1)
+status=$?
+set -e
+check "fails before the 120s timeout (exit $status, expected 1)" "$(is "$status" 1)"
+check "names the step that uses the first action" \
+  "$(contains "$out" "^$(uncited_refusal "$ci_path" app "Build through the action chain" build.sh app)")"
+
+echo "case: a step uses an action outside the repository"
+root=$(fixture script-step-action-outside)
+script_job "$root" build.sh "Build the app"
+mkdir "$work/outside-action"
+cat > "$work/outside-action/action.yml" <<'YAML'
+name: Outside build
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: sh build.sh
+YAML
+replace "$root/.github/workflows/ci.yaml" "$report_step" \
+  "$build_step"$'      - name: Use an action outside the repository\n        uses: ./../outside-action\n'"$report_step"
+run_check "$root"
+check "passes without reading the outside action" "$(is "$status" 0)"
+
+# A step two filters gate - its caller's on app and its own on build - must be cited by a Run in a
+# gate of each, since either can skip it: dispatch-two-builds-same's ceiling step is one.
+echo "case: a step two filters gate, cited by a Run of one gate alone"
+root=$(fixture script-step-two-filters)
+called_input_gate "$root"
+write_build_script "$root" build.sh
+script_output "$root/.github/workflows/ci.yaml" build
+replace "$root/.github/workflows/called.yaml" $'    inputs:\n      app:' $'    inputs:\n      build:\n        type: string\n        required: true\n      app:'
+replace "$root/.github/workflows/called.yaml" "$report_step" \
+  $'      - name: Build the app\n        if: inputs.build == \'true\'\n        run: sh build.sh\n'"$report_step"
+replace "$root/.github/workflows/ci.yaml" '      app: ${{ needs.changes.outputs.app }}' \
+  $'      app: ${{ needs.changes.outputs.app }}\n      build: ${{ needs.changes.outputs.build }}'
+called_build_run=$(script_run build.sh 'at("called", "Build the app", CALLED)')
+printf 'CALLED = ".github/workflows/called.yaml"\nGATE = gate("build", "called", runs=[%s], step="Build the app", workflow=CALLED)\n' \
+  "$called_build_run" > "$root/.github/ci-gates/called.build.py"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step and the filter whose gate cites it nowhere" \
+  "$(contains "$out" "^$(uncited_refusal "$called_path" called "Build the app" build.sh app), so filter app, which can skip the step")"
+check "and not the filter whose gate does" "$(is "$(contains "$out" 'in gate build on job called')" false)"
+replace "$root/.github/ci-gates/called.app.py" $'        text="go test ./lib"),\n], step="Test the library"' \
+  $'        text="go test ./lib"),\n    '"$called_build_run"$',\n], step="Test the library"'
+run_check "$root"
+check "passes once a Run of each gate cites it" "$(is "$status" 0)"
+
+# A citation names a step by its name, id, uses: or run: text; one that two steps of the job
+# answer to declares neither.
+echo "case: two steps of a job share the name the Run cites"
+root=$(fixture script-step-shared-name)
+script_job "$root" build.sh "Build the app"
+replace "$root/.github/workflows/ci.yaml" "$report_step" \
+  $'      - name: Build the app\n        id: build-one\n        run: sh build.sh\n      - name: Build the app\n        id: build-two\n        run: sh build.sh -v\n'"$report_step"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the shared citation" \
+  "$(contains "$out" 'step "Build the app" runs build.sh, and a Run of it in gate app on job app cites the step only as "Build the app", which more than one step of the job answers to')"
+replace "$root/.github/ci-gates/app.py" "$(script_run build.sh 'at("app", "Build the app")')" \
+  "$(script_run build.sh 'at("app", "build-one")' 'at("app", "build-two")')"
+run_check "$root"
+check "passes once the Run cites each by its id" "$(is "$status" 0)"
+
+# Which filter a step's if: names is read in both shapes a gate takes: an output tested as
+# `== 'true'`, and the changes job's list of matched filters read with contains(). The image
+# filter gates the step, but its gate belongs to a different job.
+for shape in output list; do
+  echo "case: a step gated on a filter its gate reads as an $shape"
+  root=$(fixture "script-step-gate-$shape")
+  called_input_gate "$root"
+  write_build_script "$root" build.sh
+  # image becomes a gated filter, of the image job alone, so no gate of it is on job called.
+  replace "$root/.github/workflows/ci.yaml" "        run: go build ./..." "        run: echo build"
+  printf 'GATE = gate("image", "image", reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")])\n' \
+    > "$root/.github/ci-gates/image.py"
+  if [ "$shape" = output ]; then
+    condition="inputs.image == 'true'"
+    passed='      image: ${{ needs.changes.outputs.image }}'
+  else
+    condition="inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '\"image\"')"
+    passed=$'      changes-result: ${{ needs.changes.result }}\n      matched-filters: ${{ needs.changes.outputs.matched_filters }}'
+  fi
+  replace "$root/.github/workflows/called.yaml" $'    inputs:\n      app:' \
+    $'    inputs:\n      image:\n        type: string\n        required: false\n        default: ""\n      matched-filters:\n        type: string\n        required: false\n        default: ""\n      app:'
+  replace "$root/.github/workflows/called.yaml" "$report_step" \
+    "      - name: Build the app"$'\n'"        if: $condition"$'\n        run: sh build.sh\n'"$report_step"
+  replace "$root/.github/workflows/ci.yaml" '      app: ${{ needs.changes.outputs.app }}' $'      app: ${{ needs.changes.outputs.app }}\n'"$passed"
+  replace "$root/.github/ci-gates/called.app.py" $'        text="go test ./lib"),\n], step="Test the library"' \
+    $'        text="go test ./lib"),\n    '"$called_build_run"$',\n], step="Test the library"'
+  run_check "$root"
+  # The fixture can draw refusals of other rules besides, so the status alone says nothing of
+  # rule 4: count rule 4's own refusals of the step.
+  check "fails with one refusal of rule 4" \
+    "$(is "$(grep -c "^$called_build_address, a script" <<<"$out" || true)" 1)"
+  check "names the filter the condition reads" \
+    "$(contains "$out" "^$called_build_address, $script_refusal, and filter image gates the step, but no gate of .github/ci-gates covers it (a gate of image on job called)")"
+  check "and never the list's own name" "$(is "$(contains "$out" 'filter matched_filters gates the step')" false)"
+done
 
 echo "case: a claimed simple go command whose step runs it in another directory"
 root=$(fixture moved-working-directory)
@@ -2478,6 +4515,33 @@ run_check "$root"
 check "passes" "$(is "$status" 0)"
 check "and widens the command, naming the directory the step runs in" \
   "$(contains "$out" 'which this check does not reduce (its step runs in alt, the Run in mod)')"
+
+echo "case: a gotestsum step reduces to the closure of its go test"
+gotestsum_prefix='gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/app.jsonl" --format standard-quiet --raw-command -- go test -json'
+reading=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$gotestsum_prefix" <<'PY'
+import sys
+from ci_filter_coverage import gotestsum_prefix, reduce_line, step_go_lines
+
+prefix = sys.argv[1]
+print(gotestsum_prefix("app"))
+args = " ./internal/integration/ -timeout 300s -count=1"
+bare = reduce_line("go test" + args)
+print(not bare[-1] and reduce_line(prefix + args) == bare)
+print(reduce_line(prefix.replace(" --raw-command", "") + args)[-1])
+step = {"run": prefix.replace("app.jsonl", "natslive.sh.jsonl") + " -tags live -run TestApp ./pkg"}
+print(*step_go_lines({}, {}, step))
+PY
+)
+check "the builder writes the prefix the step uses" "$(is "${reading%%$'\n'*}" "$gotestsum_prefix")"
+check "the reducer returns the same closure inputs and no refusal" "$(contains "$reading" '^True$')"
+check "a prefix without --raw-command stays unreduced" "$(contains "$reading" '^it has `"`$')"
+check "the tag and run reader sees the bare command's flags" \
+  "$(contains "$reading" '^go test -tags live -run TestApp ./pkg$')"
+root=$(fixture gotestsum-step)
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: $gotestsum_prefix ./cmd/app ./lib"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "counts the job's files" "$(contains "$out" '^report: app: 8 files (filter app)$')"
 
 # `go -C <directory>` names the directory the command runs in on the line the check already
 # reads, so it is held exactly as a step's working-directory is: joined with the step's own
@@ -2742,6 +4806,15 @@ check "names the file, the step, the gate and both lines" \
 check "and still reads the step as its runs, not as everything" \
   "$(is "$(contains "$out" '::error file=mod/other/other.go::')" false)"
 
+echo "case: an exact pin still checks the gotestsum prefix"
+root=$(fixture exact-step-gotestsum-prefix)
+exact_step_table "$root"
+replace "$root/.github/workflows/ci.yaml" 'go test -count=1 "$pkg"' "$gotestsum_prefix"' -count=1 "$pkg"'
+run_check "$root"
+check "fails on the new prefix even though the underlying go test is the same" "$(is "$status" 1)"
+check "names the step and the line with the prefix" \
+  "$(contains "$out" 'step "Test the app" is off the script and directory .* its line 2 reads .*gotestsum')"
+
 echo "case: a step pinned whole that runs in another directory is refused, naming both"
 root=$(fixture exact-step-moved)
 exact_step_table "$root"
@@ -2972,8 +5045,7 @@ GATE = gate("app_step", "app", step="Test the app", exact=[
     ]),
 ], reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")])
 PY
-  replace "$1/.github/workflows/ci.yaml" '      image: ${{ steps.filter.outputs.image }}' \
-    $'      image: ${{ steps.filter.outputs.image }}\n      app_step: ${{ steps.filter.outputs.app_step }}'
+  replace "$1/.github/workflows/ci.yaml" "$(every_job_output image)" "$(every_job_output image)"$'\n'"$(every_job_output app_step)"
   replace "$1/.github/workflows/ci.yaml" "      - name: Test the app" \
     $'      - name: Test the app\n        if: needs.changes.outputs.app_step == \'true\''
 }
@@ -3133,6 +5205,159 @@ check "fails" "$(is "$status" 1)"
 check "names the family nothing restores" \
   "$(contains "$out" 'job fill saves cache family go-app, which no actions/cache/restore of .github/workflows/ci.yaml or of a workflow it calls reads')"
 
+# changes_cache_workflow <root>: cache_workflow's shape with the second fill workflow,
+# ci-caches-changes.yaml, which alone saves the family go-changes, under the key ci.yaml's second
+# restore names followed by the commit, as that workflow saves changes-git. Rule 11 reads every
+# fill workflow's saves (CACHE_WORKFLOWS), so a drift of this one is refused naming its file.
+changes_cache_workflow() {
+  cache_workflow "$1"
+  cat > "$1/.github/workflows/ci-caches-changes.yaml" <<'YAML'
+name: CI caches (changes job)
+on:
+  push:
+    branches: [main]
+jobs:
+  fill:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git
+          key: go-changes-${{ runner.os }}-${{ github.sha }}
+YAML
+  replace "$1/.github/workflows/ci.yaml" "      - name: Test the app" \
+    $'      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: .git\n          key: go-changes-${{ runner.os }}\n      - name: Test the app'
+}
+
+echo "case: a family only ci-caches-changes.yaml saves, under the key and path ci.yaml restores"
+root=$(fixture cache-changes-round-trip)
+changes_cache_workflow "$root"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: a save of ci-caches-changes.yaml whose key drifted from the key ci.yaml restores"
+root=$(fixture cache-changes-key-drift)
+changes_cache_workflow "$root"
+replace "$root/.github/workflows/ci-caches-changes.yaml" 'key: go-changes-${{ runner.os }}-${{ github.sha }}' \
+  'key: go-changes-${{ runner.arch }}-${{ github.sha }}'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, the family and both keys" \
+  "$(contains "$out" '::error file=.github/workflows/ci-caches-changes.yaml::job fill saves family go-changes under key .*runner.arch.*, but job app of .github/workflows/ci.yaml restores it under ')"
+
+echo "case: a save of ci-caches-changes.yaml whose path drifted from the path ci.yaml restores"
+root=$(fixture cache-changes-path-drift)
+changes_cache_workflow "$root"
+replace "$root/.github/workflows/ci-caches-changes.yaml" '          path: .git' '          path: .git2'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, the family and both paths" \
+  "$(contains "$out" '::error file=.github/workflows/ci-caches-changes.yaml::job fill saves family go-changes from .git2, but job app of .github/workflows/ci.yaml restores it into .git:')"
+
+# A restore of a family no workflow saves misses on every run and fails nothing. A misspelled
+# family name (go-envoy-tests- for go-envoy-test) is such a family: the paired-key rules above
+# read it as a family of its own, and they hold it to nothing.
+echo "case: a restore of a family no workflow of the repository saves"
+root=$(fixture cache-restore-unsaved)
+cache_workflow "$root"
+replace "$root/.github/workflows/ci.yaml" "      - name: Test the app" \
+  $'      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: |\n            ~/go/pkg/mod\n            ~/.cache/go-build\n          key: go-apps-${{ runner.os }}\n      - name: Test the app'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, the job, the family and the families a save writes" \
+  "$(contains "$out" '::error file=.github/workflows/ci.yaml::job app restores cache family go-apps, which no actions/cache/save of any workflow or local action of this repository writes: .* name a family a save writes (go-app)')"
+
+# docs_restore <root>: cache_workflow's fixture with a second restore in ci.yaml, of the family
+# go-docs, which ci-caches.yaml does not save; the cases below give a save of it to another file.
+docs_restore() {
+  cache_workflow "$1"
+  replace "$1/.github/workflows/ci.yaml" "      - name: Test the app" \
+    $'      - id: go-docs\n        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: |\n            ~/go/pkg/mod\n            ~/.cache/go-build\n          key: go-docs-${{ runner.os }}\n      - name: Test the app'
+}
+
+# docs_save <root> <key>: a workflow of its own, docs.yaml, whose build job restores go-docs as
+# the step go-cache and saves it under <key>, as docs-site.yaml saves go-docs here.
+docs_save() {
+  cat > "$1/.github/workflows/docs.yaml" <<YAML
+name: Docs
+on:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-docs-\${{ runner.os }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: $2
+YAML
+}
+
+echo "case: a restore of a family another workflow saves under its restore's computed key"
+root=$(fixture cache-restore-saved-elsewhere)
+docs_restore "$root"
+docs_save "$root" '${{ steps.go-cache.outputs.cache-primary-key }}'
+run_check "$root"
+check "exits 0 ($status)" "$(is "$status" 0)"
+check "names no unsaved family" "$(is "$(contains "$out" 'restores cache family go-docs')" false)"
+
+echo "case: a restore of a family another workflow saves under a key with a hashFiles()"
+root=$(fixture cache-restore-saved-hashfiles)
+docs_restore "$root"
+docs_save "$root" "go-docs-\${{ runner.os }}-\${{ hashFiles('mod/go.mod') }}"
+run_check "$root"
+check "exits 0 ($status)" "$(is "$status" 0)"
+check "names no unsaved family" "$(is "$(contains "$out" 'restores cache family go-docs')" false)"
+
+echo "case: a restore of a family only a save whose family cannot be read might write"
+root=$(fixture cache-restore-saved-unread)
+docs_restore "$root"
+docs_save "$root" '${{ steps.other.outputs.cache-primary-key }}'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "says no save it can read writes the family, never that no save does" \
+  "$(contains "$out" 'job app restores cache family go-docs, which no actions/cache/save this check can read writes\.')"
+check "names the save it cannot read, and why" \
+  "$(contains "$out" 'It cannot read the family of the save of job build of .github/workflows/docs.yaml under `${{ steps.other.outputs.cache-primary-key }}`, which names no actions/cache/restore of its steps, so one of those may write it')"
+
+echo "case: a restore of a family a composite action of the repository saves"
+root=$(fixture cache-restore-saved-action)
+docs_restore "$root"
+mkdir -p "$root/.github/actions/docs-cache"
+cat > "$root/.github/actions/docs-cache/action.yml" <<'YAML'
+name: Docs cache
+description: Restores and saves go-docs.
+runs:
+  using: composite
+  steps:
+    - id: go-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: go-docs-${{ runner.os }}
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: ${{ steps.go-cache.outputs.cache-primary-key }}
+YAML
+run_check "$root"
+check "exits 0 ($status)" "$(is "$status" 0)"
+check "names no unsaved family" "$(is "$(contains "$out" 'restores cache family go-docs')" false)"
+
 # release_restore <root> <key>: a workflow ci.yaml does not call - a release build, as
 # release.yaml and release-envoy-infra.yaml are here - restoring the go-app entry ci-caches.yaml
 # fills, under <key>. Its restore misses as silently as one of ci.yaml's when its key drifts, so
@@ -3289,8 +5514,34 @@ cat >> "$root/.github/workflows/ci-caches.yaml" <<'YAML'
 YAML
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the family and what the bare entry does" \
-  "$(contains "$out" "this workflow saves family go-app both under \`-\\\${{ github.sha }}\` and without it: the entry under the restores' own key wins every restore")"
+check "names the family, the file of each save and what the bare entry does" \
+  "$(contains "$out" "family go-app is saved both under \`-\\\${{ github.sha }}\` (in .github/workflows/ci-caches.yaml) and without it (in .github/workflows/ci-caches.yaml): the entry under the restores' own key wins every restore")"
+
+# The same hazard with the two saves in two fill workflows: rule 11 reads the saves of every one
+# (CACHE_WORKFLOWS), and the bare entry wins every restore whichever file saved it.
+echo "case: a family ci-caches.yaml saves without the commit and ci-caches-changes.yaml saves under it"
+root=$(fixture cache-both-across-files)
+cache_workflow "$root"
+cat > "$root/.github/workflows/ci-caches-changes.yaml" <<'YAML'
+name: CI caches (changes job)
+on:
+  push:
+    branches: [main]
+jobs:
+  fill:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-app-${{ runner.os }}-${{ github.sha }}
+YAML
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the family and both files" \
+  "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::family go-app is saved both under \`-\\\${{ github.sha }}\` (in .github/workflows/ci-caches-changes.yaml) and without it (in .github/workflows/ci-caches.yaml)")"
 
 echo "case: a save of ci-caches.yaml under the key ci.yaml restores and another suffix"
 root=$(fixture cache-refill-other-suffix)
@@ -3343,8 +5594,8 @@ check "names the job, the key and what to save under instead" \
   "$(contains "$out" "job fill saves under .*hashFiles('mod/go.mod').*, which holds hashFiles(): the save evaluates it after the build.*save under the key the lookup computed")"
 
 # A job of ci.yaml that calls a local workflow gives it its steps, cache steps among them: the
-# real dispatch-browser job restores go-envoy and go-envoy-test in the binaries, multiprocess,
-# embedder and visual jobs of dispatch-browser.yaml. So the rule reads those jobs' restores as it
+# real dispatch-browser job restores go-browser-binaries, go-envoy and go-envoy-test in the
+# binaries, multiprocess, embedder and visual jobs of dispatch-browser.yaml. So the rule reads those jobs' restores as it
 # reads ci.yaml's own, and names the file that holds them. Read over ci.yaml alone, the fill below
 # would be a family nothing restores.
 #
@@ -3460,6 +5711,35 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job, the table and what the race step then builds" \
   "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::this workflow has no job daemon, which .github/scripts/ci_job_reads.py's DAEMON_RACE_FILL_JOB names")"
+
+# A second fill, of another lane, is held to its own list: here a lane named as a tree
+# (./lib/...), as the envoy race lane names some of its packages. The control is the tree as
+# written, where the fill names ./lib/... and passes.
+second_fill() {
+  cat >> "$1/.github/workflows/ci-caches.yaml" <<'YAML'
+  second-fill:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: go test -count=1 -race -run '^$' ./lib/...
+        working-directory: mod
+YAML
+  cat >> "$1/.github/scripts/ci_job_reads.py" <<'PY'
+RACE_FILLS.append(("second-fill", "SECOND_FILL_JOB", ["./lib/..."], "SECOND_LANE", "the second lane's step",
+                   "the second lane", "the second lane's steps follow it already"))
+PY
+}
+echo "case: a second lane's fill, held to its own list"
+root=$(fixture race-fill-second)
+cache_workflow "$root"
+second_fill "$root"
+run_check "$root"
+check "exits 0 as written" "$(is "$status" 0)"
+replace "$root/.github/workflows/ci-caches.yaml" "-run '^\$' ./lib/..." "-run '^\$' ./lib/... ./other/"
+run_check "$root"
+check "fails once the fill names a package its lane does not" "$(is "$status" 1)"
+check "names that lane's list and the jobs that restore its cache" \
+  "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::job second-fill's race build names ./other/, which .github/scripts/ci_job_reads.py's SECOND_LANE does not (./lib/..., ./other/ against ./lib/...)")"
+check "and not the daemon's" "$(is "$(contains "$out" "job second-fill's race build names ./other/, which .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES")" false)"
 
 # script_fill <root>: a second fill job, script-fill, that compiles a race step's script, mod's
 # scripts/race.sh, in its compile mode, and RACE_FILL_SCRIPTS naming it; script-fill also builds
@@ -3710,6 +5990,7 @@ check "the repository's filters are computed" \
 uncovered=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" "$script_dir/../.." <<'PY'
 import re, sys, tempfile, yaml, workflow_paths as wp
 from pathlib import Path
+from ci_filter_coverage import flatten
 
 SOURCE = "packages/cipher-client/src/token-client.ts"
 
@@ -3727,37 +6008,29 @@ COMPILERS = (
     ("pi-shared", "pi_shared"),
 )
 
-# A file of another package that the job's own tests compile, read by relative path, or run as a
-# program, with the test that reaches it. The last class is the one no derivation sees: a spawn
-# carries no import, so `bunx tsc --listFilesOnly` of the job's own program lists none of it
-# (measured: zero claude-envoy files in packages/pi-legion's program), and check-ts-filters.sh
-# cannot hold the filter to it.
+# A file of another package that the job's own tests compile or read by relative path, with the
+# test that reaches it.
 READS = (
     ("broker_client", "packages/envoy/internal/cipherclient/testdata/wire.json",
-     "packages/cipher-client/src/__tests__/wire.test.ts:25-26"),
+     "`packages/cipher-client/src/__tests__/wire.test.ts#CORPUS_PATH`"),
     ("contracts", "packages/envoy/internal/dispatch/text/testdata/dispatch-block-id-encodings.json",
-     "packages/contracts/src/dispatch-block-ref.test.ts:98-102"),
+     "`packages/contracts/src/dispatch-block-ref.test.ts#the Go encoder's table is the same table`"),
     ("contracts", "packages/daemon/internal/intake/testdata/dispatch/server-started.json",
-     "packages/contracts/src/dispatch-api.test.ts:293-300"),
+     "`packages/contracts/src/dispatch-api.test.ts#the envelope Dispatch publishes for an announcement carries a payload this schema reads`"),
     ("dispatch_ui", "packages/envoy/internal/dispatch/pmdoc/schema/block-node-types.json",
-     "packages/proof-editor/tests/ask-concurrent-edit.test.ts:269-275"),
+     "`packages/proof-editor/tests/ask-concurrent-edit.test.ts#the server's block node types and the schema's typed blocks are the live schema's block group`"),
     ("claude_envoy", "packages/envoy-client/test/stall-proxy.ts",
-     "packages/claude-envoy/tests/envoy-channel-stall.test.ts:9-11"),
+     "`packages/claude-envoy/tests/envoy-channel-stall.test.ts#startStallProxy`"),
     ("pi_legion", "packages/dispatch/e2e/harness-processes.ts", "packages/pi-legion's tsc program"),
     ("pi_legion", "packages/dispatch/e2e/harness-broker.ts", "packages/pi-legion's tsc program"),
     ("pi_legion", "packages/dispatch/e2e/harness-real-broker.ts", "packages/pi-legion's tsc program"),
     ("pi_legion", "packages/dispatch/e2e/harness-signin.ts", "packages/pi-legion's tsc program"),
-    ("pi_legion", "packages/claude-envoy/scripts/build.ts",
-     "packages/pi-legion/src/skills-guard.test.ts:29,318, which spawns that builder and asserts an "
-     "exact file list over what it writes"),
-    ("pi_legion", "packages/claude-envoy/bin/envoy-channel.ts",
-     "that builder's BUNDLE_ENTRYPOINTS (packages/claude-envoy/scripts/build.ts:39-44), bundled into "
-     "the tree the same test asserts over"),
-    ("pi_legion", "packages/envoy-client/bin/dispatch.ts",
-     "the same BUNDLE_ENTRYPOINTS entry, reached from another package again"),
     ("test", "packages/dispatch/web/src/fonts/inter/package.json",
-     "scripts/third-party-notices.test.ts:102-105 (thirdPartyNotices over the font file's path)"),
+     "`scripts/third-party-notices.test.ts#lists the typeface the Dispatch web app ships, with the SIL Open Font License's text` "
+     "(thirdPartyNotices over the font file's path)"),
     ("test", "packages/dispatch/web/src/fonts/inter/LICENSE.txt", "the same thirdPartyNotices call"),
+    ("dispatch_browser", "packages/contracts/fixtures/priority-ids.json",
+     "`packages/dispatch/e2e/priorities.e2e.ts#idFixture`"),
 )
 
 # Every JSON file a test of one of these packages imports from outside the package by a
@@ -3802,12 +6075,8 @@ def json_reads(root):
 filters = yaml.load(Path(sys.argv[1]).read_text(), Loader=wp.UniqueKeyLoader)
 
 
-def flat(entry):
-    return [entry] if isinstance(entry, str) else [p for x in entry for p in flat(x)]
-
-
 def covers(name, path):
-    return wp.Filter(flat(filters[name])).covers(path)
+    return wp.Filter(flatten(filters[name])).covers(path)
 
 
 root = Path(sys.argv[2])
@@ -3924,6 +6193,511 @@ run_check "$root"
 check "and reads the .yml spelling GitHub reads too" \
   "$(contains "$out" "::error file=.github/workflows/scan.yml::")"
 
+echo "case: a job that runs the results action runs go test only as a line of the report rule's list"
+# go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a
+# -v replaces it, so a test could print a line that reads as its own pass. So a job that runs the
+# results action runs go test only as a line of ci_report_rule.py's REPORT_FORMS, whole and word
+# for word. A job that does not run the action is not read, whatever it runs.
+root=$(fixture report-forms)
+cat > "$root/.github/workflows/results.yaml" <<'YAML'
+name: Results
+on: push
+jobs:
+  go-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run the tests the checks name
+        run: |
+          set -o pipefail
+          # A comment that says go test -v is no command.
+          status=0
+          for dir in mod; do
+            names=TestA
+            go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+          done
+          exit "$status"
+      - uses: ./.github/actions/dispatch-results
+        with:
+          report: ${{ runner.temp }}/spec-report/report.jsonl
+          project: ACME
+  no-report:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: go test -json -v ./mod/... | xargs echo
+YAML
+command='go -C "$dir" test -json -count=1 -run "^($names)\$" .'
+tail=' | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj '"'"'select(.Action=="output") | .Output'"'"' || status=1'
+list="may run go test with: \`$command$tail\`"
+run_check "$root"
+check "passes with the listed line, a comment, and a job that does not run the action and passes -v" \
+  "$(is "$status" 0)"
+check "and says what it read" \
+  "$(contains "$out" '^report: ./.github/actions/dispatch-results: run by 1 job(s), which run 1 listed go test line(s)$')"
+check "and reads nothing of the job that does not run the action" "$(is "$(has "$out" "job no-report")" false)"
+# The listed line changed: a -v before the package or after it, a -test.v after -args, and a go
+# test that is not on the list. Each is refused, naming the line and the list.
+for row in 'go -C "$dir" test -json -count=1 -v -run "^($names)\$" .' \
+  'go -C "$dir" test -json -count=1 -run "^($names)\$" . -v' \
+  'go -C "$dir" test -json -count=1 -run "^($names)\$" . -args -test.v=true' \
+  'go test -json -count=1 ./mod/...'; do
+  replace "$root/.github/workflows/results.yaml" "$command$tail" "$row$tail"
+  run_check "$root"
+  check "fails with $row" "$(is "$status" 1)"
+  check "naming the line and the list" \
+    "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks step \"Run the tests the checks name\" runs \`$row$tail\`, which is not on the list of lines a job that runs ./.github/actions/dispatch-results $list")"
+  replace "$root/.github/workflows/results.yaml" "$row$tail" "$command$tail"
+done
+# A second go test beside the listed line is refused too: the job runs go test only as a line of
+# the list.
+replace "$root/.github/workflows/results.yaml" "          exit \"\$status\"" \
+  $'          exit "$status"\n      - run: go test -json -v ./mod/... > /dev/null'
+run_check "$root"
+check "fails with a go test beside the listed line" \
+  "$(has "$out" "step \"go test -json -v ./mod/... > /dev/null\" runs \`go test -json -v ./mod/... > /dev/null\`, which is not on the list")"
+replace "$root/.github/workflows/results.yaml" $'\n      - run: go test -json -v ./mod/... > /dev/null' ""
+# A job whose report another command makes runs no line of the list.
+replace "$root/.github/workflows/results.yaml" "$command$tail" "go run ./tools/make-report"
+run_check "$root"
+check "fails when no line of the job is on the list" "$(is "$status" 1)"
+check "naming the job and the list" \
+  "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs a line of the list a job that runs it $list")"
+
+# references_lane <root>: a dispatch-browser.yaml whose shard job's browser step runs, from web,
+# a .github/scripts/dispatch-browser-shard-suite.sh whose `references)` arm names the two spec
+# files under web/e2e, and a dispatch_references filter naming both, kept by hand in its file of
+# .github/ci-gates (`EXCLUDED = excluded(...)`) and handed on by an output of the changes job.
+# The comment in the arm spells an assignment that names a third file, which is no entry.
+references_lane() {
+  mkdir -p "$1/web/e2e"
+  echo 'one' > "$1/web/e2e/one.e2e.ts"
+  echo 'two' > "$1/web/e2e/two.e2e.ts"
+  replace "$1/.github/workflows/ci.yaml" "$(every_job_output site)" "$(every_job_output site)"$'\n'"$(every_job_output dispatch_references)"
+  cat > "$1/.github/ci-gates/dispatch-references.py" <<'PY'
+EXCLUDED = excluded("dispatch_references", "a preview of the reference rows", ["web/e2e/one.e2e.ts", "web/e2e/two.e2e.ts"])
+PY
+  cat > "$1/.github/scripts/dispatch-browser-shard-suite.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  full)
+    lane_files=""
+    ;;
+  references)
+    # lane_files="e2e/three.e2e.ts" in a comment is no entry.
+    lane_files="e2e/one.e2e.ts
+    e2e/two.e2e.ts"
+    ;;
+esac
+bunx playwright test $lane_files
+SH
+  cat > "$1/.github/workflows/dispatch-browser.yaml" <<'YAML'
+name: Browser suite
+on:
+  workflow_call:
+    inputs:
+      lane:
+        type: string
+        required: true
+jobs:
+  shard:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Browser-test the rows
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-shard-suite.sh" "${{ inputs.lane }}"
+        working-directory: web
+YAML
+}
+
+echo "case: every spec file the references lane runs is one its filter matches"
+# The dispatch_references filter, kept by hand in its file of .github/ci-gates, starts the job
+# that calls dispatch-browser.yaml's references lane, so a spec file the lane runs and the filter
+# misses is a change to the lane's own rows that starts no run of them.
+root=$(fixture references-lane)
+references_lane "$root"
+run_check "$root"
+check "passes while the filter names every entry" "$(is "$status" 0)"
+check "reports the lane" \
+  "$(contains "$out" '^report: .github/scripts/dispatch-browser-shard-suite.sh references lane: 2 spec files, 0 unmatched by filter dispatch_references$')"
+replace "$root/.github/scripts/dispatch-browser-shard-suite.sh" '    e2e/two.e2e.ts"' $'    e2e/two.e2e.ts\n    e2e/three.e2e.ts"'
+run_check "$root"
+check "fails once the lane runs a file the filter misses" "$(is "$status" 1)"
+check "naming the entry, the path from the step's directory, the filter and its file" \
+  "$(contains "$out" "::error file=.github/scripts/dispatch-browser-shard-suite.sh::.github/scripts/dispatch-browser-shard-suite.sh runs e2e/three.e2e.ts in the references lane (lane_files, run from web by job shard step \"Browser-test the rows\" of .github/workflows/dispatch-browser.yaml), which the filter dispatch_references (.github/ci-gates/dispatch-references.py) does not match as web/e2e/three.e2e.ts")"
+check "and no other entry" "$(is "$(contains "$out" 'runs e2e/one.e2e.ts in the references lane')" false)"
+
+echo "case: a references arm the check cannot read fails rather than holding the filter to nothing"
+root=$(fixture references-lane-unread)
+references_lane "$root"
+replace "$root/.github/scripts/dispatch-browser-shard-suite.sh" '  references)' '  refs)'
+run_check "$root"
+check "fails without the arm" "$(is "$status" 1)"
+check "naming what it looked for" \
+  "$(contains "$out" "::error file=.github/scripts/dispatch-browser-shard-suite.sh::.github/scripts/dispatch-browser-shard-suite.sh sets lane_files=\"...\" in no \`references)\` arm of its script")"
+
+echo "case: a references arm no step of the workflow runs"
+# The entries are paths from the directory of the step that runs the script, so a workflow that
+# runs it from no step leaves them read from nowhere.
+root=$(fixture references-lane-unrun)
+references_lane "$root"
+replace "$root/.github/workflows/dispatch-browser.yaml" '/.github/scripts/dispatch-browser-shard-suite.sh"' \
+  '/.github/scripts/dispatch-browser-shard-suite.sh.old"'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the script no step runs" \
+  "$(contains "$out" "::error file=.github/workflows/dispatch-browser.yaml::no step of .github/workflows/dispatch-browser.yaml runs .github/scripts/dispatch-browser-shard-suite.sh")"
+
+echo "case: a references lane whose filter is gone"
+root=$(fixture references-lane-no-filter)
+references_lane "$root"
+rm "$root/.github/ci-gates/dispatch-references.py"
+replace "$root/.github/workflows/ci.yaml" \
+  "$(every_job_output site)"$'\n'"$(every_job_output dispatch_references)" \
+  "$(every_job_output site)"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the filter and where it is declared" \
+  "$(contains "$out" "::error file=.github/ci-gates::no file of .github/ci-gates declares the filter dispatch_references")"
+
+# binaries_fill <root>: the shape rule 25 holds - dispatch-browser.yaml's binaries job, and the
+# browser-binaries job of ci-caches.yaml that fills the family it restores, each setting Go up from
+# mod/go.mod and then running one BINARIES_FILLS entry's two texts in its directory: a build of two
+# go commands, and the real connections step's shape, whose `echo` names a go command it does not
+# run. The workflow is references_lane's, which rule 24 needs of any dispatch-browser.yaml, with
+# the binaries job added after its shard job.
+binaries_fill() {
+  references_lane "$1"
+  cat >> "$1/.github/workflows/dispatch-browser.yaml" <<'YAML'
+  binaries:
+    runs-on: ubuntu-24.04
+    steps:
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: mod/go.mod
+      - name: Build the binaries the browser suite runs
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/bin/" ./cmd/app
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/bin/app2" ./cmd/app
+        working-directory: mod
+      - name: Read the connections each stack's Postgres must allow
+        id: connections
+        run: |
+          connections=$(go run ./cmd/app)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./cmd/app printed '$connections', not a positive whole number"; exit 1; }
+          echo "connections=$connections" >> "$GITHUB_OUTPUT"
+        working-directory: mod
+YAML
+  cat >> "$1/.github/workflows/ci-caches.yaml" <<'YAML'
+  browser-binaries:
+    runs-on: ubuntu-24.04
+    steps:
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: mod/go.mod
+      - name: Build the binaries the browser suite runs, as the binaries job does
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/bin/" ./cmd/app
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/bin/app2" ./cmd/app
+        working-directory: mod
+      - name: Read the connections each stack's Postgres must allow, as the binaries job does
+        run: |
+          connections=$(go run ./cmd/app)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./cmd/app printed '$connections', not a positive whole number"; exit 1; }
+          echo "connections=$connections" >> "$GITHUB_OUTPUT"
+        working-directory: mod
+YAML
+  cat >> "$1/.github/scripts/ci_job_reads.py" <<'PY'
+BINARIES_BUILD = """\
+mkdir -p "$RUNNER_TEMP/bin"
+CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/bin/" ./cmd/app
+CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/bin/app2" ./cmd/app"""
+BINARIES_CONNECTIONS = """\
+connections=$(go run ./cmd/app)
+[[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./cmd/app printed '$connections', not a positive whole number"; exit 1; }
+echo "connections=$connections" >> "$GITHUB_OUTPUT\""""
+BINARIES_FILLS.append(("browser-binaries", ".github/workflows/dispatch-browser.yaml", "binaries", "mod", [
+    ("Build the binaries the browser suite runs",
+     "Build the binaries the browser suite runs, as the binaries job does", BINARIES_BUILD),
+    ("Read the connections each stack's Postgres must allow",
+     "Read the connections each stack's Postgres must allow, as the binaries job does", BINARIES_CONNECTIONS),
+]))
+PY
+}
+
+# binaries_case <fixture>: a fresh binaries_fill tree in $root.
+binaries_case() {
+  root=$(fixture "$1")
+  cache_workflow "$root"
+  binaries_fill "$root"
+}
+
+# The refusal of the fill's build step, up to the first line it names.
+fill_build="::error file=.github/workflows/ci-caches.yaml::job browser-binaries's step \"Build the binaries the browser suite runs, as the binaries job does\" is not what .github/scripts/ci_job_reads.py's BINARIES_FILLS gives its pair: "
+
+echo "case: the browser-binaries fill runs its reader's two texts in its reader's directory"
+binaries_case binaries-fill
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "and refuses no step of either side" "$(is "$(contains "$out" "BINARIES_FILLS")" false)"
+
+# Four shapes of the fill's second build that a rule reading go commands out of the text would
+# take for no command, or for another one. Each is another text, which the rule names by its first
+# line that differs.
+shapes=("a GOFLAGS= prefix" "a time before the command" "a continued line" "an export before the command")
+pinned_line=$'          CGO_ENABLED=0 go build -ldflags=\'-s -w\' -o "$RUNNER_TEMP/bin/app2" ./cmd/app'
+shape_lines=(
+  $'          GOFLAGS=-trimpath CGO_ENABLED=0 go build -ldflags=\'-s -w\' -o "$RUNNER_TEMP/bin/app2" ./cmd/app'
+  $'          time CGO_ENABLED=0 go build -ldflags=\'-s -w\' -o "$RUNNER_TEMP/bin/app2" ./cmd/app'
+  $'          CGO_ENABLED=0 go build -ldflags=\'-s -w\' \\\n            -o "$RUNNER_TEMP/bin/app2" ./cmd/app'
+  $'          export GOFLAGS=-trimpath\n          CGO_ENABLED=0 go build -ldflags=\'-s -w\' -o "$RUNNER_TEMP/bin/app2" ./cmd/app'
+)
+for i in "${!shapes[@]}"; do
+  echo "case: the fill's second build line with ${shapes[$i]} is another text"
+  binaries_case "binaries-fill-shape-$i"
+  replace "$root/.github/workflows/ci-caches.yaml" "$pinned_line" "${shape_lines[$i]}"
+  run_check "$root"
+  check "fails" "$(is "$status" 1)"
+  check "naming the file, the step, the table and the line that differs" "$(contains "$out" "${fill_build}its line 3 ")"
+  check "and not the reader, whose step is its text" \
+    "$(is "$(contains "$out" "file=.github/workflows/dispatch-browser.yaml::job binaries")" false)"
+done
+
+echo "case: the fill's build step runs in another directory"
+binaries_case binaries-fill-workdir
+replace "$root/.github/workflows/ci-caches.yaml" $'/bin/app2" ./cmd/app\n        working-directory: mod' \
+  $'/bin/app2" ./cmd/app\n        working-directory: mod/cmd'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming both directories" "$(contains "$out" "${fill_build}it runs in mod/cmd, the pair's in mod\.")"
+
+echo "case: the fill's build step sets a variable go reads"
+binaries_case binaries-fill-env
+replace "$root/.github/workflows/ci-caches.yaml" $'/bin/app2" ./cmd/app\n        working-directory: mod' \
+  $'/bin/app2" ./cmd/app\n        env:\n          GOFLAGS: -trimpath\n        working-directory: mod'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the env" "$(contains "$out" "${fill_build}step \"Build the binaries the browser suite runs, as the binaries job does\"'s env sets GOFLAGS\.")"
+
+echo "case: the reader's build drifts from the text while the fill keeps it"
+binaries_case binaries-fill-reader-drift
+replace "$root/.github/workflows/dispatch-browser.yaml" '-o "$RUNNER_TEMP/bin/app2"' '-o "$RUNNER_TEMP/bin/app3"'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the reader's file and step and its line 3" \
+  "$(contains "$out" "::error file=.github/workflows/dispatch-browser.yaml::job binaries's step \"Build the binaries the browser suite runs\" is not what .github/scripts/ci_job_reads.py's BINARIES_FILLS gives its pair: its line 3 ")"
+check "and not the fill" "$(is "$(contains "$out" "file=.github/workflows/ci-caches.yaml::job browser-binaries")" false)"
+
+echo "case: the fill job is gone while the job that reads its family is not"
+binaries_case binaries-fill-gone
+replace "$root/.github/workflows/ci-caches.yaml" "  browser-binaries:" "  other-binaries:"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the file, the job and what goes unfilled" \
+  "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::this workflow has no job browser-binaries, which .github/scripts/ci_job_reads.py's BINARIES_FILLS names, so nothing fills the family .github/workflows/dispatch-browser.yaml's binaries job restores and that job compiles its binaries from nothing on every run")"
+
+echo "case: the reader job is gone while the fill job is not"
+binaries_case binaries-fill-reader-gone
+replace "$root/.github/workflows/dispatch-browser.yaml" $'\n  binaries:\n' $'\n  other-binaries:\n'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the reader's file, its job and what its absence leaves" \
+  "$(contains "$out" "::error file=.github/workflows/dispatch-browser.yaml::this workflow has no job binaries, which .github/scripts/ci_job_reads.py's BINARIES_FILLS names, so the family job browser-binaries of .github/workflows/ci-caches.yaml fills is restored by no job, and the fill saves an entry nothing reads")"
+check "and says nothing of the fill, which is there" \
+  "$(is "$(contains "$out" "this workflow has no job browser-binaries")" false)"
+
+# A GOCACHE sends the objects away from the ~/.cache/go-build the fill saves, and an `if:` can
+# leave the step unrun: either way every text still matches while the entry holds nothing. Both
+# are refused although neither enters an object's cache key.
+echo "case: the fill's build step sets GOCACHE"
+binaries_case binaries-fill-gocache
+replace "$root/.github/workflows/ci-caches.yaml" $'/bin/app2" ./cmd/app\n        working-directory: mod' \
+  $'/bin/app2" ./cmd/app\n        env:\n          GOCACHE: /tmp/elsewhere\n        working-directory: mod'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the env and what it moves" \
+  "$(contains "$out" "${fill_build}its own env sets GOCACHE, which moves go's build cache off the ~/\.cache/go-build the family is saved from and restored into\.")"
+
+echo "case: the fill's build step runs under an if:"
+binaries_case binaries-fill-if
+replace "$root/.github/workflows/ci-caches.yaml" "      - name: Build the binaries the browser suite runs, as the binaries job does" \
+  $'      - name: Build the binaries the browser suite runs, as the binaries job does\n        if: false'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the condition" "$(contains "$out" "${fill_build}it runs under \`if: false\`, so it may run nothing at all\.")"
+
+echo "case: the reader's build step runs under an if:"
+binaries_case binaries-fill-reader-if
+replace "$root/.github/workflows/dispatch-browser.yaml" "      - name: Build the binaries the browser suite runs" \
+  $'      - name: Build the binaries the browser suite runs\n        if: false'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the reader's file, its step and the condition" \
+  "$(contains "$out" "::error file=.github/workflows/dispatch-browser.yaml::job binaries's step \"Build the binaries the browser suite runs\" is not what .github/scripts/ci_job_reads.py's BINARIES_FILLS gives its pair: it runs under \`if: false\`")"
+
+echo "case: the fill's connections step is renamed"
+binaries_case binaries-fill-step-gone
+replace "$root/.github/workflows/ci-caches.yaml" "must allow, as the binaries job does" "must allow, as the job does"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the file, the job and the step the table pairs" \
+  "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::job browser-binaries has no step \"Read the connections each stack's Postgres must allow, as the binaries job does\", which .github/scripts/ci_job_reads.py's BINARIES_FILLS pairs with \"Read the connections each stack's Postgres must allow\" of the other side")"
+
+echo "case: the reader's build step is renamed"
+binaries_case binaries-fill-reader-step-gone
+replace "$root/.github/workflows/dispatch-browser.yaml" "      - name: Build the binaries the browser suite runs" \
+  "      - name: Build the suite's binaries"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the reader's file, its job and the step the table pairs" \
+  "$(contains "$out" "::error file=.github/workflows/dispatch-browser.yaml::job binaries has no step \"Build the binaries the browser suite runs\", which .github/scripts/ci_job_reads.py's BINARIES_FILLS pairs with \"Build the binaries the browser suite runs, as the binaries job does\" of the other side")"
+
+# The readers' restore-keys carry no Go version, and of the architecture only runner.arch, so an
+# entry a fill on another Go saved is restored and every object of it misses: the last
+# actions/setup-go step before each paired step gives the same go-version-file, go-version,
+# go-download-base-url and architecture on both sides, a job with no such step before a paired
+# step fails, one that gives neither go-version-file nor go-version counts as none, and one with
+# an `if:` of its own is refused.
+setup_go_step=$'      - id: setup-go\n        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n        with:\n          go-version-file: mod/go.mod\n'
+go_reason="the restore-keys of .github/workflows/dispatch-browser.yaml's binaries job carry no Go version, so that job restores an entry a fill on another Go saved, and every object of it misses, with nothing failing"
+go_inputs="give both jobs' actions/setup-go steps the same go-version-file, go-version, go-download-base-url and architecture"
+fill_go_build="::error file=.github/workflows/ci-caches.yaml::job browser-binaries's last actions/setup-go step before \"Build the binaries the browser suite runs, as the binaries job does\" gives "
+fill_go_connections="::error file=.github/workflows/ci-caches.yaml::job browser-binaries's last actions/setup-go step before \"Read the connections each stack's Postgres must allow, as the binaries job does\" gives "
+reader_go_build=".github/workflows/dispatch-browser.yaml's binaries job's last before \"Build the binaries the browser suite runs\", the step .github/scripts/ci_job_reads.py's BINARIES_FILLS pairs with it, gives "
+reader_go_connections=".github/workflows/dispatch-browser.yaml's binaries job's last before \"Read the connections each stack's Postgres must allow\", the step .github/scripts/ci_job_reads.py's BINARIES_FILLS pairs with it, gives "
+second_setup_go=$'      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n        with:\n          go-version-file: packages/daemon/go.mod\n'
+
+echo "case: the fill sets Go up from another file than the reader's"
+binaries_case binaries-fill-go-file
+replace "$root/.github/workflows/ci-caches.yaml" "go-version-file: mod/go.mod" "go-version-file: packages/daemon/go.mod"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the fill's file, its job, the paired step and both values" \
+  "$(contains "$out" "${fill_go_build}\`go-version-file: packages/daemon/go.mod\`, where ${reader_go_build}\`go-version-file: mod/go.mod\`: ")"
+check "and why another Go goes unseen" "$(contains "$out" "\`go-version-file: mod/go.mod\`: $go_reason; $go_inputs")"
+check "and not the reader, which keeps its file" \
+  "$(is "$(contains "$out" "file=.github/workflows/dispatch-browser.yaml::")" false)"
+
+echo "case: the fill job sets no Go up before its paired steps"
+binaries_case binaries-fill-no-setup-go
+replace "$root/.github/workflows/ci-caches.yaml" "$setup_go_step" ""
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the fill's file, its job, the paired step, the runner's Go and the reader's setup" \
+  "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::job browser-binaries has no actions/setup-go step that gives a go-version-file or go-version before \"Build the binaries the browser suite runs, as the binaries job does\", a step .github/scripts/ci_job_reads.py's BINARIES_FILLS pairs, so that step builds on whatever Go the runner carries: $go_reason; set Go up there as the other side's job does")"
+check "and not the reader, which sets Go up" \
+  "$(is "$(contains "$out" "file=.github/workflows/dispatch-browser.yaml::")" false)"
+
+echo "case: the reader job sets no Go up before its paired steps"
+binaries_case binaries-fill-reader-no-setup-go
+replace "$root/.github/workflows/dispatch-browser.yaml" "$setup_go_step" ""
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the reader's file, its job, the paired step, the runner's Go and the fill's setup" \
+  "$(contains "$out" "::error file=.github/workflows/dispatch-browser.yaml::job binaries has no actions/setup-go step that gives a go-version-file or go-version before \"Build the binaries the browser suite runs\", a step .github/scripts/ci_job_reads.py's BINARIES_FILLS pairs, so that step builds on whatever Go the runner carries: $go_reason; set Go up there as the other side's job does")"
+check "and not the fill, which sets Go up" \
+  "$(is "$(contains "$out" "file=.github/workflows/ci-caches.yaml::")" false)"
+
+# Each paired step builds on the Go of its job's last setup-go before it, so a second setup-go
+# between a side's two paired steps moves the second step's Go alone.
+echo "case: the fill sets Go up again, from another file, between its two paired steps"
+binaries_case binaries-fill-second-setup-go
+replace "$root/.github/workflows/ci-caches.yaml" \
+  "      - name: Read the connections each stack's Postgres must allow, as the binaries job does" \
+  "${second_setup_go}      - name: Read the connections each stack's Postgres must allow, as the binaries job does"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the fill's file, its job, the connections pair and both values" \
+  "$(contains "$out" "${fill_go_connections}\`go-version-file: packages/daemon/go.mod\`, where ${reader_go_connections}\`go-version-file: mod/go.mod\`: $go_reason; $go_inputs")"
+check "and not the build pair, whose steps build on one Go" \
+  "$(is "$(contains "$out" "$fill_go_build")" false)"
+check "and not the reader's file" "$(is "$(contains "$out" "file=.github/workflows/dispatch-browser.yaml::")" false)"
+
+echo "case: the reader sets Go up again, from another file, between its two paired steps"
+binaries_case binaries-fill-reader-second-setup-go
+replace "$root/.github/workflows/dispatch-browser.yaml" \
+  "      - name: Read the connections each stack's Postgres must allow" \
+  "${second_setup_go}      - name: Read the connections each stack's Postgres must allow"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the fill's file and job, the reader's file and job, the connections pair and both values" \
+  "$(contains "$out" "${fill_go_connections}\`go-version-file: mod/go.mod\`, where ${reader_go_connections}\`go-version-file: packages/daemon/go.mod\`: $go_reason; $go_inputs")"
+check "and not the build pair, whose steps build on one Go" \
+  "$(is "$(contains "$out" "$fill_go_build")" false)"
+
+echo "case: the fill's setup-go step runs under an if:"
+binaries_case binaries-fill-setup-go-if
+replace "$root/.github/workflows/ci-caches.yaml" "      - id: setup-go" $'      - id: setup-go\n        if: false'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the fill's file, its job, the paired step and the condition" \
+  "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::job browser-binaries's last actions/setup-go step before \"Build the binaries the browser suite runs, as the binaries job does\", a step .github/scripts/ci_job_reads.py's BINARIES_FILLS pairs, has an \`if:\` of its own: it runs under \`if: false\`, so it may install no Go at all, and that step then builds on whatever Go the runner carries: $go_reason; set Go up there with no \`if:\`")"
+check "and not the reader, which sets Go up" \
+  "$(is "$(contains "$out" "file=.github/workflows/dispatch-browser.yaml::")" false)"
+
+echo "case: neither job's setup-go step gives a go-version-file or a go-version"
+binaries_case binaries-fill-no-go-version
+replace "$root/.github/workflows/ci-caches.yaml" "          go-version-file: mod/go.mod" "          cache: false"
+replace "$root/.github/workflows/dispatch-browser.yaml" "          go-version-file: mod/go.mod" "          cache: false"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the fill's file, its job, the paired step and one go-version-file for both" \
+  "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::job browser-binaries has no actions/setup-go step that gives a go-version-file or go-version before \"Build the binaries the browser suite runs, as the binaries job does\", a step .github/scripts/ci_job_reads.py's BINARIES_FILLS pairs, so that step builds on whatever Go the runner carries: $go_reason; set both jobs' Go up from one go-version-file, such as mod/go\.mod")"
+check "and the reader's file, its job and the paired step the same way" \
+  "$(contains "$out" "::error file=.github/workflows/dispatch-browser.yaml::job binaries has no actions/setup-go step that gives a go-version-file or go-version before \"Build the binaries the browser suite runs\", a step .github/scripts/ci_job_reads.py's BINARIES_FILLS pairs, so that step builds on whatever Go the runner carries: $go_reason; set both jobs' Go up from one go-version-file, such as mod/go\.mod")"
+check "and neither as the other side's job does, which sets no Go up either" \
+  "$(is "$(contains "$out" "as the other side's job does")" false)"
+
+echo "case: the fill downloads Go from another base URL than the reader's"
+binaries_case binaries-fill-download-url
+replace "$root/.github/workflows/ci-caches.yaml" "          go-version-file: mod/go.mod" \
+  $'          go-version-file: mod/go.mod\n          go-download-base-url: https://example.invalid/dl'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the fill's file, its job, the paired step and both setups, the base URL with them" \
+  "$(contains "$out" "${fill_go_build}\`go-version-file: mod/go.mod, go-download-base-url: https://example.invalid/dl\`, where ${reader_go_build}\`go-version-file: mod/go.mod\`: $go_reason; $go_inputs")"
+check "and not the reader's file" "$(is "$(contains "$out" "file=.github/workflows/dispatch-browser.yaml::")" false)"
+
+echo "case: the fill sets up the Go of another architecture than the reader's"
+binaries_case binaries-fill-architecture
+replace "$root/.github/workflows/ci-caches.yaml" "          go-version-file: mod/go.mod" \
+  $'          go-version-file: mod/go.mod\n          architecture: x86'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the fill's file, its job, the paired step and both setups, the architecture with them" \
+  "$(contains "$out" "${fill_go_build}\`go-version-file: mod/go.mod, architecture: x86\`, where ${reader_go_build}\`go-version-file: mod/go.mod\`: $go_reason; $go_inputs")"
+check "and not the reader's file" "$(is "$(contains "$out" "file=.github/workflows/dispatch-browser.yaml::")" false)"
+
+# A go command of the reader's job that no pair names is one the fill does not run, so its own
+# packages miss on every run while every pair's text still matches.
+echo "case: the reader job runs a go command no pair names"
+binaries_case binaries-fill-reader-unpaired
+cat >> "$root/.github/workflows/dispatch-browser.yaml" <<'YAML'
+      - name: Build the seed
+        run: go build -o seed ./cmd/app
+        working-directory: mod
+YAML
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the reader's file, its job, the step and its go command" \
+  "$(contains "$out" "::error file=.github/workflows/dispatch-browser.yaml::job binaries's step \"Build the seed\" runs \`go build -o seed ./cmd/app\`, and no pair of .github/scripts/ci_job_reads.py's BINARIES_FILLS names it: ")"
+check "and why its packages miss" \
+  "$(contains "$out" "names it: job browser-binaries of .github/workflows/ci-caches.yaml does not run that step, so this job restores the entry and that step's own packages miss on every run, with nothing failing; add it to BINARIES_FILLS and run its text in the fill, or move it out of this job")"
+check "and not the fill, which runs every pair's text" \
+  "$(is "$(contains "$out" "file=.github/workflows/ci-caches.yaml::")" false)"
+
+echo "case: an entry whose text is empty holds the fill to nothing, and fails"
+binaries_case binaries-fill-empty-text
+cat >> "$root/.github/scripts/ci_job_reads.py" <<'PY'
+BINARIES_FILLS[0][4][0] = (BINARIES_FILLS[0][4][0][0], BINARIES_FILLS[0][4][0][1], "")
+PY
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the table" \
+  "$(contains "$out" "::error file=.github/scripts/ci_job_reads.py::BINARIES_FILLS' entry for job browser-binaries names no step pair, or a pair whose text is empty")"
+
 # ci_job_reads.py builds envoy-go's plain step - the tests a race build cannot run at all or at
 # full size - by reading packages/envoy's own source rather than from a list a table could hold,
 # so the cases below run that walk itself, over a tree of this test's making and a lane of its
@@ -4031,17 +6805,17 @@ GO
 echo "case: the plain step's -run lists are what the lane's packages hold"
 root=$(race_tree)
 out=$(derived "$root" "lane/a/... lane/b")
+lane_a_run='gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-lane-a.jsonl" --format standard-quiet --raw-command -- go test -json'" -count=1 -timeout 10m -run '^(ExampleGamma|FuzzBeta|TestAlpha|TestEpsilon)\$' ./lane/a"
+lane_a_sub_run='gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-lane-a-sub.jsonl" --format standard-quiet --raw-command -- go test -json'" -count=1 -timeout 10m -run '^(TestTheta)\$' ./lane/a/sub"
 check "names every test of a !race file, sorted, TestMain aside, and the raceEnabled ones" \
-  "$(is "$out" "$(printf '%s\n%s' \
-    "go test -count=1 -timeout 10m -run '^(ExampleGamma|FuzzBeta|TestAlpha|TestEpsilon)\$' ./lane/a" \
-    "go test -count=1 -timeout 10m -run '^(TestTheta)\$' ./lane/a/sub")")"
+  "$(is "$out" "$(printf '%s\n%s' "$lane_a_run" "$lane_a_sub_run")")"
 check "passes over the testdata package" "$(is "$(contains "$out" 'TestIgnored')" false)"
 check "and leaves out a package with no such test" "$(is "$(contains "$out" './lane/b')" false)"
 
 echo "case: a package the lane names alone does not reach the packages under it"
 out=$(derived "$root" "lane/a")
 check "names the package alone" \
-  "$(is "$out" "go test -count=1 -timeout 10m -run '^(ExampleGamma|FuzzBeta|TestAlpha|TestEpsilon)\$' ./lane/a")"
+  "$(is "$out" "$lane_a_run")"
 
 echo "case: a raceEnabled no top-level function encloses"
 root="$work/race-unattributable"
@@ -4049,7 +6823,7 @@ mkdir -p "$root/pkg"
 printf 'package pkg\n\nvar smaller = raceEnabled\n' > "$root/pkg/x_test.go"
 out=$(derived "$root" "pkg")
 check "refuses rather than dropping a test from the step" \
-  "$(contains "$out" 'RAISED: .*x_test.go:3: raceEnabled is read where no top-level test encloses it')"
+  "$(contains "$out" "RAISED: .*x_test.go${colon}3: raceEnabled is read where no top-level test encloses it")"
 
 # The read a helper holds is the bug this refusal answers: the test before it need not be the one
 # that calls it, so the plain step would run a test that is no smaller under the detector and
@@ -4060,7 +6834,7 @@ mkdir -p "$root/pkg"
 printf 'package pkg\n\nimport "testing"\n\nfunc TestEarlier(t *testing.T) {}\n\nfunc helperLater() bool {\n\treturn raceEnabled\n}\n\nfunc TestLater(t *testing.T) {\n\tif helperLater() {\n\t\tt.Skip("smaller")\n\t}\n}\n' > "$root/pkg/x_test.go"
 out=$(derived "$root" "pkg")
 check "refuses rather than naming the test before the helper" \
-  "$(contains "$out" 'RAISED: .*x_test.go:8: raceEnabled is read where no top-level test encloses it')"
+  "$(contains "$out" "RAISED: .*x_test.go${colon}8: raceEnabled is read where no top-level test encloses it")"
 check "and names neither test" "$(is "$(contains "$out" 'TestEarlier')" false)"
 
 # A one-line body writes no closing brace in column 0, so a rule that ended a body at the next
@@ -4075,7 +6849,7 @@ mkdir -p "$root/pkg"
 printf 'package pkg\n\nimport "testing"\n\nfunc TestOneLine(t *testing.T) { run(t, sizes) }\n\nvar sizes = func() int {\n\tif raceEnabled {\n\t\treturn 2\n\t}\n\treturn 4\n}()\n\nfunc run(t *testing.T, n int) {}\n' > "$root/pkg/x_test.go"
 out=$(derived "$root" "pkg")
 check "refuses rather than naming the one-line test above it" \
-  "$(contains "$out" 'RAISED: .*x_test.go:8: raceEnabled is read where no top-level test encloses it')"
+  "$(contains "$out" "RAISED: .*x_test.go${colon}8: raceEnabled is read where no top-level test encloses it")"
 check "and names no test" "$(is "$(contains "$out" 'TestOneLine')" false)"
 
 # A body ends at the brace that closes it, counted from the declaration's own `{`, so a
@@ -4087,7 +6861,7 @@ mkdir -p "$root/pkg"
 printf 'package pkg\n\nimport "testing"\n\nfunc TestUnclosed(t *testing.T) {\n\tif raceEnabled {\n\nfunc TestAfter(t *testing.T) {}\n' > "$root/pkg/x_test.go"
 out=$(derived "$root" "pkg")
 check "refuses rather than taking the rest of the file for the body" \
-  "$(contains "$out" 'RAISED: .*x_test.go:5: the braces of this top-level declaration never balance')"
+  "$(contains "$out" "RAISED: .*x_test.go${colon}5: the braces of this top-level declaration never balance")"
 check "and names no test" "$(is "$(contains "$out" 'TestUnclosed')" false)"
 
 echo "case: a //go:build that names race in a form the walk does not read"
@@ -4096,7 +6870,7 @@ mkdir -p "$root/pkg"
 printf '//go:build !race && !windows\n\npackage pkg\n\nfunc TestKappa(t *testing.T) {}\n' > "$root/pkg/x_test.go"
 out=$(derived "$root" "pkg")
 check "refuses rather than guessing what the race build compiles" \
-  "$(contains "$out" 'RAISED: .*x_test.go: `//go:build !race && !windows` names race in a form ci_job_reads.py does not read')"
+  "$(contains "$out" 'RAISED: .*x_test.go'"$colon"' `//go:build !race && !windows` names race in a form ci_job_reads.py does not read')"
 
 echo "case: the lane names a package that is not there"
 out=$(derived "$work/race-unattributable" "pkg/gone")
@@ -4141,6 +6915,110 @@ check "and the package's source is" "$(selects app mod/lib/sub/sub.go)"
 first=$generated
 run_generate "$root"
 check "a second run writes the same text" "$(is "$generated" "$first")"
+
+# A module with its own go.work (tools/ here, beside the module mod/ that the root go.work uses)
+# is read only by a go command run in its workspace, so a command this check does not reduce
+# reads it only when the command runs in it or names it, or another go.work uses it.
+# own_workspace_tree <root> <the Run's directory>: tools/ with its go.mod, go.work and a package,
+# a notes.txt under each module that no go command lists (so only the fallback can select it), a
+# Go file at mod/'s root, and the app gate's one Run testing ./... in that directory.
+own_workspace_tree() {
+  local root=$1 dir=$2
+  mkdir -p "$root/tools"
+  printf 'module example.com/tools\n\ngo 1.21\n' > "$root/tools/go.mod"
+  printf 'go 1.21\n\nuse .\n' > "$root/tools/go.work"
+  printf 'package tools\n' > "$root/tools/a.go"
+  echo 'notes' > "$root/tools/notes.txt"
+  printf 'package m\n' > "$root/mod/a.go"
+  echo 'notes' > "$root/mod/notes.txt"
+  cat > "$root/.github/ci-gates/app.py" <<PY
+GATE = gate("app", "app", runs=[
+    run("$dir", ["./..."], at("app", "Test the app") + ": go test ./...", step="Test the app", text="go test ./..."),
+], reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")])
+PY
+}
+# computed_app: true when the generation computed the app filter, rather than writing a file whose
+# every filter is '**' (fallen open, or forced) and so selects every path, tools/ included.
+computed_app() { [ -n "$(filter_of app)" ] && [ "$(filter_of app)" != '**' ] && echo true || echo false; }
+
+echo "case: an unreduced go command outside an own-workspace module leaves it out of the filter"
+root=$(fixture own-workspace-outside)
+own_workspace_tree "$root" mod
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: go test ./... | tee out"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "widens the filter, naming the module it leaves out" \
+  "$(contains "$out" "^report: app: [0-9]* files (filter app); every Go file and every file under a Go module's directory, since job app step \"Test the app\" runs \`go test ./... | tee out\`, which this check does not reduce (it has \`|\`), reading nothing under tools (a module with its own go.work that the command neither runs in nor names)$")"
+run_generate "$root"
+check "the generation exits 0" "$(is "$status" 0)"
+check "the filter does not select the module's Go file" "$(is "$(selects app tools/a.go)" false)"
+check "nor its go.mod" "$(is "$(selects app tools/go.mod)" false)"
+check "nor its go.work" "$(is "$(selects app tools/go.work)" false)"
+check "nor a file under it that only the fallback would hold" "$(is "$(selects app tools/notes.txt)" false)"
+check "and still selects a Go file of the module the command runs in" "$(selects app mod/a.go)"
+check "and a file under that module that only the fallback holds" "$(selects app mod/notes.txt)"
+printf 'go 1.21\n\nuse (\n\t./mod\n\t./tools\n)\n' > "$root/go.work"
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "once the root go.work uses the module too, the filter selects what is under it" "$(selects app tools/notes.txt)"
+
+echo "case: an unreduced command that names the module keeps it"
+root=$(fixture own-workspace-named)
+own_workspace_tree "$root" mod
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: cd ../tools && go test ./..."
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "the filter selects the module's Go file" "$(selects app tools/a.go)"
+check "and a file under it that only the fallback holds" "$(selects app tools/notes.txt)"
+replace "$root/.github/workflows/ci.yaml" "run: cd ../tools && go test ./..." $'run: |\n          cd ../tools\n          go test ./...'
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "and so it does where the cd is a line of its own before the go command" "$(selects app tools/notes.txt)"
+replace "$root/.github/workflows/ci.yaml" $'run: |\n          cd ../tools\n          go test ./...\n        working-directory: mod' \
+  $'run: cd "$TOOLS_DIR" && go test ./...\n        working-directory: mod\n        env:\n          TOOLS_DIR: ../tools'
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "and where the step's env names it" "$(selects app tools/notes.txt)"
+
+echo "case: an unreduced command run inside the module keeps it"
+root=$(fixture own-workspace-inside)
+own_workspace_tree "$root" tools
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: go test ./... | tee out"
+replace "$root/.github/workflows/ci.yaml" "        working-directory: mod" "        working-directory: tools"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "the filter selects a file under the module that only the fallback holds" "$(selects app tools/notes.txt)"
+own_workspace_tree "$root" mod
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "and so it does where the step runs in the module and its Run names another directory" "$(selects app tools/notes.txt)"
+
+echo "case: a hand glob whose but leaves out an own-workspace module stays as written"
+root=$(fixture own-workspace-hand-glob)
+own_workspace_tree "$root" mod
+printf 'package tools\n' > "$root/tools/b.go"
+cat > "$root/.github/ci-gates/app.py" <<'PY'
+GATE = gate("app", "app", runs=[
+    run("mod", ["./..."], at("app", "Test the app") + ": go test ./...", step="Test the app", text="go test ./..."),
+], reads=[
+    Read(".github/workflows/ci.yaml", "a job reads its own definition"),
+    Read("**/*.go", "every Go file but the tools module's", but=("**/*_test.go", "tools/**")),
+    Read("tools/a.go", "the one Go file of the tools module this job reads"),
+])
+PY
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: go test ./..."
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "carries the glob as written" "$(contains "$(filter_of app)" '^\*\*/\*\.go$')"
+check "  so it selects a Go file a change adds anywhere else" "$(selects app other/new.go)"
+check "keeps out the module's file no read names, by its path" "$(contains "$(filter_of app)" '^!tools/b\.go$')"
+check "  so the filter does not select it" "$(is "$(selects app tools/b.go)" false)"
+check "and still selects the module's file another read names" "$(selects app tools/a.go)"
+check "and a Go file of the module the command runs in" "$(selects app mod/a.go)"
 
 echo "case: a mode this check does not have"
 root=$(fixture generated-mode)
@@ -4217,8 +7095,8 @@ check "the filter keeps the line off the unread package's test" "$(contains "$(f
 
 echo "case: an output naming a step the changes job does not have"
 root=$(fixture output-absent-step)
-replace "$root/.github/workflows/ci.yaml" '      image: ${{ steps.filter.outputs.image }}' \
-  '      image: ${{ steps.absent.outputs.image }}'
+replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" \
+  "$(every_job_output image | sed 's/steps\.filter\.outputs\.image/steps.absent.outputs.image/')"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the output and the step the job has not got" \
@@ -4226,14 +7104,138 @@ check "names the output and the step the job has not got" \
 
 echo "case: an output naming a step of the job that is no paths-filter step"
 root=$(fixture output-other-step)
-replace "$root/.github/workflows/ci.yaml" '      image: ${{ steps.filter.outputs.image }}' \
-  '      image: ${{ steps.note.outputs.image }}'
+replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" \
+  "$(every_job_output image | sed 's/steps\.filter\.outputs\.image/steps.note.outputs.image/')"
 replace "$root/.github/workflows/ci.yaml" "    steps:"$'\n'"      - run: .github/scripts/ci-filters-generate.sh" \
   $'    steps:\n      - id: note\n        run: echo note\n      - run: .github/scripts/ci-filters-generate.sh'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the output and says that step writes no filter's verdict" \
   "$(contains "$out" "::error file=.github/workflows/ci.yaml::the changes job's output image reads steps.note.outputs.image, and step note is no dorny/paths-filter step of the job, so it writes no filter's verdict and the output is empty on every run")"
+
+# no_scope <root>: the fixture's changes job without its scope step.
+no_scope() {
+  replace "$1/.github/workflows/ci.yaml" \
+    $'      - name: Read whether this run selects every job\n        id: scope\n        run: echo every_job= >> "$GITHUB_OUTPUT"\n' ""
+}
+# What rule 19 says of a changes job without the scope step.
+scope_refusal="::error file=.github/workflows/ci.yaml::the changes job has no step of id scope that writes every_job"
+# regex_of <text>: <text> as a grep pattern matching it alone.
+regex_of() { printf '%s' "$1" | sed 's|[.*$[^\\]|\\&|g'; }
+echo "case: the every-job term reads the scope step, the one other step an output may read"
+# The fixture itself: every output opens with the term, and the job has the step.
+root=$(fixture output-every-job)
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+echo "case: an output without the every-job term in front fails"
+# The hand fix a rebase invites: an output added on main with the old dispatch term, which
+# selects its job on every dispatch of a branch.
+for shape in "\${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.app }}" \
+  '${{ steps.filter.outputs.app }}'; do
+  n=$((${n:-0} + 1))
+  root=$(fixture "output-no-every-job-$n")
+  replace "$root/.github/workflows/ci.yaml" "$(every_job_output app)" "      app: $shape"
+  run_check "$root"
+  check "$shape: fails" "$(is "$status" 1)"
+  check "$shape: names app and the term it lacks" \
+    "$(contains "$out" "::error file=.github/workflows/ci.yaml::the changes job's output app does not open with the every-job term")"
+  check "$shape: and only app" \
+    "$(is "$(contains "$out" "the changes job's output \(image\|site\) does not open with the every-job term")" false)"
+done
+root=$(fixture output-scope-other)
+replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" \
+  "$(every_job_output image | sed 's/steps\.scope\.outputs\.every_job/steps.scope.outputs.other/')"
+run_check "$root"
+check "another output of the scope step fails" "$(is "$status" 1)"
+check "  naming it" \
+  "$(contains "$out" "::error file=.github/workflows/ci.yaml::the changes job's output image reads steps.scope.outputs.other, and step scope is no dorny/paths-filter step of the job")"
+root=$(fixture output-every-job-only)
+replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" '      image: ${{ steps.scope.outputs.every_job }}'
+run_check "$root"
+check "the every-job term with no filter beside it fails" "$(is "$status" 1)"
+check "  naming the output and what it lost" \
+  "$(contains "$out" "::error file=.github/workflows/ci.yaml::the changes job's output image reads steps.scope.outputs.every_job and no filter's verdict")"
+
+# two_builds_output <name>: the changes output <name> as ci.yaml writes dispatch_two_builds_go: the
+# every-job term, then the two-build dispatch's term, then the paths filter's verdict of that name.
+two_builds_output() {
+  printf "      %s: \${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.filter.outputs.%s }}" "$1" "$1"
+}
+# two_builds_filter <root> <name>: a filter <name>, declared by hand in its file of .github/ci-gates,
+# and an output of that name that reads the two-build dispatch's term.
+two_builds_filter() {
+  printf 'EXCLUDED = excluded("%s", "a two-build filter", ["docs/readme.md"])\n' "$2" > "$1/.github/ci-gates/$2.py"
+  replace "$1/.github/workflows/ci.yaml" "$(every_job_output site)" "$(every_job_output site)"$'\n'"$(two_builds_output "$2")"
+}
+# two_builds_refusal <name>: what rule 19 says of output <name> reading two_builds_alone.
+two_builds_refusal() {
+  echo "::error file=.github/workflows/ci.yaml::the changes job's output $1 reads steps.scope.outputs.two_builds_alone, which only dispatch_two_builds and dispatch_two_builds_go may read"
+}
+echo "case: the two-build outputs may read the scope step's two_builds_alone, right after the every-job term"
+for name in dispatch_two_builds dispatch_two_builds_go; do
+  root=$(fixture "output-two-builds-$name")
+  two_builds_filter "$root" "$name"
+  run_check "$root"
+  check "$name reading it passes" "$(is "$status" 0)"
+done
+root=$(fixture output-two-builds-other)
+two_builds_filter "$root" image_two
+run_check "$root"
+check "another output reading it fails" "$(is "$status" 1)"
+check "  naming the output and the two that may" \
+  "$(contains "$out" "$(two_builds_refusal image_two)")"
+root=$(fixture output-two-builds-late)
+two_builds_filter "$root" dispatch_two_builds
+replace "$root/.github/workflows/ci.yaml" "$(two_builds_output dispatch_two_builds)" \
+  "      dispatch_two_builds: \${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.dispatch_two_builds || steps.scope.outputs.two_builds_alone }}"
+run_check "$root"
+check "dispatch_two_builds reading it after its filter fails" "$(is "$status" 1)"
+check "  naming the output" \
+  "$(contains "$out" "$(two_builds_refusal dispatch_two_builds)")"
+
+echo "case: a changes job with no scope step fails, naming the step"
+root=$(fixture output-every-job-no-scope)
+no_scope "$root"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the step the job must have" "$(contains "$out" "$scope_refusal")"
+check "  and each output that reads it" \
+  "$(contains "$out" "::error file=.github/workflows/ci.yaml::the changes job's output image reads steps.scope.outputs.every_job, and the job has no step scope, so the output is empty on every run")"
+
+# #5309's list, `all` on every dispatch, which runs every harness step on a dispatch of a branch
+# whatever its diff reaches. 2aa89c01's rule 19 held a changes job without the scope step to it.
+all_dispatch_list="\${{ (github.event_name == 'workflow_dispatch' || steps.generate.outputs.every_filter == 'true') && 'all' || steps.filter.outputs.changes }}"
+echo "case: a changes job with no scope step, its outputs on the dispatch term and the all-dispatch list, is refused"
+# The shape #5309 merged, whole: what a hand merge that keeps main's side of the changes job
+# writes. Every dispatch of a branch selects every job and runs every harness step there.
+root=$(fixture list-gate-no-scope-all-dispatch)
+list_gate "$root"
+no_scope "$root"
+for output in app image site; do
+  replace "$root/.github/workflows/ci.yaml" "$(every_job_output "$output")" \
+    "$(every_job_output "$output" | sed "s/steps\.scope\.outputs\.every_job/github.event_name == 'workflow_dispatch'/")"
+done
+replace "$root/.github/workflows/ci.yaml" "      matched_filters: $list_value" "      matched_filters: $all_dispatch_list"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the scope step the job must have" "$(contains "$out" "$scope_refusal")"
+check "names the list and the one value it must have" \
+  "$(contains "$out" "the changes job's output matched_filters is $(regex_of "$all_dispatch_list"), and it must be exactly $(regex_of "$list_value")")"
+for output in app image site matched_filters; do
+  check "  and $output, which lacks the every-job term" \
+    "$(contains "$out" "the changes job's output $output does not open with the every-job term")"
+done
+echo "case: with the scope step, the all-dispatch list still fails"
+root=$(fixture list-gate-every-dispatch)
+list_gate "$root"
+replace "$root/.github/workflows/ci.yaml" "      matched_filters: $list_value" "      matched_filters: $all_dispatch_list"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the list and the value it must have" \
+  "$(contains "$out" "the changes job's output matched_filters is $(regex_of "$all_dispatch_list"), and it must be exactly $(regex_of "$list_value")")"
+check "and the every-job term it lacks" \
+  "$(contains "$out" "the changes job's output matched_filters does not open with the every-job term")"
+check "  and nothing else" "$(contains "$out" '^::error::2 CI filter problem(s)$')"
 
 echo "case: an output naming a filter no gate declares"
 # Renaming the filter leaves the image job gated on a filter no file declares as well, which is
@@ -4319,6 +7321,382 @@ for spelling in ./pkg pkg/ "$root/pkg"; do
   check "refuses the directory spelled $spelling, naming the spelling" \
     "$(contains "$refusal" "files_but_tests is given '$spelling', which is not a path relative to the repository root in normal form")"
 done
+
+# A run of any mode may change no file of the tree it checks but those its mode writes, and fails
+# naming each other file it changed. A go command that fetches a module records its checksum in
+# the go.work.sum of its workspace, as go_build_tags.py's go list did under the machine's own
+# GOPROXY before it ran with GOPROXY=off, which the cases plant: a go first on PATH that appends
+# the line this repository's go.work.sum once lacked to the fixture's go.work.sum, then runs the
+# real go. Writing on every command, it writes at the engine's `go env GOROOT`, which comes after
+# the engine has listed the repository's files and before its first go list; writing on `go list`
+# alone, it writes only at go_build_tags.py's go list, which a table can run as it is imported.
+# The controls that a clean run and a write of a push workflow's paths alone still pass are the
+# green and push-paths-extra cases above, and the ones below that change nothing.
+real_go=$(command -v go)
+planted_sum='golang.org/x/mod v0.42.0/go.mod h1:u5fzIrRInkL8MaO1cbRkUHT64v303YIT5KEqpNr7jRs='
+
+# run_check_with_go <script> <root> [mode]: run_check with a go first on PATH that runs the shell
+# text <script>, then the real go.
+run_check_with_go() {
+  local saved=$PATH script=$1
+  shift
+  mkdir -p "$1.bin"
+  printf '#!/bin/sh\n%s\nexec "%s" "$@"\n' "$script" "$real_go" > "$1.bin/go"
+  chmod +x "$1.bin/go"
+  PATH="$1.bin:$PATH"
+  run_check "$@"
+  PATH=$saved
+}
+
+# run_check_planted <commands> <root> [mode]: the planted go, appending the line when its
+# arguments match <commands>, a shell case pattern.
+run_check_planted() {
+  local commands=$1
+  shift
+  run_check_with_go "$(printf 'case "$*" in\n  %s) echo "%s" >> "%s/go.work.sum" ;;\nesac' \
+    "$commands" "$planted_sum" "$1")" "$@"
+}
+
+# run_check_writing_sum <root> [mode]: the planted go writing on every command.
+run_check_writing_sum() { run_check_planted '*' "$@"; }
+
+# committed_sum <root>: the fixture with a go.work.sum, which the app filter selects with the
+# workspace's other module files, every file committed.
+committed_sum() {
+  printf 'example.com/kept v1.0.0/go.mod h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n' > "$1/go.work.sum"
+  git -C "$1" add -A
+  git -C "$1" -c user.name=fixture -c user.email=fixture@example.com commit -qm fixture
+}
+
+sum_refusal='^::error file=go.work.sum::go.work.sum changed while this check ran, and a check run may change no file of the tree: a go command this check runs recorded module checksums the committed file lacks'
+
+echo "case: a go command of the check records a checksum go.work.sum lacks"
+root=$(fixture sum-written)
+run_check_writing_sum "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file and why it changed" "$(contains "$out" "$sum_refusal")"
+check "and says to commit it" "$(contains "$out" 'Commit the file as this run leaves it')"
+check "keeps the rest of its verdict" "$(contains "$out" '^report: app: 8 files (filter app)$')"
+check "the planted go did write the line" "$(contains "$(<"$root/go.work.sum")" 'golang.org/x/mod v0.42.0/go.mod')"
+
+# ci_job_reads.py's darwin vet Runs come from go_build_tags.tag_sets as it is imported, before
+# main() starts, so the tree must be read before the imports: this fixture's table does the same,
+# and the planted go writes at its go list alone.
+echo "case: a go command run as ci_job_reads.py is imported records a checksum"
+root=$(fixture sum-written-at-import)
+cat >> "$root/.github/scripts/ci_job_reads.py" <<'PY'
+from pathlib import Path
+
+from go_build_tags import tag_sets
+
+DARWIN_TAG_SETS = tag_sets(Path("mod"), "darwin", "arm64")
+PY
+committed_sum "$root"
+run_check "$root"
+check "passes while that go list writes nothing" "$(is "$status" 0)"
+run_check_planted 'list*' "$root"
+check "fails once it writes" "$(is "$status" 1)"
+check "names the file" "$(contains "$out" "$sum_refusal")"
+check "the planted go did write the line" "$(contains "$(<"$root/go.work.sum")" 'golang.org/x/mod v0.42.0/go.mod')"
+
+echo "case: a committed tree whose go.work.sum a go command changes"
+root=$(fixture sum-committed)
+committed_sum "$root"
+run_check "$root"
+check "passes while nothing changes it" "$(is "$status" 0)"
+run_check_writing_sum "$root"
+check "fails once a go command does" "$(is "$status" 1)"
+check "and names it" "$(contains "$out" "$sum_refusal")"
+
+# git reports no change to a file marked assume-unchanged, so the guard reads every file's bytes.
+echo "case: a go command changes a committed go.work.sum git is told to assume unchanged"
+root=$(fixture sum-assume-unchanged)
+committed_sum "$root"
+git -C "$root" update-index --assume-unchanged go.work.sum
+run_check_writing_sum "$root"
+check "git itself reports no change" "$(is "$(git -C "$root" status --porcelain)" "")"
+check "fails" "$(is "$status" 1)"
+check "and names it" "$(contains "$out" "$sum_refusal")"
+
+# The second reading hashes again only a file whose lstat changed, and every write changes the
+# change time, which no call can set back: a go that overwrites one byte of go.work.sum in place
+# and then sets its modification time back keeps its inode, mode, size and that time, and is
+# still caught.
+echo "case: a go command rewrites go.work.sum in place, keeping its size and modification time"
+root=$(fixture sum-same-stat)
+committed_sum "$root"
+cp -p "$root/go.work.sum" "$root.ref"
+kept=$(stat -c '%i %f %s %y' "$root/go.work.sum")
+run_check_with_go "$(printf 'printf B | dd of="%s/go.work.sum" bs=1 seek=40 count=1 conv=notrunc 2>/dev/null\ntouch -r "%s.ref" "%s/go.work.sum"' \
+  "$root" "$root" "$root")" "$root"
+check "the go kept the inode, mode, size and modification time" \
+  "$(is "$(stat -c '%i %f %s %y' "$root/go.work.sum")" "$kept")"
+check "and changed the bytes" "$(is "$(cmp -s "$root/go.work.sum" "$root.ref" && echo same || echo changed)" changed)"
+check "fails" "$(is "$status" 1)"
+check "and names it" "$(contains "$out" "$sum_refusal")"
+
+echo "case: the write mode, while a go command of the check records a checksum"
+root=$(fixture sum-written-write)
+run_check_writing_sum "$root" write
+check "fails" "$(is "$status" 1)"
+check "names the file and the file that mode may change" \
+  "$(contains "$out" '^::error file=go.work.sum::go.work.sum changed while this check ran, and a write run may change only .github/workflows/site.yaml: a go command this check runs recorded module checksums')"
+
+# The files the write mode may change are those it writes: the on.push.paths of each
+# PUSH_WORKFLOWS workflow, here the one this case pairs with the app filter, whose computed
+# patterns, a `!` pattern among them, the mode writes into it.
+echo "case: the write mode writes a computed filter into its push workflow's paths"
+root=$(fixture sum-write-push-workflow)
+unread_package "$root"
+replace "$root/.github/scripts/ci_job_reads.py" 'PUSH_WORKFLOWS = {"site": ".github/workflows/site.yaml"}' \
+  'PUSH_WORKFLOWS = {"app": ".github/workflows/site.yaml"}'
+run_check "$root" write
+check "passes" "$(is "$status" 0)"
+check "having written the filter's patterns into the push workflow's paths" \
+  "$(contains "$(<"$root/.github/workflows/site.yaml")" "^      - '!mod/lib/sub/\*\*/\*_test.go'$")"
+
+# The generate mode may write its output and, beside it, the list of the files the filters are
+# computed with, and nothing else. A generate run that changes another file fails and removes what
+# it wrote, as generate writes nothing on any other failure, and the changes job's wrapper then
+# writes a file that selects every job.
+echo "case: the generate mode, while a go command of the check records a checksum"
+root=$(fixture sum-written-generate)
+run_check_writing_sum "$root" generate "$root.out.yaml"
+check "fails" "$(is "$status" 1)"
+check "names the file and the two files that mode may change" \
+  "$(contains "$out" "^::error file=go.work.sum::go.work.sum changed while this check ran, and a generate run may change only ")"
+check "removes the filters it wrote" "$(is "$(test -e "$root.out.yaml" && echo there || echo gone)" gone)"
+check "and the list of inputs beside them" "$(is "$(test -e "$root.out.yaml.inputs" && echo there || echo gone)" gone)"
+
+echo "case: the generate mode writes its output inside the tree it reads"
+root=$(fixture sum-generate-inside)
+run_check "$root" generate "$root/filters.yaml"
+check "passes" "$(is "$status" 0)"
+check "having written the filters" "$(contains "$(<"$root/filters.yaml")" '^app:$')"
+
+# The first reading of the tree opens every file git lists, before the audit hook that records the
+# files the filters are computed with: the generate mode's list of those (engine_inputs), which
+# the changes job reads to tell a change to the computation from a change to what it reads, holds
+# none of the files only the guard opened.
+echo "case: the files only the guard opens are not among the computation's inputs"
+root=$(fixture sum-inputs)
+run_check "$root" generate "$root.out.yaml"
+check "passes" "$(is "$status" 0)"
+check "lists the table the filters are computed with" \
+  "$(contains "$(<"$root.out.yaml.inputs")" '^\.github/scripts/ci_job_reads\.py$')"
+check "and not the file only the guard read" "$(is "$(contains "$(<"$root.out.yaml.inputs")" '^docs/readme\.md$')" false)"
+
+echo "case: a committed tree whose go.work.sum was edited before the run"
+root=$(fixture sum-dirty)
+committed_sum "$root"
+printf 'example.com/edited v1.0.0/go.mod h1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\n' >> "$root/go.work.sum"
+run_check "$root"
+check "passes while the run leaves the edit as it found it" "$(is "$status" 0)"
+run_check_writing_sum "$root"
+check "fails once a go command changes it further" "$(is "$status" 1)"
+check "and names it" "$(contains "$out" "$sum_refusal")"
+
+# The guard reads the tree through git, as the engine reads its files, and no tree it cannot read
+# passes over an empty reading. A tree git cannot list - with no .git (the ceiling keeps git from
+# finding a repository above the fixture), or with a .git git cannot read - is refused before the
+# guard's second reading, by the engine as the table is imported, naming git ls-files; one in which
+# git lists no file reaches the guard, which refuses the empty reading.
+unread_refusal='^::error file=\.::cannot read repository input: git ls-files failed in '
+
+echo "case: a tree with no git"
+root=$(fixture sum-no-git)
+rm -rf "$root/.git"
+GIT_CEILING_DIRECTORIES=$work run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "says git cannot list the tree it reads" \
+  "$(contains "$out" "$unread_refusal")"
+
+echo "case: a tree whose .git git cannot read"
+root=$(fixture sum-unreadable-git)
+rm -rf "$root/.git"
+: > "$root/.git"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "says git cannot list the tree it reads" \
+  "$(contains "$out" "$unread_refusal")"
+
+echo "case: a tree in which git lists no file"
+root=$(fixture sum-nothing-listed)
+mkdir -p "$root/.git/info"
+printf '*\n' > "$root/.git/info/exclude"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "says the reading was empty rather than passing over it" \
+  "$(contains "$out" '^::error::this check could not read the files of the tree it checks (git lists none), so whether this run changed one is unknown')"
+
+# ci_job_reads.py's hold on .github/go-legs.yaml's entry for packages/daemon: go_legs.py, in each
+# leg, sees only its own job's legs, so a package filed under a job key no matrix job runs would be
+# in the file once, pass every leg, and run in no job. The import refuses that entry, and with it
+# the changes job's filters. Each case hands the hold an entry and reads what it answered.
+legs_held() { ask legs_held "$1"; }
+real_legs=$(cd "$script_dir/../.." && python3 -c 'import json, yaml; print(json.dumps(yaml.safe_load(open(".github/go-legs.yaml"))["packages/daemon"]))')
+echo "case: the repository's go-legs.yaml entry for the daemon is held"
+check "passes" "$(is "$(legs_held "$real_legs")" held)"
+
+echo "case: a go-legs.yaml job key no matrix job runs"
+typo=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); e["daemon-go-typo"] = {"1": [e["daemon-go"]["2"].pop()]}; print(json.dumps(e))' "$real_legs")
+out=$(legs_held "$typo")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the key and the jobs whose legs run" \
+  "$(contains "$out" "its keys are daemon-go, daemon-go-race, daemon-go-typo, elsewhere, unlisted, and the jobs whose legs run are daemon-go and daemon-go-race (.github/workflows/ci-job-daemon-go.yaml), beside elsewhere and unlisted: a package under daemon-go-typo runs in no job")"
+
+echo "case: a go-legs.yaml entry with no race legs"
+norace=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); del e["daemon-go-race"]; print(json.dumps(e))' "$real_legs")
+out=$(legs_held "$norace")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the missing key and the race set it lost" \
+  "$(contains "$out" "its keys are daemon-go, elsewhere, .*a package under a missing key runs in no job, so file it under one of those; its daemon-go-race legs run \[\]")"
+
+echo "case: a daemon go-legs.yaml entry whose unlisted names the race job"
+racehome=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); e["unlisted"] = "daemon-go-race"; print(json.dumps(e))' "$real_legs")
+out=$(legs_held "$racehome")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the plain job it must be" "$(contains "$out" "its unlisted is 'daemon-go-race', and the job whose last leg runs a package no place names is daemon-go")"
+
+# The same hold on the entry for packages/envoy, which also holds the race legs to the race lane's
+# envoy-go-race packages, `twice` to the race packages whose skips the unit legs count and those
+# ENVOY_RACE_AND_PLAIN names, and `elsewhere` to the packages other jobs' steps are built to run.
+envoy_legs_held() { ask envoy_legs_held "$@"; } # envoy_legs_held <entry JSON> [<root the race trees are walked under>]
+real_envoy=$(cd "$script_dir/../.." && python3 -c 'import json, yaml; print(json.dumps(yaml.safe_load(open(".github/go-legs.yaml"))["packages/envoy"]))')
+echo "case: the repository's go-legs.yaml entry for envoy is held"
+check "passes" "$(is "$(envoy_legs_held "$real_envoy")" held)"
+
+echo "case: an envoy go-legs.yaml job key no matrix job runs"
+typo=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); e["envoy-go-typo"] = {"1": [e["envoy-go"]["5"].pop()]}; print(json.dumps(e))' "$real_envoy")
+out=$(envoy_legs_held "$typo")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the key and the jobs whose legs run" \
+  "$(contains "$out" "its keys are elsewhere, envoy-go, envoy-go-race, envoy-go-race-api, envoy-go-race-docs, envoy-go-typo, twice, unlisted, and the jobs whose legs run are envoy-go")"
+
+echo "case: an envoy go-legs.yaml entry without unlisted"
+nohome=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); del e["unlisted"]; print(json.dumps(e))' "$real_envoy")
+out=$(envoy_legs_held "$nohome")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the missing key" "$(contains "$out" "a package under a missing key runs in no job")"
+check "and the plain job it must name" "$(contains "$out" "its unlisted is None, and the job whose last leg runs a package no place names is envoy-go")"
+
+echo "case: a race lane package moved into a plain leg"
+moved=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); next(v for v in e["envoy-go-race"].values() if "natscred" in v).remove("natscred"); e["envoy-go"]["5"].append("natscred"); print(json.dumps(e))' "$real_envoy")
+out=$(envoy_legs_held "$moved")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the lane package no race leg runs" "$(contains "$out" "ENVOY_RACE_LANE's envoy-go-race names natscred, which no envoy-go-race leg runs")"
+check "and the plain leg that runs it without the detector" "$(contains "$out" "its envoy-go legs run natscred, which the race lane runs under the detector")"
+
+echo "case: twice no longer names the NATS auth service or the test NATS servers"
+untwice=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); e["twice"] = {}; print(json.dumps(e))' "$real_envoy")
+out=$(envoy_legs_held "$untwice")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the race packages twice must name" \
+  "$(contains "$out" "its twice names nothing, and the race legs' packages whose skips the unit legs count (packages/envoy/scripts/database-skips.sh's table) or that ENVOY_RACE_AND_PLAIN names are internal/cipher/natscallout, internal/testnats")"
+
+echo "case: twice names the NATS auth service alone"
+onlycounted=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); del e["twice"]["internal/testnats"]; print(json.dumps(e))' "$real_envoy")
+out=$(envoy_legs_held "$onlycounted")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the plain leg that runs the test NATS servers without twice naming them" \
+  "$(contains "$out" "its envoy-go legs run internal/testnats, which the race lane runs under the detector")"
+check "and the set twice must be" "$(contains "$out" "its twice names internal/cipher/natscallout, and the race legs' packages")"
+
+echo "case: a package other jobs run dropped from elsewhere"
+dropped=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); del e["elsewhere"]["internal/integration"]; print(json.dumps(e))' "$real_envoy")
+out=$(envoy_legs_held "$dropped")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the packages other jobs' steps are built to run" "$(contains "$out" "and the packages other jobs' steps are built here to run are .*'internal/integration': 'envoy-go-natslive'")"
+
+echo "case: a single-package race job's legs that run another package"
+strayed=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); e["envoy-go-race-api"]["3"] = [{"internal/dispatch/docs": 3}]; print(json.dumps(e))' "$real_envoy")
+out=$(envoy_legs_held "$strayed")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the job, what its legs run and the one package it is for" \
+  "$(contains "$out" "its envoy-go-race-api legs run internal/dispatch/api, internal/dispatch/docs, and ENVOY_RACE_LANE's envoy-go-race-api is internal/dispatch/api")"
+
+# The race lane's trees, on a fixture holding the directory of each package envoy-go-race names:
+# on main the race step ran each tree as ./<tree>/..., so a package added under one ran raced with
+# no edit. Here `unlisted` would run such a package plain in envoy-go's last leg, so the hold walks
+# each tree and refuses a package under it that no race leg lists. Each case adds one package
+# under one tree and hands the hold the repository's own entry.
+race_trees="internal/dispatch/delivery internal/dispatch/store internal/kvwatch"
+trees_root() {
+  local root="$work/race-trees-$1" package
+  for package in $race_trees internal/bus cmd/listener internal/store internal/session natscred \
+    internal/cipher/natscallout internal/oidc internal/testnats; do
+    mkdir -p "$root/$package"
+  done
+  echo "$root"
+}
+echo "case: the race lane's trees hold no package the race legs leave out"
+root=$(trees_root none)
+mkdir -p "$root/internal/kvwatch/testdata/fixture"
+printf 'package fixture\n' > "$root/internal/kvwatch/testdata/fixture/f.go"
+check "passes, a testdata directory under a tree no package" "$(is "$(envoy_legs_held "$real_envoy" "$root")" held)"
+for tree in $race_trees; do
+  echo "case: a package added under the race tree $tree with no race leg line"
+  root=$(trees_root "${tree//\//-}")
+  mkdir -p "$root/$tree/brandnew"
+  printf 'package brandnew\n' > "$root/$tree/brandnew/brandnew.go"
+  out=$(envoy_legs_held "$real_envoy" "$root")
+  check "is refused" "$(contains "$out" '^RAISED: ')"
+  check "naming the package and the race leg it needs" \
+    "$(contains "$out" "the race lane's trees hold $tree/brandnew, which no envoy-go-race leg lists: unlisted would run each plain in envoy-go's last leg, with no race detector")"
+done
+
+# The plain gates' Run is built from leg_run_packages: the packages the plain job's legs list and
+# each package `go list ./...` prints that no place names, which that job's last leg runs. So a
+# change to only an unlisted package's _test.go files starts the job that runs them, in a merge
+# group too. Each case takes one package out of the repository's own entry.
+echo "case: a package no line names is in the plain gate's Run (envoy-go)"
+unclock=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); e["envoy-go"]["5"].remove("internal/clock"); print(json.dumps(e))' "$real_envoy")
+check "the Run names it" "$(contains " $(ask plain_run packages/envoy envoy-go "$unclock") " ' internal/clock ')"
+check "and the race job's does not" "$(is "$(contains " $(ask plain_run packages/envoy envoy-go-race "$unclock") " ' internal/clock ')" false)"
+echo "case: a package no line names is in the plain gate's Run (daemon-go)"
+read -r dropped_daemon undaemon < <(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); legs = e["daemon-go"]; last = max(legs, key=lambda n: (len(str(n)), str(n))); p = next(x for x in legs[last] if isinstance(x, str)); legs[last].remove(p); print(p, json.dumps(e, separators=(",", ":")))' "$real_legs")
+check "the Run names it" "$(contains " $(ask plain_run packages/daemon daemon-go "$undaemon") " " $dropped_daemon ")"
+
+# UNIT_ALONE_TESTS' hold, on a fixture module: package a declares TestOwn, TestShared, behind a
+# tag no step passes TestTagged, behind a constraint the linux/arm64 runner meets TestOnLinux,
+# behind one it does not TestOffLinux, in a file named for darwin with no constraint line
+# TestNamedDarwin, in one named for linux TestNamedLinux, and in a comment TestInComment; package b
+# declares TestShared too. Each case hands the hold one list and reads what it answered. (The
+# repository's own list is held by the import every question here starts from.)
+alone_held() { ask alone_held "$work/alone" "$1" "a b"; }
+mkdir -p "$work/alone/a" "$work/alone/b"
+# A module of its own, since the hold asks `go list -find` which test files the runner's build
+# compiles.
+printf 'module example.com/alone\n\ngo 1.21\n' > "$work/alone/go.mod"
+printf 'package a\n\nimport "testing"\n\nfunc TestOwn(t *testing.T) {}\n\nfunc TestShared(t *testing.T) {}\n\n// func TestInComment(t *testing.T) {}\n' > "$work/alone/a/a_test.go"
+printf '//go:build natslive\n\npackage a\n\nimport "testing"\n\nfunc TestTagged(t *testing.T) {}\n' > "$work/alone/a/live_test.go"
+printf '//go:build linux && (arm64 || amd64) && !race\n\npackage a\n\nimport "testing"\n\nfunc TestOnLinux(t *testing.T) {}\n' > "$work/alone/a/on_linux_test.go"
+printf '//go:build darwin || windows\n\npackage a\n\nimport "testing"\n\nfunc TestOffLinux(t *testing.T) {}\n' > "$work/alone/a/off_linux_test.go"
+printf 'package a\n\nimport "testing"\n\nfunc TestNamedDarwin(t *testing.T) {}\n' > "$work/alone/a/clock_darwin_test.go"
+printf 'package a\n\nimport "testing"\n\nfunc TestNamedLinux(t *testing.T) {}\n' > "$work/alone/a/clock_linux_arm64_test.go"
+printf '// +build darwin\n\npackage a\n\nimport "testing"\n\nfunc TestPlusBuildDarwin(t *testing.T) {}\n' > "$work/alone/a/plus_build_test.go"
+printf 'package b\n\nimport "testing"\n\nfunc TestShared(t *testing.T) {}\n' > "$work/alone/b/b_test.go"
+echo "case: the alone list holds a test its package declares and no other does"
+check "passes" "$(is "$(alone_held '{"a": ["TestOwn"]}')" held)"
+check "and a test behind a constraint the runner's build meets passes too" "$(is "$(alone_held '{"a": ["TestOnLinux"]}')" held)"
+check "and one in a file named for linux/arm64" "$(is "$(alone_held '{"a": ["TestNamedLinux"]}')" held)"
+echo "case: the alone list names a test declared only in a file named for another platform"
+check "is refused" "$(contains "$(alone_held '{"a": ["TestNamedDarwin"]}')" '^RAISED: UNIT_ALONE_TESTS names TestNamedDarwin, which no _test.go file')"
+echo "case: the alone list names a test declared only behind an old-style // +build line"
+check "is refused" "$(contains "$(alone_held '{"a": ["TestPlusBuildDarwin"]}')" '^RAISED: UNIT_ALONE_TESTS names TestPlusBuildDarwin, which no _test.go file')"
+echo "case: the alone list names a test no file declares (a rename, a deletion)"
+out=$(alone_held '{"a": ["TestGone"]}')
+check "is refused" "$(contains "$out" "^RAISED: UNIT_ALONE_TESTS names TestGone, which no _test.go file of .*/alone/a that the runner's linux/arm64 build compiles declares")"
+echo "case: the alone list names a test declared only in a comment"
+check "is refused" "$(contains "$(alone_held '{"a": ["TestInComment"]}')" '^RAISED: UNIT_ALONE_TESTS names TestInComment, which no _test.go file')"
+echo "case: the alone list names a test declared only behind a tag"
+check "is refused" "$(contains "$(alone_held '{"a": ["TestTagged"]}')" '^RAISED: UNIT_ALONE_TESTS names TestTagged, which no _test.go file .*behind a tag or for another platform, is none')"
+echo "case: the alone list names a test declared only for another platform"
+check "is refused" "$(contains "$(alone_held '{"a": ["TestOffLinux"]}')" '^RAISED: UNIT_ALONE_TESTS names TestOffLinux, which no _test.go file')"
+echo "case: the alone list names a test another unit package declares too"
+check "is refused" "$(contains "$(alone_held '{"a": ["TestShared"]}')" "^RAISED: UNIT_ALONE_TESTS names TestShared, which b declare(s) too, where the legs' -skip would leave it out")"
+echo "case: the alone list names a package no unit leg runs"
+check "is refused" "$(contains "$(alone_held '{"c": ["TestOwn"]}')" '^RAISED: UNIT_ALONE_TESTS names c, which no envoy-go leg of .github/go-legs.yaml runs')"
 
 # The header's run recipe, run as the header writes it, from a fixture's root and over a module
 # cache that holds no toolchain, with GOPROXY=off so that go can fetch none. Where the go PATH

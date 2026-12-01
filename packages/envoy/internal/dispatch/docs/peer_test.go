@@ -8,6 +8,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // heldRoomIdleTimeout is how long a room stays resident once idle on a service whose rooms a test
@@ -22,6 +23,9 @@ const heldRoomIdleTimeout = time.Hour
 // that minute, and the room is then gone under the test: Server.GetDoc answers nil. ygo's sweeper
 // starts with the first room the service loads and reads the timeout on every pass from then on,
 // so the hold must come before any room loads, and it refuses a service that already holds one.
+// The hold is a window and not a clock the test moves, because ygo's sweep reads the wall clock
+// inside ygo (provider/websocket/idle_sweep.go, sweepIdleRooms), which no clock of the test
+// reaches; and an hour lengthens the window, so it never shortens the sweep's interval.
 // newRoomPeer refuses a service that is not held.
 func holdRoomsResident(t *testing.T, service *Service) {
 	t.Helper()
@@ -68,7 +72,7 @@ func newRoomPeer(t *testing.T, service *Service, artifactID string, conn uint64,
 		t.Fatalf("warm the room for %s: %v", actor.ID, err)
 	}
 	service.addConnection(artifactID, conn, actor)
-	t.Cleanup(func() { service.removeConnection(artifactID, conn) })
+	testcleanup.Add(t, func() { service.removeConnection(artifactID, conn) })
 	if sent == nil {
 		sent = map[string]bool{}
 	}
@@ -92,7 +96,8 @@ func (p *roomPeer) room() *crdt.Doc {
 	p.t.Helper()
 	room := p.service.srv.GetDoc(p.artifactID)
 	if room == nil {
-		p.t.Fatalf("the room of %s is not resident, so the peer has no room to sync from or send to", p.artifactID)
+		p.t.Fatalf("the room of %s is not resident although its service holds its rooms (holdRoomsResident), "+
+			"so the peer has no room to sync from or send to", p.artifactID)
 	}
 	return room
 }

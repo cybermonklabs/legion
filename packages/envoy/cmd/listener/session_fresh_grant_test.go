@@ -19,6 +19,8 @@ import (
 // state, and nothing is created. The control is the same registration by a user the server lets
 // read the bucket, which gets its consumer.
 func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
+	// Not parallel: its row of a refused read sets an environment variable of the whole process
+	// (t.Setenv of NATS_NKEY_SEED), which Go refuses under a parallel parent.
 	seed, public := testnats.User(t)
 	stream := "KV_" + consumernames.SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")

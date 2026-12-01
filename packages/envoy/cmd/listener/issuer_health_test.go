@@ -18,6 +18,7 @@ import (
 // read: its own (the starting answer), writeDependencyHealth's (an unhealthy one), and
 // writeDependencyHealthWith's, whose extra fields the cutover marker's stall answer carries.
 func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
+	t.Parallel()
 	auth := listenerAPIAuth{verifier: oidc.NewLazyVerifier("http://127.0.0.1:1", listenerTestAudience)}
 	issuers := func() map[string]any { return issuerHealthFields(auth) }
 	var starting atomic.Pointer[listenerDeps]

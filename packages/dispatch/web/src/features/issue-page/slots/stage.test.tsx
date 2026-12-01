@@ -2,8 +2,10 @@ import { expect, spyOn, test } from "bun:test";
 import { act, render, waitFor } from "@testing-library/react";
 import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 
+import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
-import { issueDetails, KEY } from "../decisions-filter/decisions-fixtures";
+import { KEY } from "../../decision-card/decision-fixture";
+import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { CONTROL_LABELS } from "../page-words";
 import { FailedReadLine } from "./failed-read-line";
@@ -106,6 +108,49 @@ test("a view whose read is refused puts the focus on its Retry", async () => {
     );
   } finally {
     view.unmount();
+  }
+});
+
+test("a failed read line that leaves the page gives the focus to the next Retry with no scroll", async () => {
+  const drawn = (firstFailed: boolean) => (
+    <ViewStage>
+      {firstFailed ? (
+        <FailedReadLine
+          message="Couldn't read the statements."
+          onRetry={() => {}}
+          retrying={false}
+        />
+      ) : null}
+      <FailedReadLine message="Couldn't read the results." onRetry={() => {}} retrying={false} />
+    </ViewStage>
+  );
+  const view = render(drawn(true));
+  const [first, next] = view.getAllByRole("button", { name: CONTROL_LABELS.retry });
+  // The remaining Retry is above the viewport, where bringing it on screen would scroll.
+  const box = spyOn(next, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -100, 80, 24));
+  const focus = spyOn(next, "focus");
+  const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const scrollTo = spyOn(window, "scrollTo").mockImplementation(() => {});
+  const scrollIntoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  try {
+    act(() => first.focus({ preventScroll: true }));
+    expect(document.activeElement).toBe(first);
+    await act(async () => view.rerender(drawn(false)));
+    expect(view.getByRole("button", { name: CONTROL_LABELS.retry })).toBe(next);
+    await act(nextFrame);
+
+    expect(document.activeElement).toBe(next);
+    expect(scrollBy).not.toHaveBeenCalled();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  } finally {
+    view.unmount();
+    box.mockRestore();
+    focus.mockRestore();
+    scrollBy.mockRestore();
+    scrollIntoView.mockRestore();
+    scrollTo.mockRestore();
   }
 });
 

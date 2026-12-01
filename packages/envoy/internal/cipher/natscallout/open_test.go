@@ -1,3 +1,5 @@
+//go:build unix
+
 package natscallout
 
 import (
@@ -86,7 +88,7 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 		edge, err := natsgrant.Edge("edge-a", []string{"PRIV"})
 		require.NoError(t, err)
 		for name, grant := range map[string]natsgrant.Permissions{
-			"Session": session, "Daemon": natsgrant.Daemon(), "Measure": natsgrant.Measure(),
+			"Session": session, "Daemon": natsgrant.Daemon(), "Measure": natsgrant.Measure(), "JSRead": natsgrant.JSRead(),
 			"Listener": natsgrant.Listener("example-hub"), "Dispatch": natsgrant.Dispatch("example-dispatch", natsgrant.DispatchIntake{}),
 			"Dispatch intake": natsgrant.Dispatch("example-dispatch", natsgrant.ParseDispatchConnection("dispatch-intake/delivery-events/new/old")),
 			"Host":            natsgrant.Host("example-host-a"), "ListenerHost": natsgrant.ListenerHost("example-hub"),

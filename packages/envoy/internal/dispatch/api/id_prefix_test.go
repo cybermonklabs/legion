@@ -8,14 +8,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -134,7 +140,7 @@ type idPrefixRoute struct {
 	shortStatus int
 	shortCode   string
 	// notFoundCode is the 404 the route answers for a whole id of its kind that names no
-	// item, which is what the prefix layer answers for a prefix that names none (idRoutes).
+	// item, which is what the prefix layer answers for a prefix that names none (its ID).
 	notFoundCode string
 }
 
@@ -281,6 +287,141 @@ func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 	}
 }
 
+// TestAnAmbiguousPrefixCutsNoCandidateReferenceInHalf: a candidate's first line is cut at 160 runes
+// where no reference crosses the cut (refs.FirstLine), so a key the bound falls inside is left out
+// whole rather than listed as `CORE-12`, which a reader would follow to another issue. It holds for
+// each kind of first line a candidate carries: a comment's body, a document's name and a block's
+// text.
+func TestAnAmbiguousPrefixCutsNoCandidateReferenceInHalf(t *testing.T) {
+	t.Parallel()
+	fixture := newIDPrefixFixture(t)
+	// 152 runes, so a key after it starts before the cut at 159 and ends after it.
+	lead := strings.Repeat("x", 151) + " "
+	for nth := 1; nth <= 2; nth++ {
+		long := fmt.Sprintf("%sCORE-123%d decides it.", lead, nth)
+		seedExec(t, fixture.database, "a comment with a long first line", `
+			insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
+		`, chosenID("c0000003", nth), fixture.issue, idPrefixAuthor, long)
+		seedExec(t, fixture.database, "a document with a long name", `
+			insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+			values ($1::uuid, $2, 'PRE', $3, $4, 'doc', $5::jsonb)
+		`, chosenID("f0000003", nth), fixture.issue, fmt.Sprintf("long-%d-md", nth), long, idPrefixAuthor)
+		seedExec(t, fixture.database, "a version of the document with a long name", `
+			insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 1, '# Long')
+		`, chosenID("f0000003", nth))
+		seedExec(t, fixture.database, "an indexed block with a long text", `
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			values ($1::uuid, $2, $1::text || '#' || $2, 'paragraph', '', $3, 1, now())
+		`, chosenID("f0000001", 1), fmt.Sprintf("cd34ab12e%d", nth), long)
+	}
+	want := strings.Repeat("x", 151) + "…"
+	for _, route := range []struct{ kind, path string }{
+		{"comment", "/api/v1/comments/c0000003"},
+		{"artifact", "/api/v1/artifacts/f0000003"},
+		{"block", "/api/v1/artifacts/f0000001/blocks/cd34ab12"},
+	} {
+		shared := dispatchRequest(t, fixture.handler, http.MethodGet, route.path, nil, "alice")
+		if shared.Code != http.StatusConflict {
+			t.Fatalf("read %s: status=%d body=%s, want 409", route.path, shared.Code, shared.Body.String())
+		}
+		candidates := decodeBody[ambiguousIDAnswer](t, shared).Candidates
+		if len(candidates) != 2 {
+			t.Fatalf("candidates of %s = %+v, want the two the prefix names", route.path, candidates)
+		}
+		for nth, candidate := range candidates {
+			if candidate.Kind != route.kind || candidate.FirstLine != want {
+				t.Fatalf("%s candidate %d = %+v, want the first line %q: the key the cut falls inside left out whole",
+					route.kind, nth, candidate, want)
+			}
+		}
+	}
+}
+
+// ambiguousCandidates is the candidates of the 409 ID_AMBIGUOUS a GET of target answers: as a
+// person, or with the agent bearer where bearer, and with `Dispatch-Trees: 1` where trees.
+func ambiguousCandidates(t *testing.T, handler http.Handler, target string, bearer, trees bool) []refs.Candidate {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, target, nil)
+	if bearer {
+		request.Header.Set("Authorization", "Bearer agent-token")
+	} else {
+		request.Header.Set("X-Dispatch-User", "alice")
+	}
+	if trees {
+		request.Header.Set("Dispatch-Trees", "1")
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("GET %s (trees=%v): status=%d body=%s, want 409", target, trees, response.Code, response.Body.String())
+	}
+	answer := decodeBody[ambiguousIDAnswer](t, response)
+	if answer.Code != contracts.IDAmbiguous || len(answer.Candidates) != 2 {
+		t.Fatalf("GET %s (trees=%v) = %+v, want %s with the two items the prefix names", target, trees, answer, contracts.IDAmbiguous)
+	}
+	return answer.Candidates
+}
+
+// requireFirstLineTree fails unless candidate carries the tree pmdoc.DisplayJSON makes of exactly
+// the first line it carries.
+func requireFirstLineTree(t *testing.T, candidate refs.Candidate) {
+	t.Helper()
+	if candidate.FirstLine == "" || candidate.FirstLineTree == nil {
+		t.Fatalf("candidate %+v, want a first line with its tree", candidate)
+	}
+	want := sameShape(t, pmdoc.DisplayJSON(candidate.FirstLine, pmdoc.DisplayLatest))
+	if got := sameShape(t, json.RawMessage(candidate.FirstLineTree)); !bytes.Equal(got, want) {
+		t.Errorf("%s candidate %s: first_line_tree is\n\t%s\nwant the tree of %q\n\t%s", candidate.Kind, candidate.ID, got, candidate.FirstLine, want)
+	}
+}
+
+// TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader: the dashboard draws a
+// candidate's first line through the renderer, so a caller that sends `Dispatch-Trees: 1` is
+// given its tree beside it - the tree pmdoc.DisplayJSON makes of exactly that line - for an
+// ask's question, a comment's body, a message's body and a block's text, and a caller that sends
+// none is given no tree. A document's first line is its file's name, drawn as the characters it
+// is, and carries no tree under the header either.
+func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T) {
+	t.Parallel()
+	fixture := newIDPrefixFixture(t)
+	for nth := 1; nth <= 2; nth++ {
+		seedExec(t, fixture.database, "an indexed block", `
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			values ($1::uuid, $2, $1::text || '#' || $2, 'paragraph', '', $3, 1, now())
+		`, chosenID("f0000001", 1), fmt.Sprintf("cd34ab12e%d", nth), fmt.Sprintf("Ship the **block** %d.", nth))
+	}
+	for _, route := range []struct {
+		kind, path string
+		tree       bool
+	}{
+		{"ask", "/api/v1/asks/a0000002", true},
+		{"comment", "/api/v1/comments/c0000002", true},
+		{"message", "/api/v1/messages/d0000002", true},
+		{"block", "/api/v1/artifacts/f0000001/blocks/cd34ab12", true},
+		{"artifact", "/api/v1/artifacts/f0000002", false},
+	} {
+		t.Run(route.kind, func(t *testing.T) {
+			for _, candidate := range ambiguousCandidates(t, fixture.handler, route.path, false, false) {
+				if candidate.FirstLine == "" || candidate.FirstLineTree != nil {
+					t.Errorf("without the header, candidate %+v, want its first line and no tree", candidate)
+				}
+			}
+			for _, candidate := range ambiguousCandidates(t, fixture.handler, route.path, false, true) {
+				if candidate.Kind != route.kind {
+					t.Fatalf("candidate %+v, want a %s", candidate, route.kind)
+				}
+				if !route.tree {
+					if candidate.FirstLine == "" || candidate.FirstLineTree != nil {
+						t.Errorf("a document candidate under the header = %+v, want its name and no tree", candidate)
+					}
+					continue
+				}
+				requireFirstLineTree(t, candidate)
+			}
+		})
+	}
+}
+
 // TestAnAskIsAnsweredByAnIDPrefix: a write route resolves its prefix and writes the item it
 // named, so the ask the prefix shortens is the ask that ends up answered.
 func TestAnAskIsAnsweredByAnIDPrefix(t *testing.T) {
@@ -414,11 +555,12 @@ func TestAWriteRouteThatParsesNoIDActsOnTheResolvedItem(t *testing.T) {
 	}
 }
 
-// TestAProjectScopedTokenIsRefusedAPrefixOfAnotherProjectsAsk: the project check runs behind the
-// prefix layer, so it judges the item the prefix named. A credential scoped to one project is
-// refused another project's ask by its prefix exactly as it is by its whole id, and the refusal
-// names both projects.
-func TestAProjectScopedTokenIsRefusedAPrefixOfAnotherProjectsAsk(t *testing.T) {
+// TestAProjectScopedTokenResolvesAnotherProjectsAskByAPrefix: the project check runs behind the
+// prefix layer, so it judges the item the prefix named, and a credential scoped to one project
+// writes another project's ask as a credential that names no project does (INFRA-4799). It
+// resolves one ask of another project by its whole id and another by its prefix, and each
+// request reaches the handler, which answers 200 with the ask the path named, resolved.
+func TestAProjectScopedTokenResolvesAnotherProjectsAskByAPrefix(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
@@ -427,24 +569,21 @@ func TestAProjectScopedTokenIsRefusedAPrefixOfAnotherProjectsAsk(t *testing.T) {
 	seedProject(t, rig, brokerTestProject, "Broker")
 	other := seedProject(t, rig, "OTH", "Other")
 
-	const prefix = "b0000001"
-	id := chosenID(prefix, 1)
-	seedAsk(t, rig.database, other.issue, id, "Which way?")
-
 	body := map[string]any{"kind": "resolved", "reason": "Answered elsewhere."}
-	for _, spelling := range []struct{ name, written string }{{"the whole id", id}, {"its prefix", prefix}} {
-		name, written := spelling.name, spelling.written
-		refused := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/asks/"+written+"/resolve", token, body))
-		if refused.Code != http.StatusForbidden {
-			t.Fatalf("%s: status=%d body=%s, want 403", name, refused.Code, refused.Body.String())
-		}
-		refusal := decodeBody[refusalAnswer](t, refused)
-		if refusal.Code != codeProjectScope {
-			t.Fatalf("%s: refusal = %+v, want %s", name, refusal, codeProjectScope)
-		}
-		if !strings.Contains(refusal.Error, brokerTestProject) || !strings.Contains(refusal.Error, other.key) {
-			t.Fatalf("%s: refusal %q names neither %s nor %s", name, refusal.Error, brokerTestProject, other.key)
-		}
+	for _, spelling := range []struct{ name, id, written string }{
+		{"the whole id", chosenID("b0000001", 1), chosenID("b0000001", 1)},
+		{"its prefix", chosenID("b0000002", 1), "b0000002"},
+	} {
+		t.Run(spelling.name, func(t *testing.T) {
+			seedAsk(t, rig.database, other.issue, spelling.id, "Which way?")
+			resolved := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/asks/"+spelling.written+"/resolve", token, body))
+			if resolved.Code != http.StatusOK {
+				t.Fatalf("resolve %s's ask by %s: status=%d body=%s, want 200", other.key, spelling.name, resolved.Code, resolved.Body.String())
+			}
+			if ask := decodeBody[model.Ask](t, resolved); ask.ID != spelling.id || ask.Resolution == nil {
+				t.Fatalf("the answer is ask %s with resolution %+v, want %s resolved", ask.ID, ask.Resolution, spelling.id)
+			}
+		})
 	}
 }
 
@@ -499,6 +638,29 @@ func TestADirectMessagePrefixKeepsTheConversationGuard(t *testing.T) {
 		if candidate.FirstLine == "" {
 			t.Fatalf("candidate %d = %+v, want the line a person reads to tell them apart", nth, candidate)
 		}
+	}
+}
+
+// TestAGuardedDirectMessageCandidateCarriesNeitherItsLineNorItsTree: a direct message's first
+// line is withheld from a session that is not in its conversation, and so is the tree of that
+// line, though the caller asked for the trees; a person, who reads any conversation, is given
+// both.
+func TestAGuardedDirectMessageCandidateCarriesNeitherItsLineNorItsTree(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	for nth := 1; nth <= 2; nth++ {
+		seedExec(t, database, "a direct message", `
+			insert into messages (id, issue_key, author, body, target)
+			values ($1::uuid, null, $2::jsonb, $3, 'session:s1')
+		`, chosenID("e0000002", nth), idPrefixAuthor, fmt.Sprintf("Where is the *dashboard* %d?", nth))
+	}
+	for _, candidate := range ambiguousCandidates(t, handler, "/api/v1/messages/e0000002?session=s2", true, true) {
+		if candidate.FirstLine != "" || candidate.FirstLineTree != nil {
+			t.Errorf("s2's candidate under the header = %+v, want neither the line nor its tree of a conversation s2 is not in", candidate)
+		}
+	}
+	for _, candidate := range ambiguousCandidates(t, handler, "/api/v1/messages/e0000002", false, true) {
+		requireFirstLineTree(t, candidate)
 	}
 }
 
@@ -635,17 +797,18 @@ func TestAReferenceResolvesAPrefixWithinTheProjectDocumentItNames(t *testing.T) 
 // document is 404.
 func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	settle := clocktest.Held()
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: settle})
 	issue := createInteractionIssue(t, handler, "QMP", "A spec with a question", "# Spec\n\nA passage.")
 	// The create path seeds the spec through the document service and queues that document's
 	// settlement once its transaction commits, after the response (issue_create.go,
 	// Docs.ScheduleSettlement); a settlement writes a version of its own wherever the document
-	// reads differently from the newest one. Wait for it here, because without this wait it can
-	// commit after the version seeded below, which the document does not hold: it then writes
-	// the create path's spec over that version, and the newest version is a spec with no
-	// `:::ask{#q1}` block: the question map is empty and every read in this test answers 200
+	// reads differently from the newest one. Run it and wait for it here, because without this
+	// wait it can commit after the version seeded below, which the document does not hold: it
+	// then writes the create path's spec over that version, and the newest version is a spec with
+	// no `:::ask{#q1}` block: the question map is empty and every read in this test answers 200
 	// with no questions.
-	awaitSettled(t, database, issue.PrimaryArtifactID)
+	runCreatedSpecSettlement(t, settle, database, issue.PrimaryArtifactID)
 	seedExec(t, database, "a version declaring a question block", `
 		insert into artifact_versions (artifact_id, number, markdown)
 		values ($1::uuid, (select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1::uuid), $2)
@@ -730,12 +893,13 @@ func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 // one id answers what the canonical id answers, and one nothing carries this route's own 404.
 func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	settle := clocktest.Held()
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: settle})
 	issue := createInteractionIssue(t, handler, "QMU", "A spec with a question", "# Spec\n\nA passage.")
-	// Wait for the settlement the create path queues for this spec, as the seed below writes a
-	// version over it; TestTheQuestionMapRouteAnswersEverySourceKind's comment above says why a
-	// settlement that commits later empties the question map this test reads.
-	awaitSettled(t, database, issue.PrimaryArtifactID)
+	// Run and wait for the settlement the create path queues for this spec, as the seed below
+	// writes a version over it; TestTheQuestionMapRouteAnswersEverySourceKind's comment above says
+	// why a settlement that commits later empties the question map this test reads.
+	runCreatedSpecSettlement(t, settle, database, issue.PrimaryArtifactID)
 	seedExec(t, database, "a version declaring a question block", `
 		insert into artifact_versions (artifact_id, number, markdown)
 		values ($1::uuid, (select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1::uuid), $2)
@@ -791,6 +955,22 @@ func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T)
 	}
 }
 
+// runCreatedSpecSettlement runs the settlement the create path queued for spec and waits until
+// the spec owes no settlement. The settlement runs on a timer of the document service's clock,
+// the fake settle, and that timer is the one the create arms on it (Docs.ScheduleSettlement,
+// scheduleSettleAfterLocked): the helper waits until it is armed, moves the fake to the deadline
+// that wait answers to run it, and then waits until the document owes no settlement. The move is
+// to the timer's own deadline, not by the settle delay the server was built with; it is never
+// back, since a held fake's Now follows the wall clock, which may already be past that deadline,
+// and Advance refuses a negative span.
+func runCreatedSpecSettlement(t *testing.T, settle *clocktest.Fake, database *store.Store, spec string) {
+	t.Helper()
+	due := settle.AwaitArmed(t, fmt.Sprintf("the settlement timer of spec %s that the create path arms (Docs.ScheduleSettlement), "+
+		"the one timer the create arms on the document service's clock", spec), 1)[0]
+	settle.Advance(max(0, due.Sub(settle.Now())))
+	awaitSettled(t, database, spec)
+}
+
 // `?to=` and `?from=` carry the other query-string id of these two routes, an item id inside a
 // dispatch:// reference. A spelling other than the canonical one is no 500 there: the graph
 // keys an item node by the id as text (loadAskNodes matches on `id::text`), so nothing binds
@@ -826,11 +1006,14 @@ func TestAReferenceWritingAnIDAnotherWayIsNoFiveHundred(t *testing.T) {
 // the id: the body it refuses a request without, and whether the route is an agent's alone, so
 // a person's cookie is turned away before the row is read. The body is written here rather than
 // drawn from routeProbeBody because what this test needs is the opposite of that one's probe: a
-// request complete in everything but the id it names. A body that holds a time is a func the
-// request calls when it is sent: a time computed when the package starts can be past by the
-// time a long, loaded package run reaches this test.
+// request complete in everything but the id it names. A body that holds a time is at's instead,
+// built before each request from the database the handler serves from: a time computed when the
+// package starts can be past by the time a long, loaded package run reaches this test, and a
+// route that judges the time against the database's now() judges it on that clock, not the test
+// process's.
 type unknownIDRouteProbe struct {
 	body   any
+	at     func(t *testing.T, database queryer) any
 	bearer bool
 }
 
@@ -843,12 +1026,15 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 	// second connection under the transaction), so its probe names a person who has signed in.
 	"PUT /api/v1/asks/{id}/asked-of": {body: map[string]any{"asked_of": "alice"}},
 	"POST /api/v1/asks/{id}/resolve": {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
-	"PUT /api/v1/me/asks/{id}/snooze": {body: func() any {
-		return map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+	// The route judges a snooze against the database's now() (putAskSnooze), so the snooze is set
+	// past the run on that clock.
+	"PUT /api/v1/me/asks/{id}/snooze": {at: func(t *testing.T, database queryer) any {
+		return map[string]any{"snoozed_until": databaseNow(t, database).Add(pastTheRun).UTC().Format(time.RFC3339)}
 	}},
 	"PATCH /api/v1/comments/{id}":                            {body: map[string]any{"body": "A remark."}},
 	"POST /api/v1/comments/{id}/deliveries":                  {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
 	"POST /api/v1/comments/{id}/reply":                       {body: map[string]any{"actor": sessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
+	"PATCH /api/v1/messages/{id}":                            {body: map[string]any{"body": "A corrected message."}},
 	"POST /api/v1/messages/{id}/deliveries":                  {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept": {bearer: true},
 	"POST /api/v1/messages/{id}/reply":                       {body: map[string]any{"actor": sessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
@@ -863,9 +1049,6 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 // bearer the three routes a person may not call need (routes_table_test's "bearer" credential).
 func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path string, probe unknownIDRouteProbe, fallback string) *httptest.ResponseRecorder {
 	t.Helper()
-	if at, ok := probe.body.(func() any); ok {
-		probe.body = at()
-	}
 	if !probe.bearer {
 		if probe.body != nil {
 			return dispatchRequest(t, handler, method, path, probe.body, "alice")
@@ -887,18 +1070,21 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 	return response
 }
 
-// idRoutes names, per route, the 404 that route answers for an id of its kind it does not hold,
-// and the prefix layer answers a prefix that names none with that code, copied there by hand
-// (resolvePathValue). This drives every resolving row with a whole uuid nothing carries - which
-// the layer leaves as written (text.IsIDPrefix), so the answer is the handler's own - and holds
-// what the handler writes to what the table claims, the {block_id} of the two block routes with
-// a document that exists and a block id nothing carries. A row whose code is wrong fails by its
-// own name. The one route that answers no 404 for an id it does not hold (notFoundNone) is held
-// to that: its answer is anything but a 404.
+// A route's ID names the 404 that route answers for an id of its kind it does not hold - a route
+// file's declaration states it, and a routeRow its IDs column - and the prefix layer answers a
+// prefix that names none with that code, copied there by hand (resolvePathValue). This drives
+// every resolving route of both versions with a whole uuid nothing carries - which the layer
+// leaves as written (text.IsIDPrefix), so the answer is the handler's own - and holds what the
+// handler writes to what the table claims, the {block_id} of the block routes with a document
+// that exists and a block id nothing carries. A /api/v1 route is sent a probe of its own; a /api/v2
+// route is sent the request of the route tour's step of it that sends that wildcard missing
+// (tourStep.Missing), its first step where none does, which its decoder reads. A route whose code
+// is wrong fails by its own name. The route that answers no 404 for an id it does not hold
+// (NoNotFound) is held to that: its answer is anything but a 404.
 func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	t.Parallel()
 	// Every route the table mounts, the test hooks' one that takes a document id included.
-	handler, _ := newTestHandlerWithTestHooks(t)
+	handler, database := newTestHandlerWithTestHooks(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
 	unknown := chosenID("e0000009", 7)
 	fill := func(pattern, id, blockID string) string {
@@ -911,43 +1097,118 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		name := route.Method + " " + route.Pattern
-		entry, named := idRoutes[name]
-		if !named || !entry.resolves() {
+		// Each /api/v2 route is driven by the route tour, below.
+		if route.Version != apiV1 || route.IDs == nil || !route.IDs.resolves() {
 			continue
 		}
+		entry := *route.IDs
 		t.Run(name, func(t *testing.T) {
 			probe := unknownIDRouteProbes[name]
 			// Each wildcard the row resolves, with every other value naming something that
 			// exists: the {id} against a document that is there for the {block_id}'s probe.
-			probes := []struct{ what, path, want string }{}
+			type idProbe struct {
+				what, path string
+				want       apicode.Code
+				none       bool
+			}
+			probes := []idProbe{}
 			if entry.Kind != "" {
-				probes = append(probes, struct{ what, path, want string }{
-					"an id", fill(route.Pattern, unknown, "b1"), entry.NotFound,
-				})
+				probes = append(probes, idProbe{"an id", fill(route.Pattern, unknown, "b1"), entry.NotFound, entry.NoNotFound})
 			}
 			if entry.Blocks {
-				probes = append(probes, struct{ what, path, want string }{
-					"a block id", fill(route.Pattern, issue.PrimaryArtifactID, unknown), entry.BlockNotFound,
-				})
+				probes = append(probes, idProbe{"a block id", fill(route.Pattern, issue.PrimaryArtifactID, unknown), entry.BlockNotFound, false})
 			}
 			for _, each := range probes {
+				if probe.at != nil {
+					probe.body = probe.at(t, database.Pool)
+				}
 				answer := unknownIDRouteRequest(t, handler, route.Method, each.path, probe, routeProbeBody(route))
-				if each.want == notFoundNone {
+				if each.none {
 					if answer.Code == http.StatusNotFound {
-						t.Fatalf("%s answers 404 %s for %s nothing carries; idRoutes says it answers none: %s",
+						t.Fatalf("%s answers 404 %s for %s nothing carries; its ID says it answers none: %s",
 							name, decodeBody[refusedAnswer](t, answer).Code, each.what, answer.Body.String())
 					}
 					continue
 				}
 				if answer.Code != http.StatusNotFound {
-					t.Fatalf("%s answers %d for %s nothing carries, not the 404 idRoutes names (%s): %s",
-						name, answer.Code, each.what, each.want, answer.Body.String())
+					t.Fatalf("%s answers %d for %s nothing carries, not the 404 its ID names (%s): %s",
+						name, answer.Code, each.what, each.want.V1Name(), answer.Body.String())
 				}
-				if code := decodeBody[refusedAnswer](t, answer).Code; code != each.want {
-					t.Fatalf("%s answers 404 %q for %s nothing carries; idRoutes names %q, which is what a prefix nothing carries gets",
-						name, code, each.what, each.want)
+				if code := decodeBody[refusedAnswer](t, answer).Code; code != each.want.V1Name() {
+					t.Fatalf("%s answers 404 %q for %s nothing carries; its ID names %q, which is what a prefix nothing carries gets",
+						name, code, each.what, each.want.V1Name())
 				}
 			}
 		})
 	}
+
+	t.Run("/api/v2", func(t *testing.T) {
+		tour := newRouteTour(t)
+		steps := tourSteps()
+		stepOf := func(name, param string) (tourStep, bool) {
+			var first *tourStep
+			for index, step := range steps {
+				if step.route() != name {
+					continue
+				}
+				if slices.ContainsFunc(step.Missing, func(missing tourMissing) bool { return missing.Param == param }) {
+					return step, true
+				}
+				if first == nil {
+					first = &steps[index]
+				}
+			}
+			if first == nil {
+				return tourStep{}, false
+			}
+			return *first, true
+		}
+		driven := 0
+		for _, name := range slices.Sorted(maps.Keys(tour.routes)) {
+			route := tour.routes[name]
+			if route.IDs == nil || !route.IDs.resolves() {
+				continue
+			}
+			driven++
+			t.Run(name, func(t *testing.T) {
+				type idProbe struct {
+					param string
+					want  apicode.Code
+					none  bool
+				}
+				var probes []idProbe
+				if route.IDs.Kind != "" {
+					probes = append(probes, idProbe{"id", route.IDs.NotFound, route.IDs.NoNotFound})
+				}
+				if route.IDs.Blocks {
+					probes = append(probes, idProbe{"block_id", route.IDs.BlockNotFound, false})
+				}
+				for _, probe := range probes {
+					step, stepped := stepOf(name, probe.param)
+					if !stepped {
+						t.Fatalf("no step of the route tour calls %s, so its {%s} is sent missing nowhere", name, probe.param)
+					}
+					request := step.Setup(t, tour)
+					request.Path = maps.Clone(request.Path)
+					request.Path[probe.param] = unknown
+					answer := tour.send(t, route, request, "")
+					code, _ := refusalOf(t, answer)
+					if probe.none {
+						if answer.Code == http.StatusNotFound {
+							t.Fatalf("%s answers 404 %s for a {%s} nothing carries; its IDs say it answers none: %s",
+								name, code, probe.param, answer.Body.String())
+						}
+						continue
+					}
+					if answer.Code != http.StatusNotFound || code != probe.want.Name() {
+						t.Fatalf("%s answers %d %s for a {%s} nothing carries, not the 404 %s its IDs name: %s",
+							name, answer.Code, code, probe.param, probe.want.Name(), answer.Body.String())
+					}
+				}
+			})
+		}
+		if driven == 0 {
+			t.Fatal("no /api/v2 route the tour walks resolves an id, so none was driven")
+		}
+	})
 }

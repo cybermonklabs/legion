@@ -2,9 +2,9 @@ package outbox
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// recordLockWait bounds each wait of the lock-order test: for the record to queue behind a hold,
-// and for the scan to return once the record has queued behind none.
-const recordLockWait = 30 * time.Second
 
 // TestRecordBatchTakesAPrefixOfTheStoreLockOrder is the outbox half of the check
 // c-lock-order: recordBatch is a store write path that takes fewer steps than the store's lock
@@ -46,6 +43,7 @@ const recordLockWait = 30 * time.Second
 // The owner and the project are never among them: they are still held when the scan returns with
 // the batch recorded, so the record took no owner row and still passed.
 func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
 	const (
 		key  = "T-1"
 		role = "lock-order-role"
@@ -58,7 +56,7 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 	broker := events.NewBroker()
 	route := "role:" + role
 	seedIssue(t, database, key, &route)
-	claim := roleClaimStub{holder: holder, lastSeen: time.Now().UnixMilli()}
+	claim := liveClaim(holder)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
 		RoleClaims: claim, Sessions: claim}
 	event := appendEvent(t, database, broker, model.Event{
@@ -67,7 +65,7 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 	})
 	outbox := holding(t, deps)
 
-	at := time.Now()
+	at := fixtureTime
 	page := graphstore.PageNode(graphstore.RolePageID(role), graphWriter, at, event.ID)
 	roleNode := graphstore.RoleNode(role, graphWriter, at, event.ID)
 	if page.Kind >= roleNode.Kind {
@@ -188,29 +186,25 @@ const recordStatement = "%with hold as%recorded as (%update events e set%"
 func followTheRecord(t *testing.T, ctx context.Context, database *store.Store, holds []*recordHold, scanned <-chan scanEnd) ([]*recordHold, scanEnd) {
 	t.Helper()
 	var queued []*recordHold
-	deadline := time.Now().Add(recordLockWait)
-	for {
+	var end scanEnd
+	testwait.Until(t, "the scan to return as the record queues behind each hold in turn", func() (string, bool) {
 		select {
-		case end := <-scanned:
-			return queued, end
+		case end = <-scanned:
+			return "", true
 		default:
 		}
 		behind := holdsTheRecordWaitsOn(t, ctx, database, holds)
 		switch len(behind) {
 		case 0:
-			if time.Now().After(deadline) {
-				t.Fatalf("the record queued behind none of the holds still held and the scan did not return within %s (queued so far behind %d)",
-					recordLockWait, len(queued))
-			}
-			time.Sleep(2 * time.Millisecond)
 		case 1:
 			queued = append(queued, behind[0])
 			behind[0].release()
-			deadline = time.Now().Add(recordLockWait)
 		default:
 			t.Fatalf("the record queued behind %d holds at once, which one statement cannot do", len(behind))
 		}
-	}
+		return fmt.Sprintf("the record queued behind %d of %d holds; %d at the last read", len(queued), len(holds), len(behind)), false
+	})
+	return queued, end
 }
 
 // holdsTheRecordWaitsOn is every hold still held that the record's backend is queued behind. It

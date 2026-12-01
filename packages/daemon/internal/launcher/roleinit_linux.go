@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -19,9 +18,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/programfile"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"golang.org/x/sys/unix"
 )
 
@@ -71,7 +74,94 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	if err := prepareRoleNamespace(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
+	if err := roleWorkspace(stop, cfg); err != nil {
+		return fmt.Errorf("role-init: %w", err)
+	}
 	return runRoleShim(stop, cfg, exits)
+}
+
+// roleWorkspace readies the workspace the role is told it works in (LEGION_WORKSPACE), in the
+// role's own namespace once it is built, and makes it the directory the shim starts in. A
+// reviewer whose LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation of the
+// issue's workspace on the same volume) makes that clone from the issue's shared clone, or brings
+// the one there to the head the daemon gives it (workspace.ReviewHeadEnv), refusing to start
+// where the clone cannot stand there, with the first compiled git and jj on its PATH, the image's
+// own and never their wrappers (workspace.ProvisionReviewClone). Each of those git and jj
+// commands starts in the role's own unprivileged user namespace, as the role's shim does
+// (enterRoleUserNamespace), where the covers role-init made are locked: the clone's configuration
+// and the reviewer's home are the reviewer's to write, and a command either names runs with no
+// power over the mounts that hide every other role's credentials. This runs as the reviewer's
+// role-init, after the launcher has answered the start, so the wait counts against the
+// registration deadline a launching role is given, which holds the pod's provisioning bound.
+// Every other role covers the volume's reviews directory with an empty filesystem of its own, as
+// the roles directory is covered, so no role but the reviewer sees or writes a reviewer's clone. A
+// role told no workspace, the controller, has none to ready.
+func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
+	dir := os.Getenv("LEGION_WORKSPACE")
+	if dir == "" {
+		return nil
+	}
+	issue := workspace.IssueWorkspace(dir)
+	switch {
+	case cfg.Role == string(claim.RoleReviewer) && issue != dir:
+		request, err := workspace.ReviewRequestFor(dir, os.Getenv("LEGION_ISSUE"), os.Getenv("LEGION_DEFAULT_BRANCH"), os.Getenv(workspace.ReviewHeadEnv))
+		if err != nil {
+			return err
+		}
+		request.Log = func(line string) { fmt.Fprintln(os.Stderr, "role-init: the reviewer's own clone: "+line) }
+		tools := map[string]string{}
+		for _, name := range []string{"git", "jj"} {
+			if tools[name] = compiledOnPath(name); tools[name] == "" {
+				return fmt.Errorf("the reviewer's own clone: no compiled %s on PATH (%s)", name, os.Getenv("PATH"))
+			}
+		}
+		run := workspace.NewRunnerEntering(workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
+		if err := workspace.ProvisionReviewClone(ctx, run, request); err != nil {
+			return fmt.Errorf("the reviewer's own clone: %w", err)
+		}
+	case cfg.Role != string(claim.RoleReviewer):
+		// A workspace outside a state directory's layout has no reviews directory beside it, and
+		// no reviewer's clone the layout could name.
+		if root, err := workspace.ReviewRootOf(issue); err == nil {
+			if err := coverReviews(root); err != nil {
+				return err
+			}
+		}
+	}
+	if err := os.Chdir(dir); err != nil {
+		return fmt.Errorf("start the role in its workspace: %w", err)
+	}
+	return nil
+}
+
+// coverReviews puts an empty filesystem of the role's own over root, the volume's reviews
+// directory, making root first where no reviewer has yet. A link there is refused rather than
+// followed: the cover would land on what it names and leave root itself uncovered.
+func coverReviews(root string) error {
+	if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("cover %s: it is a link", root)
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("cover %s: %w", root, err)
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return fmt.Errorf("cover %s: %w", root, err)
+	}
+	if err := mountTmpfs(root, "size=1m,mode=0755"); err != nil {
+		return fmt.Errorf("cover %s: %w", root, err)
+	}
+	return nil
+}
+
+// compiledOnPath is the first executable named name on PATH that is a compiled program
+// (lookpath.Kind), "" when there is none: the image's own git and jj, behind its wrappers.
+func compiledOnPath(name string) string {
+	found, _ := lookpath.Others(os.Getenv("PATH"), name, "")
+	for _, tool := range found {
+		if _, compiled, err := lookpath.Kind(tool.Path); err == nil && compiled {
+			return tool.Path
+		}
+	}
+	return ""
 }
 
 // prepareRoleNamespace is everything the role's mount namespace holds that the container's does
@@ -435,22 +525,16 @@ func configHomeComplete(own string) (bool, error) {
 	return marker.Mode().IsRegular(), nil
 }
 
-// copyRegular copies the regular file source to target, which it creates with perm.
+// copyRegular copies the regular file source to target, which it creates with perm exactly. A copy
+// keeps an execute bit, so the file may be a program that something in the role runs from its
+// config home, and programfile.Write writes it.
 func copyRegular(source, target string, perm fs.FileMode) error {
 	in, err := os.Open(source)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
+	return programfile.Write(target, os.O_EXCL, perm, in)
 }
 
 // carryOver puts the role's own filesystem at dir (place) while keeping every mount strictly
@@ -517,6 +601,22 @@ func carryOver(cfg RoleInitConfig, dir, stage string, place func() error) error 
 	return nil
 }
 
+// enterRoleUserNamespace writes into a child's process attributes the role's own unprivileged user
+// namespace, nested in role-init's: the image's unprivileged user (roleUID) mapped to host, the
+// uid the child's parent runs as (0, role-init's own, in a role's namespaces), and setgroups off.
+// The child holds no capability outside that namespace, so every mount role-init made — the covers
+// over the roles directory, the home mounts and each other role's reviews directory — is locked to
+// it: it can neither unmount nor remount one. The role's shim starts in it (runRoleShim), and so
+// does every git and jj of the reviewer's own clone's provisioning (roleWorkspace).
+func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
+	return func(attr *syscall.SysProcAttr) {
+		attr.Cloneflags |= syscall.CLONE_NEWUSER
+		attr.UidMappings = []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: host, Size: 1}}
+		attr.GidMappings = []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: host, Size: 1}}
+		attr.GidMappingsEnableSetgroups = false
+	}
+}
+
 // runRoleShim runs the generation's shim as this init's own child, in a nested user namespace as
 // the image's unprivileged user with no capability outside it. role-init stays the role's PID 1:
 // it reaps the orphans the role leaves behind, reports the shim's own wait status, and ends the
@@ -533,17 +633,44 @@ func carryOver(cfg RoleInitConfig, dir, stage string, place func() error) error 
 // roleNamespaceDrain for the role's processes to go before the SIGKILL below ends the namespace.
 // Without it a git or a jj the role left running would be killed outright and leave its lock in
 // the issue's shared clone, which stops every jj command of every role of the pod.
+//
+// The shim runs in role-init's own process group, not one of its own. Oh My Pi and every process
+// it starts without a group of its own are in the shim's group, and an orphan they leave (a `cmd
+// &` whose shell exits) comes to role-init, which reaps it. The cluster's gVisor keeps a count,
+// per process group, of the members whose parent is in another group of the session: it takes one
+// from that count when such a member is reaped, and adds none when a member is reparented
+// (gVisor's pkg/sentry/kernel: the count is `ancestors` in sessions.go, taken from on a reap in
+// task_exit.go, and left as it is by reparentLocked there). With the shim in a group of its own,
+// each orphan role-init reaped took the count of the shim's group one lower, until it read 0
+// while the shim still ran; gVisor then treated the group as orphaned, and a member stopped at
+// that moment brought SIGHUP and SIGCONT to the whole group, which ended the shim and Oh My Pi.
+// In role-init's group every such orphan is reaped by a parent in its own group, which takes
+// nothing from the count, and the group's one member with a parent outside it is role-init
+// itself, whose parent is the launcher: the group cannot read as orphaned while role-init lives.
+// Nothing here signals the shim's group: role-init, as its namespace's PID 1, signals every
+// process of the role with kill(-1) (signalGeneration), and the launcher signals role-init alone
+// (signalChild). A process of the role can signal the group itself, and role-init is in it: with
+// kill(0), or with the group's number, which is 1 in the role's PID namespace, role-init's own
+// pid, so `kill -- -<pgid>` there is kill(-1), which reaches every process of the role but
+// role-init. What a signal to the group does to role-init: SIGTERM and SIGINT start its stop, as
+// the launcher's stop does, SIGTERM to the whole role and no drain after the shim's exit; SIGCHLD
+// asks for a reap; each other signal the Go runtime ends a process on when it is sent
+// (roleInitDropped, SIGHUP and SIGQUIT among them) role-init catches and drops, so it ends only
+// the processes that take it as theirs, and role-init reports the shim's status and drains the
+// role as it does for any shim that exits on its own (`legion worker-shim` takes SIGHUP as its
+// stop). It catches them rather than ignoring them: an ignored signal stays ignored across exec,
+// in the shim and in Oh My Pi, and a caught one goes back to its default there. Every other
+// signal the Go runtime takes no action on. Oh My Pi sends no signal to its own group in its
+// normal run (its embedded shell refuses kill 0).
 func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal) error {
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = os.Environ()
 	cmd.Stdout, cmd.Stderr = cfg.Stdout, cfg.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid:                    true,
-		Cloneflags:                 syscall.CLONE_NEWUSER,
-		UidMappings:                []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: 0, Size: 1}},
-		GidMappings:                []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: 0, Size: 1}},
-		GidMappingsEnableSetgroups: false,
-	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{}
+	enterRoleUserNamespace(0)(cmd.SysProcAttr)
+	dropped := make(chan os.Signal, len(roleInitDropped))
+	signal.Notify(dropped, roleInitDropped...)
+	defer signal.Stop(dropped)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("role-init: start the role's shim: %w", err)
 	}
@@ -559,6 +686,8 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 			if _, err := reapNamespace(cmd.Process.Pid); err != nil {
 				roleLogf(cfg, "role-init: %v", err)
 			}
+		case sig := <-dropped:
+			roleLogf(cfg, "role-init: dropped a signal sent to the role's process group (%v): it ends only the processes of the role that take it", sig)
 		case <-stopped:
 			// Every process of the role, a detached one included: this is its PID 1. The stop is
 			// forwarded once: the channel goes to nil so this arm, ready for good once the stop's
@@ -613,6 +742,15 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	// this kill makes that certain before the launcher admits the role's next generation.
 	_ = syscall.Kill(-1, syscall.SIGKILL)
 	return nil
+}
+
+// roleInitDropped are the signals role-init catches and drops while its shim runs (runRoleShim):
+// each signal the Go runtime ends a process on when another process sends it, but SIGINT and
+// SIGTERM, which are role-init's stop. os/signal delivers SIGSEGV, SIGBUS, SIGFPE, SIGILL and
+// SIGTRAP to a channel only when they are sent, so a fault of role-init's own still ends it.
+var roleInitDropped = []os.Signal{
+	syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGABRT, syscall.SIGILL, syscall.SIGTRAP,
+	syscall.SIGSYS, syscall.SIGSTKFLT, syscall.SIGBUS, syscall.SIGFPE, syscall.SIGSEGV,
 }
 
 // reportStatus writes the shim's own wait status to the launcher's pipe, so the daemon is told
@@ -937,6 +1075,55 @@ func containDeletions(cover RoleCover) error {
 		return fmt.Errorf("stand the deletions at the root of their own namespace: %w", err)
 	}
 	return nil
+}
+
+// containWorkspaceRead is the launcher's workspace read of dir put where it sees no more than a
+// role sees (WorkspaceRead): the deletions' own containment (containDeletions), which covers every
+// path a role's namespace covers, the roles directory and every launcher token in it among them,
+// and gives the process a procfs of its own PID namespace; then the volume's reviews directory
+// beside dir, which every role's namespace but the reviewer's covers apart (coverReviews), since
+// the read needs the workspace alone and a program jj runs must not write the reviewer's clone;
+// and then a home of the read's own on an empty filesystem of its own (workspaceReadHome), which it
+// answers. /legion is otherwise left as the container mounted it, since the workspace is there.
+// Every jj of the read then starts in the role's own unprivileged user namespace
+// (nestedReadStarter), where these covers are locked.
+func containWorkspaceRead(cover RoleCover, dir string) (string, error) {
+	if err := containDeletions(cover); err != nil {
+		return "", err
+	}
+	// A workspace outside a state directory's layout has no reviews directory beside it, and the
+	// read's guards refuse it (workspace.GuardJJ).
+	if root, err := workspace.ReviewRootOf(dir); err == nil {
+		if err := coverReviews(root); err != nil {
+			return "", err
+		}
+	}
+	home, err := os.MkdirTemp("", "legion-workspace-read-")
+	if err != nil {
+		return "", fmt.Errorf("make the read's own home: %w", err)
+	}
+	if err := mountTmpfs(home, workspaceReadHome); err != nil {
+		return "", fmt.Errorf("give the read's home a filesystem of its own: %w", err)
+	}
+	return home, nil
+}
+
+// workspaceReadHome is the options of the read's home's own filesystem: room for the repository
+// and workspace configuration jj generates there and its state, which the covers' 1 MiB filesystem
+// would not hold, and no one but the read's own user.
+const workspaceReadHome = "size=64m,mode=0700"
+
+// nestedReadStarter starts each jj of the launcher's workspace read in the role's own unprivileged
+// user namespace nested in the read's (enterRoleUserNamespace, with the read's own root mapped to
+// it), so a program jj runs can neither unmount nor remount a cover the read's namespace made. The
+// read's process is PID 1 of its own PID namespace and reaps no child it did not start, so the
+// start is cmd.Start itself, and nothing is owed once the wait has read the exit.
+func nestedReadStarter(cmd *exec.Cmd) (func(), error) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	enterRoleUserNamespace(0)(cmd.SysProcAttr)
+	return func() {}, cmd.Start()
 }
 
 func mountTmpfs(path, options string) error {

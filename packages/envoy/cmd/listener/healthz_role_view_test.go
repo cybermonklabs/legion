@@ -61,6 +61,7 @@ func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]
 // /healthz names the process's consumer naming mode (ENVOY_CONSUMER_NAMES): the rig's client was
 // connected with no mode, so it runs, and reports, the fixed default.
 func TestHealthzReportsTheConsumerNamingMode(t *testing.T) {
+	t.Parallel()
 	get, _, client := healthzRoleViewRig(t, "listener-healthz-naming-mode")
 	code, body := get()
 	if code != http.StatusOK || body["consumer_names"] != "fixed" || string(client.ConsumerNames()) != "fixed" {
@@ -72,6 +73,7 @@ func TestHealthzReportsTheConsumerNamingMode(t *testing.T) {
 // the server, so it reports consumer_names UNKNOWN and says why, beside the durable's own error.
 // The control is the same listener before the durable was removed, which reports its mode.
 func TestHealthzReportsTheConsumerNamesUnknownWhenTheDurableReadFails(t *testing.T) {
+	t.Parallel()
 	const consumer = "listener-healthz-names-unknown"
 	get, _, client := healthzRoleViewRig(t, consumer)
 	if code, body := get(); code != http.StatusOK || body["consumer_names"] != "fixed" {
@@ -109,6 +111,7 @@ func breakRoleClaimView(t *testing.T, registry *store.Registry) {
 // repairs itself. The answer keeps the fields the healthy one carries, so a reader of the session
 // counts or the durable's backlog loses none of them while the view fills.
 func TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded(t *testing.T) {
+	t.Parallel()
 	get, registry, _ := healthzRoleViewRig(t, "listener-healthz-role-view")
 	breakRoleClaimView(t, registry)
 
@@ -132,6 +135,7 @@ func TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded(t *testing.T) {
 // so reporting that fault as the view's degraded 200 would leave a listener that receives nothing
 // in service. The view is therefore reported last, after every check that answers 503.
 func TestHealthzStillReportsALostDurableWhileTheRoleClaimViewIsIncomplete(t *testing.T) {
+	t.Parallel()
 	const consumer = "listener-healthz-role-view-durable"
 	get, registry, client := healthzRoleViewRig(t, consumer)
 	breakRoleClaimView(t, registry)

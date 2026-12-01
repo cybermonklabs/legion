@@ -1,6 +1,6 @@
 name: CI job claude-envoy
 
-# The steps of ci.yaml's `claude-envoy` job, in a file of its own, and the private-name check of
+# The steps of `.github/workflows/ci.yaml#claude-envoy` job, in a file of its own, and the private-name check of
 # the plugin it packs in a job after it (private-names, below).
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
@@ -10,22 +10,16 @@ name: CI job claude-envoy
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
-# `ci-ok-changes` carries ci.yaml's `toJSON(needs.changes)` for it.
+# `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
     inputs:
       ci-ok-changes:
         description: >-
-          ci.yaml's `toJSON(needs.changes)`: end the job with ci-ok's report
+          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
-    secrets:
-      PRIVATE_NAME_TERMS:
-        description: >-
-          The deployment's own private names, one a line, which the private-names job below
-          checks the packed plugin for (.github/scripts/check-private-names.sh's fifth rule).
-        required: false
 
 jobs:
   claude-envoy:
@@ -43,8 +37,9 @@ jobs:
       # .claude-code-pin, the repository's one copy of it (.github/actions/install-claude-code).
       - uses: ./.github/actions/install-claude-code
       - run: bun install --frozen-lockfile
+      # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint Claude Envoy plugin
-        run: bun run lint
+        run: bun run lint --diagnostic-level=warn --max-diagnostics=none
         working-directory: packages/claude-envoy
       - name: Typecheck Claude Envoy plugin
         run: bun run typecheck
@@ -71,12 +66,23 @@ jobs:
       - name: Install zsh
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
       - name: Test Claude Envoy plugin
-        run: bun run test
+        run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/claude-envoy
         env:
           LEGION_E2E: "1"
+      # The manifest declares this tree's daemon API contract as `legion.daemonApiVersion`
+      # (scripts/daemon-contract.sh), as every pack writes it and release.yaml's
+      # claude_envoy_build does (.github/scripts/release-claude-envoy-version.sh): the committed
+      # manifest names none, and the daemon built from this tree requires it.
       - name: Pack Claude Envoy plugin
-        run: bun pm pack --destination ../../out/pr-artifacts
+        run: |
+          contract=$(bash ../../scripts/daemon-contract.sh)
+          jq --argjson contract "$contract" '.legion.daemonApiVersion = $contract' package.json > "$RUNNER_TEMP/package.json"
+          mv "$RUNNER_TEMP/package.json" package.json
+          bun pm pack --destination ../../out/pr-artifacts
+          tar -xzOf ../../out/pr-artifacts/sjawhar-claude-envoy-*.tgz package/package.json \
+            | jq -e --argjson contract "$contract" '.legion.daemonApiVersion == $contract' > /dev/null \
+            || { echo "::error::the Claude Envoy tarball's package.json does not declare legion.daemonApiVersion $contract"; exit 1; }
         working-directory: packages/claude-envoy
       # The Codex plugin's package, built from the checked dist/ and packed and checked as
       # release.yaml's claude_envoy_build does, into the same artifact.
@@ -95,6 +101,12 @@ jobs:
           path: out/pr-artifacts/*.tgz
           overwrite: true
 
+      - name: Keep the bun test reports
+        if: always()
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -106,11 +118,11 @@ jobs:
   # The packed plugin's dist/ and legion/ name nothing private: the private-name check that
   # packages/claude-envoy/scripts/verify-build.sh leaves out, over the very bytes it tarred, which
   # the job above put into the package (release-push.sh extract-built) and packed. A job of its
-  # own, because the check reads the deployment's term list (PRIVATE_NAME_TERMS) and no job that
-  # runs dependency code holds it: this one checks out the .github cone and runs
-  # .github/actions/private-names-packed-plugin, which downloads the tarball, lays its two
-  # directories out and runs the check, and nothing else. release.yaml's claude_envoy_names runs
-  # the same action over the tarball the release publishes.
+  # own, which checks out the .github cone and runs .github/actions/private-names-packed-plugin,
+  # which downloads the tarball, lays its two directories out and runs the check, and nothing
+  # else. This file is a pull request's own, so the check holds no secret and runs public-only;
+  # release.yaml's claude_envoy_names runs the same action, with the deployment's term list from
+  # the release Environment, over the tarball the release publishes.
   private-names:
     needs: claude-envoy
     runs-on: ubuntu-24.04
@@ -125,7 +137,7 @@ jobs:
       - uses: ./.github/actions/private-names-packed-plugin
         with:
           artifact: claude-envoy-pr
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+          public-only: 'yes'
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

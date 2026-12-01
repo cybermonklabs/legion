@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -82,6 +83,7 @@ func writeSentinelState(family, cutover string) func(t *testing.T, conn *natsgo.
 // a missing bucket and a cutover not done answered 200 "starting", and the process exited at the
 // bind's deadline with "subscribe failed after max attempts", again at every start.
 func TestAFreshStartWhoseSelectionRefusesSaysSoOnHealthz(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		sentinel func(t *testing.T, conn *natsgo.Conn)
@@ -143,13 +145,14 @@ func (b *syncBuffer) count(text string) int {
 // writes the sentinel and the durable binds. The control is the bind's own retry line, which names
 // no key.
 func TestTheBindLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
+	t.Parallel()
 	client, conn := startingSentinelRig(t, func(*testing.T, *natsgo.Conn) {})
 	var log syncBuffer
 	logger := logging.NewWithWriter("test", &log)
 	durable := bus.ListenerDurable("starting-sentinel-" + id.New())
 	done := make(chan error, 1)
 	go func() {
-		_, err := bindListenerDurable(context.Background(), client, durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, logger, 20*time.Millisecond, 30*time.Second)
+		_, err := bindListenerDurable(context.Background(), clock.Real(), client, durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, logger, 20*time.Millisecond, 30*time.Second)
 		done <- err
 	}()
 	const waits, cleared = "the listener's durable waits on the selection bucket's sentinel", "no longer refuses the listener's durable"

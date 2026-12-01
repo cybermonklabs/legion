@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
@@ -48,6 +47,7 @@ import (
 // policy's denial, and a fresh ask is denied. The control is a full member of the same group,
 // minted the token once, granted and given its grant back.
 func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
+	t.Parallel()
 	const (
 		outsider = "outsider@outside.example"
 		unasked  = "uma@example.com"
@@ -420,6 +420,7 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 // same approval of a full member's request for the same name, which is granted, as an approval of
 // a name the policy no longer serves is (its release is then refused for the name).
 func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
+	t.Parallel()
 	const outsider = "outsider@outside.example"
 	ctx := context.Background()
 	m, _, _, _ := newFixture(t)
@@ -502,6 +503,7 @@ func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 // restricted-member, before it would spend a model call. The control is a full member's pending
 // request on the same machine, which the same approval grants.
 func TestAnApprovalOfARestrictedMembersOldRequestGrantsNothing(t *testing.T) {
+	t.Parallel()
 	const outsider = "outsider@outside.example"
 	ctx := context.Background()
 	m, _, _, _ := newFixture(t)
@@ -562,6 +564,7 @@ func TestAnApprovalOfARestrictedMembersOldRequestGrantsNothing(t *testing.T) {
 // say, the approval is refused, *projectaccess.MemberKindUncheckable, and nothing is granted; once
 // Dispatch answers, the same approval grants.
 func TestAJudgesApprovalIsRefusedWhileTheMemberKindCannotBeRead(t *testing.T) {
+	t.Parallel()
 	m, _, req := judgeHeldTeamRequest(t)
 	dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 	dispatch.SetDown(true)
@@ -599,6 +602,7 @@ func TestAJudgesApprovalIsRefusedWhileTheMemberKindCannotBeRead(t *testing.T) {
 // what it was (as TestPersonPodGrantsFollowTheSetting has it), its airlock connection is carried,
 // and its pending request is granted.
 func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
+	t.Parallel()
 	const outsider = "outsider@outside.example"
 	outsidersPod := personPod{person: outsider, service: "person-outsider", account: "system:serviceaccount:people:outsider"}
 	for _, change := range []struct {
@@ -618,7 +622,7 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 		} {
 			t.Run(change.name+", "+pod.name, func(t *testing.T) {
 				ctx := t.Context()
-				m, _, _, _ := newPlaceholderFixture(t, proxyrules.Rules{Secrets: []proxyrules.SecretRule{rule("AWS_KEY", "aws")}})
+				m, _, _, _ := newPlaceholderFixture(t, bound(rule("AWS_KEY", "aws")))
 				retag(t, m,
 					policytest.Secret("AWS_KEY", policy.OwnerShared, policy.TierAgent, `{"acc`+`ess_key_id":"AKI`+`AONE","sec`+`ret_acc`+`ess_key":"real-secret"}`),
 					policytest.Secret("SHARED_TOKEN", policy.OwnerShared, policy.TierAgent, "shared-token-v1"),

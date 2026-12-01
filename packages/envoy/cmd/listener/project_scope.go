@@ -42,9 +42,10 @@ package main
 //     kept messages of those alone (edgeScope.roles).
 //   - Sends: the target session's token lists one of the token's projects, else the send is
 //     answered as to a missing session (edgeScope.hidesConfirmed).
-//   - Reads: the session list, the registry, the session rows' roles and topics and the Legion
-//     agent routes answer only sessions, roles, topics and agents of the token's projects
-//     (edgeScope), each session shown confirmed by its stored record read from the stream's leader
+//   - Reads: the session list, the registry, the session rows' roles and topics, a session's
+//     successors (shownSuccessors) and the Legion agent routes answer only sessions, roles, topics
+//     and agents of the token's projects (edgeScope), each session shown confirmed by its stored
+//     record read from the stream's leader
 //     (edgeScope.showsConfirmed, session.SessionRegistry.StoredByWriter), so a record the server
 //     wrote at a session's key reads as no session's, and a read that did not answer is the
 //     bus-unavailable 503, whose text names no session (edgeScope.confirmUnanswered); the interest
@@ -69,6 +70,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -84,12 +86,16 @@ var ErrEdgeNotAdmitted = errors.New("this edge listener does not admit the acces
 
 // EdgeAdmits is the admission: whether an edge listener serving edgeProjects admits caller, the
 // session a broker token names. It admits a token of project scope named or person whose projects
-// are all among edgeProjects, and at least one, and refuses a read-only token. nil is admitted;
-// every refusal wraps ErrEdgeNotAdmitted and names the rule and what the token carries, and never
-// a project the edge serves: the refusal reaches the token's holder (apiAuth), who may not know
-// another customer's project, so the projects served go to apiAuth's log line alone. It reads
-// nothing but its arguments. apiAuth never hands it a read-only token: the listener's verifier
-// refuses one as no session (ciphertoken.ErrNotASession), the 401 of a request with no session.
+// are all among edgeProjects, and at least one, and refuses a read-only token and every other
+// project scope. A job's named token, which names a service, no person and exactly one project,
+// is admitted for that project as a person's named token is. A job's public token is refused,
+// whatever private projects it lists: it reaches every public project besides them, and no
+// edge's list bounds the public projects such a token reaches. nil is admitted; every refusal
+// wraps ErrEdgeNotAdmitted and names the rule and what the token carries, and never a project the
+// edge serves: the refusal reaches the token's holder (apiAuth), who may not know another
+// customer's project, so the projects served go to apiAuth's log line alone. It reads nothing but
+// its arguments. apiAuth never hands it a read-only token: the listener's verifier refuses one as
+// no session (ciphertoken.ErrNotASession), the 401 of a request with no session.
 func EdgeAdmits(edgeProjects []string, caller ciphertoken.Caller) error {
 	switch {
 	case caller.ReadOnly:
@@ -267,6 +273,17 @@ func (s *edgeScope) topics(sessionID string, topics []string) []string {
 	return edgeShownTopics(s.repositories, s.projects, sessionID, topics)
 }
 
+// showsIssue reports whether the scope shows what a read says of issue: an issue of one of its
+// projects, the first rule showsAgentConfirmed holds an entry to. The role read answers its role
+// token's project's answering flag by it (legionAgentRoleHandler). A nil scope shows every issue.
+func (s *edgeScope) showsIssue(issue string) bool {
+	if s == nil {
+		return true
+	}
+	_, ok := issueOfProjects(issue, s.projects)
+	return ok
+}
+
 // showsAgentConfirmed reports whether the scope shows a Legion agent registry entry with the agent's session confirmed by its stored record: the
 // issue the entry works is of one of the scope's projects, and the entry's session is a session of
 // that issue's project, confirmed by its stored record (sessionInProject, through
@@ -283,8 +300,8 @@ func (s *edgeScope) showsAgentConfirmed(ctx context.Context, sessions *session.S
 	if s == nil {
 		return agent, true, nil
 	}
-	project, ok := contracts.IssueProject(agent.Issue)
-	if !ok || !slices.Contains(s.projects, project) {
+	project, ok := issueOfProjects(agent.Issue, s.projects)
+	if !ok {
 		return legionagents.Agent{}, false, nil
 	}
 	shown, err := sessionInProject(ctx, sessions, agent.SessionID, project)
@@ -450,6 +467,14 @@ func (e *edgeHolderHidden) Error() string { return e.text }
 
 func (e *edgeHolderHidden) Unwrap() error { return e.err }
 
+// issueOfProjects is the project of issue's key (contracts.IssueProject), and whether it is one of
+// projects. It is the edge's rule for what a registry read says of an issue (showsIssue,
+// showsAgentConfirmed).
+func issueOfProjects(issue string, projects []string) (string, bool) {
+	project, ok := contracts.IssueProject(issue)
+	return project, ok && slices.Contains(projects, project)
+}
+
 // roleOfProjects reports whether role, named by its claim's key, works for one of projects: the
 // project its key gives (contracts.ParseRoleClaimKey) is one of them. It is the edge's rule for a
 // role the session already holds, as roleNameOfProjects is for one it names in either form.
@@ -526,7 +551,7 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 // nothing of a session of another project.
 func unknownSession(sessionID string) listenerwire.NoLiveSessionRefusal {
 	return listenerwire.NoLiveSessionRefusal{
-		Error: fmt.Sprintf("no live session %s; this listener does not know when it last registered", sessionID),
+		Error: contracts.NoLiveSession + " " + sessionID + "; this listener does not know when it last registered",
 		State: session.Gone,
 	}
 }
@@ -545,6 +570,8 @@ type edgeTopicHold struct {
 	projects     []string
 	repositories *edgeRepositories
 	logger       *logging.Logger
+	clock        clock.Clock
+	budgetEnds   time.Time
 	// answered is the repositories the registration's fresh read named, once read is set.
 	answered []string
 	read     bool
@@ -552,13 +579,14 @@ type edgeTopicHold struct {
 
 // newEdgeTopicHold is the hold of r's registration of sessionID, nil for a request no edge
 // listener admitted. logger names the cause of a read that gave no whole answer, which the
-// client's 503 does not (answerRepositoryOutage).
-func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, sessionID string, logger *logging.Logger) *edgeTopicHold {
+// client's 503 does not (answerRepositoryOutage). The budget end is passed explicitly because
+// a fake clock's context reports the parent's deadline, not the registration budget's end.
+func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
 	projects, held := heldProjects(r)
 	if !held {
 		return nil
 	}
-	return &edgeTopicHold{sessionID: sessionID, projects: projects, repositories: repositories, logger: logger}
+	return &edgeTopicHold{sessionID: sessionID, projects: projects, repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
 }
 
 // edgeTopicRule is the edge's rule for one topic of sessionID's under projects, so far as it
@@ -641,9 +669,9 @@ func (h *edgeTopicHold) refused(ctx context.Context, topics []string) ([]string,
 
 // answer is the repositories the broker's answer for the hold's projects names, read fresh within
 // ctx the first time a topic asks and kept for the rest of the registration. The read ends
-// edgeRegistrationReserve before ctx does, so a broker that does not answer leaves the
-// registration the time its own writes need: the renewal of the session's entry a refused
-// registration still makes (renewThroughOutage).
+// edgeRegistrationReserve before the earlier of the registration budget's end and the request's
+// deadline, so the registration can still renew the session's entry (renewThroughOutage).
+// The deadline uses the listener's clock so a test can advance it.
 func (h *edgeTopicHold) answer(ctx context.Context) ([]string, error) {
 	if h.read {
 		return h.answered, nil
@@ -652,9 +680,12 @@ func (h *edgeTopicHold) answer(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("%w: this listener reads no repository answer", errRepositoriesUnknown)
 	}
 	readCtx := ctx
-	if deadline, bounded := ctx.Deadline(); bounded {
+	if end := h.budgetEnds; !end.IsZero() {
+		if deadline, bounded := ctx.Deadline(); bounded && deadline.Before(end) {
+			end = deadline
+		}
 		var cancel context.CancelFunc
-		readCtx, cancel = context.WithDeadline(ctx, deadline.Add(-edgeRegistrationReserve))
+		readCtx, cancel = h.clock.WithDeadline(ctx, end.Add(-edgeRegistrationReserve))
 		defer cancel()
 	}
 	answered, err := h.repositories.readFresh(readCtx, h.projects)
@@ -906,7 +937,6 @@ var edgeRefusedSettings = []string{
 	"ENVOY_WEBHOOKS",
 	"ENVOY_GITHUB_WEBHOOK_SECRET",
 	"ENVOY_SLACK_SIGNING_SECRET",
-	"ENVOY_GHOSTWISPR_SIGNING_SECRET",
 }
 
 // edgeRefusedPrefix begins every setting of the identity-token credentials (ENVOY_OIDC_ISSUER,

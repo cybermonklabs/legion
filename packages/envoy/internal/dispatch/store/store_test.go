@@ -51,13 +51,8 @@ func openTestStore(t *testing.T) *Store {
 func openEmptyTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
-	baseURL, err := url.Parse(testDatabaseURL(t))
-	if err != nil {
-		t.Fatalf("parse test database URL: %v", err)
-	}
-	adminURL := *baseURL
-	adminURL.Path = "/postgres"
-	store, err := Open(ctx, testdb.DatabaseOn(t, adminURL.String(), "dispatch_test"))
+	adminURL := adminDatabaseURL(t)
+	store, err := Open(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
@@ -85,7 +80,8 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 	base := testDatabaseURL(t)
 	withPoolSize, err := url.Parse(base)
 	if err != nil {
-		t.Fatalf("parse test database URL: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
 	}
 	query := withPoolSize.Query()
 	query.Set(poolSizeParam, "4")
@@ -122,7 +118,8 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 			// A row that must not be refused has to reach the dial. Reading `refused` off
 			// the message alone would pass a detector that rejected a valid quoted
 			// password as unparseable, which is the same boot outage under another name.
-			if !tc.refused && err != nil && strings.Contains(err.Error(), "parse Postgres URL") {
+			var unparsed *pgconn.ParseConfigError
+			if !tc.refused && errors.As(err, &unparsed) {
 				t.Fatalf("connection string rejected at the parse, want it to reach the dial: %v", err)
 			}
 		})
@@ -208,6 +205,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"document_indexed_versions",
 		"block_grammar_owed",
 		"refs_grammar_owed",
+		"refs_forms_owed",
 		"comment_blocks",
 		"message_blocks",
 		"comment_block_texts",
@@ -218,6 +216,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"document_search",
 		"search_term_queue",
 		"handoffs",
+		"post_body_history",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select tablename
@@ -255,6 +254,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"document_block_versions_owed",
 		"block_grammar_owed_enqueued",
 		"refs_grammar_owed_enqueued",
+		"refs_forms_owed_enqueued",
 		"comment_blocks_node_id",
 		"comment_blocks_comment_id_text",
 		"message_blocks_node_id",
@@ -268,16 +268,21 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comments_replies_to_block",
 		"messages_replies_to_block",
 		"events_person_words_with_declines",
+		"events_post_text_changes",
 		"comment_deliveries_session",
 		"message_deliveries_session_taken",
 		"embeddings_window_owner",
 		"asks_issue_key",
 		"messages_issue_roots",
 		"document_search_vector",
+		"post_body_history_comment",
+		"post_body_history_message",
 		"events_artifact_version_number",
 		"events_comment_created_id",
 		"document_blocks_naming_no_node",
 		"block_refs_naming_no_node",
+		"events_person_words_destinations",
+		"events_backlog_moves",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -705,24 +710,19 @@ func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 	}
 }
 
-// openIsolatedStoreWithPool opens a database of its own and a pool of maxConns connections to it,
-// built as the shared pool is (scanTimestampsInUTC on each connection), so a test can hold every
-// connection the pool can give and read each one.
-func openIsolatedStoreWithPool(t *testing.T, maxConns int32) *Store {
+// openIsolatedStoreWithPool opens a database of its own and a pool to it, built as the shared pool
+// is (PoolConfig), so a test can hold every connection the pool can give and read each one.
+// configure is given the pool's config before it opens, for the size a test needs (MaxConns) or a
+// tracer of its own.
+func openIsolatedStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
 	ctx := context.Background()
-	baseURL, err := url.Parse(testDatabaseURL(t))
-	if err != nil {
-		t.Fatalf("parse test database URL: %v", err)
-	}
-	adminURL := *baseURL
-	adminURL.Path = "/postgres"
-	config, err := pgxpool.ParseConfig(testdb.DatabaseOn(t, adminURL.String(), "dispatch_test"))
+	adminURL := adminDatabaseURL(t)
+	config, err := PoolConfig(testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
 	if err != nil {
 		t.Fatalf("parse the isolated database's URL: %v", err)
 	}
-	config.MaxConns = maxConns
-	config.AfterConnect = scanTimestampsInUTC
+	configure(config)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatalf("open the isolated pool: %v", err)
@@ -731,10 +731,23 @@ func openIsolatedStoreWithPool(t *testing.T, maxConns int32) *Store {
 	return &Store{Pool: NewPool(pool)}
 }
 
+// poolOf is openIsolatedStoreWithPool's configure for a pool of that many connections.
+func poolOf(maxConns int32) func(*pgxpool.Config) {
+	return func(config *pgxpool.Config) { config.MaxConns = maxConns }
+}
+
+// appliedCheck is the statement a runner sends once for each migration it judges on its way to
+// applying it (pgmigrate.RecheckRecorded, through applyMigrationOnce or
+// applyNonTransactionalMigration), and its only sender outside the tests. Its text must match
+// pgmigrate's byte for byte: TestMigrateClearsThePgxStatementCacheItReset names it to find it in a
+// connection's statement cache, and TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded
+// counts it.
+const appliedCheck = `select name, checksum, applied_checksum from "schema_migrations" where version = $1::bigint`
+
 // connectForTest opens one connection of its own to store's database, closed when t ends.
 func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 	t.Helper()
-	conn, err := pgx.Connect(ctx, store.Pool.Config().ConnString())
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to the test database: %v", err)
 	}
@@ -758,7 +771,7 @@ func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *test
 	t.Parallel()
 	ctx := context.Background()
 	const poolSize = 4
-	store := openIsolatedStoreWithPool(t, poolSize)
+	store := openIsolatedStoreWithPool(t, poolOf(poolSize))
 	schema := "leak_" + randomDatabaseSuffix(t)
 	set := fstest.MapFS{
 		"migrations/0001_schema.up.sql": {Data: []byte("create schema " + schema)},
@@ -829,7 +842,7 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const poolSize = 4
-	store := openIsolatedStoreWithPool(t, poolSize)
+	store := openIsolatedStoreWithPool(t, poolOf(poolSize))
 	set := fstest.MapFS{
 		"migrations/0001_a.up.sql": {Data: []byte("create table a (id int)")},
 		"migrations/0002_b.up.sql": {Data: []byte("create table b (id int)")},
@@ -839,10 +852,9 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	if err := store.migrate(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	// appliedCheck is the runner's own statement text, which it prepared and cached on the pooled
-	// connection as it applied the set (applyMigrationOnce, pgmigrate.RecheckRecorded). Its text
-	// must match byte for byte, so pgx finds it in the connection's statement cache.
-	const appliedCheck = `select name, checksum, applied_checksum from "schema_migrations" where version = $1::bigint`
+	// The runner prepared and cached appliedCheck on the pooled connection as it applied the set
+	// (applyMigrationOnce, pgmigrate.RecheckRecorded), and its text matches pgmigrate's byte for
+	// byte, so pgx finds it in the connection's statement cache.
 	var held []*pgxpool.Conn
 	for i := range poolSize {
 		conn, err := store.Pool.Acquire(ctx)
@@ -879,7 +891,6 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 // retry, and the third row fails on the first attempt's timeout.
 func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 	attempts := time.Duration(pgmigrate.LockTimeoutAttempts)
-	bound := attempts*pgmigrate.LockTimeout + (attempts-1)*pgmigrate.LockTimeoutRetryPause
 	for name, tc := range map[string]struct {
 		versionType string
 		set         []pgmigrate.Migration
@@ -890,7 +901,7 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 		"a holder that ends after the first attempt": {"bigint", nil, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			store := openIsolatedStoreWithPool(t, 4)
+			store := openIsolatedStoreWithPool(t, poolOf(4))
 			setup := context.Background()
 			if _, err := store.Pool.Exec(setup, "create table schema_migrations (version "+tc.versionType+" primary key, applied_at timestamptz not null default now())"); err != nil {
 				t.Fatalf("seed an earlier runner's schema_migrations: %v", err)
@@ -912,10 +923,10 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			}
 			t.Cleanup(func() { <-released })
 
-			ctx, cancel := context.WithTimeout(setup, bound+10*time.Second)
+			ctx, cancel := context.WithTimeout(setup, runnerGivesUpAfter+10*time.Second)
 			defer cancel()
 			started := time.Now()
-			err := store.prepareVersionTable(ctx, tc.set)
+			_, err := store.prepareVersionTable(ctx, tc.set)
 			elapsed := time.Since(started)
 			if tc.release {
 				if err != nil {
@@ -933,8 +944,8 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			if pgmigrate.IsRefusal(err) {
 				t.Errorf("prepareVersionTable = %v; a lock timeout reads as a refusal of the recorded rows", err)
 			}
-			if elapsed < attempts*pgmigrate.LockTimeout || elapsed > bound+5*time.Second {
-				t.Errorf("prepareVersionTable returned after %v; want about %v, every attempt's LockTimeout and the pauses between", elapsed, bound)
+			if elapsed < attempts*pgmigrate.LockTimeout || elapsed > runnerGivesUpAfter+5*time.Second {
+				t.Errorf("prepareVersionTable returned after %v; want about %v, every attempt's LockTimeout and the pauses between", elapsed, runnerGivesUpAfter)
 			}
 		})
 	}
@@ -1034,7 +1045,7 @@ func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 	// The runner's own table (prepareVersionTable), bigint and identity columns included: a test
 	// that created the table as an integer would make the runner widen it, which is not what these
 	// tests are about.
-	if err := store.prepareVersionTable(ctx, migrations); err != nil {
+	if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
 		t.Fatalf("prepare schema migrations table: %v", err)
 	}
 	for _, migration := range migrations {
@@ -1100,7 +1111,8 @@ func adminDatabaseURL(t *testing.T) url.URL {
 	t.Helper()
 	admin, err := url.Parse(testDatabaseURL(t))
 	if err != nil {
-		t.Fatalf("parse test database URL: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
 	}
 	admin.Path = "/postgres"
 	return *admin
@@ -1129,6 +1141,7 @@ func migratedTemplate(t *testing.T, admin url.URL, version int) string {
 	}
 	adminExec(t, admin, statement)
 	migratedTemplates.made = append(migratedTemplates.made, name)
+	adminExec(t, admin, testdb.WithoutJIT(name))
 	ctx := context.Background()
 	database, err := Open(ctx, databaseOn(admin, name))
 	if err != nil {
@@ -1153,6 +1166,7 @@ func openDatabaseCopy(t *testing.T, admin url.URL, name, template string) *Store
 	adminExec(t, admin, "create database "+name+" template "+template+" strategy file_copy")
 	// `with (force)` ends any backend still attached, as testdb.DatabaseOn's drop does.
 	t.Cleanup(func() { adminExec(t, admin, "drop database if exists "+name+" with (force)") })
+	adminExec(t, admin, testdb.WithoutJIT(name))
 	store, err := Open(context.Background(), databaseOn(admin, name))
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)

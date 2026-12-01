@@ -183,6 +183,7 @@ func requireRefusedForKeyAlone(t *testing.T, admin *natsgo.Conn, delivery *sessi
 // reply subject. Today's decode takes it for a record that selects no consumer and saves no
 // start, from which Ensure creates one at the first-create rule.
 func TestAFreshSessionKeyHoldingAStreamInfoAnswerIsRefusedForThatSessionAlone(t *testing.T) {
+	t.Parallel()
 	uri, admin := selectionHub(t)
 	const key = "ses_stream_info_key"
 	stored := storeStreamInfoAnswer(t, admin, key)
@@ -198,6 +199,7 @@ func TestAFreshSessionKeyHoldingAStreamInfoAnswerIsRefusedForThatSessionAlone(t 
 // copied whole, bytes and headers, as a principal holding a direct get of the lease key can.
 // Today's decode takes it for a record that selects nothing, from which Ensure creates one.
 func TestAFreshSessionKeyHoldingACopiedLeaseMessageIsRefusedForThatSessionAlone(t *testing.T) {
+	t.Parallel()
 	uri, admin := selectionHub(t)
 	ctx := context.Background()
 	js, err := jetstream.New(admin)
@@ -226,6 +228,7 @@ func TestAFreshSessionKeyHoldingACopiedLeaseMessageIsRefusedForThatSessionAlone(
 // A session key holding another session's record, a well-formed record of key X copied whole
 // under key Y. Today's decode takes it for Y's record and binds Y to X's consumer.
 func TestAFreshSessionKeyHoldingAnotherSessionsRecordIsRefusedForThatSessionAlone(t *testing.T) {
+	t.Parallel()
 	uri, admin := selectionHub(t)
 	delivery, register := freshDelivery(t, uri)
 	const owner, key = "ses_record_owner", "ses_record_copy_key"
@@ -256,6 +259,7 @@ func TestAFreshSessionKeyHoldingAnotherSessionsRecordIsRefusedForThatSessionAlon
 // ErrMalformedSentinel. Today's decode takes the answer for a sentinel with no cutover marker, so
 // the store read as one whose cutover has not run rather than one whose sentinel is lost.
 func TestAFreshSentinelKeyHoldingAStreamInfoAnswerIsAMalformedSentinel(t *testing.T) {
+	t.Parallel()
 	uri, admin := selectionHub(t)
 	stored := storeStreamInfoAnswer(t, admin, consumernames.SentinelKey)
 	var lenient consumernames.StoreState

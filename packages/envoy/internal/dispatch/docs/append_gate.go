@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -61,15 +62,15 @@ const (
 // still taken as one made while the issue was open (observedBeforeClose). The close's notification
 // (dispatch_issue_open_changed) normally reaches every process's rooms within milliseconds of its
 // commit, and closes them (setRoomIssueOpen); the margin covers that latency, the moment between
-// the close's last statement and its commit, and the drift between this process's clock and the
-// database's over the update's age. It is measured from closed_at, which the close's transaction
-// stamps as its last statement before it commits (clock_timestamp(), in PATCH
+// the close's stamp of closed_at and its commit, and the drift between this process's clock and
+// the database's over the update's age. It is measured from closed_at, which the close's
+// transaction stamps after its last document write (clock_timestamp(), in PATCH
 // /api/v1/issues/{key}), not from the transaction's start: the close withdraws the issue's open
 // asks first, writing their blocks under each document's lock until it commits, and a browser
-// update waiting on that lock is no later for how long that took. An update observed later than
-// this is the case the gate's issue read exists for: a room on a process that has not heard the
-// close - its listener redialing, up to RedialBackoff's ceiling - still taking edits on a closed
-// issue.
+// update waiting on that lock is no later for how long that took. After the stamp the close
+// appends its events and writes no document. An update observed later than this is the case the
+// gate's issue read exists for: a room on a process that has not heard the close - its listener
+// redialing, up to RedialBackoff's ceiling - still taking edits on a closed issue.
 const closeMargin = 2 * time.Second
 
 // appendGateStatement is the gate's one read, under the document's advisory lock the appending
@@ -211,16 +212,17 @@ func (g *appendGate) result() (appendGateRead, error) {
 }
 
 // observedBeforeClose is whether a browser update the room's observer took age ago, on this
-// process's monotonic clock, was taken no later than closeMargin after its issue's close
-// committed, closedFor ago on the database's clock (closed_at, which the close stamps as its last
-// statement before its commit). Both are measured at the gate's read, so the two clocks need not
-// agree, only run at about the same rate. Such an update was made while the issue was open, or
-// before its room could have heard of the close, and is stored as it would have been had its
-// append reached the store just ahead of the close: the document owes a settlement for it, which
-// runs whether or not the issue is closed (settleRoomWithin). An update with no observed time is
-// not taken as one.
-func observedBeforeClose(observed time.Time, age, closedFor time.Duration) bool {
-	return !observed.IsZero() && age+closeMargin >= closedFor
+// process's monotonic clock, was taken no later than margin after its issue's close committed,
+// closedFor ago on the database's clock (closed_at, which the close stamps after its last
+// document write and just before its events and its commit). margin is the store's
+// (PgVersioned.closeMargin): closeMargin, unless a test gave its service another
+// (Deps.CloseMargin). Both are measured at the gate's read, so the two clocks need not agree, only
+// run at about the same rate. Such an update was made while the issue was open, or before its
+// room could have heard of the close, and is stored as it would have been had its append reached
+// the store just ahead of the close: the document owes a settlement for it, which runs whether or
+// not the issue is closed (settleRoomWithin). An update with no observed time is not taken as one.
+func observedBeforeClose(observed time.Time, age, closedFor, margin time.Duration) bool {
+	return !observed.IsZero() && age+margin >= closedFor
 }
 
 // updateAge is how long ago the room's observer took an update, measured at the gate's read as the
@@ -238,13 +240,13 @@ func updateAge(observed time.Time) time.Duration {
 // latest+1), how many of the run are admitted, ErrIssueClosed or ErrRoomBehindHead. The run comes
 // from a room instance whose cursor holds every version through through, ruled by kind, each
 // update carrying when the room's observer took it (BrowserUpdate.Observed, zero for a derived
-// write or an append with no class).
+// write or an append with no class), and margin the store's close margin (observedBeforeClose).
 //
 // An appendBrowser run is cut at the first update the document's closed issue no longer admits
 // (observedBeforeClose): the admitted updates are a prefix, because the run ascends in the order
 // the room took them and the rule is monotone in an update's age, so this stores exactly what the
 // same updates would have stored one transaction each, and ErrIssueClosed refuses the run only
-// when the prefix is empty. The rest stay queued, and each meets the gate again on its own call.
+// when the prefix is empty.
 // The whole run is refused when the room's history was replaced (historyReplaced); an
 // appendDerived run unless the room holds the head exactly. Equality for the derived rule, not
 // `through < head`: a room standing past the head holds a history the store no longer has.
@@ -258,8 +260,9 @@ func updateAge(observed time.Time) time.Duration {
 // room's cursor once for the run (markReplaced), and once the append is stored the room is closed
 // and reloaded at the head (Service.closeRoomOnReplacedHistory), rather than taking every later
 // update of its browsers down this path, a decode of the whole stored document under the
-// document's lock each.
-func gateAppend(ctx context.Context, q Queryer, room string, through int64, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int) (latest int64, admitted int, replaced bool, err error) {
+// document's lock each. logger is the store's, which a decode of that history writes to when the
+// history does not fold (documentThrough).
+func gateAppend(ctx context.Context, logger *slog.Logger, q Queryer, room string, through int64, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
 	if len(updates) == 0 {
 		return 0, 0, false, fmt.Errorf("append document updates: no update to append")
 	}
@@ -267,7 +270,7 @@ func gateAppend(ctx context.Context, q Queryer, room string, through int64, kind
 	if kind == appendBrowser && read.closedFor != nil {
 		for admitted = 0; admitted < len(updates); admitted++ {
 			observed := updates[admitted].Observed
-			if !observedBeforeClose(observed, updateAge(observed), *read.closedFor) {
+			if !observedBeforeClose(observed, updateAge(observed), *read.closedFor, margin) {
 				break
 			}
 		}
@@ -280,7 +283,7 @@ func gateAppend(ctx context.Context, q Queryer, room string, through int64, kind
 	switch {
 	case historyReplaced(through, latest, read.historyIntact(through)):
 		if kind == appendBrowser && latest > through {
-			holds, holdsErr := storedHistoryHolds(ctx, q, room, latest, updates, maxPending)
+			holds, holdsErr := storedHistoryHolds(ctx, logger, q, room, latest, updates, maxPending)
 			if holdsErr != nil {
 				return 0, 0, false, holdsErr
 			}
@@ -304,10 +307,11 @@ func gateAppend(ctx context.Context, q Queryer, room string, through int64, kind
 // decoded once for the whole run, not once per update. A compaction's fold keeps every item it
 // folds, so it holds what a room's update was made on; a rebuild's seed is a document of other
 // items, which a room's update parks on. A history that already parks something answers false, as
-// does a run it cannot apply: the run is admitted whole or not at all.
-func storedHistoryHolds(ctx context.Context, q Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
+// does a run it cannot apply: the run is admitted whole or not at all. logger is the store's
+// (documentThrough).
+func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
 	version := persistence.Version(head)
-	doc, err := documentThrough(room, version, storedUpdates(ctx, q, room, version), maxPending)
+	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version), maxPending)
 	if err != nil || doc == nil {
 		return false, err
 	}

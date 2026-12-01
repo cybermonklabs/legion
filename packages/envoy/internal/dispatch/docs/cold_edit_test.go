@@ -9,9 +9,11 @@ import (
 
 	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A write to a document no room holds forks the stored document and loads no room while it runs:
@@ -20,30 +22,23 @@ import (
 // (audit finding 11): the write keeps no fork, its verdict on what it inserted is judged on the
 // store (nothing was lost), and the next read loads the room from the store, holding the write.
 func TestAColdWriteLoadsNoRoom(t *testing.T) {
+	t.Parallel()
 	for _, conditional := range []bool{false, true} {
 		name := "unconditional"
 		if conditional {
 			name = "conditional"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
-			closeRoom := func() {
-				if service.srv.GetDoc(artifactID) == nil {
-					return
-				}
-				if err := service.srv.CloseRoom(artifactID, true); err != nil {
-					t.Fatalf("close the document's room: %v", err)
-				}
-				waitForNoLiveDocument(t, service, artifactID)
-			}
-			closeRoom()
+			closeDocumentRoom(t, service, artifactID)
 			ops := []model.EditOp{{Op: "replace", Find: "Bravo", With: "Charlie"}}
 			var precondition *model.EditPrecondition
 			if conditional {
 				token := documentToken(t, service, artifactID)
-				closeRoom()
+				closeDocumentRoom(t, service, artifactID)
 				precondition = &model.EditPrecondition{Document: token}
 			}
 			var write *liveWrite
@@ -91,6 +86,7 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 // resident (holdRoomsResident), so its result does not depend on how long the machine takes to
 // settle.
 func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = 20 * time.Millisecond
 	holdRoomsResident(t, service)
@@ -108,9 +104,10 @@ func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 		if _, err := joinedReplaceText(service, artifactID, fmt.Sprintf("Write %d of an agent, with no browser open.\n", i), model.Actor{Kind: "user", ID: "alice"}); err != nil {
 			t.Fatalf("write %d: %v", i, err)
 		}
-		waitFor(t, roomWait(t), fmt.Sprintf("write %d to settle and its settlement to end", i), func() bool {
+		testwait.Until(t, fmt.Sprintf("write %d to settle and its settlement to end", i), func() (string, bool) {
 			owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
-			return err == nil && !owed && !settlementUnderway(service, artifactID)
+			underway := settlementUnderway(service, artifactID)
+			return fmt.Sprintf("owed %t (%v), settlement underway %t", owed, err, underway), err == nil && !owed && !underway
 		})
 	}
 	if got := loads.Load(); got != 1 {
@@ -149,25 +146,22 @@ func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persisten
 // no copy of the document beside the room's own; one that loads after the read meets the write at
 // its publish (LEGION-504).
 func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
+	t.Parallel()
 	for _, during := range []bool{true, false} {
 		name := "after the store read"
 		if during {
 			name = "during the store read"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "# First")
 			store := &insideFirstLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID}
-			service := New(Deps{
-				Store:       database,
-				Persistence: store,
-				Events:      events.NewBroker(),
-				Identity:    headerIdentity(database),
-				ServerURL:   "https://dispatch.example",
-				Settle:      time.Hour,
-			})
-			t.Cleanup(func() {
-				if err := service.Shutdown(context.Background()); err != nil {
+			deps := testServiceDeps(database)
+			deps.Persistence, deps.Settle = store, stagedAhead
+			service := New(deps)
+			testcleanup.Add(t, func() {
+				if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 					t.Errorf("shutdown document service: %v", err)
 				}
 			})
@@ -234,7 +228,7 @@ func closeDocumentRoom(t *testing.T, service *Service, artifactID string) {
 	if service.srv.GetDoc(artifactID) == nil {
 		return
 	}
-	if err := service.srv.CloseRoom(artifactID, true); err != nil {
+	if err := closeRoomJoined(t, service, artifactID, true); err != nil {
 		t.Fatalf("close the document's room: %v", err)
 	}
 	waitForNoLiveDocument(t, service, artifactID)

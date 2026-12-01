@@ -157,10 +157,20 @@ const statementsPerCharacter = 200 * maxNesting
 // character on the plain list.
 const bytesPerCharacter = 64 << 10
 
+// growthStep is the size ratio of the two counts of a counted row (full is growthStep times
+// small), and linearSlack how many times faster than its size a count may grow between them
+// (countGrowthVerdict): a count that grew with the square of its length grows growthStep² = 64
+// times, past linearSlack*growthStep = 24, where a linear one grows about 8. The timed rows of
+// linear_test.go measure at their own step (growthScale) and bound (growthBound).
+const (
+	growthStep  = 8
+	linearSlack = 3
+)
+
 // Every shape a write stores parses in work proportional to its length, counted at an eighth of
 // what the shape grows and then at the whole of it: a shape whose statements or allocations grew
 // with the square of its length would grow growthStep² times where a linear one may grow
-// linearSlack*growthStep (growthStep, linear_test.go).
+// linearSlack*growthStep (growthStep, above).
 func TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength(t *testing.T) {
 	counted := newCountedRun(t)
 	for _, shape := range heavybodies.Shapes() {
@@ -513,6 +523,7 @@ func (r *countedRun) work(t *testing.T, op heavyOp) (callWork, heavyOutcome) {
 // TestHeavyBodiesCountedHelper is the run of the counted build the rows count: it prepares the op
 // countedHelperEnv names, runs it once, and logs countedHelperRan with it and its outcome.
 func TestHeavyBodiesCountedHelper(t *testing.T) {
+	t.Parallel()
 	text := os.Getenv(countedHelperEnv)
 	if text == "" {
 		t.Skip("the child process the heavy-bodies rows count statements in")
@@ -620,6 +631,7 @@ func cpuGrowthVerdict(characters [2]int, perCharacter [2]float64) (string, bool)
 // as the dearest of these rows measured, fails work quadratic in it, and fails a time of none,
 // which would pass any growth at all.
 func TestCPUGrowthVerdictCatchesQuadraticWorkAndRefusesATimeOfNone(t *testing.T) {
+	t.Parallel()
 	characters := [2]int{32_000, cpuCheckLength * 32_000}
 	for _, test := range []struct {
 		name         string
@@ -786,6 +798,7 @@ func countGrowthVerdict(sizes []int, counts []uint64, allowance int, unit string
 // growth at all: the same arithmetic TestGrowsLinearlyCatchesQuadraticAtThisFilesGrowthStepAndSlack
 // proves of the timed verdict, on counts.
 func TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone(t *testing.T) {
+	t.Parallel()
 	sizes := []int{4_000, 4_000 * growthStep}
 	linear := func(size int) uint64 { return uint64(3*size + 500) }
 	quadratic := func(size int) uint64 { return uint64(size) * uint64(size) / 64 }

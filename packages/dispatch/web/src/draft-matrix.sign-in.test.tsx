@@ -55,12 +55,12 @@
  * make - are `REASONS` in `draft-matrix.sign-in.coverage.ts`, which holds each census item this
  * file answers for to a test above or to one of them.
  */
-import { expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-
+import { appQueryClient } from "./__tests__/app-query-client";
 import {
   commentA,
   commentB,
@@ -75,7 +75,6 @@ import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api } from "./api/client";
-import { DispatchQueryClient, queryRetry, queryRetryDelay } from "./api/query-client";
 import { otherTab, renderApp } from "./app-sign-out-fixture";
 import { composerNameOf } from "./features/conversation/useKeptDrafts";
 import { threadReplySendKey } from "./features/conversation/usePhoneThread";
@@ -85,6 +84,13 @@ import { buildIssuePath } from "./features/refs/routes";
 // spend moments of that clock, which a load on the real one does not keep pace with. So the page
 // is loaded here, with the test file, and no row waits for its load.
 import "./features/agents/AgentsPage";
+import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** When the page's first sign-in check answers, on the held clock. It is later than every wait
  *  before bob types moves that clock (a `findBy` moves it 50 ms a step), and within the 10 s a
@@ -163,20 +169,6 @@ function tanstackClient(): QueryClient {
   return client;
 }
 
-/** Dispatch's client, built as `main.tsx` builds it. */
-function dispatchClient(): QueryClient {
-  return new DispatchQueryClient({
-    defaultOptions: {
-      queries: {
-        refetchOnWindowFocus: true,
-        retry: queryRetry,
-        retryDelay: queryRetryDelay,
-        staleTime: 30_000,
-      },
-    },
-  });
-}
-
 // The page's first sign-in check is still out when bob signs in from another tab. That check was
 // sent while alice was signed in, and its answer, naming her, comes after the one the news starts,
 // which names bob at once. The shell is drawn for bob alone, and the older answer, landing once
@@ -246,7 +238,7 @@ test("an older check answering after another person's sign-in draws no shell for
   olderCheckAnswersLast(tanstackClient()));
 
 test("an older check answering after another person's sign-in draws no shell for the person before (DispatchQueryClient)", () =>
-  olderCheckAnswersLast(dispatchClient()));
+  olderCheckAnswersLast(appQueryClient()));
 
 // Alice signs in from another tab of hers while her words are in a composer here. The page reads
 // who is signed in again, and the answer, alice still, draws nothing anew: the field she typed

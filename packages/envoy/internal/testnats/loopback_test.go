@@ -1,11 +1,18 @@
+//go:build unix
+
 package testnats
 
 import (
+	"fmt"
 	"net"
 	"net/url"
 	"runtime"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A client another test left dialing its own server's old address, 127.0.0.1 and a port the
@@ -19,6 +26,7 @@ import (
 // does, every 200 ms; each listener's control is the same client at the listener's own address,
 // which reaches the server.
 func TestAClientDialingThisServersPortOnTheSharedLoopbackDoesNotReachIt(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux routes the whole of 127.0.0.0/8 to the loopback; elsewhere every server here listens on 127.0.0.1")
 	}
@@ -77,11 +85,17 @@ func TestAClientDialingThisServersPortOnTheSharedLoopbackDoesNotReachIt(t *testi
 }
 
 // A client another test left dialing 127.0.0.1 at the port of a handshake hold's own relay is no
-// handshake attempt of this test's: during a Hold its CONNECT does not reach the hold, so it moves
-// neither Attempts nor the channel Hold returns, which a row reads as its own client's reconnect
+// handshake attempt of this test's: during a Hold it does not reach the hold, so it moves neither
+// Dials, Attempts nor the channel Hold returns, which a row reads as its own client's reconnect
 // being held (HoldReconnect, AnswersWithinAttempt). The control is the same client at the relay's
-// own address, whose CONNECT the hold counts and holds.
+// own address, whose dial and CONNECT the hold counts and whose CONNECT it holds until Release.
+// The control reads the counts once its CONNECT has reached the server through the hold (the
+// channel Hold returned), and its connect carries a timeout of the test's own (left), so no timer
+// of the client's ends it before its CONNECT is sent. Its connect then stays unanswered for
+// connectSeedTimeout, the span ConnectSeed gives a whole connect, and connects once the hold is
+// released.
 func TestAClientDialingTheHoldsRelayPortOnTheSharedLoopbackIsNoHeldAttempt(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux routes the whole of 127.0.0.0/8 to the loopback; elsewhere every server here listens on 127.0.0.1")
 	}
@@ -98,25 +112,31 @@ func TestAClientDialingTheHoldsRelayPortOnTheSharedLoopbackIsNoHeldAttempt(t *te
 	if nc, err := ConnectSeed(t, "nats://"+shared, ""); err == nil {
 		nc.Close()
 	}
-	if attempts := hold.Attempts(); attempts != 0 {
-		t.Fatalf("a client dialing %s, the port of the hold's relay at %s, was counted as %d held handshake attempt(s)", shared, relay, attempts)
+	if dials, attempts := hold.Dials(), hold.Attempts(); dials != 0 || attempts != 0 {
+		t.Fatalf("a client dialing %s, the port of the hold's relay at %s, was counted as %d dial(s) and %d held handshake attempt(s)", shared, relay, dials, attempts)
 	}
 	select {
 	case <-held:
 		t.Fatalf("a client dialing %s, the port of the hold's relay at %s, closed the channel Hold returned", shared, relay)
 	default:
 	}
-	if nc, err := ConnectSeed(t, "nats://"+relay, ""); err == nil {
-		nc.Close()
-		t.Fatalf("control: a client at the hold's relay %s connected while the hold kept the server's answer to its CONNECT", relay)
+	connected := make(chan error, 1)
+	go func() {
+		nc, err := ConnectSeed(t, "nats://"+relay, "", natsgo.Timeout(left(t)))
+		if err == nil {
+			nc.Close()
+		}
+		connected <- err
+	}()
+	testwait.Receive(t, fmt.Sprintf("control: the CONNECT of a client at the hold's relay %s to reach the server through the hold", relay), held)
+	if dials, attempts := hold.Dials(), hold.Attempts(); dials != 1 || attempts != 1 {
+		t.Fatalf("control: a client at the hold's relay %s was counted as %d dial(s) and %d held handshake attempt(s), want 1 of each, so the counts cannot be used to check isolation", relay, dials, attempts)
 	}
-	if attempts := hold.Attempts(); attempts != 1 {
-		t.Fatalf("control: a client at the hold's relay %s was counted as %d held handshake attempt(s), want 1, so the count cannot be used to check isolation", relay, attempts)
-	}
-	select {
-	case <-held:
-	default:
-		t.Fatalf("control: a client at the hold's relay %s left open the channel Hold returned", relay)
+	testwait.Quiet(t, fmt.Sprintf("control: the end of the connect of a client at the hold's relay %s (nil: connected) while the hold keeps the server's answer to its CONNECT", relay), connected, connectSeedTimeout,
+		"the hold's relay passes the server's answer on a goroutine of its own that keeps no state the test can read, nats.go reports that answer only by the connect's return, and no later action is ordered after it")
+	hold.Release()
+	if err := testwait.Receive(t, fmt.Sprintf("control: the connect of a client at the hold's relay %s once the hold lets the server's answer through", relay), connected); err != nil {
+		t.Fatalf("control: a client at the hold's relay %s did not connect once the hold let the server's answer through: %v", relay, err)
 	}
 }
 

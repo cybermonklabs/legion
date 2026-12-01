@@ -51,14 +51,15 @@ const RenderStampValues = `(select version from head),
 
 // renderStampOf is the stamp a version write of tree stores: the tree's document token and this
 // build's renderer version. A nil tree, or one holding a value no token encodes (nodeToken), is
-// the empty stamp, which stores neither and reads as an unstamped version does.
-func renderStampOf(artifactID string, tree *pmdoc.Node) RenderStamp {
+// the empty stamp, which stores neither and reads as an unstamped version does; the warning of
+// such a tree goes to logger, the writing service's (logTo).
+func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) RenderStamp {
 	if tree == nil {
 		return RenderStamp{}
 	}
 	token, err := nodeToken(tree)
 	if err != nil {
-		slog.Warn("dispatch: a document version stored no render stamp: its tree has no document token",
+		logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
 			"artifact", artifactID, "error", err)
 		return RenderStamp{}
 	}
@@ -66,9 +67,10 @@ func renderStampOf(artifactID string, tree *pmdoc.Node) RenderStamp {
 	return RenderStamp{Token: &token, Renderer: &renderer}
 }
 
-// RenderStampOf is the render stamp of a version row storing markdown, for a caller that writes
-// its version row itself rather than through writeVersionTx: an upload's and an issue's first
-// spec (api/artifacts.go, api/issue_create.go). It stamps the tree this transaction's write of
+// RenderStampOf is the render stamp of a version row storing markdown, for a version a caller
+// queues itself rather than through writeVersionTx (QueueVersion, which stamps its row with it):
+// a document's text written whole (WriteDocumentText, which an upload and CreateDocument call)
+// and an issue's first spec (api/issue_create.go). It stamps the tree this transaction's write of
 // artifactID left, and only where that tree is what markdown was rendered from, as
 // IndexDocumentReferences shares the write's rendering only where it is the version's markdown.
 // Any other markdown takes the empty stamp.
@@ -77,7 +79,7 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	if rendered.tree == nil || rendered.markdown != markdown {
 		return RenderStamp{}
 	}
-	return renderStampOf(artifactID, rendered.tree)
+	return renderStampOf(l.logger(), artifactID, rendered.tree)
 }
 
 // storedVersionSQL reads, for the room $1 names, everything a stored text read weighs, in one

@@ -124,9 +124,10 @@ func TestResponseShapes(t *testing.T) {
 			before: map[string]any{"result": result, "line": "- Check b-1 (before_merge): pass."},
 		},
 		{
+			// unsettled is a member of the text read, false for a text a version holds.
 			name:   "artifactText",
 			named:  artifactText{Markdown: "# Spec", Token: "tok-1", Version: new(7)},
-			before: map[string]any{"markdown": "# Spec", "version": new(7), "token": "tok-1"},
+			before: map[string]any{"markdown": "# Spec", "version": new(7), "token": "tok-1", "unsettled": false},
 		},
 		{
 			name: "editArtifactResponse",
@@ -319,12 +320,34 @@ func TestResponseShapes(t *testing.T) {
 				Session: new("s-1"),
 			},
 			before: map[string]any{
-				"kind":    "agent",
-				"owner":   new("alice"),
-				"service": new("legion"),
-				"session": new("s-1"),
-				"project": new("TEST"),
-				"scopes":  scopes,
+				"cut":              nil,
+				"kind":             "agent",
+				"owner":            new("alice"),
+				"service":          new("legion"),
+				"session":          new("s-1"),
+				"project":          new("TEST"),
+				"scopes":           scopes,
+				"sign_in_required": false,
+			},
+		},
+		{
+			name: "whoamiAgent (cut)",
+			named: whoamiAgent{
+				Cut:     new("2026-11-18T09:30:00.123456Z"),
+				Kind:    "agent",
+				Owner:   new("alice"),
+				Scopes:  []string{"person", "read"},
+				Session: new("s-1"),
+			},
+			before: map[string]any{
+				"cut":              new("2026-11-18T09:30:00.123456Z"),
+				"kind":             "agent",
+				"owner":            new("alice"),
+				"service":          nil,
+				"session":          new("s-1"),
+				"project":          nil,
+				"scopes":           []string{"person", "read"},
+				"sign_in_required": false,
 			},
 		},
 		{
