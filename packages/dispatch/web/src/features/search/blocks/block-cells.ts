@@ -1,7 +1,6 @@
 import type { GoingBlockData } from "../../../api/types";
-import { PROPERTY_LABELS } from "../../issue-page/page-structure";
-import { issueStatusWord } from "../../issue-page/page-words";
-import { laneLabel } from "../../project/board-model";
+import { PROPERTY_LABELS } from "../../issue-page/property-labels";
+import { laneLabel, statusText } from "../../project/board-model";
 
 /** One kind's block frame, as `GoingBlockData` carries it. */
 export type BlockOf<K extends GoingBlockData["kind"]> = Extract<GoingBlockData, { kind: K }>;
@@ -58,7 +57,7 @@ export function columnText(column: string, value: unknown): string {
     if (value === "none" || value === null) return laneLabel(null);
   }
   if (column === "status" && typeof value === "string" && value !== "") {
-    return issueStatusWord(value);
+    return statusText(value);
   }
   return cellText(value);
 }

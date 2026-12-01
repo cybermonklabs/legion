@@ -7,10 +7,7 @@ import {
   referencedByControlName,
 } from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
-import {
-  MARGIN_SECTION_ORDER,
-  PROPERTY_LABELS,
-} from "../web/src/features/issue-page/page-structure";
+import { MARGIN_SECTION_ORDER } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -18,6 +15,7 @@ import {
   PROGRESS_NOUNS,
   ROLE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { priorityTriggerName } from "../web/src/features/priorities/IssuePriorityLine";
 import { buildDispatchReference, buildIssuePath } from "../web/src/features/refs/routes";

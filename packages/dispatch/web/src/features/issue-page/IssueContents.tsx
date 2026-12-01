@@ -29,7 +29,7 @@ import { isCheck, isStatement, lineWordsRaw, type TreeNode } from "./issue-tree"
 import { NodeGlyph } from "./NodeGlyph";
 import { type LineNames, oneLineCut, referenceStandIns, useOneLineBox } from "./one-line";
 import { useOutlineRequest } from "./outline-request";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { authorText, pageChrome } from "./page-structure";
 import {
   CONTENTS_MARK_WORDS,
   CONTROL_LABELS,
@@ -38,6 +38,7 @@ import {
   NODE_TYPE_NAMES,
   sentenceCase,
 } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import { pathTo } from "./tree-fold";
 import { CAP } from "./verification-filter/VerificationFilterBody";
 

@@ -24,8 +24,11 @@
  * This module is data and pure functions. It holds no React and touches no DOM, and it imports
  * data and types, with four helpers:
  *
- * - from its sibling `page-structure.ts`, the property and section names and help lines
- *   `DECLARED_WORDS` is derived from as well, and `freeze`, which its tables are made with;
+ * - from its sibling `page-structure.ts`, the section names and help lines `DECLARED_WORDS` is
+ *   derived from as well, and `freeze`, which its tables are made with;
+ * - from its sibling `property-labels.ts`, the property names `DECLARED_WORDS` is derived from as
+ *   well, and the word for no value, which `CONTROL_LABELS.none` says: the words the command bar
+ *   shares with the page;
  * - from `@legion/contracts`, the most issues one issue may wait on, the most priorities it may
  *   advance, and the types of how a result's commit stands, of when a check runs and of how a
  *   delivery stands;
@@ -37,7 +40,7 @@
  * - from `../refs/post-marks`, `POST_MARK_WORDS`, the words a deleted post's line and an edited
  *   post's mark say on every surface.
  *
- * The last three are the module's links to files today's pages use.
+ * The last three, and `property-labels.ts`, are the module's links to files today's pages use.
  *
  * Each table here is joined with the words of each open part of the page. A part keeps its new
  * words in its own file, `page-words-<letter>.ts`. `joinWords` from `./page-words-parts` makes
@@ -71,14 +74,9 @@ import type { Actor } from "../../api/types";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
-import {
-  freeze,
-  HELP_LINES,
-  KEY_REPORTS,
-  MARGIN_SECTION_NAMES,
-  PROPERTY_LABELS,
-} from "./page-structure";
+import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
+import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
 
 export * from "./page-words-dashboard";
 export * from "./page-words-j";
@@ -1058,8 +1056,9 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  Artifacts panel's own control carries (`CreateDocument.tsx`), the one way into one form. */
   new_document: "New document",
   /** What a row of Details says of a property the issue has no value for (R13): the row is
-   *  drawn, and the one add control lists the property. */
-  none: "None",
+   *  drawn, and the one add control lists the property. A plan's row in the command bar says the
+   *  same word of a value it finds empty, so the word is `property-labels.ts`'. */
+  none: NO_VALUE_WORD,
   /** What the approval control says of a document nobody has asked anyone to approve: no
    *  approval, or a draft one (R31). The gated steps' entries say the same word. */
   not_requested: "Not requested",

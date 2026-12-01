@@ -4,7 +4,7 @@ import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useKeymap } from "../shell/keymap";
 import { ACTION_WORDS, CHIP_ACTIONS, chipBox } from "./approval-chip-box";
 import { EDIT_TITLE_BUTTON } from "./IssueTitleRow";
-import { PROPERTY_LABELS } from "./page-structure";
+import { PROPERTY_LABELS } from "./property-labels";
 import { usableControl } from "./usable-control";
 
 /**

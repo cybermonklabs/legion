@@ -19,8 +19,8 @@ import {
   type KeyedWriteResult,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
-import { PROPERTY_LABELS } from "./page-structure";
 import { CONTROL_LABELS, issueStatusWord } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 
 /** A title Dispatch refuses the same way every time, so its refusal is shown with no Retry. */
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);

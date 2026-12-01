@@ -15,9 +15,8 @@ import {
   issuePriorityOf,
   type PriorityView,
 } from "../issue/issue-priority";
-import { PROPERTY_LABELS } from "../issue-page/page-structure";
-import { CONTROL_LABELS, issueStatusWord } from "../issue-page/page-words";
-import { laneLabel } from "../project/board-model";
+import { NO_VALUE_WORD, PROPERTY_LABELS } from "../issue-page/property-labels";
+import { laneLabel, statusText } from "../project/board-model";
 import { sessionOfAddress } from "../refs/routes";
 import { clockWords } from "../search/blocks/block-cells";
 import { objectOf, textOf } from "./fields";
@@ -190,9 +189,9 @@ export function valueWords(
     const holder = objectOf(value);
     return holder.kind === "session" ? "an agent session" : textOf(holder.id);
   }
-  if (value === undefined || value === null || value === "") return CONTROL_LABELS.none;
+  if (value === undefined || value === null || value === "") return NO_VALUE_WORD;
   if (typeof value === "string") {
-    if (field === "status") return issueStatusWord(value);
+    if (field === "status") return statusText(value);
     return field === "urgency" ? capitalized(value) : issueText(value, newIssues);
   }
   if (typeof value === "boolean") {
@@ -206,13 +205,13 @@ export function valueWords(
   }
   const list = listOf(value);
   if (list !== undefined) {
-    if (list.length === 0) return CONTROL_LABELS.none;
+    if (list.length === 0) return NO_VALUE_WORD;
     if (field === "advances") return counted(list.length, "priority", "priorities");
     const items = list.map((item) => itemWords(item, newIssues)).filter((item) => item !== "");
     return items.length === 0 ? counted(list.length, "item", "items") : items.join(", ");
   }
   const named = itemWords(value, newIssues);
-  return named === "" ? CONTROL_LABELS.none : named;
+  return named === "" ? NO_VALUE_WORD : named;
 }
 
 /** One label of a change of labels: kept, put in, or taken out. */

@@ -10,7 +10,7 @@ import { HANDOFF_BODIES_MAX_IDS, type LegionRole, roleToken } from "@legion/cont
 
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
-import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -20,6 +20,7 @@ import {
   PHASE_WORDS,
   sentenceCase,
 } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import {
   agentRow,

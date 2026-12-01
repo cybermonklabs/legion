@@ -19,8 +19,9 @@ import { roveFocus } from "../shell/roving";
 import { blockedByControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
-import { PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import { USABLE_CONTROL_ATTRIBUTES, usableControl } from "./usable-control";
 
 /**

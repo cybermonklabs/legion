@@ -21,7 +21,9 @@
  *     reads, and `verification-filter/statement-state.ts`) or the model (`tree-drafts.ts`,
  *     `issue-tree.ts`, `useIssueTree.ts`). The rules Dashboard shares with today's pages live in
  *     `statement-rules.ts`, `first-line.ts` and `target-naming.ts`, which import no model module,
- *     so this set may hold them.
+ *     so this set may hold them. The property labels and the word for no value, which the command
+ *     bar shares with the page, live in `property-labels.ts`, which imports no model module, so
+ *     this set may hold it.
  * (2) The Dashboard chunk: `DashboardTab` with every chunk it imports statically, transitively.
  *     This set holds `page-words.ts` and `RowText.tsx`, and holds no `issue-tree.ts`,
  *     `useIssueTree.ts` or `tree-drafts.ts`.

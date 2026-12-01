@@ -99,7 +99,7 @@ import {
   useMarginSlotFill,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
-import { MARGIN_SECTION_NAMES, PROPERTY_LABELS } from "./page-structure";
+import { MARGIN_SECTION_NAMES } from "./page-structure";
 import {
   ANSWER_LINES,
   BLOCKED_BY_REFUSALS,
@@ -109,6 +109,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
+import { PROPERTY_LABELS } from "./property-labels";
 import { architecture, offPageColours } from "./shared-controls-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { DetailsSlot } from "./slots/details";

@@ -5,8 +5,9 @@ import type { IssueChild } from "../../api/types";
 import { pageInkText, pageKindTag, pageQuietText } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/routes";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { authorText, pageChrome } from "./page-structure";
 import { issueStatusWord } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 
 /**
  * What a child issue's row of the outline draws beside its title (R12, the

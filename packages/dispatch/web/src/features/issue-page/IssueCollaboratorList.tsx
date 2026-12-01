@@ -17,8 +17,9 @@ import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { groupsDrawn, useListPages } from "./details-leaves";
-import { PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 
 /** The page's word for each Legion role's list, and for each way a collaborator worked the
  *  issue: every token the contract declares has one. */

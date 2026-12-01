@@ -12,7 +12,6 @@ import {
   KEY_REPORTS,
   MARGIN_SECTION_NAMES,
   MARGIN_SECTION_ORDER,
-  PROPERTY_LABELS,
 } from "./page-structure";
 import * as pageWords from "./page-words";
 import {
@@ -75,6 +74,8 @@ import {
   type WordClash,
   type WordFile,
 } from "./page-words-parts";
+import * as propertyLabels from "./property-labels";
+import { PROPERTY_LABELS } from "./property-labels";
 
 /** The block schema the server owns, read here rather than repeated, so a type, an attribute or
  *  a `when` choice added to it fails this file until the page has a word for it. */
@@ -592,12 +593,16 @@ test("DECLARED_WORDS holds every declared word and no other", () => {
 // snake_case token, a kebab-case slug, a camelCase name, a block's anchor or an address.
 const INTERNAL_WORD = /_|[\p{L}\p{N}]-[\p{L}\p{N}]|\p{Ll}\p{Lu}|#b-|:\/\//u;
 
-// Each table is named by the export of the two modules that is that table, so the test holds
-// no list of its own: a table added to either list is read by its own name, and one no export
+// Each table is named by the export of the three modules that is that table, so the test holds
+// no list of its own: a table added to any of them is read by its own name, and one no export
 // names fails here until it is exported.
 test("no phrase of the list holds an internal word", () => {
   const names = new Map<unknown, string>();
-  for (const [name, value] of [...Object.entries(pageWords), ...Object.entries(pageStructure)]) {
+  for (const [name, value] of [
+    ...Object.entries(pageWords),
+    ...Object.entries(pageStructure),
+    ...Object.entries(propertyLabels),
+  ]) {
     names.set(value, name);
   }
   const offenders: string[] = [];

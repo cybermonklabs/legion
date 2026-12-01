@@ -16,7 +16,7 @@ import { useDialog } from "../shell/useDialog";
 import { BlockedByControl } from "./BlockedByControl";
 import { blockedByControlName } from "./details-names";
 import { type IssueField, IssueFieldForms } from "./IssueFieldForms";
-import { PROPERTY_LABELS } from "./page-structure";
+import { PROPERTY_LABELS } from "./property-labels";
 import { draw, undraw } from "./shared-controls-fixture";
 import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
