@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -169,7 +171,9 @@ const ownerClosedAtJSON = `coalesce((
 // appended receives the event as written - its id, sequence, time, the owner's project and the
 // payload as stored - once the batch has read those statements' results, before any statement
 // queued after them is read. A statement queued right after these may name the event's id as
-// store.LatestEventID.
+// store.LatestEventID. An event whose actor, or the act of whose actor, names a session a
+// credential proved then records the project that session acted in, in one statement more
+// (queueSessionProject), which draws no id.
 //
 // A caller with several events to write queues each of them here: the batch sends them all in one
 // round trip, so the transaction's statements grow with the events but its round trips do not.
@@ -300,7 +304,73 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			return nil
 		})
 	}
+	queueSessionProject(batch, e)
 	return nil
+}
+
+// queueSessionProject queues, after e's insert, the record that each session a credential proved
+// for e's actor acted in e's project (session_projects, provenSessions), where e has an owner. It
+// is one statement, which takes the project from the owner row as it stands when the statement
+// runs - the issue's, the document's, or the project the event names - and inserts each pair only
+// where no committed row holds it, announcing SessionAccessChannel where it wrote one. A session
+// that a shared or a personal token names in a request body or in `?session=` is not proven, so
+// its acts record nothing, and neither does an ownerless event (a session-addressed message, a
+// priority's or a group's write), which belongs to no project. The table has no unique key
+// (migration 20261116015736_project_access): two transactions open at once may both record a
+// pair, and every reader asks whether a row exists, so the statement takes no lock, and no
+// process keeps a memory of what it recorded: the project is read inside the batch, so no memory
+// could decide before it.
+//
+// It runs as the owner (store.QueueAsOwner): an event can carry a proven session other than the
+// request's own, as a restored plan version's carried plan review does (docs' writeCarriedReview),
+// and under the request role the not-exists read would miss that session's rows and the insert's
+// check would refuse the whole write where the writer does not see that session. Nothing of it is
+// read back.
+func queueSessionProject(batch *store.WriteBatch, e model.Event) {
+	if e.IssueKey == nil && e.ArtifactID == nil && e.ProjectKey == nil {
+		return
+	}
+	sessions := provenSessions(e.Actor)
+	if len(sessions) == 0 {
+		return
+	}
+	store.QueueAsOwner(batch, func(batch *store.WriteBatch) {
+		batch.Queue("record the project a session acted in", `
+			with acted as (
+				select coalesce(
+					(select project_key from issues where key = $2),
+					(select project_key from artifacts where id = $3),
+					$4::text) as project_key
+			), written as (
+				insert into session_projects (session_id, project_key)
+				select named.session_id, acted.project_key
+				from acted cross join unnest($1::text[]) as named (session_id)
+				where acted.project_key <> ''
+					and not exists (
+						select 1 from session_projects held
+						where held.session_id = named.session_id and held.project_key = acted.project_key)
+				returning 1
+			)
+			select (select `+AnnounceSessionAccess+` from written limit 1)
+		`, sessions, e.IssueKey, e.ArtifactID, e.ProjectKey)
+	})
+}
+
+// provenSessions is each session with a non-blank id that a credential proved for actor, once
+// each, and none where it proved none: the actor itself, where it is a session and carries the
+// proven mark (model.Actor.Proven: a broker-issued token that names the session), and the session
+// of its act, where the act carries the mark (model.ActorAct.SessionProven): a person's act made
+// through a broker-issued token, which names the token's session (api's actingPerson), whatever
+// kind the actor is. A proven session's own act names that session again, and it is taken once.
+func provenSessions(actor model.Actor) []string {
+	var sessions []string
+	if actor.Kind == "session" && actor.Proven && strings.TrimSpace(actor.ID) != "" {
+		sessions = append(sessions, actor.ID)
+	}
+	if act := actor.Act; act != nil && act.SessionProven && strings.TrimSpace(act.Session) != "" && !slices.Contains(sessions, act.Session) {
+		sessions = append(sessions, act.Session)
+	}
+	return sessions
 }
 
 // SessionAccessChannel is the Postgres channel each write of what the session content rule reads
@@ -309,8 +379,11 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 // the tie a broker-issued token records (access.TieSession, which the API writes for each token
 // that names a session and a person), the reached projects it records (access.RecordListedReach,
 // which the API writes for each non-approve-only broker-issued token, whether or not it names an
-// expiry, api's recordSessionToken), and the writes later slices add, of a session's tie to a
-// person or a project it wrote in and of a stored listener answer. It carries no payload.
+// expiry, api's recordSessionToken), each project a proven session acts in, as itself or for its
+// person (session_projects, which the append of each such event records, queueSessionProject),
+// the marker the backfill writes once it has filled those records from the stored events
+// (access.FillSessionProjects), and the writes later slices add, of a session's tie to a person
+// its writes acted for and of a stored listener answer. It carries no payload.
 // cmd/dispatch hears it, beside store.AccessChangedChannel, on the process's shared listener:
 // each open document socket reads its room again under its person's viewer, and each live socket
 // resolves its caller's viewer again; a live agent view also asks its session's rule again before

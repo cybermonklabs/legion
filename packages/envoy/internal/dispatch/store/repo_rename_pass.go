@@ -53,8 +53,9 @@ import (
 // (OwnerLockGateNamespace), the loop leases' (duty.leaseNamespace), the test hooks' (the api
 // package's testHookLockNamespace), a conditional edit's admission's
 // (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
-// lockProjectIssueDependencies) and the deployment's own issue dependencies' (api's
-// lockDeploymentIssueDependencies), none of them this one.
+// lockProjectIssueDependencies), the deployment's own issue dependencies' (api's
+// lockDeploymentIssueDependencies) and the session projects fill's
+// (access.sessionProjectsFillLockNamespace), none of them this one.
 const repoRenameLockNamespace int32 = 0x524E414D
 
 // repoRenameLockTimeout is how long a statement of the pass waits for a lock: the advisory lock

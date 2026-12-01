@@ -37,8 +37,13 @@ body: |-
   delivery view of a project it does not see, and ends each subscription as `behind` when the
   viewer's sight changes (by an access event, a notification on the shared listener connection, or
   the heartbeat); the document socket answers a hidden room as one nobody holds and closes a socket
-  that lost its room with 4412. With no private project and no limited member every delivery,
-  write, proxy read and socket frame answers as before.
+  that lost its room with 4412. Dispatch records each project a session acts in under a
+  broker-issued token that proved it, as itself or for its person, fills those records once at
+  start from the stored events (logging the pairs at Info), and `GET /api/v1/agents` and
+  `GET /api/v2/agents` list only the sessions the session rule lets the viewer see: while a
+  project is private and before the fill has committed, only the viewer's own. With no private
+  project and no limited member every delivery, write, proxy read, agents list and socket frame
+  answers as before.
 time: 2026-11-29T21:10:51Z
 custom:
     Issue: INFRA-6668
