@@ -998,13 +998,20 @@ export function createLegionTool(deps: {
         "Last, it refuses it while a Dispatch child of the issue is open, one that runs as a tree of its own included " +
         "(SIGNOFF_CHILD_OPEN, naming each one with its Dispatch status): run each one to done, or end one by the same rules, " +
         "and the parent waits for them as it waits for an issue beneath it. " +
+        "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own " +
+        "project, once it has the legion label, and its own architect or a person moves it. " +
         "close_root is refused the same way, with the same three codes in the same order, while an issue beneath the root " +
         "is still in the workflow, a root rests on its approval or a Dispatch child of it is open, since closing it would " +
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
-        "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it. " +
-        "It answers 409 ISSUE_CHANGED where Dispatch shows a status that someone other than the daemon wrote and the daemon has " +
-        "not taken, naming who, and 502 DISPATCH_FAILED where Dispatch cannot be reached or does not settle the write. With " +
-        "either, the daemon records nothing: read the issue again, and sign off or close again. " +
+        "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
+        "and records nothing where that write is refused or not made. 409 ISSUE_CHANGED has three causes: a move of the issue " +
+        "that someone other than the daemon made and the daemon has not taken yet, naming who made it; a move after the daemon " +
+        "read the issue, naming the status Dispatch shows; and a change of the issue under each of the daemon's three writes. " +
+        "Read the issue again, wait until read_record shows a move the refusal names, and sign off or close again only where " +
+        "that act still stands for the issue. 502 DISPATCH_FAILED says that Dispatch could not be reached or read, or did not " +
+        "settle the write: call again. A 502 under another code is Dispatch's own refusal of the write, such as ISSUE_CLOSED: read " +
+        "its message, and act again only once its cause is gone. Where Dispatch's parent status rule is on, a close_root is " +
+        "also refused SIGNOFF_CHILD_OPEN while any child of the root is not done, in any project, a child in icebox included. " +
         "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
         "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
         "under it now: wait for the ancestor to close, then release it, where that ancestor is not the tree's root. " +

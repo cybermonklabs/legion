@@ -245,6 +245,13 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		issue.status = write.Status
 		b.issues[key] = issue
 		b.mu.Unlock()
+		// Dispatch's keyed layer names a keyed request's Idempotency-Key back on its answer, and the
+		// daemon's client reads an answer that names no key back as no answer of that request
+		// (dispatch.HTTPClient's requestKeyed): sign_off and close_root send their status write
+		// under a key.
+		if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
+			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
+		}
 		b.record(write, w)
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/handoffs/"):
 		b.showHandoff(strings.TrimPrefix(path, "/api/v1/handoffs/"), req, w)
