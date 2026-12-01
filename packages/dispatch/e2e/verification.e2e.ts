@@ -12,6 +12,7 @@ import {
 } from "./api";
 import { connectedDot, documentEditor, paste, placeCaret } from "./editor";
 import { fakeGithubCheckRunReads, seedFakeGithub } from "./fake-github-helpers";
+import { isIssueLanding } from "./landing";
 import { sql } from "./psql";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -567,9 +568,17 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // Every read of the issue's results, each of which reads the head's check runs: the issue's
+    // landing, which carries them as read through the results route's own loader and seeds them
+    // under the key the tab reads (`seedIssuePage`, `web/src/api/queries.ts`), and the results
+    // route, which the page asks where the landing carried none.
     const answers: string[] = [];
     page.on("response", (response) => {
-      if (new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/results`) {
+      const url = new URL(response.url());
+      if (
+        url.pathname === `/api/v1/issues/${issue.key}/results` ||
+        isIssueLanding(url, issue.key)
+      ) {
         answers.push(response.url());
       }
     });
@@ -596,7 +605,8 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
       `At the head of pull request 7 ${secondHead}`
     );
 
-    // Each answer of the results route read the head's check runs once, one page of one run.
+    // Each read of the results, the landing's and the route's, read the head's check runs once,
+    // one page of one run.
     await expect
       .poll(
         async () => (await fakeGithubCheckRunReads())[repository]?.[secondHead] === answers.length

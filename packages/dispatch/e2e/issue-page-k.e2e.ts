@@ -44,6 +44,7 @@ import {
   seedPlanMarks,
   stepLayouts,
 } from "./issue-page-k";
+import { issueLandingWithout } from "./landing";
 import { expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
@@ -162,7 +163,8 @@ const BLOCKS_READ = "**/api/v1/artifacts/*/blocks";
  *  draws no line saying the issue has no task and no switch, since a task is a block of the
  *  plan document and the plan holds none until that read answers (`slots/view-plan.tsx`, which
  *  draws the view's tasks, its switch and its empty line once the plan's and the spec's blocks
- *  reads have answered); let go, it draws the chart. */
+ *  reads have answered); let go, it draws the chart. Its row answers the landing with no
+ *  document's blocks (`issueLandingWithout`), so the load reads each on the route held here. */
 async function expectNothingBeforeTheBlocks(page: Page, path: string): Promise<void> {
   const held = Promise.withResolvers<void>();
   let asked = 0;
@@ -254,7 +256,9 @@ async function expectChartAfterAFailedRead(page: Page, seeded: WholeIssueSeed): 
  *  Spec control of the view row, puts the focus on that Retry too: the chord focuses the view's
  *  tree, and the stage the view is drawn in hands the focus on to the Retry
  *  (`web/src/features/issue-page/slots/stage.tsx`). With the read let through, Enter on that Retry
- *  asks it again, and the view draws the chart with the focus on its first row. */
+ *  asks it again, and the view draws the chart with the focus on its first row. Its row answers
+ *  the landing with no document's blocks (`issueLandingWithout`), so the load reads the plan's
+ *  on the route refused here. */
 async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSeed): Promise<void> {
   let refusing = true;
   const refuse = async (route: Route) => {
@@ -1128,6 +1132,14 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
 test("the Plan view's steps are drawn as every row of the outline @phone", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
+    // A cold load reads every document's blocks inside its issue's landing - the spec's in its
+    // document part, the plan's, the Verification document's and the decisions document's beside
+    // it - which seeds each under the key the view reads (`seedIssuePage`,
+    // `web/src/api/queries.ts`), so the page would send none of the blocks reads that
+    // `expectNothingBeforeTheBlocks` holds and `expectRetryAfterAFailedFirstRead` refuses. So the
+    // landing answers them null, as a Dispatch that could not read them answers, and every load
+    // of the row reads each on its own route (`issueLandingWithout`, `e2e/landing.ts`).
+    await issueLandingWithout(page, "document.blocks", "document_blocks");
     const addresses = new RegExp(`dispatch://|${seeded.key} \\S+( block)?$|-md\\b`, "u");
     const specSlug = await primarySlug(seeded.key);
     for (const size of [DESKTOP, PHONE_K]) {
