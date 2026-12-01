@@ -163,8 +163,8 @@ var codePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
 // NewAnswers registers broker_answers_total on r and answers it, for Middleware, which serves the
 // API port, EdgeMiddleware, which serves the edge, and the airlock's proxy port, which count their
-// answers on the one counter (Count, CountCarried); its HELP names the three ports and the port
-// label the edge's samples alone carry (PortEdge).
+// answers on the one counter (Count, CountCarried, CountCallerEnded); its HELP names the three
+// ports and the port label the edge's samples alone carry (PortEdge).
 func NewAnswers(r *metrics.Registry) *metrics.Counter {
 	return r.NewCounter("broker_answers_total",
 		"Answers of the broker's API port, its edge and its airlock's proxy port, by outcome (served, refused, rate_limited, pending, failed, cancelled), the code the answer named and the caller's class; the edge's answers also carry the label port=edge, which the other two ports' do not.")
@@ -693,9 +693,7 @@ func Count(answers *metrics.Counter, status int, answerCode, class string) {
 // countAt is Count for the port port names, whose samples carry it as their port label when it
 // is not empty (PortEdge).
 func countAt(answers *metrics.Counter, status int, answerCode, class, port string) {
-	if !codePattern.MatchString(answerCode) {
-		answerCode = httpCode(status)
-	}
+	answerCode = countedCode(status, answerCode)
 	labels := [][2]string{outcome(outcomeOf(status, answerCode)), code(answerCode), callerClass(class)}
 	if port != "" {
 		labels = append(labels, portLabel(port))
@@ -728,6 +726,25 @@ func (rec *Recorder) unrouted(r *http.Request) bool {
 // HTTP_<status>.
 func CountCarried(answers *metrics.Counter, status int, class string) {
 	answers.Inc(outcome(outcomeServed), code(httpCode(status)), callerClass(class))
+}
+
+// CountCallerEnded counts one answer the broker wrote to a caller that had already gone: outcome
+// cancelled, as Middleware counts an answer whose caller ended (NoteCallerEnded), under answerCode,
+// which is HTTP_<status> when it names none codePattern accepts, for a caller of class. The
+// airlock's proxy port counts by it each answer of 500 and above it writes itself whose request's
+// context ended with context.Canceled: a command that closed its connection or ended its request
+// before the proxy answered, whom nobody's answer reaches.
+func CountCallerEnded(answers *metrics.Counter, status int, answerCode, class string) {
+	answers.Inc(outcome(outcomeCancelled), code(countedCode(status, answerCode)), callerClass(class))
+}
+
+// countedCode is the code label an answer of status naming answerCode is counted under:
+// answerCode, or HTTP_<status> when it names none codePattern accepts.
+func countedCode(status int, answerCode string) string {
+	if !codePattern.MatchString(answerCode) {
+		return httpCode(status)
+	}
+	return answerCode
 }
 
 // The labels of broker_answers_total, in the order every sample names them: outcome, code and

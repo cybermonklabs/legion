@@ -13,6 +13,8 @@ package proxy
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -130,7 +132,7 @@ type answerWriter struct {
 func (s *Server) record(hijacked int, next func(http.ResponseWriter, *http.Request)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &answerWriter{ResponseWriter: w, id: answer.NewID(), hijacked: hijacked}
-		defer rec.count(s.answers)
+		defer rec.count(r.Context(), s.answers)
 		next(rec, r)
 		if rec.status == 0 {
 			// A handler that wrote nothing answers 200 with no body, which net/http sends once
@@ -140,17 +142,27 @@ func (s *Server) record(hijacked int, next func(http.ResponseWriter, *http.Reque
 	})
 }
 
-// count counts the answer on answers, under caller class airlock.
-func (w *answerWriter) count(answers *metrics.Counter) {
+// count counts the answer on answers, under caller class airlock. ctx is the context of the
+// request the answer is for, read once the handler has returned and before net/http ends it. An
+// answer of 500 and above the proxy wrote itself, rather than carried, to a request whose context
+// ended with context.Canceled reached nobody: its command closed its connection or ended its
+// request first, as GRANT_UNREADABLE's 503 to a command that left while its grant was read is. It
+// is counted cancelled under its code (answer.CountCallerEnded), as the API port counts an answer
+// whose caller had gone. Every other answer is counted by its status and its code, a 503 that a
+// read's bound ended among them, which is the broker's own failure.
+func (w *answerWriter) count(ctx context.Context, answers *metrics.Counter) {
 	status := w.status
 	if status == 0 {
 		status = http.StatusInternalServerError
 	}
-	if w.carried {
+	switch {
+	case w.carried:
 		answer.CountCarried(answers, status, answer.CallerAirlock)
-		return
+	case w.status >= http.StatusInternalServerError && errors.Is(ctx.Err(), context.Canceled):
+		answer.CountCallerEnded(answers, status, w.code, answer.CallerAirlock)
+	default:
+		answer.Count(answers, status, w.code, answer.CallerAirlock)
 	}
-	answer.Count(answers, status, w.code, answer.CallerAirlock)
 }
 
 // answerOf is the answerWriter w is or wraps, through Unwrap as http.ResponseController reaches

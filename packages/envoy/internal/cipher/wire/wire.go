@@ -42,6 +42,16 @@ const RequestWriteMargin = 15 * time.Second
 // and the answer is counted failed. A caller that leaves first ends it as context.Canceled, which
 // writes no line and is counted cancelled; at or past the callers' timeout every stalled request
 // would end that way, and a store that stalls on every request would leave no line at all.
+//
+// It bounds a third thing, the airlock's grant reads (internal/cipher/proxy's grantReads): every
+// grant read and the hold check of one request on the proxy port, from the moment its handler
+// starts, but for the two that come after the proxy has read the command's body or called an
+// upstream, each from its own start; and those of each check of a call the proxy carries, from
+// the check's start, since what the proxy reads is that same release. Their callers are the
+// commands an agent runs through the airlock, whose timeouts are their own or none, so it is this
+// bound that ends a read the store stalls as the broker's own context.DeadlineExceeded, with the
+// proxy's ERROR line, rather than at the command's leaving, which writes the proxy's line at
+// INFO. It bounds no call the proxy carries to a service, nor a tunnel.
 const ReleaseDeadline = 25 * time.Second
 
 // RelayedDeadline is how long the broker lets two routes Dispatch's server relays work: the list
