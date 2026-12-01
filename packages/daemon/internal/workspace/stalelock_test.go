@@ -392,9 +392,11 @@ func linkedAside(t *testing.T, path string) string {
 // PackRefsCommand, the launcher's pack of the loose refs under refs/jj, answers its command only
 // once the layout guard holds the workspace and its clone to the layout, and a clone's .git to a
 // directory git made: a symlink at any of them is refused before anything is answered, so no pack
-// runs in a directory a role pointed it at. A sound layout answers the arguments after the
-// program, the environment git runs in (no configuration of the system's or the user's, and no
-// lazy fetch), and the clone.
+// runs in a directory a role pointed it at. So is a symlink at .git/refs, at .git/refs/jj and at
+// any entry under refs/jj, which git would follow while it reads loose refs and through which its
+// prune would delete files. A sound layout answers the arguments after the program, the
+// environment git runs in (no configuration of the system's or the user's, and no lazy fetch), and
+// the clone.
 func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 	t.Parallel()
 
@@ -417,10 +419,24 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 		}
 	})
 
+	// underGit makes the directory name under the clone's .git and moves it aside behind a link.
+	underGit := func(name string) func(*testing.T, Workspace) string {
+		return func(t *testing.T, ws Workspace) string {
+			path := filepath.Join(ws.Clone, ".git", filepath.FromSlash(name))
+			if err := os.MkdirAll(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return linkedAside(t, path)
+		}
+	}
 	for name, plant := range map[string]func(*testing.T, Workspace) string{
-		"a clone that is a symlink":     func(t *testing.T, ws Workspace) string { return linkedAside(t, ws.Clone) },
-		"a workspace that is a symlink": func(t *testing.T, ws Workspace) string { return linkedAside(t, ws.Dir) },
-		"a .git that is a symlink":      func(t *testing.T, ws Workspace) string { return linkedAside(t, filepath.Join(ws.Clone, ".git")) },
+		"a clone that is a symlink":                    func(t *testing.T, ws Workspace) string { return linkedAside(t, ws.Clone) },
+		"a workspace that is a symlink":                func(t *testing.T, ws Workspace) string { return linkedAside(t, ws.Dir) },
+		"a .git that is a symlink":                     func(t *testing.T, ws Workspace) string { return linkedAside(t, filepath.Join(ws.Clone, ".git")) },
+		"a .git/refs that is a symlink":                underGit("refs"),
+		"a .git/refs/jj that is a symlink":             underGit("refs/jj"),
+		"a directory under .git/refs/jj that is one":   underGit("refs/jj/keep"),
+		"a deeper directory under refs/jj that is one": underGit("refs/jj/keep/sub"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

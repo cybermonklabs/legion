@@ -91,11 +91,15 @@ func (s *gitLockSweep) bounded(ctx context.Context, d time.Duration) (context.Co
 // pack packs the loose refs under refs/jj of the clone where this pass asks for it, at the end of
 // a pass whose walk answered (sweep), with mu held: a pass under the first pass's rule at one loose
 // ref or more, "whatever their count", and a clock pass at gitPackThreshold, or at one after a
-// pack that did not succeed (packFailed). A pass with nothing loose starts no git and writes
-// nothing. ctx is the container's context; bounded is the pass's, which the launcher's own first
-// pass packs under (gitLockFirstPassBound), while every other pack gets a bound of its own,
-// gitPackBound, from ctx. A pack whose bound has ended before it could start does not start, and
-// is a pack that did not succeed.
+// pack that did not succeed (packFailed). A pass with nothing loose starts no git, and writes
+// nothing where the command's guard holds: the count follows no link, so it finds nothing through
+// a symlinked refs/jj or a symlinked directory under it, while git would follow it, so a pass with
+// nothing counted asks workspace.PackRefsCommand, which refuses a symlink under refs, and its
+// refusal is a pack that did not start, with its line, as every other refusal is. ctx is the
+// container's context; bounded is the pass's, which the launcher's own first pass packs under
+// (gitLockFirstPassBound), while every other pack gets a bound of its own, gitPackBound, from ctx.
+// A pack whose bound has ended before it could start does not start, and is a pack that did not
+// succeed.
 //
 // The command is workspace.PackRefsCommand's, asked for right before the start, so the layout
 // guard holds the clone at that start; the program is the sweep's git. It starts through the
@@ -118,7 +122,12 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	gitDir := filepath.Join(s.ws.Clone, ".git")
 	jjRefs := filepath.Join(gitDir, "refs", "jj")
 	before := looseRefsUnder(jjRefs)
-	if before == 0 || kind == clockPass && before < gitPackThreshold && !s.packFailed {
+	switch {
+	case before == 0:
+		if _, _, _, err := workspace.PackRefsCommand(s.ws); err == nil {
+			return
+		}
+	case kind == clockPass && before < gitPackThreshold && !s.packFailed:
 		return
 	}
 	bound, packCtx := s.firstBound, bounded

@@ -168,10 +168,14 @@ func RemoveStaleGitLocks(workspace Workspace, now time.Time, log func(string)) e
 // Location names (guardWorkspace, refuseSymlinkedLayout) and found the clone's .git a directory
 // that is no symlink, which git never creates (as GitLocksOf's walk refuses one,
 // gitWorktreeEntries): git follows --git-dir wherever it points, and a pack removes every loose
-// ref it packed. This is the only way to the command, for the reason GitLocksOf is the only way
-// to the walk, and the launcher asks here right before each start, so the guard holds the path at
-// that start and not only at its pass's walk. What is left open runs from this guard to git's own
-// opens, the limit GitLocksOf names.
+// ref it packed. It also refuses while .git/refs, .git/refs/jj or any entry under .git/refs/jj is
+// a symlink (refusePackLinks): git follows a symlinked directory under refs while it reads the
+// loose refs, and as it prunes it deletes each ref-like file it packed, so a link a role put there
+// would point that deletion at files outside the clone. This is the only way to the command, for
+// the reason GitLocksOf is the only way to the walk, and the launcher asks here right before each
+// start, so the guard holds the path at that start and not only at its pass's walk. What is left
+// open runs from this guard to git's own opens, the limit GitLocksOf names: a link made after
+// this check and before git reads that directory.
 func PackRefsCommand(workspace Workspace) (args, env []string, dir string, err error) {
 	if workspace.Dir == "" || workspace.Clone == "" {
 		return nil, nil, "", errors.New("refusing to pack the refs of no workspace and clone: no layout guard can hold an empty path")
@@ -189,8 +193,44 @@ func PackRefsCommand(workspace Workspace) (args, env []string, dir string, err e
 	case !info.IsDir():
 		return nil, nil, "", fmt.Errorf("refusing to pack the refs of %s: %s is no directory", workspace.Clone, gitDir)
 	}
+	if err := refusePackLinks(workspace.Clone, gitDir); err != nil {
+		return nil, nil, "", err
+	}
 	args = []string{"--git-dir=" + gitDir, "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "pack-refs", "--include", "refs/jj/*"}
 	return args, slices.Concat(isolatedGitConfig, []string{"GIT_NO_LAZY_FETCH=1"}), workspace.Clone, nil
+}
+
+// refusePackLinks is a refusal naming the first symlink among gitDir/refs, gitDir/refs/jj and
+// every entry under gitDir/refs/jj, none of which git creates, or nil where there is none. The
+// walk of refs/jj follows no link (filepath.WalkDir reads each entry's type without following
+// it), so it stops at a link rather than reading through it. A missing refs or refs/jj holds no
+// loose ref and is no refusal; any other read that fails is one, naming what it read.
+func refusePackLinks(clone, gitDir string) error {
+	refs := filepath.Join(gitDir, "refs")
+	jjRefs := filepath.Join(refs, "jj")
+	linked := func(path string) error {
+		return fmt.Errorf("refusing to pack the refs of %s: %s is a symlink, which git never creates", clone, path)
+	}
+	for _, dir := range []string{refs, jjRefs} {
+		info, err := os.Lstat(dir)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case err != nil:
+			return fmt.Errorf("refusing to pack the refs of %s: %w", clone, err)
+		case info.Mode()&fs.ModeSymlink != 0:
+			return linked(dir)
+		}
+	}
+	return filepath.WalkDir(jjRefs, func(path string, entry fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return fmt.Errorf("refusing to pack the refs of %s: %w", clone, err)
+		case entry.Type()&fs.ModeSymlink != 0:
+			return linked(path)
+		}
+		return nil
+	})
 }
 
 // PackLeftoversOf is each file of workspace's clone that a pack of the refs under refs/jj
@@ -270,12 +310,12 @@ func RemoveStaleCacheLocks(gitDir string, now time.Time, log func(string)) error
 	if err := removeLocksUnder(gitDir, now, log, why); err != nil {
 		return err
 	}
-	// The partial packs are looked for only where git writes them, and only when neither objects nor
-	// objects/pack is a link: a glob follows one, and would remove files outside the cache. Fetch
-	// removes a cache with a linked directory before this runs (OwnCacheRepository's foreignCache),
-	// and the check stands so that this sweep alone never follows one either.
+	// The partial packs are looked for only where git writes them, and only when none of gitDir,
+	// objects and objects/pack is a link: a glob follows one, and would remove files outside the
+	// cache. Fetch removes a cache with a linked directory before this runs (OwnCacheRepository's
+	// foreignCache), and the check stands so that this sweep alone never follows one either.
 	pack := filepath.Join(gitDir, "objects", "pack")
-	for _, dir := range []string{filepath.Dir(pack), pack} {
+	for _, dir := range []string{gitDir, filepath.Dir(pack), pack} {
 		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
 			return nil
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1085,6 +1086,78 @@ func TestRefPackNoPackWhereTheLayoutGuardRefuses(t *testing.T) {
 			requireLineStarting(t, log, packedLine(s, 30, 0))
 		})
 	}
+}
+
+// git follows a symlinked directory under refs while it reads loose refs, and its prune deletes
+// each ref-like file it packed, so the pass packs nothing while .git/refs, .git/refs/jj or a
+// directory under refs/jj is a symlink. Each row moves that directory aside, leaves a link to it,
+// and puts beside its contents files that each hold the clone's commit, as a loose ref does; it
+// writes 64 loose keep refs where the clone's own refs/jj still is, so a clock pass would pack. The
+// pass starts no git, writes its refusal naming the link, and leaves every file of the directory
+// moved aside with its content. A linked refs/jj counts nothing, since the count follows no link,
+// and its pass writes the refusal all the same.
+func TestRefPackFollowsNoLink(t *testing.T) {
+	t.Parallel()
+	for _, linked := range []string{"refs", "refs/jj", "refs/jj/keep"} {
+		t.Run("a linked "+linked, func(t *testing.T) {
+			t.Parallel()
+			c := newPackClone(t)
+			c.writeRefs(keepRefs("k", 64)...)
+			git, started := recordingGit(t)
+			log := &lockedBuffer{}
+			s := c.sweep(log, procRoot(t, os.Getpid()))
+			s.git = git
+			path := filepath.Join(c.gitDir, filepath.FromSlash(linked))
+			outside := filepath.Join(t.TempDir(), "outside")
+			if err := os.Rename(path, outside); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, path); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"ref1", "jj/ref2", "keep/ref3", "jj/keep/ref4"} {
+				file := filepath.Join(outside, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(c.commit+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := filesOf(t, outside)
+			s.pass(context.Background(), false)
+			requireNoStart(t, started, log)
+			if !strings.Contains(log.String(), "did not start") || !strings.Contains(log.String(), path+" is a symlink") {
+				t.Errorf("the pass over the linked %s wrote no refusal naming it:\n%s", path, log.String())
+			}
+			if after := filesOf(t, outside); !maps.Equal(before, after) {
+				t.Errorf("the pass over the linked %s changed the files outside the clone from %q to %q", path, before, after)
+			}
+		})
+	}
+}
+
+// filesOf is each regular file under dir, by its path from dir, with its content, read without
+// following a link.
+func filesOf(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(dir, path)
+		files[relative] = string(content)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
 }
 
 // A pack that exits 0 and leaves the count as it was — refs git does not pack, broken ones here —
