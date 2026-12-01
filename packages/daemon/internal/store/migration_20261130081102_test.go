@@ -132,3 +132,43 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 		})
 	}
 }
+
+// Run out of the guide's order — after the two blocks of the done-by-checks way back, not before
+// them — this release's way back still ends the store at the release before done-by-checks and
+// leaves neither version row, rather than failing on the defects table block B dropped and
+// stranding its own version. Block B has taken the done-by-checks version row, so the statements
+// that read the defects table and restore the two kind checks are guarded off, and the
+// unconditional deletes, the column drop and the version-row delete still run.
+//
+// It fails on the migration before the guard: the way back's first notice reads the dropped
+// defects table and the whole transaction rolls back with SQLSTATE 42P01.
+func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	seedTheWait(t, store, "ACME")
+	blockA, blockB := doneByChecksWayBack(t)
+	conn := openWayBackConn(t, store)
+	if _, err := conn.run(t, blockA, "ACME"); err != nil {
+		t.Fatalf("run block A of the done-by-checks way back for ACME: %v", err)
+	}
+	if _, err := conn.run(t, blockB, ""); err != nil {
+		t.Fatalf("run block B of the done-by-checks way back: %v", err)
+	}
+
+	if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
+		t.Fatalf("run this release's way back after the done-by-checks blocks: %v", err)
+	}
+
+	released := emptyStore(t)
+	migrateAllBut(t, released, doneByChecksVersion, mergedNewWorkVersion)
+	if got, want := schemaShape(t, store), schemaShape(t, released); !reflect.DeepEqual(got, want) {
+		extra, missing := shapeDiff(got, want)
+		t.Fatalf("the store after the way back is not the store the release before done-by-checks migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
+	}
+	if got := timesRecorded(t, store, doneByChecksVersion); got != 0 {
+		t.Fatalf("the done-by-checks version rows after the way back = %d, want none", got)
+	}
+	if got := timesRecorded(t, store, mergedNewWorkVersion); got != 0 {
+		t.Fatalf("this migration's version rows after the way back = %d, want none, so the roll forward applies it again", got)
+	}
+}
