@@ -146,6 +146,7 @@ packages/daemon:
       - internal/subreaper
       - internal/startwalk
       - internal/sharedloop
+      - internal/notify/publishfixture
     3:
       - internal/workspace                      # 176 s
       - internal/runtime/sandbox                # 156 s

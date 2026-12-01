@@ -220,26 +220,27 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
-// The four listing statements as main wrote them at f04675be, before dispatch://INFRA-5609 changed
-// them: the unpaged text (listIssuesQuery), the paged one (listIssuesPageQuery) and the pinned
-// forms of both (listPinnedIssuesQuery, listPinnedIssuesPageQuery), each the package's own text at
-// that commit byte for byte (sha256 96127ada…, b2ad7487…, c2956baa… and 9736e54c…), frozen in
-// testdata so no change to the package moves them. They take the arguments today's texts take:
-// $1 to $17, the pinned forms' login at $18, and the paged texts' page after them.
+// The four listing statements as main wrote them at 8d354c25, the commit the byte order of the
+// listing's component terms (issueComponentsTermsWith) is built on: the unpaged text
+// (listIssuesQuery), the paged one (listIssuesPageQuery) and the pinned forms of both
+// (listPinnedIssuesQuery, listPinnedIssuesPageQuery), each the package's own text at that commit
+// letter for letter (sha256 ac30557e…, 095059c5…, 1222b3a0… and 29101349…), frozen in testdata so
+// no change to the package moves them. They take the arguments today's texts take: $1 to $17, the
+// pinned forms' login at $18, and the paged texts' page after them.
 //
-//go:embed testdata/listing-main-f04675be-unpaged.sql
-var mainF04675beListing string
+//go:embed testdata/listing-main-8d354c25-unpaged.sql
+var main8d354c25Listing string
 
-//go:embed testdata/listing-main-f04675be-paged.sql
-var mainF04675bePagedListing string
+//go:embed testdata/listing-main-8d354c25-paged.sql
+var main8d354c25PagedListing string
 
-//go:embed testdata/listing-main-f04675be-pinned.sql
-var mainF04675bePinnedListing string
+//go:embed testdata/listing-main-8d354c25-pinned.sql
+var main8d354c25PinnedListing string
 
-//go:embed testdata/listing-main-f04675be-pinned-paged.sql
-var mainF04675bePinnedPagedListing string
+//go:embed testdata/listing-main-8d354c25-pinned-paged.sql
+var main8d354c25PinnedPagedListing string
 
-// mainListingText is main's text at f04675be of sent, one of the four listing statements, the
+// mainListingText is main's text at 8d354c25 of sent, one of the four listing statements, the
 // oracle the listing's comparisons hold its answers to (compareWithMergeBase). The command bar
 // reads each listed issue's project (issueSummaryColumns' i.project_key, model.IssueSummary's
 // Project), so the oracle reads that one column too, after i.key as the listing does, and its
@@ -249,13 +250,13 @@ func mainListingText(t *testing.T, sent string) string {
 	var text string
 	switch sent {
 	case listIssuesQuery:
-		text = mainF04675beListing
+		text = main8d354c25Listing
 	case listIssuesPageQuery:
-		text = mainF04675bePagedListing
+		text = main8d354c25PagedListing
 	case listPinnedIssuesQuery:
-		text = mainF04675bePinnedListing
+		text = main8d354c25PinnedListing
 	case listPinnedIssuesPageQuery:
-		text = mainF04675bePinnedPagedListing
+		text = main8d354c25PinnedPagedListing
 	default:
 		t.Fatalf("the listing sent a statement that is none of its four texts")
 	}
@@ -268,21 +269,20 @@ func mainListingText(t *testing.T, sent string) string {
 
 // No shape of the listing reads more than main's text of the same request, or answers other bytes:
 // R4 of dispatch://INFRA-5609 makes a priority's list cheaper, and must make no other listing
-// dearer. On the corpus of production's counts (seedListCorpus), each request below is made of
-// the server, its answer is held to main's text's answer byte for byte (compareWithMergeBase), and
-// the statement it sent and main's text of the same statement (mainListingText) are each read with
-// the arguments it sent, under the plan made for them and under the generic plan
-// (countSpeedStatement): today's may read no more shared buffers than main's. Each count is the
-// fewest of six reads of one plan, so it repeats exactly while the plan does, and every shape read
-// at most 0.95 times main's buffers when the bound was set (build Job infra-5609-r4-proof-t9kdf,
-// 2026-11-28), so the bound is main's count itself with no allowance. It was written against a
-// variant of INFRA-5609 that read each matched issue back by its address, a buffer for each, and
-// did not land: it read production's unfiltered page of 50 at 3.3 times main's buffers (17,754
-// against 5,421). The shapes are the dashboard's pages (every issue, the open ones, one
-// project's), the unpaged list of open issues, and the three a priority's page sends.
+// dearer. On the corpus of production's counts (seedListCorpus), with component attachments of
+// every kind (attachListCorpusComponents), each request below is made of the server, its answer is
+// held to main's text's answer byte for byte (compareWithMergeBase), and the statement it sent and
+// main's text of the same statement (mainListingText) are each read with the arguments it sent,
+// under the plan made for them and under the generic plan (countSpeedStatement): today's may read
+// no more shared buffers than main's, so the byte-order component terms are counted against main's
+// collated terms over the attachments. Each count is the fewest of six reads of one plan, so it
+// repeats exactly while the plan does, and the bound is main's count itself with no allowance. The
+// shapes are the dashboard's pages (every issue, the open ones, one project's), the unpaged list of
+// open issues, and the three a priority's page sends.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
+	attachListCorpusComponents(t, corpus)
 	trace := &speedTrace{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
 	custom := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}

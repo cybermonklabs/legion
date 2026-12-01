@@ -18,12 +18,13 @@ import (
 
 // TestAPriorityListAnswersAsTheMergeBaseAnswers checks that the optimized listing gives the
 // same bytes as the merge base's text. Over the corpus of production's counts (seedListCorpus),
-// each request below is made of the server, and the listing statement it sends is run again with
-// the same arguments twice: in main's text of the same statement at f04675be (mainListingText,
-// frozen in testdata, so no part of this change is on both sides) on a connection that plans each
-// run for its arguments, and in its own text on one generic plan. The answer the server wrote, and
-// the generic plan's answer encoded as the server encodes it, must each be the bytes of main's
-// answer.
+// with component attachments of every kind (attachListCorpusComponents), each request below is
+// made of the server, and the listing statement it sends is run again with the same arguments
+// twice: in main's text of the same statement at 8d354c25, the commit this change is built on
+// (mainListingText, frozen in testdata letter for letter, so no part of this change is on both
+// sides), on a connection that plans each run for its arguments, and in its own text on one
+// generic plan. The answer the server wrote, and the generic plan's answer encoded as the server
+// encodes it, must each be the bytes of main's answer.
 //
 // The requests are the `advances` filter in every form the route takes (one id, two, none, any, a
 // keyword beside an id, the id of a priority that is gone and one no priority carries) and every
@@ -35,6 +36,7 @@ import (
 func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
+	attachListCorpusComponents(t, corpus)
 	t.Log(corpus.String())
 	trace := &speedTrace{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
@@ -115,6 +117,64 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	}
 }
 
+// attachListCorpusComponents gives the corpus's issues component attachments of each kind the
+// listing's component terms resolve (issueComponentsTermsWith), so the comparison covers those
+// terms, which seedListCorpus leaves empty: each project a component model of four components,
+// and every fifth issue of a project an attachment of its own, which each issue below it in its
+// project inherits unless an issue between them has one. The corpus's parents are often of
+// another project, where the walk stops. Every tenth issue's attachment is `none` and the others'
+// explicit: with one to three of the model's components, but every thirty-fifth with none of
+// them, and every fifteenth with a component a re-import retired besides, an `unknown` id. Two of
+// the ids, web-ui and webapp, sort one way in byte order and the other way under a collation that
+// weighs punctuation last, such as glibc's en_US (CI's and production's), so an array sorted in the
+// wrong order shows. It first reads how the corpus's database sorts the pair, and fails, naming the
+// server's collation, where webapp does not sort first: there the pair cannot show an array sorted
+// in byte order. It vacuums and analyzes the five tables it writes, which seedListCorpus settled
+// empty, as settleSpeedCorpus does every table.
+func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
+	t.Helper()
+	var weighsPunctuationLast bool
+	var collate, provider string
+	if err := corpus.database.Pool.QueryRow(context.Background(), `
+		select 'webapp' < 'web-ui', datcollate::text, datlocprovider::text
+		from pg_database where datname = current_database()`).Scan(&weighsPunctuationLast, &collate, &provider); err != nil {
+		t.Fatalf("read how the corpus's database sorts web-ui and webapp: %v", err)
+	}
+	if !weighsPunctuationLast {
+		t.Fatalf("the corpus's database (datcollate %s, datlocprovider %s) sorts web-ui before webapp, as byte order does, so the pair cannot show an array sorted in byte order", collate, provider)
+	}
+	t.Logf("the corpus's database (datcollate %s, datlocprovider %s) sorts webapp before web-ui, and byte order the other way", collate, provider)
+	for _, statement := range []string{
+		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+			select key, 1, 'acme/' || lower(key), 'main', 1, '{"kind":"system","id":"test"}'::jsonb from projects`,
+		`insert into architecture_snapshots (project_key, commit, files) select key, 'c1', '{}'::jsonb from projects`,
+		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
+			select s.project_key, c.id, 'Component ' || c.id, '', null, s.id, 1
+			from architecture_snapshots s cross join unnest(array['api', 'daemon', 'web-ui', 'webapp']) c(id)`,
+		`insert into issue_components (issue_key, mode, reason)
+			select key, case when number % 10 = 0 then 'none' else 'explicit' end,
+			       case when number % 10 = 0 then 'not architectural' end
+			from issues where number % 5 = 0`,
+		`insert into issue_component_members (issue_key, project_key, component_id)
+			select i.key, i.project_key, c.id
+			from issues i join issue_components ic on ic.issue_key = i.key and ic.mode = 'explicit'
+			cross join unnest(array['webapp', 'web-ui', 'daemon']) with ordinality c(id, place)
+			where c.place <= i.number % 3 + 1 and i.number % 35 <> 0
+			union all
+			select i.key, i.project_key, 'retired-part'
+			from issues i join issue_components ic on ic.issue_key = i.key and ic.mode = 'explicit'
+			where i.number % 15 = 0`,
+	} {
+		if _, err := corpus.database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("write the corpus's component attachments: %v", err)
+		}
+	}
+	if _, err := corpus.database.Pool.Exec(context.Background(),
+		"vacuum (analyze) architecture_sources, architecture_snapshots, components, issue_components, issue_component_members"); err != nil {
+		t.Fatalf("vacuum and analyze the corpus's component tables: %v", err)
+	}
+}
+
 // listAnswer is one listing answer: the bytes the route writes for it, its issues' keys in
 // order, and the count of every issue its filters match.
 type listAnswer struct {
@@ -124,7 +184,7 @@ type listAnswer struct {
 }
 
 // compareWithMergeBase makes one request of the server, runs the listing statement it sent in
-// main's text at f04675be (mainListingText, on mergeBase's connections) and in its own text under
+// main's text at 8d354c25 (mainListingText, on mergeBase's connections) and in its own text under
 // the generic plan (on generic's), and holds the server's answer and the generic plan's to main's,
 // byte for byte. It answers main's answer, and the statement the server sent with its arguments.
 func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace, mergeBase, generic *server, target string) (listAnswer, speedStatement) {
