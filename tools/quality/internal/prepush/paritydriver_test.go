@@ -329,15 +329,30 @@ func FlipCondition(plan *run.CIPlan, identity string) error {
 // as a failed comparison. A step that does carry a marker keeps its own.
 func overlayLoader(marked run.CIPlan, unclassified *[]string) func(context.Context, string) (run.CIPlan, error) {
 	classes := map[string]run.Marker{}
+	// moved is each marked step by its job and name alone, for a step a later change moved to
+	// another file; a job and name two marked steps share match nothing.
+	moved := map[string]run.Marker{}
+	shared := map[string]bool{}
 	for _, s := range marked.Steps {
 		if _, ok := classes[overlayKey(s)]; !ok {
 			classes[overlayKey(s)] = s.Marker
 		}
+		if s.Name == "" {
+			continue
+		}
+		k := s.Job + "|" + s.Name
+		if prev, ok := moved[k]; ok && prev != s.Marker {
+			shared[k] = true
+		}
+		moved[k] = s.Marker
 	}
 	return func(ctx context.Context, root string) (run.CIPlan, error) {
 		*unclassified = nil
 		return load(ctx, root, func(s *run.Step) run.Marker {
 			if m, ok := classes[overlayKey(s)]; ok {
+				return m
+			}
+			if m, ok := moved[s.Job+"|"+s.Name]; ok && s.Name != "" && !shared[s.Job+"|"+s.Name] {
 				return m
 			}
 			// A tool setup is a preparation, and transport out of scope, whatever tree it is in.
