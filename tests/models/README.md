@@ -53,8 +53,8 @@ The validator refuses unknown fields.
 | `depths.<depth>.exhaustive.timeouts` | Optional object that overrides `timeout` by run kind: `hold`, `violate`, `temporal`, `witness` or `fault`. |
 | `depths.<depth>.fuzz` | Positive Go duration per Go fuzz target. Required at each Lean depth if any `go_tests` entry names a `fuzz` target. Not allowed otherwise. |
 | `inputs` | Additional inputs with `path`, `depth` (`ci` or `deep`) and `use` (`quint-test`, `go-test-data` or `tlc-main`). `quint-test` needs a file and a Quint model. `tlc-main` needs a family. |
-| `inputs[].family` | A unique name for a Quint `tlc-main` input at `deep`. Set `shards` to a positive count, `path` to a file template with exactly one `{shard}`, and `timeout` to a positive Go duration for TLC. |
-| `inputs[].generate` | Optional generator command with exactly one `{shard}` in the arguments after the program. The program must be a regular repository file or a pinned `bun`, `go` or `quint`. The runner replaces `{shard}` in the program and arguments. It runs the command without a shell from the scratch tree root. |
+| `inputs[].family` | A unique name for a Quint `tlc-main` input at `deep`. Set `shards` to a positive count and `path` to a file template with exactly one `{shard}`. Set `timeout` to a positive Go duration. The generator and TLC share that time limit. |
+| `inputs[].generate` | Optional generator command. The program must be a regular repository file or a pinned `bun`, `go` or `quint`. It must not contain `{shard}`. Exactly one argument after the program contains one `{shard}`, which the runner replaces with the shard number. The runner executes the command without a shell from the scratch tree root. |
 
 A `hold` property must have no counterexample, a `violate` property must have one, and a `witness` must be reached.
 A Quint property without `go_test` names a definition in the main module.
@@ -225,6 +225,7 @@ The report uses `models:<id>` for model events and the manifest's property names
 It also includes Go events from unpatched runs under their original package and test names.
 A property ends with `pass` only if its deciding stage passed and all its non-deferred rows passed.
 Any `FAIL` row ends the property with `fail`. An undecided property has no terminal event.
+A fault row counts toward the end event, but the summary does not count it as a deciding row.
 A terminal event's `Elapsed` matches the printed time: two decimal places for a property and three for a model.
 The model's `FAIL` output is a frame. Its `ok` output is plain. Output events have no `Elapsed`.
 
@@ -236,6 +237,8 @@ It lists each search row's explored count and time, `FAIL`, `NORESULT` and `NOTR
 A selected deciding stage that produces no result records `NORESULT`.
 If no selected check ran for a model, the model also records `NORESULT`.
 A model with no settings for the selected depth gets one model-level `NORESULT` row.
+If the simulate search stage is selected without an exhaustive stage at that depth, each selected temporal property records `NOTRUN` with detail `temporal properties require exhaustive`.
+If the model cannot start its tools or set up a stage, the run records no planted fault rows for that model.
 On interruption, every unfinished model gets a model-level `NORESULT` row with detail `interrupted`.
 The exception is `--all` when an interrupt arrives before the manifest loads.
 In that case, the report has no model rows and the summary says `Run interrupted.`.

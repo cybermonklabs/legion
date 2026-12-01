@@ -41,7 +41,7 @@ func (r Row) Line() string {
 		subject += fmt.Sprintf(" family %s shard %d/%d", r.Family, r.Shard, r.Shards)
 	}
 	completed := "no"
-	if r.Verdict.Status == verdict.Pass || r.Verdict.Status == verdict.Fail || r.Verdict.Status == verdict.Deferred || r.Verdict.Searched {
+	if r.Verdict.Status == verdict.Pass || r.Verdict.Status == verdict.Fail || r.Verdict.Searched {
 		completed = "yes"
 	}
 	timing := r.measurements()
@@ -187,7 +187,12 @@ func (r Run) events(yield func(event) bool) {
 		if !yield(pkg) {
 			return
 		}
+		var interrupted Row
 		for _, row := range modelRows {
+			if row.Stage == "selection" && row.Verdict.Status == verdict.NoResult && row.Verdict.Detail == "interrupted" {
+				interrupted = row
+				continue
+			}
 			if !rowEvents(pkg, row, yield) {
 				return
 			}
@@ -210,6 +215,7 @@ func (r Run) events(yield func(event) bool) {
 			hasPass := false
 			var elapsed time.Duration
 			for _, row := range testRows {
+				// Fault rows are printed later, but still count toward this property's end.
 				if row.Fault == "" && !rowEvents(test, row, yield) {
 					return
 				}
@@ -248,6 +254,9 @@ func (r Run) events(yield func(event) bool) {
 			if !yield(e) {
 				return
 			}
+		}
+		if interrupted.Stage != "" && !rowEvents(pkg, interrupted, yield) {
+			return
 		}
 		label, action := "ok  ", "pass"
 		if bad {

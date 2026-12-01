@@ -25,6 +25,14 @@ func limitDetail(ctx context.Context, fallback string) string {
 	return fallback
 }
 
+// A model limit stops checkers too, but the stages still enumerate their unfinished rows.
+func interruptErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil && limitDetail(ctx, "") == "" {
+		return err
+	}
+	return nil
+}
+
 func (s *session) runModelChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) (string, error) {
 	if depth.Limit == "" {
 		return "", s.runChecks(ctx, model, depth, checks)
@@ -59,5 +67,9 @@ func (s *session) capture(ctx context.Context, command checker.Command) checker.
 	if ctx.Err() != nil {
 		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
 	}
-	return s.Capture(ctx, command)
+	out := s.Capture(ctx, command)
+	if out.Incomplete() {
+		out.Problem = limitDetail(ctx, out.Problem)
+	}
+	return out
 }

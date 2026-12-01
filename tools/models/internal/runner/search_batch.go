@@ -62,6 +62,9 @@ func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest
 }
 
 func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows bool) map[string]report.Row {
+	if interruptErr(ctx) != nil {
+		return nil
+	}
 	var holds, witnesses []manifest.Property
 	for _, p := range props {
 		switch {
@@ -98,7 +101,8 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		}
 	}
 	workers := max(1, q.workers)
-	runCheckPool(ctx, q.options.Jobs, workers, len(tasks), func(ctx context.Context, i int) searchBatch { return tasks[i](ctx) }, collect)
+	unfinished := func(batch searchBatch) bool { return unfinishedRows(batch.rows) }
+	runCheckPool(ctx, q.options.Jobs, workers, len(tasks), func(ctx context.Context, i int) searchBatch { return tasks[i](ctx) }, unfinished, collect)
 	// A combined violation can leave holds undecided; only these need a second wave.
 	var unresolved []manifest.Property
 	for _, p := range props {
@@ -106,7 +110,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 			unresolved = append(unresolved, p)
 		}
 	}
-	runCheckPool(ctx, q.options.Jobs, workers, len(unresolved), func(ctx context.Context, i int) searchBatch { return one(ctx, unresolved[i]) }, collect)
+	runCheckPool(ctx, q.options.Jobs, workers, len(unresolved), func(ctx context.Context, i int) searchBatch { return one(ctx, unresolved[i]) }, unfinished, collect)
 	for _, p := range props {
 		row, ok := rows[p.Name]
 		if !ok {

@@ -24,6 +24,9 @@ func (s *session) quintStatic(ctx context.Context, selected selection.Model, dep
 			return err
 		}
 	}
+	if err := interruptErr(ctx); err != nil {
+		return err
+	}
 	if slices.Contains(selected.Stages, "test") {
 		return s.quintTest(ctx, selected.Model, depth)
 	}
@@ -49,12 +52,18 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 	result := filepath.Join(tree, "typecheck.json")
 	backend := "quint " + s.env["QUINT_VERSION"]
 	for _, file := range files {
+		if err := interruptErr(ctx); err != nil {
+			return err
+		}
 		if tree != "" && ctx.Err() == nil {
 			if err := os.Remove(result); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
 		out := s.capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
+		if err := interruptErr(ctx); err != nil {
+			return err
+		}
 		bounds := "main=" + file
 		s.results.Time(m.ID, "typecheck", bounds, out.Elapsed)
 		s.record(report.Row{Model: m.ID, Stage: "typecheck", Verdict: verdict.Typecheck(out, result), Backend: backend, Bounds: bounds, Elapsed: out.Elapsed})
@@ -114,11 +123,11 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		out := s.capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, m.Dir), Env: s.env})
 		bounds := "file=" + file + " samples=" + samples
 		return report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: backend, Bounds: bounds, Seed: currentSeed, Elapsed: out.Elapsed}
-	}, func(_ int, row report.Row) {
+	}, func(row report.Row) bool { return unfinishedRows([]report.Row{row}) }, func(_ int, row report.Row) {
 		s.results.Time(m.ID, "test", row.Bounds, row.Elapsed)
 		s.record(row)
 	})
-	return nil
+	return interruptErr(ctx)
 }
 
 func (s *session) rustBackend() string {

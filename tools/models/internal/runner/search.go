@@ -195,8 +195,8 @@ func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind
 	}
 	row := q.row(p.Name, kind, own, verdict.Verdict{})
 	row.Fault = f.Name
-	if detail := limitDetail(ctx, ""); detail != "" {
-		row.Verdict = noResult(detail)
+	if ctx.Err() != nil {
+		row.Verdict = noResult(limitDetail(ctx, "interrupted"))
 		return row
 	}
 	if q.unavailable() {
@@ -261,12 +261,18 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	if sim != nil {
 		checks := slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool { return !p.ChecksStage("simulate") })
 		simulated = sim.baseline(ctx, tree, checks, tlc != nil)
+		if err := interruptErr(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if tlc != nil {
 		checks := slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool {
 			return !p.ChecksStage("exhaustive") || backed(p) && p.Stage == "" && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass
 		})
 		exhaustive = tlc.baseline(ctx, tree, checks, false)
+		if err := interruptErr(ctx); err != nil {
+			return nil, err
+		}
 		for _, p := range props {
 			if backed(p) && p.Stage == "" && p.ChecksStage("exhaustive") && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass {
 				exhaustive[p.Name] = simulated[p.Name]
@@ -274,6 +280,9 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 		}
 	} else {
 		for _, p := range props {
+			if err := interruptErr(ctx); err != nil {
+				return nil, err
+			}
 			if p.Temporal {
 				v := verdict.Verdict{Status: verdict.NotRun, Detail: "temporal properties require exhaustive"}
 				if detail := limitDetail(ctx, ""); detail != "" {

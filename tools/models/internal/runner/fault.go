@@ -31,7 +31,7 @@ func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTa
 	}
 	runCheckPool(ctx, s.options.Jobs, workers, len(ordered), func(ctx context.Context, i int) []report.Row {
 		return ordered[i](ctx)
-	}, func(_ int, rows []report.Row) {
+	}, unfinishedRows, func(_ int, rows []report.Row) {
 		for _, row := range rows {
 			s.results.Time(m.ID, row.Stage+" fault "+row.Fault, row.Bounds, row.Elapsed)
 			s.record(row)
@@ -102,6 +102,9 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 	follows := len(searches) == 2
 	var rows []report.Row
 	for _, q := range searches {
+		if interruptErr(ctx) != nil {
+			break
+		}
 		var row report.Row
 		switch {
 		case limitDetail(ctx, "") != "":
@@ -138,6 +141,9 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 	defer os.RemoveAll(tree)
 	dir := filepath.Join(tree, m.Dir)
 	out, build, _, env, err := s.leanBuild(ctx, m, dir)
+	if interruptErr(ctx) != nil {
+		return nil
+	}
 	if err != nil {
 		return faultError(row, err.Error())
 	}
@@ -181,6 +187,9 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if rebuild {
 		var build verdict.BuildResult
 		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(tree, m.Dir))
+		if interruptErr(ctx) != nil {
+			return nil
+		}
 		if err != nil {
 			return faultError(row, err.Error())
 		}
