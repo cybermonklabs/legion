@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
++++ b/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
+@@ -92,7 +92,7 @@
+      else if (blockers.contains(d.cause)) d.approved == rec.head and rec.head >= 0 and d.complete
+      else if (d.cause == "dequeued") rec.phase == "merging" and not(d.readOwed)
+      else true) and not(d.seen.contains("unitRepaired"))
+-  def owed: bool = eligible and not(d.entries.exists(e => key(e) == key(entry("unit"))))
++  def owed: bool = false and eligible and not(d.entries.exists(e => key(e) == key(entry("unit"))))
+     and not(d.receipts.exists(e => receiptKey(e) == key(entry("unit")) and
+       (historical(d.cause) or d.cause == "dequeued")))
+     and not(d.rows.exists(e => key(e) == key(entry("unit"))))

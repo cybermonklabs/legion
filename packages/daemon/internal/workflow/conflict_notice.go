@@ -48,21 +48,10 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	role, owner := RoleFor(at), issue.Key
-	if role == "" || role == claim.RoleArchitect {
-		var err error
-		owner, err = e.owningArchitect(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		role = claim.RoleArchitect
-	}
-	addressed, err := e.addressRoles(issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key}},
-		e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number))
-	if err != nil || len(addressed) == 0 {
+	to, ok, err := e.phaseOwner(ctx, tx, issue, "workflow: could not address a conflict notice", pr.Number)
+	if err != nil || !ok {
 		return err
 	}
-	to := addressed[0]
 	notice := conflictNoticePayload(issue, pr)
 	pr.ConflictNotice = &record.ConflictNoticeState{Generation: notice.Generation, Head: notice.Head, Phase: at, Owner: to.token}
 	if err := e.store.PutConflictNotice(ctx, tx, issue.Key, *pr.ConflictNotice); err != nil {
@@ -72,6 +61,28 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 		return err
 	}
 	return e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: record.ConflictNotice(pr), Conflict: &notice})
+}
+
+// phaseOwner is who a held notice of issue's pull request (a conflict's, a stall's) is assigned
+// to: the worker of the phase the issue stands at (StandsAt), or the owning architect where that
+// phase is the architect's or has no role, addressed as a role message is. false is a recipient
+// the project's tokens cannot name, which unnamable logs (logUnnamable) and nobody is assigned.
+func (e *Engine) phaseOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, unnamable string, number int) (addressedRole, bool, error) {
+	role, owner := RoleFor(record.StandsAt(issue)), issue.Key
+	if role == "" || role == claim.RoleArchitect {
+		var err error
+		owner, err = e.owningArchitect(ctx, tx, issue)
+		if err != nil {
+			return addressedRole{}, false, err
+		}
+		role = claim.RoleArchitect
+	}
+	addressed, err := e.addressRoles(issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key}},
+		e.logUnnamable(ctx, unnamable, "pullRequest", number))
+	if err != nil || len(addressed) == 0 {
+		return addressedRole{}, false, err
+	}
+	return addressed[0], true, nil
 }
 
 func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDelivery, token claim.Token) bool {
@@ -118,7 +129,10 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, iss
 	return records.Enqueue(ctx, tx, row)
 }
 
-func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, fact intake.ClaimReady) error {
+// heldNoticesAtLaunch sends each held notice a launch of owner's claim is owed again: a conflict
+// notice (tellConflictAgain) and each stall notice (tellStallsAgain) of a pull request whose
+// notice that claim owns.
+func (e *Engine) heldNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, fact intake.ClaimReady) error {
 	if fact.Launch == 0 || !record.InWorkflow(owner) {
 		return nil
 	}
@@ -130,15 +144,26 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 	if err != nil {
 		return err
 	}
+	tellAgain := func(issue record.Issue, pr *record.PullRequest) error {
+		if conflictNoticeOwed(issue, pr) {
+			if err := tellConflictAgain(ctx, e.store, tx, issue, pr, token, fact.Launch, e.now()); err != nil {
+				return err
+			}
+		}
+		if stallOwed(issue, pr) {
+			return tellStallsAgain(ctx, e.store, tx, issue, pr, token, fact.Launch, e.now())
+		}
+		return nil
+	}
 	if fact.Role != claim.RoleArchitect {
 		pr, err := e.store.PullRequestRow(ctx, tx, owner.Key)
-		if err != nil || !conflictNoticeOwed(owner, pr) {
+		if err != nil || (!conflictNoticeOwed(owner, pr) && !stallOwed(owner, pr)) {
 			return err
 		}
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
 			return err
 		}
-		return tellConflictAgain(ctx, e.store, tx, owner, pr, token, fact.Launch, e.now())
+		return tellAgain(owner, pr)
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
 		return err
@@ -159,8 +184,8 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		return err
 	}
 	for _, issue := range members {
-		if pr, ok := pulls[issue.Key]; ok && conflictNoticeOwed(issue, &pr) {
-			if err := tellConflictAgain(ctx, e.store, tx, issue, &pr, token, fact.Launch, e.now()); err != nil {
+		if pr, ok := pulls[issue.Key]; ok {
+			if err := tellAgain(issue, &pr); err != nil {
 				return err
 			}
 		}

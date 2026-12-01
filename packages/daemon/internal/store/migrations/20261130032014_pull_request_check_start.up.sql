@@ -1,0 +1,29 @@
+-- 20261130032014_pull_request_check_start.up.sql — the life of a pull request's recorded head that
+-- the read of its required checks is armed for (dispatch://INFRA-6565 R4 gap 1), so a head the branch
+-- returns to, and a pull request reopened at its head, each get a read of their own, and an open
+-- head a release before this one recorded is armed once at the boot.
+--
+-- pull_requests.check_start is record.PullRequest.CheckStart: a jsonb object with the head and when
+-- the record took it in this open life, or the boot that first saw it. It is null where no read is
+-- armed for the recorded head, which is every row the table holds now: the boot of this release
+-- arms each open head of an issue in the workflow whose column is null (workflow's
+-- ArmCheckStarts), due the check-start deadline after the boot, and a later boot arms nothing more.
+-- A write that moves the head or the state clears it (record's PutPullRequest). The release before
+-- this one names each column of pull_requests it reads and writes (record's pullRequestColumns and
+-- PutPullRequest), so it neither reads nor writes this one, and its update of a row keeps it.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. The drop and the
+-- delete of this migration's row go together: the delete is what makes the version the store
+-- reports, its highest recorded row (store.SchemaVersionTx), that release's own again, and with the
+-- row deleted store.apply runs this file again at the roll-forward, which adds the column again,
+-- null on every row, so the boot of the roll-forward arms each open head again, at an unchanged
+-- head too. The reads it armed are stall_read rows, which 20261129230310's way back deletes.
+--
+-- begin;
+-- alter table pull_requests drop column if exists check_start;
+-- delete from schema_version where version = 20261130032014;
+-- commit;
+alter table pull_requests add column check_start jsonb;

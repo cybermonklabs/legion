@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+    A check run or commit status that fails on a pull request's head is told to the owner of the
+    issue's phase as a held stall notice of its own, from Envoy's checks progress as soon as Envoy
+    sees the failure, even while another check never finishes, and from a settlement that names it
+    where no progress told it first. A newer run of the check that does not fail ends the notice,
+    and an older or repeated observation changes nothing. The settlement's report to that owner
+    leaves out each failure such a notice tells and says how many it left out; the architect and
+    the implementer still read the whole report. A role the settlement wakes reads the whole
+    settlement in its wake task and also receives the held notice, so it can read a failure twice:
+    a start whose delivery the daemon cannot confirm never clears the notice. A parent waiting for
+    its children keeps the notice until it returns. The progress moves nothing: it checks no head,
+    ends no round and wakes nobody. A run's completion is newer than its start at the same second.
+    A failure whose progress the daemon dropped - applied before its head was recorded, or before
+    this release - is told at the head's check-start read, which reads every check run and commit
+    status of the head. Roll this daemon out before Envoy's listener of this release.
+    Migration `20261129213820_pull_request_checks_progress` adds `pull_requests.checks_progress`.
+    Before a rollback, stop every daemon of the database and run the way back in that migration's
+    header. It drops the column and deletes the version row.
+time: 2026-11-29T22:32:28Z
+custom:
+    Issue: INFRA-6565

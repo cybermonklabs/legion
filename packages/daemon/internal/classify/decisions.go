@@ -1449,6 +1449,15 @@ func nullOutlived(nulls int, since, last, at time.Time) bool {
 	return nulls >= 2 && last.Sub(since) >= NullMergeableFloor || at.Sub(since) >= NullMergeableTellAfter
 }
 
+// NullOutlived says whether the run of null `mergeable` reads pr's record holds of its head has
+// outlived GitHub's computation at the moment at (nullOutlived over evidence that stands): the
+// rule MergeOutcomeOf tells an approved round by, which the workflow also tells the phase owner by
+// in every phase (workflow's mergeStall, dispatch://INFRA-6565 R4 gap 3).
+func NullOutlived(pr record.PullRequest, at time.Time) bool {
+	return pr.Mergeability == record.MergeabilityUnknown && NullMergeableStanding(pr) &&
+		nullOutlived(pr.NullMergeableReads, pr.NullMergeableSince, pr.StateReadAt, at)
+}
+
 // MergeAnswerIncomplete says whether GitHub's answer about merging a head, as a read gives it, is
 // one the readers read again before they leave the head (daemon's climbMergeState and the base's
 // batch): `unknown`, which GitHub answers while it computes the merge state; and `blocked` with a

@@ -333,7 +333,10 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {
 		return err
 	}
-	return e.mergeForwardOnEntry(ctx, tx, issue, w)
+	if err := e.mergeForwardOnEntry(ctx, tx, issue, w); err != nil {
+		return err
+	}
+	return e.stallsOnEntry(ctx, tx, issue)
 }
 
 // waitForFirstStep ends the stop of w's task of issue, a task stopped before its first step went

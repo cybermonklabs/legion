@@ -649,9 +649,15 @@ func TestAConfirmingReadStampsWhenItWasMadeAndAFactWithNoReadTimeStampsNothing(t
 			if !got.StateReadAt.Equal(tc.want) || !got.EvidenceReadAt.Equal(tc.want) {
 				t.Fatalf("after the read the record was last read at %v with evidence of %v, want both %v", got.StateReadAt, got.EvidenceReadAt, tc.want)
 			}
-			// The evidence is the read's, so its stamp moves with the read time and nothing else does.
+			// The evidence is the read's, so its stamp moves with the read time and nothing else does,
+			// but for the incomplete interval a real read of this `blocked` answer with no rollup and
+			// no count opens (workflow's mergeStallAfterRead), which a fact with no read time leaves.
+			if opened := !got.MergeStall.IncompleteSince.IsZero(); opened != !tc.read.IsZero() {
+				t.Fatalf("after the read the merge stall is %+v, want the incomplete interval open %t", got.MergeStall, !tc.read.IsZero())
+			}
 			moved, kept := got, before
 			moved.StateReadAt, kept.StateReadAt, moved.EvidenceReadAt, kept.EvidenceReadAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+			moved.MergeStall = kept.MergeStall
 			if !reflect.DeepEqual(moved, kept) {
 				t.Fatalf("the read left the pull request %+v, want %+v: the read time is the only thing a confirming read moves", moved, kept)
 			}

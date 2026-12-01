@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
++++ b/tests/models/stall-notice-stalls/stall_notice_stalls.qnt
+@@ -77,7 +77,7 @@
+       and S::inWorkflow(rec.phase) and (e.cause != "dequeued" or rec.phase == "merging"))
+   pure def assigned(e: Entry, x: S::Record): Entry =
+     if (e.delivered or historical(e.cause)) e
+-    else if (x.phase == "awaiting_children") { ...e, role: "", phase: "" }
++    else if (false) { ...e, role: "", phase: "" }
+     else { ...e, role: S::ownerOf(x.phase), phase: x.phase }
+   def entry(detail: str): Entry = {
+     cause: d.cause, detail: detail, head: rec.head, life: d.life, episode: d.episode,

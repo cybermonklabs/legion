@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+    A worker's handoff read of its pull request now keeps the read owed as the daemon's start read
+    does: a read that finds GitHub still computing the head's merge climbs the merge-state ladder
+    (INFRA-3164's handoff ladder), and a read that fails hands a recorded head to the reads of its
+    base. Where no open pull request is recorded, so no head is known, a failed start or handoff
+    read owes the issue an acquisition: an outbox row that reads the pull request again on the
+    ladder's waits, keeps the time of its first failure across restarts, coalesces overlapping
+    handoffs and a start read that fails at the same moment (the check and the insert hold the
+    fact lock), and ends on the first read that answers. After thirty minutes of failed reads the
+    owning architect is told once (`pull-request-read-unavailable`), naming no head; the reads go
+    on. Before this, a failed handoff read was logged and nothing read the pull request again until
+    the next handoff or restart. The way back of `20261129230310_outbox_kinds_with_the_stall_read`
+    deletes the queued acquisitions and the queued `pull-request-read-unavailable` notices, which a
+    release before this one refuses.
+time: 2026-11-30T00:37:13Z
+custom:
+    Issue: INFRA-6565

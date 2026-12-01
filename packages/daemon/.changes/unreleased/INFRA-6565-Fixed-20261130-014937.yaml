@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    A read of a pull request that finds it closed or merged, its webhook lost, now applies the
+    close or the merge as the webhook would: the record holds it closed, and its architect is told
+    `pr-closed-unmerged` once however many reads and late webhooks see the same close, or the merge
+    is recorded with its merge commit. That holds for a REST read and for a base's GraphQL batch,
+    whose query now asks each pull request's `updatedAt` and `mergeCommit`. A closed answer is no
+    longer passed on as an open head's merge state. A closed answer with no clock applies nothing:
+    a batch that finds one leaves a REST read of the pull request owed, which names its
+    `updated_at`.
+time: 2026-11-30T01:49:37Z
+custom:
+    Issue: INFRA-6565

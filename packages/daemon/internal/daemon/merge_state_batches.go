@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -544,10 +545,11 @@ func (w *workflowRuntime) readStopped(ctx context.Context, key string, queries [
 
 // sendBack is the one way a base's read sends back a pull request it read no answer for: it goes
 // on along its ladder, due no sooner than after on, read alone or in a batch as alone says
-// (missed), and its round is asked again (readFailed), once, so a run of null `mergeable` reads is
-// told at the time bound though no read answers and a failure that repeats asks no round twice.
+// (missed), and the failed read is recorded (readFailed), once, so a head no read answers is told
+// at its bound, a run of null `mergeable` reads is told at the time bound though no read answers,
+// and a failure that repeats asks no round twice.
 func (w *workflowRuntime) sendBack(ctx context.Context, key string, r baseReading, after time.Duration, alone bool) {
-	w.readFailed(ctx, r.pr)
+	w.readFailed(ctx, r.pr, errors.New("the base's read of GitHub answered nothing for the pull request"))
 	w.missed(key, r.issue, r.owed, after, alone)
 }
 
@@ -613,6 +615,16 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 			continue
 		}
 		answer := node.githubPullRequest()
+		if answer.State == "closed" && !lifecycleKnown(answer) {
+			// GitHub answered the pull request closed with nothing to order the close by: no batch
+			// applies it, and a REST read of the pull request, which names its updated_at, is owed
+			// in its place (queueMergeState's climb), so the close is not left unread.
+			w.log.Warn("github: a base's read found a pull request closed with no clock of the close; a read of the pull request alone applies it",
+				"issue", r.issue, "repo", repo.String(), "pullRequest", r.pr.Number, "head", answer.Head.SHA)
+			w.leaveBase(key, r.issue, r.owed.asked)
+			w.queueMergeState(r.issue)
+			continue
+		}
 		fact, err := w.applyMergeability(ctx, got.github, r.pr, answer, got.readAt, w.mergeabilityEventID(r.pr, got.readAt))
 		state := fact.MergeState
 		if err != nil {

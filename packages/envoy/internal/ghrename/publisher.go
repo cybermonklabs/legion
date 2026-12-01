@@ -19,7 +19,8 @@ type Bus interface {
 }
 
 // Publisher publishes each GitHub envelope a second time under the former name of the repository
-// its topic names. Publishing builds one.
+// its topic names, including checks-progress: former-name interests cover the whole GitHub topic
+// family, independently of which consumer reads an event today. Publishing builds one.
 type Publisher struct {
 	bus     Bus
 	renames Renames

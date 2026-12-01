@@ -17,8 +17,18 @@ import (
 // and even a wildcard must name at least one property of this model, not another model.
 func TestStallNoticeReadmeNamesEveryClaim(t *testing.T) {
 	t.Parallel()
+	checkStallModelReadme(t, "stall-notice")
+}
+
+func TestStallR4ReadmeNamesEveryClaim(t *testing.T) {
+	t.Parallel()
+	checkStallModelReadme(t, "stall-notice-stalls")
+}
+
+func checkStallModelReadme(t *testing.T, modelID string) {
+	t.Helper()
 	root := filepath.Join("..", "..", "..", "..")
-	readme, err := os.ReadFile(filepath.Join(root, "tests", "models", "stall-notice", "README.md"))
+	readme, err := os.ReadFile(filepath.Join(root, "tests", "models", modelID, "README.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +50,7 @@ func TestStallNoticeReadmeNamesEveryClaim(t *testing.T) {
 	}
 	properties := map[string]string{}
 	for _, model := range manifest.Models {
-		if model.ID == "stall-notice" {
+		if model.ID == modelID {
 			for _, property := range model.Properties {
 				properties[property.Name] = property.Kind
 			}
@@ -52,9 +62,6 @@ func TestStallNoticeReadmeNamesEveryClaim(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := checkStallReadme(text, properties); err != nil {
-		t.Fatal(err)
 	}
 	for _, control := range []string{"row-removed", "missing-property", "unmatched-wildcard", "underscored-property", "unquoted-property"} {
 		t.Run(control, func(t *testing.T) {
@@ -68,6 +75,12 @@ func TestStallNoticeReadmeNamesEveryClaim(t *testing.T) {
 				t.Logf("README control %s refused: %v", control, err)
 			}
 		})
+	}
+	if err := checkStallReadme(text, properties); err != nil {
+		t.Fatal(err)
+	}
+	if modelID == "stall-notice-stalls" {
+		return
 	}
 	t.Run("rates", func(t *testing.T) {
 		directory := filepath.Join(root, "tests", "models", "stall-notice", "rates")
@@ -115,6 +128,19 @@ func checkStallReadme(text string, properties map[string]string) error {
 		"admitted", "awaiting_children", "planning, before implementing", "planning, after implementing",
 		"implementing", "testing", "reviewing, before the technical review", "reviewing, after the technical review",
 		"accepting, final step", "accepting, before a planner", "retro", "merging", "held at a standing phase",
+	}
+	if properties["r4Told"] != "" {
+		required = nil
+		for _, cause := range r4Causes {
+			for _, at := range append(append([]string{}, r4Phases...), "held at a standing phase") {
+				required = append(required, at+"/"+cause)
+			}
+		}
+	} else {
+		for i := range required {
+			required[i] += "/confirmed conflict"
+		}
+		required = append(required, "phase change/undelivered conflict")
 	}
 	rows, named := map[string]bool{}, map[string]bool{}
 	section := ""
@@ -171,13 +197,10 @@ func checkStallReadme(text string, properties map[string]string) error {
 			}
 		}
 	}
-	for _, phase := range required {
-		if !rows[phase+"/confirmed conflict"] {
-			return fmt.Errorf("claims table has no row for %s / confirmed conflict", phase)
+	for _, identity := range required {
+		if !rows[identity] {
+			return fmt.Errorf("claims table has no row for %s", identity)
 		}
-	}
-	if !rows["phase change/undelivered conflict"] {
-		return fmt.Errorf("claims table has no row for phase change / undelivered conflict")
 	}
 	for name, kind := range properties {
 		if kind != "witness" && !named[name] {
@@ -240,10 +263,15 @@ func stallReadmeControl(text, control string) (string, error) {
 		return strings.Join(lines, "\n"), nil
 	}
 	index := slices.IndexFunc(lines, func(line string) bool {
-		return strings.HasPrefix(line, "| reviewing, after the technical review |")
+		return strings.HasPrefix(line, "| reviewing, after the technical review |") ||
+			strings.HasPrefix(line, "| admitted | checks-failed |")
 	})
 	if index == -1 {
-		return "", fmt.Errorf("control cannot find the post-review claim row")
+		return "", fmt.Errorf("control cannot find a policy claim row")
+	}
+	baseProperty := "told"
+	if strings.Contains(text, "| `r4Told` |") {
+		baseProperty = "r4Told"
 	}
 	switch control {
 	case "row-removed":
@@ -258,10 +286,10 @@ func stallReadmeControl(text, control string) (string, error) {
 			cells[8] = " `missingProperty*` "
 		}
 		if control == "underscored-property" {
-			cells[8] = " `told`, `missing_property` "
+			cells[8] = " `" + baseProperty + "`, `missing_property` "
 		}
 		if control == "unquoted-property" {
-			cells[8] = " `told`, missingProperty "
+			cells[8] = " `" + baseProperty + "`, missingProperty "
 		}
 		lines[index] = strings.Join(cells, "|")
 	default:

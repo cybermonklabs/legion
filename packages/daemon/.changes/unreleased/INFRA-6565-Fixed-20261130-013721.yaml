@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    When the reviewer's approval stands on a pull request's current head and GitHub answers that
+    head `behind`, `draft`, or `blocked` with a review request open, the owner of the issue's phase
+    is told as a held stall notice, in every phase and while the issue is held: the merger in
+    merging, the architect in accepting, the reviewer while held from reviewing. Before this, only
+    an approved review round still in reviewing was told. An approval of an earlier head tells
+    nothing, a null read between two `behind` answers tells `behind` once, and an answer that
+    clears the state, or the approval no longer standing, ends the notice. A plain `blocked` answer
+    is no such stall, and the merger still handles GitHub's refusal of its own merge.
+time: 2026-11-30T01:37:21Z
+custom:
+    Issue: INFRA-6565

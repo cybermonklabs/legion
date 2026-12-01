@@ -1,0 +1,27 @@
+-- 20261129213820_pull_request_checks_progress.up.sql — the newest observation of each check run and
+-- commit status of the recorded head that Envoy's progress told the daemon (dispatch://INFRA-6565
+-- R4), so a late or repeated progress cannot bring back a failure a newer observation resolved.
+--
+-- pull_requests.checks_progress is record.PullRequest.ChecksProgress: a jsonb object keyed by
+-- "check:<name>" and "status:<context>", each the run id, GitHub's time of the observation, whether
+-- the run had completed and whether it failed. It is null where no progress was applied, which is
+-- every row the table holds now: no release before this one reads Envoy's checks_progress payload.
+-- A write that moves the head or the state clears it (record's PutPullRequest). The release before
+-- this one names each column of pull_requests it reads and writes (record's pullRequestColumns and
+-- PutPullRequest), so it neither reads nor writes this one, and its update of a row keeps it. It
+-- queues no row this column decides.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. The drop and the
+-- delete of this migration's row go together: the delete is what makes the version the store
+-- reports, its highest recorded row (store.SchemaVersionTx), that release's own again, and with the
+-- row deleted store.apply runs this file again at the roll-forward, which adds the column again,
+-- null on every row.
+--
+-- begin;
+-- alter table pull_requests drop column if exists checks_progress;
+-- delete from schema_version where version = 20261129213820;
+-- commit;
+alter table pull_requests add column checks_progress jsonb;

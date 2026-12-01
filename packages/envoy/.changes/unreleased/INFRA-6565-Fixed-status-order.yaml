@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Check progress distinguishes accepted commit-status changes within one source second.
+    Each status carries its persisted accepted-observation order, and event identities include
+    that order. Retrying a publication retains its identity; failure, repair and recurrence do not.
+time: 2026-11-30T14:57:03Z
+custom:
+    Issue: INFRA-6565
