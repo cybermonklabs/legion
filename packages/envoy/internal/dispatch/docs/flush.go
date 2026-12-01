@@ -306,8 +306,19 @@ func foldAppended(base int64, versions []persistence.Version) int64 {
 // passes on, so no update is stored twice. Every class is measured before the append: it renders
 // and decodes nothing between the read of the room's queue and the write, so the flush is the
 // lock, that read, the measures, and one statement.
+//
+// A flush of an instance that has dropped an update the gate refused stores nothing and answers
+// errRoomDroppedRefusal (flushRun, roomCursor.refusalDropped): the room's state the transaction
+// read holds that update, which the store never will, so neither the instance's queued updates
+// nor the transaction's own write rendered from that state may be stored. The writers that read
+// a room fork such an instance from the store instead (readFork, captureLiveTextAndAuthors) and a
+// settlement ends on it (settlement.roomRefusedUpdate), so this answer is for a transaction that
+// read the room before the instance's persistence marked it.
 func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush, through uint64) error {
-	updates, taking := s.flushRun(flush, through)
+	updates, taking, dropped := s.flushRun(flush, through)
+	if dropped {
+		return fmt.Errorf("%w: room %s", errRoomDroppedRefusal, flush.room)
+	}
 	if len(updates) == 0 {
 		return nil
 	}
@@ -323,16 +334,28 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 	return nil
 }
 
+// errRoomDroppedRefusal refuses a transaction's flush of a room instance that has dropped an update
+// the append gate refused (flushThrough). It is ErrServiceUnavailable for a write's caller: the
+// retry reads the document again and forks it from the store. A settlement ends on it as it ends
+// on the refusal itself (settlement.abandon).
+var errRoomDroppedRefusal = fmt.Errorf("%w: the document's room holds an update the store refused, so nothing more of that room is stored", ErrServiceUnavailable)
+
 // flushRun is the run a flush of flush's room instance through `through` stores, read under the
 // room's state lock: the classes its update observer recorded at a commit position through that
 // one which no writer has stored yet and this flush has not stored already, in commit order, and
 // the updates they are stored as - each class's bytes with the content class and credit its
 // append takes (storedClasses). It records on flush the record it read the queue from and how far
-// the flush has stored, whether or not it took anything.
-func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, []*queuedClass) {
+// the flush has stored, whether or not it took anything. It takes nothing, and answers dropped,
+// for an instance that has dropped an update the gate refused (roomCursor.refusalDropped), read
+// under that same lock: its persistence marks it before the dropped update leaves the queue.
+func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, []*queuedClass, bool) {
 	state := s.lockExistingState(flush.room)
 	if state == nil {
-		return nil, nil
+		return nil, nil, false
+	}
+	if flush.cursor.droppedRefusal() {
+		s.unlockState(flush.room, state)
+		return nil, nil, true
 	}
 	var taking []*queuedClass
 	for _, class := range state.updateClasses {
@@ -347,7 +370,7 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 	flush.state = state
 	flush.through = max(flush.through, through)
 	if len(taking) == 0 {
-		return nil, nil
+		return nil, nil, false
 	}
 	if s.beforeFlushMeasure != nil {
 		s.beforeFlushMeasure(flush.room)
@@ -362,7 +385,7 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 			Observed:       class.observed,
 		}
 	}
-	return updates, taking
+	return updates, taking, false
 }
 
 // appendedRun records on f the run its transaction appended, taking's classes stored as updates at

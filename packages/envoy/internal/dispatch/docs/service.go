@@ -463,10 +463,11 @@ type Service struct {
 	// closes the room (evictFailed). Nil outside tests; tests use it to close and reload the room
 	// another way first.
 	beforeFailedEviction func(room string)
-	// beforeRefusedAppendClose runs on the goroutine the append gate's refusal of an append to a
-	// closed issue's document starts (refuseClosedIssueAppend), with the refused instance's mark
-	// taken and before the close runs. Nil outside tests; tests use it to count the closes that
-	// path starts and to hold one while they make the room load again.
+	// beforeRefusedAppendClose runs on the goroutine the append gate's refusal of an append starts,
+	// to a closed issue's document (refuseClosedIssueAppend) or to a deleted document
+	// (refuseDeletedDocumentAppend), with the refused instance's mark taken and before the close
+	// runs. Nil outside tests; tests use it to count the closes those paths start and to hold one
+	// while they make the room load again or restore its document.
 	beforeRefusedAppendClose func(room string)
 	// betweenCloseSnapshotReads runs in a close for a closed issue between the two readings its
 	// snapshot is made of: the document's pending-settlement row, read first, and the room's
@@ -2859,14 +2860,14 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 // before this one, removed with its row, in a transaction of any process - this one's or
 // another's - whose commit announced it (AnnounceDocumentRemoved). It is what the same lane's pass
 // after a LISTEN calls too, for each room whose row it reads deleted or gone
-// (recheckRemovedRooms), and what an append the gate refused for the delete calls
-// (refuseDeletedDocumentAppend). A room of a deleted document takes typing the append gate refuses
-// (gateAppend), and a settlement of it ends without a word (settlement.documentRemoved); a room
-// of a row that has gone is a room over nothing: its next append would meet a foreign key that no
-// longer resolves. The room is closed through the close the deleting process makes of its own
-// room after the commit (CloseDeletedRoom), which closes it only while the document is still
-// deleted or gone: the notification can reach this process after the document's restore has
-// committed and a browser has opened it again.
+// (recheckRemovedRooms), and what an append the gate refused for the delete calls when the
+// refused update carries no room instance (refuseDeletedDocumentAppend). A room of a deleted
+// document takes typing the append gate refuses (gateAppend), and a settlement of it ends without
+// a word (settlement.documentRemoved); a room of a row that has gone is a room over nothing: its
+// next append would meet a foreign key that no longer resolves. The room is closed through the
+// close the deleting process makes of its own room after the commit (CloseDeletedRoom), which
+// closes it only while the document is still deleted or gone: the notification can reach this
+// process after the document's restore has committed and a browser has opened it again.
 func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 	if err := s.CloseDeletedRoom(ctx, artifactID); err != nil && ctx.Err() == nil {
 		// The room stays open until this process's next close of it. The delete is announced
@@ -2881,10 +2882,13 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 // CloseDeletedRoom closes this process's room of artifactID, a document whose delete has committed
 // (api.deleteArtifactAs), while the document is still deleted or its row has gone, and closes
 // nothing once its restore has committed (api.restoreArtifact). Every close of a room for a delete
-// is this one: the deleting process's own, which the delete makes once it has committed, and the
-// removal lane's on every process (documentRemoved). A process holding no room of the document,
-// resident or loading (roomHeld), has nothing to close, which is read first: every process hears
-// the delete, and on all but the few holding a room nothing more is done.
+// is this one but the close of a room instance whose own append the gate refused for the delete,
+// which takes that instance whatever the mark reads (refuseDeletedDocumentAppend): the deleting
+// process's own, which the delete makes once it has committed, and the removal lane's on every
+// process (documentRemoved), which a refused update that carries no instance goes through too. A
+// process holding no room of the document, resident or loading (roomHeld), has nothing to close,
+// which is read first: every process hears the delete, and on all but the few holding a room
+// nothing more is done.
 //
 // Each of those closes comes after the delete's commit, and by then the document may have been
 // restored and opened again: a browser loaded a room of the live document, or joined the room
@@ -3117,14 +3121,31 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 
 // refuseDeletedDocumentAppend answers an append the gate refused because the document is deleted
 // (ErrDocumentDeleted): a room of this process a person held open when the delete committed, which
-// the delete's announcement has not closed yet. It closes the room as that announcement would,
-// through the removal lane's own handler (documentRemoved), once per instance
+// the delete's announcement has not closed yet. It starts the room's close once per instance
 // (roomInstance.deleteCloseStarted), on a goroutine of its own: the caller can be ygo's
-// persistence worker, which the close waits for. The refused update is dropped with the room, as
-// the delete drops what a room had not stored before it committed. An update the room's observer
-// recorded no class for carries no instance: it takes no mark, and its close reads the name's
-// residence and the document's mark again (documentRemoved), as every close of the announcement
-// does.
+// persistence worker, which the close waits for.
+//
+// ygo applied the refused update to the room in memory before the append was tried
+// (onPeerUpdate), and the append stored none of it, so the instance holds an edit its stored
+// history does not. It cannot serve on, deleted or restored: a browser that syncs from it gets
+// the edit, and a process that loads the document from the store does not. The restore can commit
+// between the gate's read and this close, so the close takes the instance whose append was refused
+// whatever the document's mark reads by then (closeDeletedRefusalRoom), and the refused update is
+// dropped with it, as the delete drops what a room had not stored before it committed. So is
+// every update the instance takes until it closes, which can build on the refused one: its
+// persistence marked the instance as it dropped the refused update, and nothing of a marked
+// instance is stored, whatever the gate reads (roomCursor.refusalDropped). A commit's parked bytes
+// the gate refused are in no tree, so their refusal closes the instance and marks nothing
+// (storeParked). A close that read the mark (CloseDeletedRoom) would find a restored document live
+// and leave that room serving the edit.
+//
+// An update the room's observer recorded no class for carries no instance (unrecordedClass): it
+// takes no mark, and nothing says which room took it, so its close reads the name's residence and
+// the document's mark again (documentRemoved), as every close of the announcement does. That is
+// the most such a refusal can do. A close by name that ignored the mark would take whatever room
+// holds the name, a room a browser loaded from the store after the restore among them, and such a
+// room holds nothing the store does not; the mark tells it only that a document still deleted
+// owes its room a close, which it makes.
 func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstance) {
 	if instance != nil && !instance.deleteCloseStarted.CompareAndSwap(false, true) {
 		return
@@ -3135,8 +3156,61 @@ func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstanc
 		if tracked {
 			defer s.evictWG.Done()
 		}
-		s.documentRemoved(store.WithTransactionTracking(context.Background()), room)
+		if s.beforeRefusedAppendClose != nil {
+			s.beforeRefusedAppendClose(room)
+		}
+		if instance == nil {
+			s.documentRemoved(store.WithTransactionTracking(context.Background()), room)
+			return
+		}
+		s.closeDeletedRefusalRoom(room, instance)
 	}()
+}
+
+// closeDeletedRefusalRoom closes instance, the room instance whose append the gate refused because
+// the document is deleted (refuseDeletedDocumentAppend), whatever the document's mark reads now.
+// It is the closed issue's refusal's close (closeRefusedAppendRoom) without the parts that are the
+// closed issue's - the record's read of the issue, its closed flag and the latest edit source
+// written to the pending-settlement row: one try holds the room's close gate for its check that
+// the room still holds instance and for the close (roomServer.closeOwned). ygo takes a room out of
+// its map before it waits for the room's persistence worker, so a browser can load the room again
+// while a close in front of this one waits, and the restore can commit and a browser open the
+// document before this close runs; a room loaded either way is another instance, loaded from the
+// store, and is left as it is. A check made before the gate would not do, since the room can be
+// replaced between that check and the close.
+//
+// The room's record gets what an eviction gives it (Evict), and only from a check that passed,
+// since the record outlives the room and a room loaded since is on it too: a check that passes
+// ends what the record armed (invalidateForEviction) while the name still holds instance, so what
+// it ends is that instance's, and the close it lets through settles the record (forgetEvicted).
+// A close ygo refuses because a caller is inside the room is tried again once that caller has
+// left, and the gate goes between the tries (closeWhenFree), so a later try can find the name
+// holding another instance; it closes nothing and touches nothing, and that room arms its own.
+//
+// The close is as safe against the gates and the pools as closeRefusedAppendRoom's, with less in
+// it: it holds no transaction, no lock of the document and no pooled connection, and it does no
+// I/O under the gate but ygo's close. Nothing it waits for waits on it: the room's persistence,
+// which the close flushes, runs on ygo's worker, not on this goroutine, and appends under the
+// room's lock on the room-appends pool (appendRoomTx); a caller inside the room is waited for with
+// the gate let go between tries (closeWhenFree), and the one taker of a gate that is no close
+// refuses rather than waits (roomServer.holdOpen). Holding no lock of the document's owner, it
+// keeps no restore waiting either, and needs none: what it checks is the instance, not the mark.
+func (s *Service) closeDeletedRefusalRoom(room string, instance *roomInstance) {
+	var state *roomState
+	err := s.srv.closeOwned(room,
+		func() bool {
+			if s.instanceOf(s.srv.GetDoc(room)) != instance {
+				return false
+			}
+			state = s.invalidateForEviction(room)
+			return true
+		},
+		func(err error) error { return s.forgetEvicted(room, state, err) })
+	if err != nil {
+		// The room stays open with the refused edit in it until this process's next close of
+		// it: its instance's mark is taken, so no later refusal of it starts one.
+		s.log().Error("dispatch: close the editor room of a deleted document whose append was refused", "room", room, "error", err)
+	}
 }
 
 // closeRefusedAppendRoom closes instance, the room instance whose append the gate refused because

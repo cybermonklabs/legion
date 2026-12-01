@@ -283,6 +283,15 @@ func (a *servicePersistenceAdapter) StoreUpdate(room string, update []byte) erro
 // advisory lock, so it is never this process's own write in flight, and needs no room-sync lane
 // to run.
 //
+// An update the gate refused is dropped, for the delete or the closed issue, and the instance that
+// took it is marked before the update leaves the room's queue (roomCursor.dropRefused): the room
+// holds that update and the store never will, and the room's later updates can build on it. So
+// this call drops every later update of that instance as it dropped the refused one, whatever the
+// gate would read of the document by then: the restore and the reopen both lift the gate's
+// refusal, and an update the gate then stored would leave the store holding an update whose
+// predecessor it lacks. The instance closes over the refusal, and its browsers reconnect to a room
+// loaded from the store.
+//
 // Whichever way the call ends, it lands the update's credit (UpdateCredit.landed) and the update
 // leaves its instance's unstored updates.
 func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room string, update []byte) error {
@@ -311,6 +320,9 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 		return nil
 	}
 	a.service.hooks.awaitPersistenceHold(ctx, room)
+	if class.cursor.droppedRefusal() {
+		return nil
+	}
 	if !found {
 		// An update no class was recorded for is stored on its own: the room's queue holds
 		// nothing to flush it with, and the gate reads the cursor marked above.
@@ -354,7 +366,13 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 	}
 	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor}
 	if _, err := a.store.AppendRoomFlush(ctx, room, flush, through, class.credit); err != nil {
-		return a.service.appendFailed(room, class.instance, err)
+		err = a.service.appendFailed(room, class.instance, err)
+		if err == nil {
+			// A refusal for the delete or the closed issue, which started the close: the update
+			// is dropped, and the mark is taken before it leaves the queue (refusalDropped).
+			class.cursor.dropRefused()
+		}
+		return err
 	}
 	if flush.storedContentChange() {
 		a.service.scheduleSettleAfterAppend(room)
@@ -364,6 +382,7 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 	}
 	if slices.Contains(flush.cut, class) {
 		a.service.refuseClosedIssueAppend(room, class.instance)
+		class.cursor.dropRefused()
 	}
 	return nil
 }
@@ -894,9 +913,15 @@ func (s *Service) armDrainedSettle(room string, settles, changed, local bool) {
 // which refuses an update that would park past it, and a struct sent again parks only once, so a
 // peer that keeps sending what cannot integrate cannot grow the store past that bound per room
 // instance. The bytes carry no observed time, so the gate refuses them once the document's issue
-// is closed, whenever the room took them (observedBeforeClose). On that refusal (ErrIssueClosed)
-// storeParked calls refuseClosedIssueAppend for the instance that parked them, as
-// StoreUpdateContext does for a refused browser update; any other failed append fails the room.
+// is closed, whenever the room took them (observedBeforeClose), and once the document is deleted.
+// On either refusal (ErrIssueClosed, ErrDocumentDeleted) storeParked calls appendFailed for the
+// instance that parked them, which starts the instance's close as StoreUpdateContext's refusal of
+// a browser update does, and any other failed append fails the room. Such a refusal drops bytes
+// that are in no tree, so it does not mark the instance (roomCursor.refusalDropped); bytes of an
+// instance its persistence has marked are dropped here unstored, as every later update of it is.
+// They wait for an edit the room lacks, so none of them builds on the dropped update, and bytes
+// whose append began before the mark was set are stored without harm; the browser that reconnects
+// to the room loaded after the close sends them again with the edit they wait for.
 func (s *Service) storeParked(room string) {
 	for {
 		state := s.lockExistingState(room)
@@ -909,7 +934,7 @@ func (s *Service) storeParked(room string) {
 		next := state.parked[0]
 		state.parked = slices.Delete(state.parked, 0, 1)
 		s.unlockState(room, state)
-		if s.roomFailed(room) {
+		if s.roomFailed(room) || next.instance.cursor.droppedRefusal() {
 			continue
 		}
 		ctx := withRoomCursor(context.Background(), &next.instance.cursor)

@@ -198,10 +198,11 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	// nothing into the room: a retry, unless parent has ended, the document has been removed or
 	// Shutdown refused the write. The generation it counts that retry's failure against is the one
 	// the settlement stands at now, which its take reads again once the room is warm. An err that
-	// is the append gate's refusal of an update the room took after its issue closed is no fault
-	// to retry: it ends the settlement (endOnRefusedUpdate).
+	// is the append gate's refusal of an update the room took after its issue closed, or the
+	// refusal of a flush of a room that dropped a refused update, is no fault to retry: it ends
+	// the settlement (endsOnRefusal, endOnRefusedUpdate).
 	settle.stoppedShort = func(err error) settleOutcome {
-		if errors.Is(err, ErrIssueClosed) {
+		if endsOnRefusal(err) {
 			return settle.endOnRefusedUpdate()
 		}
 		next := settleRetry
@@ -425,9 +426,11 @@ func (st *settlement) finishSlots() {
 //
 // A store write the append gate refused because the document's issue closed (ErrIssueClosed) is
 // the first order of a refused update, and fails no room whether or not the settlement wrote
-// into it: the room closes for its issue instead (endOnRefusedUpdate).
+// into it: the room closes for its issue instead (endOnRefusedUpdate). So is a flush refused
+// because the room's instance dropped an update the gate refused (errRoomDroppedRefusal), whose
+// refusal closes the room.
 func (st *settlement) abandon(err error) settleOutcome {
-	if errors.Is(err, ErrIssueClosed) {
+	if endsOnRefusal(err) {
 		return st.endOnRefusedUpdate()
 	}
 	if len(st.slots) > 0 {
@@ -436,6 +439,14 @@ func (st *settlement) abandon(err error) settleOutcome {
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
 	return st.stoppedShort(err)
+}
+
+// endsOnRefusal is whether err, a settlement's failed store write, ends the settlement on an update
+// of its room the append gate refused (endOnRefusedUpdate) rather than as a fault: the closed
+// issue's refusal of its own flush (ErrIssueClosed), or the refusal of a flush of an instance
+// that has already dropped a refused update (errRoomDroppedRefusal).
+func endsOnRefusal(err error) bool {
+	return errors.Is(err, ErrIssueClosed) || errors.Is(err, errRoomDroppedRefusal)
 }
 
 // endOnRefusedUpdate ends a settlement whose room took an update the append gate refused because
@@ -461,19 +472,32 @@ func (st *settlement) abandon(err error) settleOutcome {
 // refusal can come at any time after the close, and they are in no tree. The settlement ends here
 // on that mark too (roomRefusedUpdate): the room closes for its issue all the same, and the
 // document settles from the store as above.
+//
+// It ends as well on a room whose instance dropped an update the gate refused, for the closed
+// issue or for the document's delete (roomCursor.refusalDropped), which the second read finds too:
+// the dropped update is in the tree and the store never takes it, after a reopen or a restore as
+// before. That refusal started the room's close, so a drop for the delete starts no close for an
+// issue here.
 func (st *settlement) endOnRefusedUpdate() settleOutcome {
 	s := st.service
 	s.discardSuppressedPersistence(st.room, st.slots...)
-	s.refuseClosedIssueAppend(st.room, s.instanceOf(st.doc))
+	instance := s.instanceOf(st.doc)
+	if instance != nil && instance.cursor.droppedRefusal() && !instance.issueCloseStarted.Load() {
+		s.log().Info("dispatch: document settlement ended on a room update its document's delete refused; the room closes and the document settles from the store",
+			"room", st.room)
+		return settleOutcome{}
+	}
+	s.refuseClosedIssueAppend(st.room, instance)
 	s.log().Info("dispatch: document settlement ended on a room update its closed issue refused; the room closes and the document settles from the store",
 		"room", st.room)
 	return settleOutcome{}
 }
 
 // roomRefusedUpdate is whether the room instance this settlement holds took a refusal of the
-// append gate because the document's issue closed (roomInstance.issueCloseStarted): the second
-// order of a refused update (endOnRefusedUpdate), in which the room's persistence worker met the
-// refusal first, or a refusal of the room's parked bytes (storeParked).
+// append gate because the document's issue closed (roomInstance.issueCloseStarted), or dropped an
+// update the gate refused for that or for the document's delete (roomCursor.refusalDropped): the
+// second order of a refused update (endOnRefusedUpdate), in which the room's persistence worker met
+// the refusal first, or a refusal of the room's parked bytes (storeParked).
 //
 // The settlement reads it twice: once it holds the document's advisory lock (readLocked, after
 // lockSettlementCursor), and after its last store write, before its commit (commitVersion,
@@ -486,10 +510,11 @@ func (st *settlement) endOnRefusedUpdate() settleOutcome {
 // gate refuses the settlement's own write (the first order), or it has gone, and its mark was
 // taken before, which the second read finds. A refusal of the room's parked bytes can take the
 // mark at any time; those bytes are in no tree, so a version the settlement commits holds none of
-// them, whether or not it found the mark.
+// them, whether or not it found the mark. The drop's mark is taken the same way, before the
+// dropped update leaves the queue, so the same two reads find it.
 func (st *settlement) roomRefusedUpdate() bool {
 	instance := st.service.instanceOf(st.doc)
-	return instance != nil && instance.issueCloseStarted.Load()
+	return instance != nil && (instance.issueCloseStarted.Load() || instance.cursor.droppedRefusal())
 }
 
 // commitFailed ends a settlement whose commit returned an error. Its outcome is unknown, and the
