@@ -851,6 +851,16 @@ func cycleNames(answer TreeOrder) [][]OrderNode {
 // the tuples and over the head rows alike (orderFixture.read). The fault it holds the read to - the
 // hang that takes an ask's part_of before its issue - answers the ask's parent as the document and
 // b overtaken, and fails the test, which names the parent and the overtaken nodes it read.
+//
+// HANG-2 holds the rule to the order of a comment's hangs: a comment that answers nothing and is
+// on the text of a block states a part_of to that block (graphstore.AnchorTuples), which places it
+// there, and its issue's hang, after its part_of hang, takes no comment that holds a part_of
+// (planHang.untakenSQL). HANG-2's plan writes the tasks a and b, a comment of the issue is on a's
+// text, b moves under the comment, and a is marked overtaken. The rule answers the comment's parent
+// as a alone, and the read answers a and b overtaken and no plan node at a position. The fault - an
+// issue's hang that takes a comment whatever part_of it holds - answers the comment's parents as a
+// and the issue, and b at a position, since the read keeps the nearer of a node's two places, here
+// the issue's; the test names the parents and the order it read.
 func TestTheOrderedReadHangsAnAskUnderItsIssueAsTheTreeDoes(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -878,21 +888,28 @@ func TestTheOrderedReadHangsAnAskUnderItsIssueAsTheTreeDoes(t *testing.T) {
 			) newest
 			where newest.asserted`
 	}
-	rows, err := f.tx.Query(ctx, `
-		select up.kind, up.id
-		from (select $1::text as kind, $2::text as id) node
-		cross join lateral (`+TreeParentSQL(`node.kind`, `node.id`, partOf, func(_, toID string) string { return toID })+`) up (kind, id, conversed)`,
-		graphstore.KindAsk, ask)
-	if err != nil {
-		t.Fatalf("read the parent of the ask %s: %v", ask, err)
+	// parentsOf reads the nodes the rule of where a node hangs (TreeParentSQL) answers as the parent
+	// of the node of kind kind and id id.
+	parentsOf := func(kind, id string) []Target {
+		t.Helper()
+		rows, err := f.tx.Query(ctx, `
+			select up.kind, up.id
+			from (select $1::text as kind, $2::text as id) node
+			cross join lateral (`+TreeParentSQL(`node.kind`, `node.id`, partOf, func(_, toID string) string { return toID })+`) up (kind, id, conversed)`,
+			kind, id)
+		if err != nil {
+			t.Fatalf("read the parent of the %s %s: %v", kind, id, err)
+		}
+		parents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Target, error) {
+			var parent Target
+			return parent, row.Scan(&parent.Kind, &parent.ID)
+		})
+		if err != nil {
+			t.Fatalf("read the parent of the %s %s: %v", kind, id, err)
+		}
+		return parents
 	}
-	parents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Target, error) {
-		var parent Target
-		return parent, row.Scan(&parent.Kind, &parent.ID)
-	})
-	if err != nil {
-		t.Fatalf("read the parent of the ask %s: %v", ask, err)
-	}
+	parents := parentsOf(graphstore.KindAsk, ask)
 	if want := (Target{Kind: graphstore.KindIssue, ID: key}); !slices.Equal(parents, []Target{want}) {
 		t.Errorf("the rule of where a node hangs answers the parent of the ask %s, whose part_of names the document %s, as %v, want its issue %v alone, as the tree walk hangs it",
 			ask, document, parents, want)
@@ -905,5 +922,36 @@ func TestTheOrderedReadHangsAnAskUnderItsIssueAsTheTreeDoes(t *testing.T) {
 	if !reflect.DeepEqual(order, want) || len(answer.Overtaken) > 0 {
 		t.Errorf("the ordered read of %s answers the order\n%v\nand overtaken\n%v\nwant b, under the ask %s, at a position beside a and c and nothing overtaken:\n%v\n"+
 			"the ask stands under its issue, whatever the overtaken document %s its part_of names", key, order, namesOf(answer.Overtaken), ask, want, document)
+	}
+
+	// A comment on text stands under the block its part_of names and under nothing else: its
+	// issue's hang comes after its part_of hang, so it takes no comment that holds a part_of.
+	{
+		const key = "HANG-2"
+		f.issue(key, "")
+		f.plan(key, orderTask("a", ""), orderTask("b", ""))
+		comment, _ := conversationItem(t, f.tx, "comments", key, `{"kind":"user","id":"alice"}`, "The step b comes out of this line.", time.Now(), "")
+		block := f.address(key, "a")
+		if err := graphstore.Write(ctx, f.tx, nil, graphstore.AnchorTuples(nil, comment, BlockNodeKind, block, true, true, orderAuthor, time.Now(), graphstore.NoEvent)); err != nil {
+			t.Fatalf("anchor the comment %s on the text of %s: %v", comment, block, err)
+		}
+		f.place(f.address(key, "b"), graphstore.KindComment, comment)
+		f.overtake(BlockNodeKind, block)
+
+		parents := parentsOf(graphstore.KindComment, comment)
+		if want := (Target{Kind: BlockNodeKind, ID: block}); !slices.Equal(parents, []Target{want}) {
+			t.Errorf("the rule of where a node hangs answers the parent of the comment %s, whose part_of names the block %s it is on, as %v, want that block %v alone, as the tree walk hangs a comment on text",
+				comment, block, parents, want)
+		}
+
+		answer := f.read(orderAuthor, key)
+		requireOrderStands(t, answer)
+		order, overtaken := namesOf(answer.Order), slices.SortedFunc(slices.Values(namesOf(answer.Overtaken)), compareOrderNodes)
+		wantOrder := []OrderNode{issueStart(key), issueDone(key)}
+		wantOvertaken := slices.SortedFunc(slices.Values([]OrderNode{f.task(key, "a"), f.task(key, "b")}), compareOrderNodes)
+		if !reflect.DeepEqual(order, wantOrder) || !reflect.DeepEqual(overtaken, wantOvertaken) {
+			t.Errorf("the ordered read of %s answers the order\n%v\nand overtaken\n%v\nwant no plan node at a position:\n%v\n"+
+				"and a, overtaken, with b, under the comment %s on a's text, overtaken under it:\n%v", key, order, overtaken, wantOrder, comment, wantOvertaken)
+		}
 	}
 }
