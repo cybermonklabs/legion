@@ -512,7 +512,7 @@ func TestAVerifyReadHoldsItsAnswerWhileGitHubStillRunsASuiteOfTheHead(t *testing
 	h.reconciler.now = func() time.Time { return clock }
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
 	h.github.setCheckRuns(gitHubRepository, headSHA, run)
-	running := checkSuite(901, "in_progress", "", otherApp, "2026-11-22T00:05:01Z")
+	running := checkSuite(901, "in_progress", "", actionsApp, "2026-11-22T00:05:01Z")
 	running["latest_check_runs_count"] = 1
 	h.github.setCheckSuites(gitHubRepository, headSHA, running)
 	h.post("check_run", webhookBody("check_run", run), "d1")
@@ -528,7 +528,7 @@ func TestAVerifyReadHoldsItsAnswerWhileGitHubStillRunsASuiteOfTheHead(t *testing
 		t.Fatal("the verify read logged no held answer")
 	}
 
-	h.github.setCheckSuites(gitHubRepository, headSHA, checkSuite(901, "completed", "success", otherApp, "2026-11-22T00:06:00Z"))
+	h.github.setCheckSuites(gitHubRepository, headSHA, checkSuite(901, "completed", "success", actionsApp, "2026-11-22T00:06:00Z"))
 	clock = clock.Add(verifyRetry + time.Second)
 	h.verifyPass()
 	renewed := h.waitForRequest(request.Revision)

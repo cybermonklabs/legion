@@ -71,6 +71,7 @@ type windowTestGitHub struct {
 	directRefused bool   // GitHub refuses every direct read as a whole
 	beforeQueue   func()
 	beforeDirect  func() // called before the fake answers a direct read, outside its lock
+	beforeREST    func() // called before the fake answers a head read
 	queue         []any  // the merge queue's entries; none when nil
 	directReads   int
 	restPulls     int  // REST reads of a pull request
@@ -80,6 +81,16 @@ type windowTestGitHub struct {
 	queueRateLimited bool
 	// restRateLimited answers every REST read of a pull request with GitHub's spent REST budget.
 	restRateLimited bool
+	// restRefused answers every REST read of a pull request with GitHub's 500.
+	restRefused bool
+	// restForbidden answers every REST read of a pull request with GitHub's 403 for a resource the
+	// installation may not read, which is no rate limit.
+	restForbidden bool
+	// restRead counts the REST reads of each pull request, by "owner/repo#number".
+	restRead map[string]int
+	// app is the fake App behind the reconcile's client, whose installation lookup a test can
+	// answer 404 (fakeGitHub.answerInstallation).
+	app *fakeGitHub
 	// endlessReviews answers every further page of a pull request's reviews with one more page.
 	endlessReviews bool
 	reviewPages    int
@@ -113,7 +124,8 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	pool, ctx := deliveryTestPool(t)
 	seedWindowHead(t, ctx, pool, "acme/widgets", 7, "main")
 	fake := newFakeGitHub(t)
-	state := &windowTestGitHub{pulls: []map[string]any{windowTestPull(7, "main")}, direct: map[int]map[string]any{}, rest: map[int]map[string]any{}}
+	state := &windowTestGitHub{pulls: []map[string]any{windowTestPull(7, "main")}, direct: map[int]map[string]any{}, rest: map[int]map[string]any{},
+		restRead: map[string]int{}, app: fake}
 	fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
 		var body struct {
 			Query     string         `json:"query"`
@@ -219,6 +231,20 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		state.restPulls++
+		state.restRead[fmt.Sprintf("%s/%s#%s", req.PathValue("owner"), req.PathValue("repo"), req.PathValue("number"))]++
+		if state.beforeREST != nil {
+			state.beforeREST()
+		}
+		if state.restRefused {
+			w.WriteHeader(http.StatusInternalServerError)
+			mustEncode(t, w, map[string]any{"message": "Server Error"})
+			return
+		}
+		if state.restForbidden {
+			w.WriteHeader(http.StatusForbidden)
+			mustEncode(t, w, map[string]any{"message": "Resource not accessible by integration"})
+			return
+		}
 		if state.restRateLimited {
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			w.Header().Set("Retry-After", "60")
@@ -389,7 +415,9 @@ func windowAliasNumbers(variables map[string]any) []int {
 // A stacked pull request whose events never said so: #9's base is #8's branch, and the search
 // answers #9's stack, 3 of trunk main, in the GraphQL fields themselves. The pass records it at
 // #9's head and base, and ReadWindow answers #9 and, through its chain, #8. No pass reads a pull
-// request over REST. A stack field GitHub refuses marks #9's stack unread rather than no stack.
+// request over REST, though the head rows of #7, #8 and #9 are unread: no link asked for their
+// read, and the delivery reconcile reads them. A stack field GitHub refuses marks #9's stack
+// unread rather than no stack.
 func TestWindowReconcileReadsAStackItsEventsMissed(t *testing.T) {
 	t.Parallel()
 	for _, refused := range []bool{false, true} {
@@ -891,7 +919,18 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			http.Error(w, "not captured", http.StatusInternalServerError)
 		}
 	})
-	fake.handle("GET /repos/cybermonklabs/legion/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(rules) })
+	const rulesETag = `"captured-rules"`
+	ruleResponses := make(chan int, 4)
+	fake.handle("GET /repos/cybermonklabs/legion/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("ETag", rulesETag)
+		if req.Header.Get("If-None-Match") == rulesETag {
+			ruleResponses <- http.StatusNotModified
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		ruleResponses <- http.StatusOK
+		_, _ = w.Write(rules)
+	})
 	if _, err := pool.Exec(ctx, `
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
 		values ('cybermonklabs/legion', $1, 'alice', 1, 'APPROVED', 'old', now())`, merged); err != nil {
@@ -934,4 +973,91 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if err := pool.QueryRow(ctx, `select count(*) from pull_request_reviews where repo = 'cybermonklabs/legion' and number = $1`, merged).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("the merged #%d keeps %d reviews (%v), want none", merged, left, err)
 	}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("revalidate unchanged branch rules: %v", err)
+	}
+	if len(ruleResponses) != 2 {
+		t.Fatalf("branch rules got %d responses in two complete passes, want 2", len(ruleResponses))
+	}
+	if first, second := <-ruleResponses, <-ruleResponses; first != http.StatusOK || second != http.StatusNotModified {
+		t.Fatalf("unchanged rules used response codes %d, %d; want 200, 304", first, second)
+	}
+	reread, err := ReadWindow(ctx, pool, "cybermonklabs/legion")
+	if err != nil || reread.Repository == nil || !slices.Equal(reread.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
+		t.Fatalf("after revalidation, repository = %+v, %v; want the same required rules", reread.Repository, err)
+	}
+}
+
+func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	r := NewWindowReconcile(nil, fake.newTestClient(), nil, []string{"acme/widgets"}, nil)
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rule = `{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci-ok"}]}}`
+	const tool = `[{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"CodeQL"}]}}]`
+	type page struct {
+		sent, reply, link, body string
+		status                  int
+	}
+	var mu sync.Mutex
+	var pages []page
+	const rulePath = "GET /repos/acme/widgets/rules/branches/{branch}"
+	serveRules := func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(pages) == 0 {
+			t.Errorf("unexpected rules read: %s", req.URL)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		p := pages[0]
+		pages = pages[1:]
+		if sent := req.Header.Get("If-None-Match"); sent != p.sent {
+			t.Errorf("%s sent validator %q, want %q", req.URL, sent, p.sent)
+		}
+		w.Header().Set("ETag", p.reply)
+		w.Header().Set("Link", p.link)
+		w.WriteHeader(p.status)
+		_, _ = w.Write([]byte(p.body))
+	}
+	fake.handle(rulePath, serveRules)
+	check := func(branch string, want []string, wantError bool, next ...page) {
+		t.Helper()
+		mu.Lock()
+		pages = next
+		mu.Unlock()
+		got, err := r.readRules(t.Context(), repo, branch)
+		if (err != nil) != wantError || !slices.Equal(got, want) {
+			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got, err, want, wantError)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(pages) != 0 {
+			t.Fatalf("read did not consume %d rules pages", len(pages))
+		}
+	}
+	check("main", []string{"ci-ok"}, false, page{reply: `"old"`, body: `[` + rule + `]`, status: 200})
+	check("main", nil, true, page{sent: `"old"`, body: `{"message":"temporarily unavailable"}`, status: 502})
+	check("main", nil, false, page{sent: `"old"`, reply: `"removed"`, body: `[]`, status: 200})
+	check("trunk", []string{"ci-ok"}, false, page{reply: `"other"`, body: `[` + rule + `]`, status: 200})
+	check("trunk", []string{"CodeQL", "ci-ok"}, false,
+		page{sent: `"other"`, link: `<https://api.github.com/page/2>; rel="next"`, status: 304},
+		page{reply: `"grew"`, link: `<https://api.github.com/page/2>; rel="next"`, body: `[` + rule + `]`, status: 200},
+		page{body: tool, status: 200})
+	check("trunk", nil, false, page{body: `[]`, status: 200})
+	check("trunk", nil, true, page{status: 304})
+	check("trunk", nil, true, page{status: 200, body: `null`})
+	full := `[` + strings.Repeat(rule+",", 99) + rule + `]`
+	check("trunk", []string{"ci-ok"}, false, page{reply: `"full"`, body: full, status: 200})
+	check("trunk", nil, false, page{body: `[]`, status: 200})
+	check("trunk", []string{"ci-ok"}, false, page{reply: `"first-installation"`, body: `[` + rule + `]`, status: 200})
+	check("trunk", []string{"ci-ok"}, false, page{sent: `"first-installation"`, status: 304})
+	other := newFakeGitHub(t)
+	other.installID = fake.installID + 1
+	other.handle(rulePath, serveRules)
+	r.github = other.newTestClient()
+	check("trunk", []string{"CodeQL"}, false, page{reply: `"second-installation"`, body: tool, status: 200})
 }

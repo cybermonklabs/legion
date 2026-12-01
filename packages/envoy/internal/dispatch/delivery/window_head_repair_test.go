@@ -1,0 +1,636 @@
+package delivery
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// windowTestPullAt is GitHub's answer to the window's read of open pull request #number on base
+// at head, approved there by alice: windowTestPull's pull request at the head a push moved it to,
+// which no event reached.
+func windowTestPullAt(number int, base, head string) map[string]any {
+	pull := windowTestPull(number, base)
+	pull["headRefOid"] = head
+	pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{
+		map[string]any{"databaseId": number, "state": "APPROVED", "submittedAt": "2026-01-01T00:00:00Z",
+			"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": head}},
+	}}
+	return pull
+}
+
+// windowRESTPullAt is GitHub's answer to the REST read of acme/widgets#number that a repair of
+// its head row makes (Attributor.RefreshPullRequestHead): linkTestPull's open pull request,
+// titled title, at the head and base GitHub holds now.
+func windowRESTPullAt(number int, title, base, head string) map[string]any {
+	pull := linkTestPull(number, title)
+	pull["head"] = map[string]any{"ref": fmt.Sprintf("branch-%d", number), "sha": head, "repo": map[string]any{"full_name": "acme/widgets"}}
+	pull["base"] = map[string]any{"ref": base}
+	return pull
+}
+
+// seedWindowSubject writes acme/widgets#number as the window holds a ready pull request whose
+// last event left it at head on base: its head row read there and credited to issue by its title,
+// its facts at that head, alice's approval there as a writers-only read returns one, and a clean
+// settlement of its checks. It is seedReadyPull with the head and the base named, so a test can
+// move GitHub past the row the way a lost event does.
+func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue, base, head string) {
+	t.Helper()
+	read := time.Now()
+	row := PullRequestHead{
+		Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: base,
+		State: "open", IssueKey: &issue, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+		Title: issue + ": the work", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), CheckedAt: &read,
+	}
+	if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
+		t.Fatalf("seed the head row of #%d: %v", number, err)
+	}
+	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number),
+		"head_sha": head, "base_ref": base, "draft": "false"})
+	seedWriterApproval(t, ctx, pool, number, "alice", head)
+	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": strconv.Itoa(number), "sha": head})
+}
+
+// seedRankedWindowPair seeds the window of two ready pull requests whose changes conflict: high,
+// of LINK-1 at priority 1, and low, of LINK-2 at priority 2, which the window holds behind it.
+// Both are read at head-<number> on base, as their last event left them.
+func seedRankedWindowPair(t *testing.T, ctx context.Context, pool *store.Pool, high, low int, base string) {
+	t.Helper()
+	seedWindowRepository(t, ctx, pool)
+	seedLinkIssues(t, ctx, pool, 2)
+	setIssuePriority(t, ctx, pool, "LINK-1", 1)
+	setIssuePriority(t, ctx, pool, "LINK-2", 2)
+	seedWindowSubject(t, ctx, pool, high, "LINK-1", base, fmt.Sprintf("head-%d", high))
+	seedWindowSubject(t, ctx, pool, low, "LINK-2", "main", fmt.Sprintf("head-%d", low))
+}
+
+// A push no event reached: GitHub holds #40 at head-40b, and the pass reads that head, the
+// approval there and the checks there into the window's facts, but #40's head row stands at
+// head-40, which no write of those facts moves (writePull). ReadWindow starts from the head row,
+// so the window judges #40 at a head it no longer has: its state is unread (FactsHead is not
+// Head, approvalReadiness), it holds nothing, and #41, which conflicts with it and ranks below
+// it, is judged on nothing. No later pass repairs that by itself, since the row is open and read
+// (ListStalePullRequestHeads passes over it) and the facts agree with GitHub already.
+//
+// The pass repairs the row from a read of the pull request through the App, as the delivery
+// reconcile writes one (Attributor.RefreshPullRequestHead), so the window judges #40 at the head
+// GitHub holds, at the rank that read gives it, and holds #41 again. It reads over REST the head
+// it found stale and no other: #41, whose row agrees with the read, costs no read of GitHub.
+func TestAPushNoEventReachedRepairsTheHeadRow(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedRankedWindowPair(t, ctx, r.pool, 40, 41, "main")
+	requireVerdicts(t, "before the push", windowVerdicts(t, ctx, r.pool),
+		map[string]string{"head-40": windowFree(40), "head-41": "failure Held by #40"})
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPullAt(40, "main", "head-40b"), windowTestPull(41, "main")}
+	fake.rest[40] = windowRESTPullAt(40, "LINK-1: the work", "main", "head-40b")
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if got := readHead(t, ctx, r.pool, "acme/widgets", 40); got.HeadSHA != "head-40b" || got.BaseRef != "main" || headIssue(got) != "LINK-1, read" {
+		t.Fatalf("#40's head row after the pass = %s on %s, %s; want head-40b on main, LINK-1, read", got.HeadSHA, got.BaseRef, headIssue(got))
+	}
+	requireVerdicts(t, "after the pass", windowVerdicts(t, ctx, r.pool),
+		map[string]string{"head-40b": windowFree(40), "head-41": "failure Held by #40"})
+	if got, want := windowRESTReads(fake), map[string]int{"acme/widgets#40": 1}; !maps.Equal(got, want) {
+		t.Fatalf("the pass read %v over REST, want %v: the head it found stale and no other", got, want)
+	}
+}
+
+// A newly discovered head's unread commit attribution cannot free a conflicting pull request.
+func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedWindowRepository(t, ctx, r.pool)
+	seedLinkIssues(t, ctx, r.pool, 2)
+	setIssuePriority(t, ctx, r.pool, "LINK-1", 1)
+	setIssuePriority(t, ctx, r.pool, "LINK-2", 2)
+	seedWindowSubject(t, ctx, r.pool, 41, "LINK-2", "main", "head-41")
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPull(40, "main"), windowTestPull(41, "main")}
+	fake.rest[40] = windowRESTPullAt(40, "the work", "main", "head-40")
+	fake.mu.Unlock()
+	commitReads, commitsReadable := 0, false
+	fake.app.handle("GET /repos/acme/widgets/pulls/40/commits", func(w http.ResponseWriter, _ *http.Request) {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		commitReads++
+		if commitsReadable {
+			mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "LINK-1: the work"}}})
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		mustEncode(t, w, map[string]any{"message": "commit messages unavailable"})
+	})
+
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("read the newly discovered pull request: %v", err)
+	}
+	fake.mu.Lock()
+	reads := commitReads
+	fake.mu.Unlock()
+	if reads == 0 {
+		t.Fatal("#40's commit message read was not attempted")
+	}
+	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Not judged: the Dispatch issue of #40"; got != want {
+		t.Fatalf("#41 while #40's commit messages are unread: %q, want %q", got, want)
+	}
+	if got := windowRESTReads(fake)["acme/widgets#40"]; got != 1 {
+		t.Fatalf("the failed pass read #40 %d times, want once", got)
+	}
+	fake.mu.Lock()
+	commitsReadable = true
+	fake.mu.Unlock()
+	if err := r.Refresh(ctx); err != nil {
+		t.Fatalf("refresh before the retry is due: %v", err)
+	}
+	if got := windowRESTReads(fake)["acme/widgets#40"]; got != 1 {
+		t.Fatalf("the refresh retried #40 before it was due: %d reads", got)
+	}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("complete pass after recovery: %v", err)
+	}
+	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Held by #40"; got != want {
+		t.Fatalf("#41 after #40's attribution was read: %q, want %q", got, want)
+	}
+	if got := windowRESTReads(fake)["acme/widgets#40"]; got != 2 {
+		t.Fatalf("the two passes and one refresh read #40 %d times, want twice", got)
+	}
+}
+
+func TestAHeadRepairWakesTheWindowAfterItsNewHeadIsReadable(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{})
+	ctx := t.Context()
+	seedRankedWindowPair(t, ctx, r.pool, 40, 41, "main")
+	recordWindowApproval(t, r, "bob", 40, 70)
+	entered, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	fake.mu.Lock()
+	fake.direct[40] = windowTestPullAt(40, "main", "head-40b")
+	fake.rest[40] = windowRESTPullAt(40, "LINK-1: the work", "main", "head-40b")
+	fake.beforeREST = sync.OnceFunc(func() {
+		close(entered)
+		<-release
+	})
+	fake.mu.Unlock()
+	conn := listenConn(t, ctx, r.pool, MergeWindowChannel)
+	done := make(chan error, 1)
+	go func() { done <- r.Refresh(ctx) }()
+	testwait.Receive(t, "GitHub REST repair after the partial window write", entered)
+	if got := windowFactsOf(t, r, 40); got.Head.HeadSHA != "head-40" {
+		t.Fatalf("the window at its first wake reads head %s, want the old head-40", got.Head.HeadSHA)
+	}
+	if _, err := r.pool.Exec(ctx, `select pg_notify($1, 'before the repair')`, MergeWindowChannel); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		n := nextNotification(t, ctx, conn, 2*time.Second)
+		if n == nil {
+			t.Fatal("listener did not receive the pre-repair barrier")
+		}
+		if n.Payload == "before the repair" {
+			break
+		}
+	}
+	resume()
+	if err := testwait.Receive(t, "completed refresh", done); err != nil {
+		t.Fatal(err)
+	}
+	if got := windowFactsOf(t, r, 40); got.Head.HeadSHA != "head-40b" {
+		t.Fatalf("the window after the repair reads head %s, want head-40b", got.Head.HeadSHA)
+	}
+	if n := nextNotification(t, ctx, conn, time.Second); n == nil {
+		t.Fatal("the window never woke again after its repair made the new head readable")
+	}
+}
+
+// A retarget no event reached, at the same head: GitHub holds #42 on main, and the pass reads
+// that base into the window's facts, while #42's head row stands on release. ReadWindow reads the
+// base from the head row, so the window cannot place #42's stack (its facts' stack_base is not
+// the row's base_ref, windowPullRequest) and judges neither #42 nor #43 below it. The repaired
+// row puts #42 on main, where the read found it, and the window holds #43 by #42 again.
+func TestARetargetNoEventReachedRepairsTheHeadRow(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedRankedWindowPair(t, ctx, r.pool, 42, 43, "release")
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPull(42, "main"), windowTestPull(43, "main")}
+	fake.rest[42] = windowRESTPullAt(42, "LINK-1: the work", "main", "head-42")
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if got := readHead(t, ctx, r.pool, "acme/widgets", 42); got.HeadSHA != "head-42" || got.BaseRef != "main" || headIssue(got) != "LINK-1, read" {
+		t.Fatalf("#42's head row after the pass = %s on %s, %s; want head-42 on main, LINK-1, read", got.HeadSHA, got.BaseRef, headIssue(got))
+	}
+	requireVerdicts(t, "after the pass", windowVerdicts(t, ctx, r.pool),
+		map[string]string{"head-42": windowFree(42), "head-43": "failure Held by #42"})
+	if got, want := windowRESTReads(fake), map[string]int{"acme/widgets#42": 1}; !maps.Equal(got, want) {
+		t.Fatalf("the pass read %v over REST, want %v: the retargeted head and no other", got, want)
+	}
+}
+
+// An open head row the read agrees with costs the window no read of GitHub: the pass reads #7's
+// head, head branch and base in the same GraphQL fields as its reviews (windowPullSelection), and
+// asks GitHub for nothing more while they are the row's.
+//
+// The control is the same pass once GitHub has moved #7's head with no event: it then reads #7
+// over REST once, and once only, since the repaired row agrees with the next pass's read.
+func TestAnAgreeingHeadRowCostsTheWindowNoRead(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the pass over the agreeing row: %v", err)
+	}
+	if got := windowRESTReads(fake); len(got) != 0 {
+		t.Fatalf("a pass over a head row the read agrees with read %v over REST, want nothing", got)
+	}
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPullAt(7, "main", "head-7b")}
+	fake.rest[7] = windowRESTPullAt(7, "an approved change", "main", "head-7b")
+	fake.mu.Unlock()
+	for range 2 {
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("the pass over the moved head: %v", err)
+		}
+	}
+	if got, want := windowRESTReads(fake), map[string]int{"acme/widgets#7": 1}; !maps.Equal(got, want) {
+		t.Fatalf("two passes over the moved head read %v over REST, want %v: one repair, and none once the row agrees", got, want)
+	}
+	if got := readHead(t, ctx, r.pool, "acme/widgets", 7); got.HeadSHA != "head-7b" {
+		t.Fatalf("#7's head row after the repair = %s, want head-7b", got.HeadSHA)
+	}
+}
+
+// A repair GitHub does not answer leaves the row as it stands and the window says so, rather than
+// judging #44 at a head nothing read whole: its facts are at head-44b and its row at head-44, so
+// its state is unread and #45 below it is Not judged. A repair GitHub answers at a third head
+// leaves the row and the facts apart in the same way, and the window says so too: a repaired row
+// is no licence to mix one read's head with another's facts.
+func TestAHeadRepairThatDoesNotAnswerLeavesTheStateUnread(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		set     func(*windowTestGitHub)
+		head    string
+		limited bool
+	}{
+		{"GitHub refuses the read", func(g *windowTestGitHub) { g.restForbidden = true }, "head-44", false},
+		{"GitHub has no such pull request", func(g *windowTestGitHub) { delete(g.rest, 44) }, "head-44", false},
+		{"GitHub has moved the head again", func(g *windowTestGitHub) {
+			g.rest[44] = windowRESTPullAt(44, "LINK-1: the work", "main", "head-44c")
+		}, "head-44c", false},
+		{"GitHub has no REST budget", func(g *windowTestGitHub) { g.restRateLimited = true }, "head-44", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			seedRankedWindowPair(t, ctx, r.pool, 44, 45, "main")
+			fake.mu.Lock()
+			fake.pulls = []map[string]any{windowTestPullAt(44, "main", "head-44b"), windowTestPull(45, "main")}
+			fake.rest[44] = windowRESTPullAt(44, "LINK-1: the work", "main", "head-44b")
+			row.set(fake)
+			fake.mu.Unlock()
+			err := r.Pass(ctx)
+			if row.limited {
+				if got, ok := githubapp.AsRateLimit(err); !ok || got.Wait != time.Minute {
+					t.Fatalf("Pass: %v, want GitHub's one-minute rate limit", err)
+				}
+			} else if err != nil {
+				t.Fatalf("Pass: %v", err)
+			}
+			if got := readHead(t, ctx, r.pool, "acme/widgets", 44); got.HeadSHA != row.head {
+				t.Fatalf("#44's head row after the repair = %s, want %s", got.HeadSHA, row.head)
+			}
+			requireVerdicts(t, "after a repair "+row.name, windowVerdicts(t, ctx, r.pool),
+				map[string]string{row.head: windowFree(44), "head-45": "failure Not judged: the state of #44"})
+			if got := windowRESTReads(fake)["acme/widgets#44"]; got != 1 {
+				t.Fatalf("the pass read #44 over REST %d times, want once: a read GitHub did not answer is no busy retry", got)
+			}
+		})
+	}
+}
+
+// A stale head row of a pull request whose issue link owes the window a read is read once in the
+// pass, by that owed read (readLinkedHeads), which writes the row from the same read of the App:
+// a repair of its own would be a second read of GitHub for one row in one pass, and the window
+// takes the pull request's rank as not read until the owed read answers anyway
+// (WindowPullRequest.LinkReadOwed), so a repair before it could not have given a verdict either.
+func TestAStaleHeadAnIssueLinkOwesIsReadOnce(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedWindowRepository(t, ctx, r.pool)
+	seedLinkIssues(t, ctx, r.pool, 2)
+	seedWindowSubject(t, ctx, r.pool, 46, "LINK-1", "main", "head-46")
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPullAt(46, "main", "head-46b")}
+	fake.rest[46] = windowRESTPullAt(46, "the work", "main", "head-46b")
+	fake.mu.Unlock()
+	linkPull(t, ctx, r.pool, "LINK-2", "https://github.com/acme/widgets/pull/46")
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if got := windowRESTReads(fake)["acme/widgets#46"]; got != 1 {
+		t.Fatalf("the pass read #46 over REST %d times, want once: the read its link owes writes the head row", got)
+	}
+	if got := readHead(t, ctx, r.pool, "acme/widgets", 46); got.HeadSHA != "head-46b" || headIssue(got) != "LINK-2, read" {
+		t.Fatalf("#46's head row after the pass = %s, %s; want head-46b, LINK-2, read", got.HeadSHA, headIssue(got))
+	}
+	if linkReadOwed(t, ctx, r.pool, "acme/widgets", 46) {
+		t.Fatal("#46 still owes the window a read after the pass read it")
+	}
+	requireVerdicts(t, "after the pass", windowVerdicts(t, ctx, r.pool), map[string]string{"head-46b": windowFree(46)})
+}
+
+// A read an event fenced off repairs no head row: #47's direct read answers head-47, the head
+// GitHub held when the read began, while a push to head-47b reaches #47's facts and its head row
+// during it. The read writes no fact (writePull), and it reads nothing of GitHub for the row
+// either: its answer is older than the event, so a repair from it would read GitHub to write back
+// a head the event has already moved past.
+func TestAFencedReadRepairsNoHeadRow(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedWindowRepository(t, ctx, r.pool)
+	seedLinkIssues(t, ctx, r.pool, 1)
+	seedWindowSubject(t, ctx, r.pool, 47, "LINK-1", "main", "head-47")
+	fake.mu.Lock()
+	fake.pulls = nil
+	fake.direct[47] = windowTestPull(47, "main")
+	fake.rest[47] = windowRESTPullAt(47, "LINK-1: the work", "main", "head-47")
+	fake.beforeDirect = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"},
+			`{"kind":"pr","action":"synchronize","repo":"acme/widgets","number":"47","head_sha":"head-47b","base_ref":"main","draft":"false"}`); err != nil {
+			t.Error(err)
+		}
+		at := time.Now()
+		if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
+			Repo: "acme/widgets", Number: 47, HeadSHA: "head-47b", HeadRef: "branch-47", BaseRef: "main",
+			State: "open", FromEvent: true, EventAt: &at,
+		}); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if got := readHead(t, ctx, r.pool, "acme/widgets", 47); got.HeadSHA != "head-47b" {
+		t.Fatalf("#47's head row after the fenced read = %s, want the event's head-47b", got.HeadSHA)
+	}
+	if got := windowRESTReads(fake)["acme/widgets#47"]; got != 0 {
+		t.Fatalf("the fenced read read #47 over REST %d times, want none", got)
+	}
+}
+
+// windowSelection is the numbers of the pull requests ReadWindow answers for acme/widgets: the
+// subjects and every layer their chains step onto.
+func windowSelection(t *testing.T, ctx context.Context, pool *store.Pool) []int {
+	t.Helper()
+	read, err := ReadWindow(ctx, pool, "acme/widgets")
+	if err != nil {
+		t.Fatalf("ReadWindow: %v", err)
+	}
+	numbers := make([]int, len(read.PullRequests))
+	for i, p := range read.PullRequests {
+		numbers[i] = p.Head.Number
+	}
+	return numbers
+}
+
+// seedStackedLayers is a window whose #51 is stacked on #50's branch, in GitHub stack 3 of trunk
+// main, both ready and read by a complete pass, which passes both. It answers the reconcile, its
+// fake GitHub, and GitHub's answer for #51, which GitHub keeps giving while #51 is not retargeted.
+func seedStackedLayers(t *testing.T) (*WindowReconcile, *windowTestGitHub, map[string]any) {
+	t.Helper()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedWindowRepository(t, ctx, r.pool)
+	seedLinkIssues(t, ctx, r.pool, 2)
+	seedWindowSubject(t, ctx, r.pool, 50, "LINK-1", "main", "head-50")
+	seedWindowSubject(t, ctx, r.pool, 51, "LINK-2", "branch-50", "head-51")
+	upper := windowTestPull(51, "branch-50")
+	upper["stack"] = map[string]any{"number": 3, "baseRefName": "main", "size": 2}
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPull(50, "main"), upper}
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the pass before #50 closed: %v", err)
+	}
+	requireVerdicts(t, "before #50 closed", windowVerdicts(t, ctx, r.pool),
+		map[string]string{"head-50": windowFree(50), "head-51": windowFree(51)})
+	return r, fake, upper
+}
+
+// A lower layer that closed or merged with no event: #51 is stacked on #50's branch, in GitHub
+// stack 3 of trunk main, and both are ready, so the window passes both. #50 then merges (or
+// closes), and neither its close event nor a retarget of #51 reaches Dispatch: GitHub still
+// answers #51 on branch-50, and #50's head row stays open. The pass reads #50 directly, as a
+// retained approval (readRetained), and GitHub answers it MERGED (or CLOSED): that read drops
+// #50's reviews, but leaves its head row open, and ReadWindow walks #51's chain onto every open
+// head row whose branch is #51's base. So the window still lands #51 through #50, a layer that
+// can land nothing, and passes #51: a success from a chain that reaches no open pull request,
+// which the window answers Not judged (a broken chain, mergewindow.window.walk) once the row says
+// what GitHub said.
+//
+// The pass repairs the row from a read of the pull request through the App
+// (Attributor.RefreshPullRequestHead), which stores GitHub's state and its own attribution. It
+// makes that read once, and only where its own read found the pull request no longer open over an
+// open row: a read of #50 that an issue link already owes makes it instead (readLinkedHeads), and
+// a read a close event fenced off makes none, since the event wrote the row. A second pass reads
+// nothing more: the row is closed, so #50 leaves the retained set.
+func TestALowerLayerGitHubAnswersClosedLeavesTheChain(t *testing.T) {
+	t.Parallel()
+	merged := func(g *windowTestGitHub) {
+		pull := windowTestPull(50, "main")
+		pull["state"] = "MERGED"
+		g.direct[50] = pull
+		rest := windowRESTPullAt(50, "LINK-1: the work", "main", "head-50")
+		rest["state"], rest["merged"], rest["merged_at"], rest["merge_commit_sha"] = "closed", true, "2026-03-01T00:00:00Z", "merge-50"
+		g.rest[50] = rest
+	}
+	for _, row := range []struct {
+		name  string
+		set   func(*testing.T, *WindowReconcile, *windowTestGitHub)
+		state string
+		reads map[string]int
+	}{
+		{"merged", func(_ *testing.T, _ *WindowReconcile, g *windowTestGitHub) { merged(g) }, "merged", map[string]int{"acme/widgets#50": 1}},
+		{"closed", func(_ *testing.T, _ *WindowReconcile, g *windowTestGitHub) {
+			pull := windowTestPull(50, "main")
+			pull["state"] = "CLOSED"
+			g.direct[50] = pull
+			rest := windowRESTPullAt(50, "LINK-1: the work", "main", "head-50")
+			rest["state"] = "closed"
+			g.rest[50] = rest
+		}, "closed", map[string]int{"acme/widgets#50": 1}},
+		{"merged, with a read its issue link owes", func(t *testing.T, r *WindowReconcile, g *windowTestGitHub) {
+			merged(g)
+			linkPull(t, t.Context(), r.pool, "LINK-1", "https://github.com/acme/widgets/pull/50")
+		}, "merged", map[string]int{"acme/widgets#50": 1}},
+		{"merged, with its close event during the read", func(t *testing.T, r *WindowReconcile, g *windowTestGitHub) {
+			merged(g)
+			ctx := t.Context()
+			g.beforeDirect = sync.OnceFunc(func() {
+				if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"},
+					`{"kind":"pr","action":"closed","repo":"acme/widgets","number":"50","head_sha":"head-50","base_ref":"main","draft":"false"}`); err != nil {
+					t.Error(err)
+				}
+				at := time.Now()
+				if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
+					Repo: "acme/widgets", Number: 50, HeadSHA: "head-50", HeadRef: "branch-50", BaseRef: "main", State: "merged",
+					MergeCommitSHA: "merge-50", MergedAt: &at, FromEvent: true, EventAt: &at,
+				}); err != nil {
+					t.Error(err)
+				}
+			})
+		}, "merged", map[string]int{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake, upper := seedStackedLayers(t)
+			ctx := t.Context()
+
+			fake.mu.Lock()
+			fake.pulls = []map[string]any{upper}
+			row.set(t, r, fake)
+			fake.mu.Unlock()
+			// Each pass reports the verdicts, the selection, the row and the reads together, so a
+			// failure shows the window's judgement beside the row that caused it.
+			for pass := range 2 {
+				step := fmt.Sprintf("pass %d after #50 closed", pass+1)
+				if err := r.Pass(ctx); err != nil {
+					t.Fatalf("%s: %v", step, err)
+				}
+				want := map[string]string{"head-51": "failure Not judged: the stack of #51"}
+				if got := windowVerdicts(t, ctx, r.pool); !maps.Equal(got, want) {
+					t.Errorf("%s: the window judges %v, want %v", step, got, want)
+				}
+				if got := windowSelection(t, ctx, r.pool); !slices.Equal(got, []int{51}) {
+					t.Errorf("%s: ReadWindow answers %v, want #51 alone: #50 is no layer once it closed", step, got)
+				}
+				if got := readHead(t, ctx, r.pool, "acme/widgets", 50); got.State != row.state {
+					t.Errorf("%s: #50's head row is %s, want %s as GitHub answered", step, got.State, row.state)
+				}
+				if got := windowRESTReads(fake); !maps.Equal(got, row.reads) {
+					t.Errorf("%s: the passes read %v over REST, want %v", step, got, row.reads)
+				}
+				if t.Failed() {
+					return
+				}
+			}
+		})
+	}
+}
+
+// A lower layer GitHub answers closed whose repair GitHub does not settle: the window's read of
+// #50 answers MERGED, but the read of the pull request through the App that would close its head
+// row is refused (a 403 that is no rate limit), finds no pull request (404), fails (500), or
+// answers it open. The row stays open: the window makes no canonical write from its GraphQL
+// state, which carries neither the merge nor the attribution. The read drops #50's reviews, so no
+// later pass reads #50 again, and nothing mends the chain: #51 passes on a layer GitHub says is
+// closed.
+//
+// The window keeps its own read instead: #50's facts hold the head GitHub answered it merged at,
+// and no chain steps onto a pull request so read. So #51 is Not judged at every pass, as it is
+// once the row is closed, with one read of #50 over REST and no retry: the window asks GitHub
+// nothing more of a pull request it holds no approval or queue place of. The record ends only on
+// an event newer than the read that says the pull request is open (reopened), and #51 then lands
+// through #50 again. Three events keep it: a late one older than the read that says open (a label
+// applied before the merge), one newer than the read that says closed (a label applied after the
+// merge), and one that says open with no time to order it by.
+func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		set  func(*windowTestGitHub)
+	}{
+		{"a 403 that is no rate limit", func(g *windowTestGitHub) { g.restForbidden = true }},
+		{"no such pull request", func(g *windowTestGitHub) { delete(g.rest, 50) }},
+		{"a server error", func(g *windowTestGitHub) { g.restRefused = true }},
+		{"an answer that it is open", func(g *windowTestGitHub) {
+			g.rest[50] = windowRESTPullAt(50, "LINK-1: the work", "main", "head-50")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake, upper := seedStackedLayers(t)
+			ctx := t.Context()
+			merged := windowTestPull(50, "main")
+			merged["state"], merged["updatedAt"] = "MERGED", "2026-03-01T00:00:00Z"
+			rest := windowRESTPullAt(50, "LINK-1: the work", "main", "head-50")
+			rest["state"], rest["merged"], rest["merged_at"], rest["merge_commit_sha"] = "closed", true, "2026-03-01T00:00:00Z", "merge-50"
+			fake.mu.Lock()
+			fake.pulls, fake.direct[50], fake.rest[50] = []map[string]any{upper}, merged, rest
+			row.set(fake)
+			fake.mu.Unlock()
+			// Each step reports the verdicts, the selection, the row and the reads together, so a
+			// failure shows the window's judgement beside the row that caused it.
+			judge := func(step string, verdicts map[string]string, selection []int) {
+				t.Helper()
+				if got := windowVerdicts(t, ctx, r.pool); !maps.Equal(got, verdicts) {
+					t.Errorf("%s: the window judges %v, want %v", step, got, verdicts)
+				}
+				if got := windowSelection(t, ctx, r.pool); !slices.Equal(got, selection) {
+					t.Errorf("%s: ReadWindow answers %v, want %v", step, got, selection)
+				}
+				if got := readHead(t, ctx, r.pool, "acme/widgets", 50); got.State != "open" {
+					t.Errorf("%s: #50's head row is %s, want open: no read of GitHub settled it", step, got.State)
+				}
+				if got, want := windowRESTReads(fake), map[string]int{"acme/widgets#50": 1}; !maps.Equal(got, want) {
+					t.Errorf("%s: the window read %v over REST, want %v: one read, no retry", step, got, want)
+				}
+				if t.Failed() {
+					t.FailNow()
+				}
+			}
+			unjudged := map[string]string{"head-51": "failure Not judged: the stack of #51"}
+			for pass := range 2 {
+				step := fmt.Sprintf("pass %d after #50 merged", pass+1)
+				if err := r.Pass(ctx); err != nil {
+					t.Fatalf("%s: %v", step, err)
+				}
+				judge(step, unjudged, []int{51})
+			}
+			for _, kept := range []struct {
+				step    string
+				payload map[string]any
+			}{
+				{"after a late event older than the read that says #50 is open", map[string]any{"kind": "pr", "action": "labeled",
+					"number": "50", "head_sha": "head-50", "base_ref": "main", "state": "open", "updated_at": "2026-02-01T00:00:00Z"}},
+				{"after an event newer than the read that says #50 is closed", map[string]any{"kind": "pr", "action": "labeled",
+					"number": "50", "head_sha": "head-50", "base_ref": "main", "state": "closed", "updated_at": "2026-03-01T12:00:00Z"}},
+				{"after an event at the same time that says #50 is open", map[string]any{"kind": "pr", "action": "labeled",
+					"number": "50", "head_sha": "head-50", "base_ref": "main", "state": "open", "updated_at": "2026-03-01T12:00:00Z"}},
+				{"after an event with no time that says #50 is open", map[string]any{"kind": "pr", "action": "labeled",
+					"number": "50", "head_sha": "head-50", "base_ref": "main", "state": "open"}},
+			} {
+				recordWindowPayload(t, ctx, r.pool, kept.payload)
+				judge(kept.step, unjudged, []int{51})
+			}
+			recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "reopened", "number": "50",
+				"head_sha": "head-50", "base_ref": "main", "state": "open", "draft": "false", "updated_at": "2026-03-02T00:00:00Z"})
+			judge("after an event newer than the read that says #50 is open again", map[string]string{"head-51": windowFree(51)}, []int{50, 51})
+		})
+	}
+}

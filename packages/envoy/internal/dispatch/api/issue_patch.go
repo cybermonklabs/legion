@@ -1097,6 +1097,20 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			}
 		}
 	}
+	if input.ExternalLinks != nil {
+		// The merge window's reads that the change of links owes commit with it
+		// (delivery.Attributor.QueueLinkedReads), so a process that dies after the commit leaves
+		// them owed. Last in the batch: the statement reads the head rows without a lock and locks
+		// only its own rows, so the write takes no head row and no owner for it.
+		if changed := changedLinkURLs(before.ExternalLinks, after.ExternalLinks); len(changed) > 0 {
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				s.deps.Attributor.QueueLinkedReads(b, changed)
+				return nil
+			}); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+	}
 	if err := ledger.Commit(ctx); err != nil {
 		return issueWriteResult{}, err
 	}
@@ -1402,10 +1416,12 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 
 // leaveRelinkedHeadsUnread leaves unread the head row of each pull request whose URL a committed
 // write added to an issue's links or removed from them (delivery.Attributor.LeaveLinkedHeadsUnread):
-// a link is the first source of a pull request's attribution, no GitHub event reports one, and the
-// delivery reconcile reads no row a read has stamped, so its next pass reads each such row once and
-// judges it with the links as they now stand. A failure is logged rather than answered, since the
-// write has committed; the link then reaches the row at the pull request's next event.
+// a link is the first source of a pull request's attribution, no GitHub event reports one, and no
+// read reaches a row a read has stamped. The delivery reconcile's next pass reads every row so
+// marked, and judges it with the links as they now stand. The merge window's read of such a pull
+// request does not hang on this: the write's transaction owed it
+// (delivery.Attributor.QueueLinkedReads). A failure is logged rather than answered, since the write
+// has committed; the link then reaches the row at the pull request's next event.
 func (s *server) leaveRelinkedHeadsUnread(ctx context.Context, before, after []model.ExternalLink) {
 	changed := changedLinkURLs(before, after)
 	if len(changed) == 0 {

@@ -38,6 +38,9 @@ func approvalReadiness(pr PullRequest, required []string) Readiness {
 	if slices.Contains(pr.Unread, UnreadReviews) {
 		return Readiness{Unread: fmt.Sprintf("the reviews of #%d", pr.Number)}
 	}
+	if slices.Contains(pr.Unread, UnreadCarry) {
+		return Readiness{Unread: fmt.Sprintf("the approval carry of #%d", pr.Number)}
+	}
 	var approved string
 	for _, a := range pr.Approvals {
 		if a.Commit == pr.Head || pr.CarriedFrom[a.Commit] {

@@ -211,6 +211,12 @@ type CIObservation struct {
 //
 // A check suite the verdict App created (VerdictAppsOwnSuite) maps to nothing, in every action,
 // and the listener logs a line for each one left out, a requested suite's too.
+//
+// A check suite whose App cannot hold a head (GithubSuiteCanHold) maps to nothing too, whatever
+// the verdict App setting, and the listener logs a line for each one it leaves out. The App
+// is the body's check_suite.app.id, which the delivery's signature covers; the delivery's target
+// headers, which it does not, choose nothing here. Each check run maps whatever its App, the merge
+// window's `merge-window` run included.
 func GithubCIObservations(event string, body map[string]any, verdictAppID string) []CIObservation {
 	numbers := githubCIPullRequests(event, body)
 	if len(numbers) == 0 {
@@ -240,6 +246,11 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 		case "requested", "rerequested":
 			return nil
 		}
+		if !GithubSuiteCanHold(obs.AppID) {
+			log.Printf("ci: left out a check suite whose App cannot hold a head suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+				obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
+			return nil
+		}
 	}
 	out := make([]CIObservation, 0, len(numbers))
 	for _, number := range numbers {
@@ -255,6 +266,23 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 // verdict App id nothing is the App's own.
 func VerdictAppsOwnSuite(observation CIObservation, verdictAppID string) bool {
 	return verdictAppID != "" && observation.CheckName == "" && observation.AppID == verdictAppID
+}
+
+// GithubActionsAppID is the id of the GitHub App GitHub Actions runs as (15368), the same on every
+// repository. An Actions suite that is not completed holds its head, run or none (cistore's
+// suiteHolds).
+const GithubActionsAppID = "15368"
+
+// GithubSuiteCanHold reports whether a check suite of the App appID can hold a head: GitHub
+// Actions' (GithubActionsAppID), or a suite that names no App, which may be Actions'. Both writers
+// of the CI record, the listener's webhook route (GithubCIObservations) and Dispatch's CI
+// reconcile, record only such suites, and cistore's suiteHolds holds a head only on one of them
+// that is not completed. Another App's suite is no CI result of the head: GitHub creates one for
+// each App that may write checks, on every push, and the merge window's App completes its own
+// when it posts its run. Recorded, that suite would change a settled record, re-arm it, and
+// publish the head a second time. Every check run is recorded whatever its App.
+func GithubSuiteCanHold(appID string) bool {
+	return appID == "" || appID == GithubActionsAppID
 }
 
 // IsGithubAppID reports whether id is a GitHub App's id as GitHub's JSON gives it and an

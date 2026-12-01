@@ -1,0 +1,28 @@
+-- 20261129143843_merge_window_verdicts.up.sql
+--
+-- The merge window's posted verdicts: the merge-window check run Dispatch last posted to each
+-- head, which the window's evaluator compares a new verdict with.
+--   repo            the repository, as DISPATCH_MERGE_WINDOW_REPOS names it.
+--   head_sha        the commit the check run is on.
+--   check_run_id    GitHub's id of the run, which a summary-only change patches.
+--   conclusion      success or failure.
+--   title           the run's title.
+--   summary_sha256  the hex SHA-256 of the run's summary.
+--   posted_at       when GitHub answered the create or the patch that wrote the row.
+--
+-- A row is written only once GitHub has answered, so it never names a run GitHub does not hold.
+-- No trigger: the evaluator writes it, and a notify would wake the evaluator for its own write.
+--
+-- A new table: nothing existing is read, locked or rewritten, and the release before this one
+-- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
+-- migrations"). The census answers 0.
+create table merge_window_verdicts (
+    repo text not null,
+    head_sha text not null,
+    check_run_id bigint not null,
+    conclusion text not null check (conclusion in ('success', 'failure')),
+    title text not null,
+    summary_sha256 text not null,
+    posted_at timestamptz not null,
+    primary key (repo, head_sha)
+);

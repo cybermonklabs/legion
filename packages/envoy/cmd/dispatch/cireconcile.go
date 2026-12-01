@@ -33,7 +33,8 @@ func reviewerAppID(env settingValues) (string, error) {
 
 // verdictAppID is DISPATCH_VERDICT_APP_ID as a reconcile pass takes it (appIDSetting), the App
 // whose check suites the pass leaves out of the record (contracts.VerdictAppsOwnSuite). Unset it
-// is empty, and the pass records every App's completed suite.
+// is empty. Either way the pass records only the completed suites whose App can hold a head,
+// GitHub Actions' or one naming no App (contracts.GithubSuiteCanHold).
 func verdictAppID(env settingValues) (string, error) {
 	return appIDSetting(env, "DISPATCH_VERDICT_APP_ID", "the verdict App's numeric ID")
 }
