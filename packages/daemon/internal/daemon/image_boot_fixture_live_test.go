@@ -40,6 +40,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -244,6 +245,46 @@ func (w *statusWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
+func (f *imageBootFixture) serveEnvoy(w http.ResponseWriter, r *http.Request) {
+	recorded := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+	f.notices.ServeHTTP(recorded, r)
+	role, rolePath := strings.CutPrefix(r.URL.Path, "/v1/roles/")
+	modeled := r.Method == http.MethodGet && rolePath && role != "" ||
+		r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish"
+	f.record("envoy", r, recorded.status, modeled)
+}
+
+func TestTheImageBootFixtureRejectsUnmodeledEnvoyRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		method     string
+		path       string
+		unexpected bool
+	}{
+		{name: "unclaimed role is modeled", method: http.MethodGet, path: "/v1/roles/absent"},
+		{name: "unsupported path", method: http.MethodGet, path: "/v1/unknown", unexpected: true},
+		{name: "unsupported method", method: http.MethodDelete, path: "/v1/roles/absent", unexpected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests, err := os.Create(filepath.Join(t.TempDir(), "requests.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = requests.Close() })
+			f := &imageBootFixture{t: t, requests: requests, notices: newNoticeListener()}
+			r := httptest.NewRequest(tc.method, tc.path, nil)
+			w := httptest.NewRecorder()
+			f.serveEnvoy(w, r)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("response status = %d, want 404", w.Code)
+			}
+			if got := len(f.unexpected) != 0; got != tc.unexpected {
+				t.Errorf("unexpected request = %t, want %t: %v", got, tc.unexpected, f.unexpected)
+			}
+		})
+	}
+}
+
 // serve starts the three stand-ins, the stream the daemon's intake consumes, the run's TLS
 // authority and the daemon's configuration, and writes out/fixtures-ready.json.
 func (f *imageBootFixture) serve() {
@@ -264,11 +305,7 @@ func (f *imageBootFixture) serve() {
 		f.board.ServeHTTP(recorded, r)
 		f.record("dispatch", r, recorded.status, recorded.status < http.StatusInternalServerError)
 	})
-	envoy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		recorded := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		f.notices.ServeHTTP(recorded, r)
-		f.record("envoy", r, recorded.status, true)
-	})
+	envoy := http.HandlerFunc(f.serveEnvoy)
 	f.listen(imageBootDispatchPort, dispatch, nil)
 	f.listen(imageBootEnvoyPort, envoy, nil)
 	f.listen(imageBootGitHubPort, http.HandlerFunc(f.github), f.tlsConfig())
