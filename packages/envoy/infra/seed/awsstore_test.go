@@ -48,9 +48,9 @@ func TestAWSConfigReachesTheEndpointAndLogsNothing(t *testing.T) {
 func TestAWSCheck(t *testing.T) {
 	// Python's str of the datetime boto3 parses DeletedDate into, in the machine's zone: botocore
 	// 1.40.61's parse_timestamp under TZ=America/Los_Angeles gave these two for these epochs.
-	zone := time.Local
-	time.Local = time.FixedZone("PDT", -7*60*60)
-	t.Cleanup(func() { time.Local = zone })
+	zone := deletionZone
+	deletionZone = time.FixedZone("PDT", -7*60*60)
+	t.Cleanup(func() { deletionZone = zone })
 	seedValue, _ := testnats.User(t)
 	rows := []struct {
 		name  string
@@ -163,9 +163,9 @@ func TestAWSOverlappingGenerateRunsLeaveTheFirstSeedServed(t *testing.T) {
 // AWSCURRENT; GetSecretValue's ResourceNotFoundException matches ErrNotServed; and a failure names
 // the call, the secret and the AWS error code.
 func TestAWSStoreAnswersFromTheCallItMakes(t *testing.T) {
-	zone := time.Local
-	time.Local = time.UTC
-	t.Cleanup(func() { time.Local = zone })
+	zone := deletionZone
+	deletionZone = time.UTC
+	t.Cleanup(func() { deletionZone = zone })
 	seedValue, _ := testnats.User(t)
 	ctx := context.Background()
 	describe := func(s Store) (any, error) { return s.Describe(ctx, awsSecret) }

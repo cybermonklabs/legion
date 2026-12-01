@@ -174,6 +174,12 @@ func existing(d Description, name string) error {
 	return nil
 }
 
+// deletionZone is the zone check prints a deletion date in: the machine's, as botocore's
+// parse_timestamp gives boto3 a DeletedDate. A test changes this variable and never time.Local,
+// which other goroutines of the process read: nats-server's process-stats timer and the gRPC
+// client's.
+var deletionZone = time.Local
+
 // pythonDate is t in loc as Python's str prints a datetime: microseconds only when there are some,
 // then the offset as ±hh:mm. check prints a deletion date in this form.
 func pythonDate(t time.Time, loc *time.Location) string {
