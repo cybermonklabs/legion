@@ -7030,8 +7030,10 @@ Each item below names a path with its method and identity, then its purpose.
   `replaced_session` names the original recipient when the listener confirms the handover and the session still holds the role.
   The attempt's `session_id` remains the original recipient.
   Historical reads and reads without a proven session leave out `replaced_session`.
-  The read returns `503 ENVOY_UNAVAILABLE` while Dispatch records the attempt, the role moves, or the listener cannot confirm the handover.
-  The controller retries without treating this answer as a refusal of the delivery.
+  While Dispatch records the attempt or the listener settles the handover, the read returns `503 ENVOY_UNAVAILABLE`.
+  This answer also covers an unavailable listener.
+  The controller retries without refusing the delivery.
+  A known principal mismatch or a listener that lacks the successor endpoint returns the comment without `replaced_session`.
   Every comment a route or event returns carries `reply_block` (`{node, ref, block_id, text, removed}`), the block of the comment it answers, `null` when it names none:
   `text` the block's text cut to at most 480 characters, and earlier where a reference would cross the cut, its last text once removed, and `removed` true while the comment's current revision no longer holds it.
   `reply_block` also carries `quote` and `occurrence` as the reply stored them, and neither where the reply stored none.
