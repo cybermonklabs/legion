@@ -12,8 +12,6 @@ package api
 // result shares. Each result is a new row of spec_check_results, which nothing updates or deletes.
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -23,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
@@ -97,7 +94,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	// its numbers and its workflow's path are read off it, never parsed again here.
 	project := r.PathValue("key")
 	ctx := r.Context()
-	isDefault, err := s.isProjectsDefaultRepository(ctx, project, run.Repository)
+	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, s.deps.Renames, project, run.Repository)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -202,28 +199,6 @@ func validSpecCheckResultInput(input specCheckResultInput, body []byte) error {
 	return nil
 }
 
-// isProjectsDefaultRepository answers whether repository, the repository GitHub names a run by,
-// is the default repository of project (projects.default_repo), the one repository Dispatch gives
-// a project: a project has one or none (project_default_repository.go), so a project with none is
-// the project of no run. The stored default is read under the name its repository is called today
-// (refs.CanonicalRepoSQL over the column and Deps.Renames), as PUT
-// /api/v1/projects/{key}/default-repository stores the default, so a default that a build before
-// this one stored under a name its repository was renamed away from is still the run's
-// repository. The run's repository is compared as the broker authenticated it and never renamed:
-// GitHub names a renamed repository's runs by its new name, so a run named by an old name is a run
-// of a repository made under that name since the rename, which is not the project's. GitHub spells
-// a repository as its owner does and Dispatch stores the default lowercased (parseIssueRepo), so
-// both sides are compared lowercased, as every comparison of a repository is.
-func (s *server) isProjectsDefaultRepository(ctx context.Context, project, repository string) (bool, error) {
-	var isDefault bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
-		select exists (select 1 from projects where key = $1 and lower(`+refs.CanonicalRepoSQL(s.deps.Renames, "default_repo")+`) = lower($2))`,
-		project, repository).Scan(&isDefault); err != nil {
-		return false, fmt.Errorf("read whether %s is the default repository of %s: %w", repository, project, err)
-	}
-	return isDefault, nil
-}
-
 // githubReadRefusal is the refusal of a result whose read of what, GitHub's, failed with err.
 // GitHub's 403 or 404 (githubapp.ErrRepositoryUnreadable) refuses Dispatch the read for good, so
 // a write again is answered the same: the final refusal notShown, saying why the result needs
@@ -273,32 +248,10 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "commit is the 40-character lowercase hex commit whose results to read")
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		select id::text, seq, attestation from spec_check_results
-		where project_key = $1 and commit_sha = $2 and ($3 = '' or check_id = $3)
-		order by seq desc`, r.PathValue("key"), commit, check)
+	results, err := specresults.Results(r.Context(), s.deps.Store.Pool, r.PathValue("key"), commit, check)
 	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read spec check results: %w", err))
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer rows.Close()
-	answer := specCheckResults{Results: []model.SpecCheckResult{}}
-	for rows.Next() {
-		result := model.SpecCheckResult{Kind: model.SpecCheckResultKindRun}
-		var stored []byte
-		if err := rows.Scan(&result.ID, &result.Seq, &stored); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read a spec check result: %w", err))
-			return
-		}
-		if err := json.Unmarshal(stored, &result.Attestation); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("decode a stored spec check result: %w", err))
-			return
-		}
-		answer.Results = append(answer.Results, result)
-	}
-	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read spec check results: %w", err))
-		return
-	}
-	WriteJSON(w, http.StatusOK, answer)
+	WriteJSON(w, http.StatusOK, specCheckResults{Results: results})
 }
