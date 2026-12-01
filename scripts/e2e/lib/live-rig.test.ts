@@ -15,14 +15,17 @@ import {
   scriptFunctions,
 } from "./script-functions";
 
-// lib/live-rig.sh's three reads that decide a rig run before its driver runs, each taken from the
+// lib/live-rig.sh's three reads that decide a rig run, and its EXIT trap, each taken from the
 // library by name and run under the entry scripts' `set -euo pipefail`: live_rig_model, the model
 // a proof's panes take and the inputs it refuses with exit 2; live_rig_fetch_source and
 // live_rig_fetch, where a pinned commit is fetched from and that a fetch from the checkout leaves
-// the checkout's git as it was; and live_rig_leftovers, the teardown's read of the processes that
-// carry the run's mark (marked_processes, lib/process-tree.sh). The fetch rows read a scratch
-// repository of their own, and none reaches the network: the public repository's row only reads
-// what live_rig_fetch_source prints.
+// the checkout's git as it was; live_rig_leftovers, the teardown's read of the processes that
+// carry the run's mark (marked_processes, lib/process-tree.sh); and live_rig_cleanup, the EXIT
+// trap, with lib/process-tree.sh and lib/run-verdict.sh sourced and its shell the leader of a
+// session of its own (`setsid --wait`), which ends every marked process, one of the shell's own
+// process group among them, and prints the run's last line though that group is sent SIGHUP in
+// its sweep. The fetch rows read a scratch repository of their own, and none reaches the network:
+// the public repository's row only reads what live_rig_fetch_source prints.
 
 const lib = join(import.meta.dir, "live-rig.sh");
 const processTree = join(import.meta.dir, "process-tree.sh");
@@ -35,9 +38,10 @@ const assigned = scriptAssignments(lib);
 const waits = rowWaits(libRowBoundMs);
 const scratch = temporaryDirectories("live-rig-test");
 // perl: the row that starts a process starts it in a group of its own (ownGroup, lib/own-group.ts).
+const host = hostGate({ programs: ["bash", "git", "perl", "sleep"] });
 // setsid: the EXIT trap's row runs its shell as the leader of a session of its own, as an agent's
 // bash tool runs an entry script in an issue pod.
-const host = hostGate({ programs: ["bash", "git", "perl", "setsid", "sleep"] });
+const session = hostGate({ programs: ["setsid"] });
 
 /** Runs BODY under the entry scripts' options with the functions NAMES of live-rig.sh above it
  * and, when SOURCES is given, those libraries sourced first, in an environment of PATH and ENV
@@ -315,48 +319,79 @@ host.describe("live_rig_cleanup, the run's EXIT trap", () => {
   // it ends by a signal: one in the run's own process group, as the driver and the nats-server it
   // starts are, which here ignores SIGHUP as the nats-server does (a reload), and one in a group
   // of its own, as each pane is. The shell is the leader of a session of its own, as an agent's
-  // bash tool runs live-rig-smoke.sh in an issue pod. There, a SIGTERM to the script while its
-  // proof ran ended the script with SIGHUP inside this sweep (exit 129, no last line) and left the
-  // nats-server and both panes' shims and Oh My Pis running.
-  test("ends every marked process, one of the run's own process group among them, and prints the run's last line", async () => {
-    const dir = scratch();
-    const work = join(dir, "work");
-    mkdirSync(work);
-    const body = `export LEGION_E2E_RUN=$WORK
+  // bash tool runs live-rig-smoke.sh in an issue pod, so its group is orphaned. An issue pod's
+  // kernel sends that group SIGHUP and then SIGCONT when the sweep's next read exits after a
+  // SIGSTOP (live_rig_cleanup's comment), and Linux, CI's kernel, sends nothing then, so the row
+  // sends them itself, on every run and on any kernel: its `kill`, a function over the builtin
+  // that freeze_if and stop_tree call by name, sends them to the shell's group (`kill 0`) right
+  // after each SIGSTOP of a process of that group. It reads the process's group before the stop,
+  // so no read of its own exits while that process is stopped. A watcher that read the process's
+  // state could miss a stop that the sweep turns into a kill within a millisecond. The sweep reads
+  // a proc root of the row's own processes (lib/proc-root.ts), which the shell makes with one
+  // `ln -s` an entry.
+  session.test(
+    "ends every marked process, one of the run's own process group among them, and prints the run's last line",
+    async () => {
+      const dir = scratch();
+      const work = join(dir, "work");
+      mkdirSync(work);
+      const body = `export LEGION_E2E_RUN=$WORK
 work=$WORK evidence=$EVIDENCE proof_label='live rig cleanup' check=proof started=$SECONDS
+shell_group=$(proc_group "$$")
+kill() {
+  local group=
+  [ "$1" != -STOP ] || group=$(proc_group "$2")
+  builtin kill "$@" || return
+  [ -n "$group" ] && [ "$group" = "$shell_group" ] || return 0
+  echo "sent the shell's group SIGHUP and SIGCONT after stopping $2"
+  builtin kill -HUP 0
+  builtin kill -CONT 0
+}
 ( trap '' HUP; exec sleep 600 ) </dev/null >/dev/null 2>&1 {harness_stderr}>&- &
 echo "group $!"
 setsid sleep 600 </dev/null >/dev/null 2>&1 {harness_stderr}>&- &
 echo "own $!"
+mkdir "$PROCROOT"
+ln -s "/proc/$$" "$PROCROOT/$$"
 for pid in $(jobs -p); do
-  for _ in $(seq 200); do
+  ln -s "/proc/$pid" "$PROCROOT/$pid"
+  for try in $(seq 200); do
     environ=$(tr '\\0' '\\n' <"/proc/$pid/environ" 2>/dev/null) || environ=
     [[ $'\\n'$environ$'\\n' == *$'\\n'"LEGION_E2E_RUN=$WORK"$'\\n'* ]] && break
+    [ "$try" -lt 200 ] || { echo "no mark on $pid" >&2; exit 1; }
     sleep 0.05
   done
 done
+proc_root=$PROCROOT
 live_rig_cleanup`;
-    const run = harness(
-      ["live_rig_cleanup"],
-      body,
-      { WORK: work, EVIDENCE: dir },
-      [processTree, runVerdict],
-      ["setsid", "--wait"]
-    );
-    const pids = [...run.out.matchAll(/^(?:group|own) (\d+)$/gm)].map((found) => Number(found[1]));
-    try {
-      expect(pids).toHaveLength(2);
-      expect(run.err).toContain("live rig cleanup e2e: FAIL at proof after ");
-      for (const pid of pids)
-        await untilGone(pid, "a marked process the EXIT trap swept", waits.end());
-    } finally {
-      for (const pid of pids) {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {
-          // ended already
+      const run = harness(
+        ["live_rig_cleanup"],
+        body,
+        { WORK: work, EVIDENCE: dir, PROCROOT: join(dir, "proc") },
+        [processTree, runVerdict],
+        ["setsid", "--wait"]
+      );
+      const pids = [...run.out.matchAll(/^(?:group|own) (\d+)$/gm)].map((found) =>
+        Number(found[1])
+      );
+      try {
+        expect(pids).toHaveLength(2);
+        expect(run.err).toContain("live rig cleanup e2e: FAIL at proof after ");
+        // The row's SIGHUP reached the shell's group inside the sweep, and the line above came after.
+        expect(run.out).toContain(
+          `sent the shell's group SIGHUP and SIGCONT after stopping ${pids[0]}\n`
+        );
+        for (const pid of pids)
+          await untilGone(pid, "a marked process the EXIT trap swept", waits.end());
+      } finally {
+        for (const pid of pids) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // ended already
+          }
         }
       }
     }
-  });
+  );
 });
