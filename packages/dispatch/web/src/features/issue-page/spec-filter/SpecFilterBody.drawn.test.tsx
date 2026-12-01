@@ -861,18 +861,17 @@ test("a cell whose group is headed by its question draws the question's first se
 });
 
 /** `ref`'s tie as `shaped` makes it, made at `created`, whose far end - the statement - last
- *  changed at `changed`. */
-function tieChangedAt(ref: string, created: string, changed: string | null): DecisionLink {
-  const tie = shaped(ref);
-  return { ...tie, created_at: created, to: { ...tie.to, changed_at: changed } };
+ *  changed its text at `changed` (`text_changed_at`). */
+function tieChangedAt(ref: string, created: string, changed: string): DecisionLink {
+  return { ...shaped(ref), created_at: created, text_changed_at: changed };
 }
 
 // R5: where a statement's words changed after the tie that names its decision, its because line
-// says "Changed since": the tie's far end's `changed_at` is later than the tie's `created_at`,
-// both of today's decisions read, read as the times they name. A statement the decision named
-// after its last change says nothing of it, and so does r3, whose two times would order the
-// other way read as text: its far end changed 0.12 s past the second, before the tie made
-// 0.123456 s past it, though "…00.12Z" sorts after "…00.123456Z".
+// says "Changed since": the time the tie's far end's text last changed (`text_changed_at`) is
+// later than the tie's `created_at`, both of today's decisions read, read as the times they name.
+// A statement the decision named after its last change says nothing of it, and so does r3, whose
+// two times would order the other way read as text: its text changed 0.12 s past the second,
+// before the tie made 0.123456 s past it, though "…00.12Z" sorts after "…00.123456Z".
 test("a statement changed after its tie says Changed since", () => {
   const { read, view } = drawBody(
     issueTree([statement("r1"), statement("r2"), statement("r3"), decisionNode("d1")]),
