@@ -92,7 +92,11 @@ type Runtime struct {
 	natsURLs                       []string
 	tools                          Tools
 	pod                            Pod
-	roleConfigFiles                map[claim.Role][]string
+	// deploymentApps is the App each role the deployment defines acts as (Options.DeploymentApps),
+	// which a pod's Apps are read over (podAppRoles), set once in configureProber and only read
+	// after.
+	deploymentApps  appauth.DeploymentApps
+	roleConfigFiles map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
 	// same order: the union every reader that holds a pod or the deployment and no tree takes,
@@ -117,7 +121,7 @@ type Runtime struct {
 	probeInterval           time.Duration
 	slowCommandTimeout      time.Duration
 	tokens                  ProvisionTokens
-	gitHubCredential        runtime.GitHubCredential
+	newGitHubBundles        func() *appauth.Bundles
 	controllerCredential    runtime.ControllerCredential
 	gitHubDirs              func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	store                   Store
@@ -326,8 +330,8 @@ func checkSupervision(opts Options) error {
 	switch {
 	case opts.Tokens == nil:
 		return refuse("no provisioning token source")
-	case opts.GitHubCredential == nil:
-		return refuse("no github credential function for the roles' gh files")
+	case opts.GitHubBundles == nil:
+		return refuse("no github bundle source for the roles' gh files")
 	case opts.ControllerCredential == nil:
 		return refuse("no github credential function for the controller's gh files")
 	case opts.GitHubDirs == nil:
@@ -494,7 +498,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
-		pod: opts.Pod, roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
+		pod: opts.Pod, deploymentApps: opts.DeploymentApps,
+		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
 		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels), controllerWatchedWorkflows: watchedWorkflowsValue(opts.ControllerWatchedWorkflows),
@@ -505,7 +510,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		testPostgres: opts.TestPostgres, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
 		memoryGuard: opts.MemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
-		tokens: opts.Tokens, gitHubCredential: opts.GitHubCredential, controllerCredential: opts.ControllerCredential,
+		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
