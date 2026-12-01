@@ -154,12 +154,6 @@ LISTED = [
     ("dispatch_two_builds_go", "packages/contracts/src", ("dispatch_two_builds_go",),
      "the step's cmd/dispatch/twobuild_cli_test.go runs `bun packages/envoy-client/bin/dispatch.ts`, which loads "
      "the contracts modules that entry's bundle loads and no other"),
-    # The API race job reaches packages/contracts through the same dispatch command, which its
-    # TestAReadingIsAChildNodeOfTheDecisionItReads runs and BUNDLES builds for it.
-    ("envoy_go_race_api", "packages/contracts/src", ("envoy_go_race_api",),
-     "the job's internal/dispatch/api/decision_entries_test.go (runDispatchCLI) runs "
-     "`bun packages/envoy-client/bin/dispatch.ts`, which loads the contracts modules that entry's bundle loads and "
-     "no other"),
     # The two-build job runs that Go step and a browser half, which is dispatch_browser's case: it
     # builds the SPA from packages/dispatch and runs the Playwright config and the e2e helpers of
     # packages/dispatch/e2e (`build:web`, then `e2e:multiprocess:run -- cross-build.multiprocess`),

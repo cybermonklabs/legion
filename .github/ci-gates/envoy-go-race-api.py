@@ -8,10 +8,12 @@ ENVOY_GO_RACE_API_FILE = job_file("envoy-go-race-api")
 # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
 # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun, so
 # the legs job installs Bun and the workspace, and reads bin/dispatch.ts and its imports:
-# envoy-client's sources and broker-client's with them, which are reads here, and some of
-# contracts' modules, which are not: ci_ts_programs.py's BUNDLES builds that entry for this
-# filter too, and its LISTED row adds the contracts modules the bundle loads to the filter the
-# changes job computes, as it does for dispatch_two_builds_go's.
+# envoy-client's sources, broker-client's and contracts' with them, which are reads here.
+# ci_ts_programs.py's BUNDLES builds that entry for this filter too, which holds the filter to
+# every file the bundle loads. No LISTED row lists the contracts modules it loads: the package's
+# no_reach_test.go reads contracts' dispatch-api modules (its //ci:reads line), and a listed
+# block is the only read of its tree a filter may hold (check-ts-filters.sh), so this filter
+# reads contracts' sources whole, as broker-client's does.
 GATE = gate("envoy_go_race_api", "envoy-go-race-api", runs=[ceiling_run(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE)], exact=[
     pinned_step(RACE_API_LEGS_JOB, RACE_API.step, ENVOY, RACE_API_SCRIPT, [
         (ENVOY, race_pkgs(RACE_API),
@@ -25,6 +27,8 @@ GATE = gate("envoy_go_race_api", "envoy-go-race-api", runs=[ceiling_run(RACE_API
     ("packages/envoy-client/bin/dispatch.ts",
      f"{ENVOY}/internal/dispatch/api/decision_entries_test.go's runDispatchCLI runs "
      "`bun ../../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command"),
+    (CONTRACTS_SRC, "packages/envoy-client/bin/dispatch.ts, which "
+     f"{ENVOY}/internal/dispatch/api/decision_entries_test.go's runDispatchCLI runs, imports @legion/contracts"),
 ) + envoy_client_dep(f"packages/envoy-client/bin/dispatch.ts, which {ENVOY}/internal/dispatch/api/decision_entries_test.go's "
                      "runDispatchCLI runs, imports src/dispatch-cli.ts")
   + ceiling_reads(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE) + service_settings_reads(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE)
