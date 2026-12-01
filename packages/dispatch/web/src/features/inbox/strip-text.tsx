@@ -2,8 +2,12 @@ import type { ReactNode } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
 
-/** A wrapping line that clips every item that does not fit on its first line. */
-export const stripTextLine = "flex h-[1lh] flex-wrap content-start overflow-hidden";
+/** A wrapping line that clips every item that does not fit on its first line. It wraps upward
+ *  (`flex-wrap-reverse`, packed at its foot), so a hidden line's box stands above the first line,
+ *  inside the strip's own 44 px, rather than below it: a box below reached past the strip's foot,
+ *  where the phone's rows count what holds still (builds Job e2e-rows-dzcwv, `inbox-phone.e2e.ts`:
+ *  52 px held still beside a 44 px strip). */
+export const stripTextLine = "flex h-[1lh] flex-wrap-reverse content-start overflow-hidden";
 
 /** A sizing copy that supplies width without adding text to the label. */
 export function StripMeasure({ className, text }: { className: string; text: string }): ReactNode {
