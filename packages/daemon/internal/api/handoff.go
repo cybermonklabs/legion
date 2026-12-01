@@ -900,10 +900,11 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 // (servedRetroRun), as intake.RetroReport: the rating of the plan the run ran, and nothing else.
 // That retro is the one Legion runs after the close of the issue's run, or the retro beside the
 // merge, which the pass of its task's last step gives the implementer while issue, the record as
-// the route read it, stands in merging, and which goes on after the merge closes it. Every refusal
-// below is written before the fact is applied — the apply marks the event processed before any
-// handler runs (intake.ApplyFact) — so a refused report changes nothing, leaves the retro open,
-// and the report sent again, corrected, is recorded:
+// the route read it, stands in merging, which goes on while a failed merger's claim holds the issue
+// from merging and after the merge closes it. Each refusal names it as retroName does, by where
+// issue stands. Every refusal below is written before the fact is applied — the apply marks the
+// event processed before any handler runs (intake.ApplyFact) — so a refused report changes
+// nothing, leaves the retro open, and the report sent again, corrected, is recorded:
 //
 //   - RETRO_NOT_OPEN: the issue holds no retro after a close of that run — none was opened, or a
 //     later run's replaced it — or that retro ended at its 24-hour bound
@@ -920,14 +921,18 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 //     required whatever contract the caller's plugin declared: a plugin from before the rating
 //     sends no report of a retro after a close, and that retro ends at its bound.
 //   - RETRO_COMMIT_UNEXPECTED: a commit on the report of a retro whose issue is out of the
-//     workflow, the retro after a close, which pushes nothing. The report of a retro whose issue
-//     is still in the workflow, the retro beside the merge, is taken with a commit or without
-//     one, and the commit is recorded nowhere: a plugin of the release before reads the
-//     implementer in merging as in its retro and attaches the `@-` its workspace stands on
-//     (handoff-record.ts completedPhase), and the daemon and the plugins do not deploy together,
-//     so a refusal would end that retro at its bound with no rating.
-//   - HANDOFF_RECORD_MISMATCH: a handoff record, which a retro ends without, as the phase path
-//     refuses one for a phase that ends with none.
+//     workflow, the retro after a close, which pushes nothing.
+//   - HANDOFF_RECORD_MISMATCH: a handoff record on the report of a retro whose issue is out of the
+//     workflow, which a retro ends without, as the phase path refuses one for a phase that ends
+//     with none.
+//
+// The report of a retro whose issue is still in the workflow, the retro beside the merge, is taken
+// with a commit and a handoff record or without them, and neither is recorded anywhere: a plugin
+// of the release before reads the implementer in merging as in its retro and attaches the `@-` its
+// workspace stands on, and reads the implementer held from merging as in implementing and attaches
+// the implement record's handoffId, handoffVersion and head (handoff-record.ts completedPhase). The
+// daemon and the plugins do not deploy together, so a refusal would end that retro at its bound
+// with no rating.
 //
 // The rating is read before the commit and the handoff record because a plugin attaches those two
 // to a call that leaves out the rating (legion-phase-ops.ts completeHandoff takes its step path and
@@ -942,17 +947,18 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 // HANDOFF_ALREADY_RECORDED, and one the workflow refuses under the fact's lock (the retro ended in
 // between, or its agent is another claim) leaves the event unspent.
 func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue record.Issue, retro *record.RunRetro, run uint64, req HandoffCompleteRequest) {
+	name := retroName(issue)
 	if retro == nil || retro.Generation != run || (retro.EndedAt != nil && retro.EndedBy != record.RetroEndReport) {
-		s.writeFailure(w, r, http.StatusConflict, "RETRO_NOT_OPEN", retroNotOpen(grant.Issue, run, retro))
+		s.writeFailure(w, r, http.StatusConflict, "RETRO_NOT_OPEN", retroNotOpen(grant.Issue, run, retro, name))
 		return
 	}
 	if grant.Claim != retro.Agent {
 		s.writeFailure(w, r, http.StatusConflict, "RETRO_AGENT_MISMATCH", fmt.Sprintf(
-			"the retro after the close of %s run %d is the %s's, and this completion is the %s's: only that agent reports it; nothing was recorded",
-			grant.Issue, run, agentRole(retro.Agent), grant.Role))
+			"the %s of %s run %d is the %s's, and this completion is the %s's: only that agent reports it; nothing was recorded",
+			name, grant.Issue, run, agentRole(retro.Agent), grant.Role))
 		return
 	}
-	what := fmt.Sprintf("this report of the retro after the close of %s run %d", grant.Issue, run)
+	what := fmt.Sprintf("this report of the %s of %s run %d", name, grant.Issue, run)
 	if req.Verdict != "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "RETRO_VERDICT_UNEXPECTED", fmt.Sprintf(
 			"%s names verdict %q, and a retro gives none: it rates the plan in planRating and planReason; send it again without the verdict, and nothing was recorded",
@@ -976,12 +982,13 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	if req.Commit != "" && !record.InWorkflow(issue) {
+	afterClose := !record.InWorkflow(issue)
+	if afterClose && req.Commit != "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "RETRO_COMMIT_UNEXPECTED", fmt.Sprintf(
 			"%s names commit %s, and the retro after a close pushes nothing; send it again without the commit, and nothing was recorded", what, req.Commit))
 		return
 	}
-	if req.HandoffID != "" || req.HandoffVersion != 0 {
+	if afterClose && (req.HandoffID != "" || req.HandoffVersion != 0) {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_RECORD_MISMATCH", fmt.Sprintf(
 			"%s names a handoff record, and a retro ends with none: send it again without handoffId and handoffVersion; this completion changed nothing", what))
 		return
@@ -994,7 +1001,7 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 	}
 	if result.Duplicate {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
-			"the report of the retro after the close of %s run %d was already received; this call changed nothing", grant.Issue, run))
+			"the report of the %s of %s run %d was already received; this call changed nothing", name, grant.Issue, run))
 		return
 	}
 	if result.Refusal != nil {
@@ -1004,17 +1011,27 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 }
 
-// retroNotOpen is why a report of the retro after the close of key's run is refused, retro being
-// the newest record of key that holds a retro after a close (nil for none): the issue holds none,
-// the one it holds is another run's, or it ended, by what and how.
-func retroNotOpen(key string, run uint64, retro *record.RunRetro) string {
+// retroName is what a refusal of a report of the retro of no phase of issue, the record as the
+// route read it, calls that retro: the retro beside the merge while issue is in the workflow, and
+// the retro after the close once it has left it.
+func retroName(issue record.Issue) string {
+	if record.InWorkflow(issue) {
+		return "retro beside the merge"
+	}
+	return "retro after the close"
+}
+
+// retroNotOpen is why a report of the retro of no phase of key's run, called name (retroName), is
+// refused, retro being the newest record of key that holds such a retro (nil for none): the issue
+// holds none, the one it holds is another run's, or it ended, by what and how.
+func retroNotOpen(key string, run uint64, retro *record.RunRetro, name string) string {
 	switch {
 	case retro == nil:
-		return fmt.Sprintf("%s holds no retro after a close, and this report is of run %d's; nothing was recorded", key, run)
+		return fmt.Sprintf("%s holds no %s, and this report is of run %d's; nothing was recorded", key, name, run)
 	case retro.Generation != run:
-		return fmt.Sprintf("the retro after the close of %s is run %d's, and this report is of run %d's; nothing was recorded", key, retro.Generation, run)
+		return fmt.Sprintf("the %s of %s is run %d's, and this report is of run %d's; nothing was recorded", name, key, retro.Generation, run)
 	}
-	return fmt.Sprintf("the retro after the close of %s run %d ended %s %s, and takes no report now; nothing was recorded", key, run, retro.Outcome, retro.EndedHow())
+	return fmt.Sprintf("the %s of %s run %d ended %s %s, and takes no report now; nothing was recorded", name, key, run, retro.Outcome, retro.EndedHow())
 }
 
 // doneNotServed is the refusal of a completion of key, a done issue, that names no check with

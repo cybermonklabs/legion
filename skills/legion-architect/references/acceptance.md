@@ -63,9 +63,9 @@ If the pull request merged before its last round, move nothing back. Once the ch
 
 ## After your sign-off
 
-The steps after your acceptance in the task run, and the pass of the last starts the merger and the retro together: the merger merges the last step's head under the repository's rules while the retro runs beside it, and you start none of it.
-A run that started before this release keeps the retro before the merge.
-A person's request after your sign-off is a requirement of this issue: the role that holds the phase makes the `request_backward_move`, never the retro, which moves no work back.
+The steps after your acceptance in the task run, then the merger merges the last step's head under the repository's rules; you start none of it.
+The retro starts with the merger, or before it in a run started before this release, and moves no work back.
+A person's request after your sign-off is a requirement of this issue: the role that holds the phase makes the `request_backward_move`.
 When the merger reports:
 
 - the issue moved back with `request_backward_move`: you start nothing;
@@ -89,7 +89,7 @@ When the merger reports:
 A head that conflicts with its base keeps the issue in its phase.
 Until the task's last step has run, the daemon asks the implementer to merge the base forward only when the next step needs a mergeable head (*The daemon's ask* in `skill://legion-worker/references/conflicts-and-rewrites.md`).
 A conflict it does not act on yet is recorded: the task's steps go on at that head, and a reviewer step's approval of it ends its review round.
-Once every step but yours has run, in `accepting` with no step after yours, the conflict waits, so accept the head as any other; once the issue enters `merging` the daemon asks the merger to merge the base forward,
+Once only your step is left, in `accepting`, the conflict waits, so accept the head as any other; once the issue enters `merging` the daemon asks the merger to merge the base forward,
 and a check the base's newer code breaks is the merger's to fix in that merge too.
 When it asks, the daemon tells you once by `checks-red`, naming the phase the issue stays in, the role asked, the head, the base and why; in `implementing` no notice comes.
 You start nothing for the merge.

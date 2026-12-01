@@ -474,3 +474,160 @@ func TestTheRetroBesideTheMergeOutlastsALongRoundAfterTheMergersReturn(t *testin
 		t.Fatalf("starts of the retro at the next sign-off = %+v, want the implementer's one, of run 1", retros)
 	}
 }
+
+// The merger sends the work back while the retro beside the merge is open, and the round after
+// that return outlasts the first give's bound, which ends nothing while the retro's task waits.
+// The issue then leaves the workflow with no later pass of its task's last step: its owning
+// architect's done on a child, or a person's done on a root, while it stands in implementing. The
+// close gives that open retro its task, the retro after a close's, in the close's transaction: the
+// implementer's one start of no phase naming the run, its claim spared with no IssueSuspend, no
+// second retro step row, and the bound moved to 24 hours after the close, with a retro_bound row
+// due then. Without it the retro would stay open with no task, its bound row only coming due again
+// to end it stopped. A close from merging, where the retro's task is held and already given, gives
+// nothing.
+func TestAnOpenRetroWhoseTaskWaitsIsGivenItsTaskAtTheClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		key   string
+		run   uint64
+		seed  func(t *testing.T, r *retroRig)
+		close func(t *testing.T, r *retroRig)
+	}{
+		{name: "a child in implementing, its owning architect's done", key: "LEGION-209", run: 3,
+			seed: func(t *testing.T, r *retroRig) {
+				r.root(t, phase.Implementing)
+				r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
+			},
+			close: func(t *testing.T, r *retroRig) {
+				r.seedOwner(t)
+				r.owner(t, "LEGION-209", "done")
+			}},
+		{name: "a root in implementing, a person's done", key: "LEGION-208", run: 1,
+			seed:  func(t *testing.T, r *retroRig) { r.root(t, phase.Admitted) },
+			close: func(t *testing.T, r *retroRig) { r.person(t, "LEGION-208", "done") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			tc.seed(t, r)
+			r.runTo(t, tc.key, phase.Merging)
+			r.at(time.Hour)
+			if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: tc.key, Requester: claim.RoleMerger, To: phase.Implementing,
+				Reason: "the merge queue refused the head"}); result.Refusal != nil {
+				t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
+			}
+			issueStandsIn(t, r.pool, tc.key, phase.Implementing)
+
+			r.at(RetroAfterCloseBound + 2*time.Hour)
+			_, err := intake.ApplyFact(context.Background(), r.pool, "outbox", "retro-bound:"+tc.key, intake.RetroBoundEnded{Issue: tc.key, Generation: tc.run},
+				r.engine, admissionStub{})
+			if !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the first give's bound row past its bound while the issue stands in implementing = %v, want a wait with nothing ended", err)
+			}
+			if row, _ := runRetroOf(t, r.pool, tc.key, tc.run); !row.open() {
+				t.Fatalf("the run_retros row past the first give's bound = %+v, want the retro open, its task waiting", row)
+			}
+
+			mark := r.mark(t)
+			tc.close(t, r)
+			issueStandsIn(t, r.pool, tc.key, phase.Done)
+			start := assertOneRetroStart(t, r.pool, tc.key, tc.run, mark)
+			if !strings.Contains(start.Task, "This issue is closed") || strings.Contains(start.Task, "This issue is not closed") {
+				t.Fatalf("the retro's task at the close = %q, want the task of the retro after a close", start.Task)
+			}
+			if starts, ends, _ := retroStepsSince(t, r.pool, tc.key, mark); len(starts) != 0 || len(ends) != 0 {
+				t.Fatalf("the retro's step row at the close: starts %+v, ends %+v; want neither: the run's one retro runs on", starts, ends)
+			}
+			assertSpared(t, r.pool, tc.key, mark, claim.RoleImplementer)
+			bound := retroOpened.Add(RetroAfterCloseBound + 2*time.Hour).Add(RetroAfterCloseBound)
+			assertRunRetroOpen(t, r.pool, tc.key, tc.run, treeRoleToken(t, tc.key, claim.RoleImplementer), bound, mark)
+		})
+	}
+
+	t.Run("a root in merging, a person's done", func(t *testing.T) {
+		t.Parallel()
+		const key = "LEGION-208"
+		r := newRetroRig(t)
+		r.root(t, phase.Admitted)
+		r.runTo(t, key, phase.Merging)
+		r.at(time.Hour)
+		mark := r.mark(t)
+		r.person(t, key, "done")
+		issueStandsIn(t, r.pool, key, phase.Done)
+		if starts := retroStartsOf(supervisesSince(t, r.pool, key, mark)); len(starts) != 0 {
+			t.Fatalf("starts of the retro at a close from merging = %+v, want none: its task was given at the sign-off", starts)
+		}
+		if bounds := rowsSince(t, r.pool, key, string(record.OutboxKindRetroBound), mark); len(bounds) != 0 {
+			t.Fatalf("retro_bound rows of a close from merging = %+v, want none: the bound of the sign-off's give stands", bounds)
+		}
+		if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() || row.boundAt == nil || !row.boundAt.Equal(retroOpened.Add(RetroAfterCloseBound)) {
+			t.Fatalf("the run_retros row after a close from merging = %+v, want the retro open, bound 24 hours after the sign-off", row)
+		}
+	})
+}
+
+// After the merger's return the retro beside the merge waits for its task, and the first give's
+// bound comes due then: it ends nothing, and its row waits a bound more rather than being spent. A
+// person then moves the child to the backlog, which takes it out of the workflow and gives the
+// retro no task (only a done does), so its task waits no more: the row's next come-due ends the
+// retro stopped by its bound, and what the retro kept stops as at any bound, its agent's claim
+// closed and the child's pod suspended. A row spent at the first come-due would leave the retro
+// open with no task and no bound, keeping that claim and that pod.
+func TestAWaitingRetroOfAnIssueMovedToTheBacklogEndsAtABound(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-209"
+	r := newRetroRig(t)
+	r.root(t, phase.Implementing)
+	r.member(t, key, "LEGION-208", phase.Admitted, 43)
+	r.runTo(t, key, phase.Merging)
+	r.at(time.Hour)
+	if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Implementing,
+		Reason: "the merge queue refused the head"}); result.Refusal != nil {
+		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
+	}
+	issueStandsIn(t, r.pool, key, phase.Implementing)
+
+	// Each come-due is the one row's: under its one event id, a row the first come-due spent is a
+	// duplicate at the next, as the outbox runs no row it finished.
+	comesDue := func() error {
+		_, err := intake.ApplyFact(context.Background(), r.pool, "outbox", "retro-bound:LEGION-209:3", intake.RetroBoundEnded{Issue: key, Generation: 3},
+			r.engine, admissionStub{})
+		return err
+	}
+	r.at(RetroAfterCloseBound + 2*time.Hour)
+	again := retroOpened.Add(2*RetroAfterCloseBound + 2*time.Hour)
+	if err := comesDue(); err != nil {
+		if at, ok := wait.UntilAt(err); !errors.Is(err, wait.ErrWaiting) || !ok || !at.Equal(again) {
+			t.Fatalf("the first give's bound row while the retro's task waits = %v, want a wait until %s, a bound later", err, again)
+		}
+	}
+	if row, _ := runRetroOf(t, r.pool, key, 3); !row.open() {
+		t.Fatalf("the run_retros row past the first give's bound = %+v, want the retro open, its task waiting", row)
+	}
+
+	parked := r.mark(t)
+	r.person(t, key, "backlog")
+	if issue := issueRecord(t, r.pool, key); issue.Phase != phase.Done || InWorkflow(*issue) {
+		t.Fatalf("%s after a person's backlog stands in %s, status %s; want it out of the workflow", key, issue.Phase, issue.Status)
+	}
+	assertNoRetroQueued(t, r.pool, key, parked)
+	if row, _ := runRetroOf(t, r.pool, key, 3); !row.open() {
+		t.Fatalf("the run_retros row after the backlog = %+v, want the retro still open: a park gives it nothing", row)
+	}
+
+	r.at(2*RetroAfterCloseBound + 3*time.Hour)
+	ended := r.mark(t)
+	if err := comesDue(); err != nil {
+		t.Fatalf("the bound row come due again after the backlog = %v, want the retro ended", err)
+	}
+	if row, _ := runRetroOf(t, r.pool, key, 3); row.ended == nil || row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndBound {
+		t.Fatalf("the run_retros row after the bound came due again = %+v, want the retro ended stopped by its bound", row)
+	}
+	if stops := stopsOf(supervisesSince(t, r.pool, key, ended), claim.RoleImplementer); len(stops) != 1 || stops[0].Op != "issue_close" {
+		t.Fatalf("stops of the retro's agent at its bound = %+v, want its claim closed", stops)
+	}
+	if suspends := rowsSince(t, r.pool, key, string(record.OutboxKindIssueSuspend), ended); len(suspends) != 1 {
+		t.Fatalf("issue_suspend rows of %s at its retro's bound = %d, want one: the pod goes with the retro", key, len(suspends))
+	}
+}

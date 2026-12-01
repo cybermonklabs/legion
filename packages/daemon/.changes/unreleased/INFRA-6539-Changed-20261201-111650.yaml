@@ -7,10 +7,12 @@ body: |-
     moves no work back, and a parent held for the issues beneath it is held before its merge and its
     retro, which its release starts together. When the merger sends the work back, the open retro
     keeps its task waiting until the next pass of the last step, which gives it again with a new
-    bound. A run that started before this release keeps the retro before the merge to its end: the
-    migration 20261201090000_run_retro_beside_merge adds `run_retros.retro_beside_merge`, false on
-    every row it finds. The completion route takes the retro's report while its issue stands in
-    `merging`, with a commit or without one (contract entry 20261201105125, retro-beside-merge).
+    bound; no bound ends the retro while its task waits, and a close while it waits gives it its
+    task with a new bound. A run that started before this release keeps the retro before the merge
+    to its end: the migration 20261201090000_run_retro_beside_merge adds
+    `run_retros.retro_beside_merge`, false on every row it finds. The completion route takes the
+    retro's report while its issue stands in `merging` or is held from it, with a commit and a
+    handoff record or without them (contract entry 20261201105125, retro-beside-merge).
 time: 2026-12-01T11:16:50.053806914Z
 custom:
     Issue: INFRA-6539

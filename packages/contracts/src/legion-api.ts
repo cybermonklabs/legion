@@ -2808,8 +2808,9 @@ export function legionPlanRatingLoneField(
  * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
  * no handoff record, no `wakeAt` and no `returnTo`. The report of the retro beside the merge
  * (entry 20261201105125 (retro-beside-merge)) is the same completion of the implementer while its
- * issue stands in `merging`, and a `commit` in it, which a plugin of the release before sends, is
- * taken and ignored. The daemon takes each from the retro's own agent while that retro is open
+ * issue stands in `merging` or is held from it, and a `commit`, `handoffId` and `handoffVersion`
+ * in it, which a plugin of the release before sends, are taken and ignored. The daemon takes each
+ * from the retro's own agent while that retro is open
  * (`RETRO_AGENT_MISMATCH`, `RETRO_NOT_OPEN`), and answers a completion of a `done` issue that
  * names no check with `checkOpenedAt` from a session working no retro after its close
  * `CHECK_LOOK_NOT_SERVED`. */

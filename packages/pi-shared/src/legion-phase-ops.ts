@@ -420,7 +420,7 @@ export function legionToolDescription(host: {
     `The completion that ends the retro carries \`plan_rating\` (${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`, as ` +
     "skill://legion-retro says, and the daemon refuses a completion that breaks that skill's rating rule " +
     "(PLAN_RATING_REQUIRED, PLAN_RATING_UNEXPECTED or PLAN_RATING_INPUT). " +
-    "The report of a retro that Legion runs after the issue's close, or beside the merge while the issue stands in merging, carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
+    "The report of a retro that Legion runs after the issue's close, or beside the merge while the issue stands in merging or is held from it, carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
     "it needs no handoff and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
     "The daemon refuses " +
     "HANDOFF_SESSION_MISMATCH (another session wrote the record), HANDOFF_NOT_NEW (the record is the one you named for your previous phase: " +
@@ -600,10 +600,11 @@ export async function readBuild(runtime: {
  * A daemon refusal throws its code and sentence. Only check_opened_at selects a look report:
  * it goes straight to the daemon with no record or commit lookup, with the look_id it gives or
  * none. Without it, the tool reads the issue's phase: a completion carrying a plan rating and no
- * verdict, on a `done` issue or from the implementer while the issue stands in `merging`, is
- * posted as the report of the retro Legion runs as a task of no phase, after the close or beside
- * the merge, with no handoff or commit lookup (the daemon decides from the claim's own assignment
- * whether it serves that retro); every other call without check_opened_at follows the step
+ * verdict, on a `done` issue or from the implementer while the issue stands in `merging` or is
+ * `held` from it (`heldFrom: merging`), is posted as the report of the retro Legion runs as a task
+ * of no phase, after the close or beside the merge, with no handoff or commit lookup (the daemon
+ * decides from the claim's own assignment whether it serves that retro); every other call without
+ * check_opened_at follows the step
  * completion path and reads the issue's phase to find its handoff, never to decide the call's
  * meaning. The daemon decides the check's state, its role, whether the look id is the current
  * look's and the last-look wake rules; a plan rating is sent as given.
@@ -966,11 +967,13 @@ async function completeHandoff(
   const record = await recordFrom(daemon, claim.issue);
   // A completion carrying a rating of the plan and no verdict is the report of a retro Legion runs
   // as a task of no phase: on a done issue, the retro after the close, and, from the implementer
-  // while the issue stands in merging, the retro beside the merge. Neither retro writes a handoff
-  // or pushes anything, so no record or commit is looked up, and the daemon decides from the
-  // claim's own assignment whether it serves that retro.
-  const reportsRetro =
-    record.phase === "done" || (record.phase === "merging" && claim.role === "implementer");
+  // while the issue stands in merging or is held from it, the retro beside the merge, which goes on
+  // while a failed merger's claim holds the issue there. Neither retro writes a handoff or pushes
+  // anything, so no record or commit is looked up, and the daemon decides from the claim's own
+  // assignment whether it serves that retro.
+  const atMerge =
+    record.phase === "merging" || (record.phase === "held" && record.heldFrom === "merging");
+  const reportsRetro = record.phase === "done" || (atMerge && claim.role === "implementer");
   if (reportsRetro && rating !== undefined && args.verdict === undefined) {
     return daemon.handoffComplete({
       grantId: await mintClaimGrant(daemon, claim),
