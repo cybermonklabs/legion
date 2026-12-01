@@ -220,11 +220,7 @@ func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 // text_rank, q-three stood under box-one and box-two held a text_rank: else the case proves
 // nothing. Once that transaction has committed, the walk and the decisions record read again at
 // the cut answer each pair as the first reads did, since a record's cut takes the tuples at or
-// below its seq alone. Else the test fails, printing `<read> read again of <key> answers the ask
-// <id> of the second block <block> before the ask <id> of the first block <block>, after a
-// transaction begun at <time>, by the cut's time <time>, committed tuples of their places above
-// the cut's seq <seq>: want the order the first read at that cut answered, by the tuples at or
-// below that seq alone`, for each pair and each read.
+// below its seq alone.
 //
 // Last, the test holds a record's cut to its own seq, neither below nor past it. One transaction
 // states three asked_on of the ask of the first top-level block, all dated at its one start, so
@@ -234,13 +230,9 @@ func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 // (refs.HeadCut), so its read seq is the seq of the asked_on onto its own block. The test fails
 // unless that read seq is that asked_on's seq, and unless the third took the seq just past it:
 // else the case proves nothing. Once the transaction has committed, the walk and the decisions
-// record at that cut answer the first block's ask before the second's. Else the test fails,
-// printing `<read> at the cut of <key> whose read seq <seq> is the seq of the asked_on that stands
-// the ask <id> of the first block <block> on its own block <block> answers it after the ask <id>
-// of the second block <block>: want the asked_on at the cut's own seq taken, and the ones that move
-// the ask onto the block <block> of q-four, at the seq <seq> below it and at the seq <seq> just
-// past it, left out`: a read that leaves out the tuple at the cut's own seq takes the one below
-// it, and one that takes a tuple past its seq takes the one just past it.
+// record at that cut answer the first block's ask before the second's. A read that leaves out the
+// tuple at the cut's own seq takes the one below it, and one that takes a tuple past its seq takes
+// the one just past it.
 func requireTheAsksOfAVersionWhereTheyStoodThen(t *testing.T, handler http.Handler, database *store.Store, deps Deps, key string, asked map[string]string, pairs [][2]string, madeAt time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -383,8 +375,6 @@ func requireTheAsksOfAVersionWhereTheyStoodThen(t *testing.T, handler http.Handl
 		}
 	}
 
-	// The edges of a record's cut: three asked_on of the first block's ask in one transaction,
-	// its cut read between the second and the third.
 	home, away := rowBlock(asked[first]), rowBlock(asked["q-four"])
 	edge, err := database.Pool.Begin(ctx)
 	if err != nil {
