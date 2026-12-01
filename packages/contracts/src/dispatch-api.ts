@@ -1,8 +1,9 @@
 /**
  * The Dispatch HTTP and event-bus contract. This file is the entry every caller imports
  * (`@legion/contracts` re-exports it whole). Outside the package, a module of the split is
- * imported on its own only as a subpath of its own (the constants module below, and
- * `dispatch-api-graph.ts`) or by its file path: `scripts/e2e/verification-results.ts` and
+ * imported on its own only as a subpath of its own (the constants module below,
+ * `dispatch-api-graph.ts` and `dispatch-api-limits.ts`) or by its file path:
+ * `scripts/e2e/verification-results.ts` and
  * `scripts/dispatch/__tests__/moved-approval-production-check.test.ts` read the constants
  * module so, since the root package does not depend on this one, and
  * `docs/site/generators/dispatch-api.ts` reads a type of `dispatch-api-core.ts`. Other files name

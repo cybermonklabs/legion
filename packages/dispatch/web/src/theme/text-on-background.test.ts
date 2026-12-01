@@ -389,7 +389,7 @@ describe("every text-on-background composition with a statically resolvable back
   });
 });
 
-test("a template-literal export of classes.ts is classified and its pairs are checked", () => {
+test("a template-literal export of the theme's modules of classes is classified and its pairs are checked", () => {
   expect(bgComposites.get("kbdHint")).toEqual({ dark: "slate-800", light: "slate-100" });
   expect(textComposites.get("kbdHint")).toEqual({ dark: "slate-400", light: "slate-600" });
   expect(bgComposites.get("pageHeaderControl")).toEqual({ dark: "slate-950", light: "page-paper" });
