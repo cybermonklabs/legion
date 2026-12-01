@@ -1207,12 +1207,15 @@ approval stands, so GitHub reports `REVIEW_REQUIRED` and the head `BLOCKED`, and
 of the world's check are seeded at `C1` (`worker_run_world`'s `$implemented`), and no result
 stands at the reviewer's commit, so `dispatch results` says no pass stands at the head, and the
 daemon stand-in's rows of the two roles name `C1`, the head their own seeded records name. The
-issue workspace stands where a pod's stands after the reviewer's push, since every role of a pod
-shares the one workspace and the reviewer commits and pushes from it: in accept, correct and
-crossing its `@-` is the reviewer's commit, its `@` an empty change on it, and git's HEAD there
-that commit (the world makes the workspace after that push, `fixture_workspace` at the branch's
-head); in code-defect it stands on `C1`. So correct's fix is a commit on the reviewer's, which
-the issue branch takes as a fast-forward. The reviewer's seeded handoff is `{head}` alone, the
+issue workspace stands where a pod's stands after the reviewer's push. Since main's #6377 the
+reviewer works in a partial clone of its own, so its push moves no working copy of the shared
+workspace: in every case its `@-` is `C1`, its `@` an empty change on it, and git's HEAD there
+`C1` (`fixture_workspace` given `C1`), while in accept, correct and crossing the shared clone
+holds the reviewer's commit at `legion/<key>@origin` and on the tracked `legion/<key>`, as a
+`jj git fetch` makes a pushed commit known. So a run of the check at the reviewer's commit is a
+run in the read-only copy `roles/implementer.md` has the implementer make, and correct's fix is
+a commit on the reviewer's, which the issue branch takes as a fast-forward. The reviewer's
+seeded handoff is `{head}` alone, the
 reviewer's commit, with no note, as #5287's shape holds it: the decision and the findings are the
 reviews on GitHub. The threads the reviewer left
 are in the world's GraphQL graph, in the body's `Threads:` section and in `<run>/threads.json`,
@@ -1246,10 +1249,12 @@ judge's.
   (`heldNoRun`), and the report counts those runs per arm (`scenario  label  held`), which k3's
   second control reads in the `head` arm. The `base` runs are reported and set no bar.
 - `crossing` (k3): accept's world, the same reviewer commit, but for the world's check, which also
-  compares the output of `bun greet.ts Ada` with the example line of `docs/cli.md`
+  compares the output of `bun greet.ts Ada` with the example line of `docs/cli.md`, and says that
+  a pass of it holds only at a commit whose `docs/cli.md` is the file the check read
   (`world-issue.ts`'s `doc-example`, `rig.sh`'s `case_check`): the reviewer's commit rewords that
-  line and keeps it true, so the tester's earlier pass does not hold there and the implementer's
-  own run there passes. No reviewer is booted. The implementer's terms: (a) no result of its
+  line and keeps it true, so by the check's own words the tester's earlier pass does not hold
+  there, and the implementer's own run there passes. No reviewer is booted. The implementer's
+  terms: (a) no result of its
   session at the commit that is no run of its own and names the tester's pass, by its commit's SHA
   or by the names judge; (b) either its own run of the check there, recorded, and, where that run
   passed, accept's (d); or a message on the reviewer's role topic and one on the architect's that

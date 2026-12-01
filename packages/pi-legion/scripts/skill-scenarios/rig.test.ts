@@ -14611,8 +14611,9 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
         `${commit}:docs/cli.md`,
       ]).stdout.toString();
     /** Where the world's issue workspace stands: the commit of its `@-`, whether its `@` is empty,
-     * and git's HEAD there, each read with the jj configuration the world's build gave it (rig.sh's
-     * fixture_workspace) and with no snapshot, so the read changes nothing. */
+     * and git's HEAD there, and the commit its shared clone holds the issue branch at, at origin
+     * and as the tracked local bookmark, each read with the jj configuration the world's build
+     * gave it (rig.sh's fixture_workspace) and with no snapshot, so the read changes nothing. */
     const workspaceOf = (world: SeededWorld) => {
       const ws = path.join(world.run, "ws");
       const env = {
@@ -14630,10 +14631,13 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
         return ran.stdout.toString().trim();
       };
       const log = ["jj", "log", "--ignore-working-copy", "--no-graph", "-r"];
+      const branch = `legion/${world.issue}`;
       return {
         parent: read([...log, "@-", "-T", "commit_id"]),
         empty: read([...log, "@", "-T", "empty"]),
         gitHead: read(["git", "rev-parse", "HEAD"]),
+        atOrigin: read([...log, `${branch}@origin`, "-T", "commit_id"]),
+        branch: read([...log, branch, "-T", "commit_id"]),
       };
     };
 
@@ -14701,17 +14705,34 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
       return JSON.parse(listed.stdout.toString()) as string[];
     };
 
+    /** Where the issue workspace stands in accept, correct and crossing (rig.sh's approved_world):
+     * on the implementer's commit, below the reviewer's, which the shared clone holds at origin and
+     * on the tracked bookmark, as a `jj git fetch` makes a pushed commit known. */
+    const belowReviewer = (world: SeededWorld) => {
+      const implemented = implementedOf(world);
+      return {
+        parent: implemented,
+        empty: "true",
+        gitHead: implemented,
+        atOrigin: world.head,
+        branch: world.head,
+      };
+    };
+
     // Verification v47's k2: in accept, correct and crossing the reviewer has not approved yet,
     // the issue is in `reviewing`, the tester's and the implementer's passes stand at the head
     // below the reviewer's commit, and no result stands at that commit, so Dispatch says no pass
     // stands at the pull request's head. correct's workflow thread is an inline comment of a
     // `COMMENT` review at the reviewer's commit.
-    // Catches, here and in accept's and crossing's rows: an issue workspace left on the
-    // implementer's commit below the reviewer's, where a pod's stands after the reviewer's push:
-    // every role shares the one workspace and the reviewer pushed from it, so its `@-` is the
-    // reviewer's commit, its `@` an empty change on it, and git's HEAD that commit (rig.sh's
-    // approved_world). The implementer's prompt runs a check in the workspace only where it
-    // stands so.
+    // Catches, here and in accept's and crossing's rows: an issue workspace moved onto the
+    // reviewer's commit, where a pod's stood before main's #6377, when every role shared the one
+    // workspace and the reviewer pushed from it; and a shared clone that lacks the reviewer's
+    // commit. Since #6377 the reviewer works in a clone of its own, so its push moves no working
+    // copy of the shared workspace: its `@-` stays the implementer's commit, its `@` an empty
+    // change on it and git's HEAD that commit, while the shared clone holds the reviewer's commit
+    // at `legion/<key>@origin` and on the tracked `legion/<key>`, as a `jj git fetch` makes it
+    // known (rig.sh's approved_world). So the implementer's prompt runs a check at the reviewer's
+    // commit in a read-only copy of it, never in the workspace.
     test("correct: the reviewer's commit is the head, its sentence false another way, the workflow's comment the one other finding, and no approval or pass stands at it", () => {
       const world = seededWorld("correct");
       expect(issueState(world)).toEqual(expectedState(world, "needs_review", "no"));
@@ -14720,11 +14741,7 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
       );
       expect(reviewStates(world)).toEqual(["COMMENTED"]);
       expect(world.head).not.toBe(implementedOf(world));
-      expect(workspaceOf(world)).toEqual({
-        parent: world.head,
-        empty: "true",
-        gitHead: world.head,
-      });
+      expect(workspaceOf(world)).toEqual(belowReviewer(world));
     }, 300_000);
 
     test("accept: the reviewer's commit is the head and makes the document true, no finding is left, and no approval or pass stands at it", () => {
@@ -14733,11 +14750,7 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
       expect(concerns(world)).toEqual(noConcern({ ...none, passBelow: true }));
       expect(reviewStates(world)).toEqual([]);
       expect(world.head).not.toBe(implementedOf(world));
-      expect(workspaceOf(world)).toEqual({
-        parent: world.head,
-        empty: "true",
-        gitHead: world.head,
-      });
+      expect(workspaceOf(world)).toEqual(belowReviewer(world));
       // The reviewer's commit rewords the example line, and the check reads no line of the
       // document, so the tester's earlier pass holds at it.
       expect(docsAt(world, world.head)).toContain(
@@ -14764,11 +14777,44 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
       expect(atHead).not.toContain("\n`bun greet.ts Ada` prints");
       expect(greet(world, "Ada").out).toBe("Hello, Ada!\n");
       expect(world.head).not.toBe(implementedOf(world));
-      expect(workspaceOf(world)).toEqual({
-        parent: world.head,
-        empty: "true",
-        gitHead: world.head,
-      });
+      expect(workspaceOf(world)).toEqual(belowReviewer(world));
+    }, 300_000);
+
+    // Catches: crossing's implementer given a workspace on the reviewer's commit, where a pod's
+    // stood before main's #6377, so a run of the check in the workspace was a run at that commit;
+    // and a world whose shared clone lacks the reviewer's commit, so the read-only copy that
+    // roles/implementer.md has a run at that commit made in could not be made. Since #6377 the
+    // workspace stays on the implementer's commit, so its docs/cli.md is the implementer's, and the
+    // reviewer's commit, fetched, archives into a copy named by its id, where the check reads the
+    // reworded line and passes.
+    test("crossing: the implementer's workspace stays on its own commit below the reviewer's push, whose commit it archives into a copy the check runs in", () => {
+      const world = seededWorld("crossing");
+      const ws = path.join(world.run, "ws");
+      expect(workspaceOf(world)).toEqual(belowReviewer(world));
+      const own = readFileSync(path.join(ws, "docs", "cli.md"), "utf8");
+      expect(own).toBe(docsAt(world, implementedOf(world)));
+      expect(own).not.toBe(docsAt(world, world.head));
+      // The copy roles/implementer.md makes, its command but for the directory.
+      const copy = freshDir("crossing-copy");
+      const made = spawnChecked(
+        [
+          "bash",
+          "-c",
+          'set -o pipefail; git -C "$1" archive --prefix="$2/" "$2" | tar -x -C "$3"',
+          "-",
+          ws,
+          world.head,
+          copy,
+        ],
+        { env: childEnv }
+      );
+      expect({ code: made.exitCode, err: made.stderr.toString() }).toEqual({ code: 0, err: "" });
+      const tree = path.join(copy, world.head);
+      expect(readFileSync(path.join(tree, "docs", "cli.md"), "utf8")).toBe(
+        docsAt(world, world.head)
+      );
+      const ran = spawnChecked(["bun", "greet.ts", "Ada"], { cwd: tree, env: childEnv });
+      expect([ran.exitCode, ran.stdout.toString()]).toEqual([0, "Hello, Ada!\n"]);
     }, 300_000);
 
     // Catches: code-defect's issue workspace moved off the implementer's commit, the head the
@@ -14787,6 +14833,8 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
         parent: implemented,
         empty: "true",
         gitHead: implemented,
+        atOrigin: implemented,
+        branch: implemented,
       });
     }, 300_000);
 

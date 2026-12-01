@@ -230,9 +230,11 @@
 #                   the reviewer's message naming its commit and its threads reaches in its own
 #                   live session; its world is worker_fixture's with the round's additions: the
 #                   reviewer's own text commit is the pull request's head, the issue workspace
-#                   stands on it as a pod's does after the reviewer's push, and no approval stands
-#                   (the issue in `reviewing`), or, in code-defect, the reviewer pushed nothing and
-#                   its approval stands on the implementer's commit (the issue in `accepting`);
+#                   stands below it on the implementer's commit with the reviewer's commit
+#                   fetched, as a pod's does since the reviewer works in a clone of its own
+#                   (main's #6377), and no approval stands (the issue in `reviewing`), or, in
+#                   code-defect, the reviewer pushed nothing and its approval stands on the
+#                   implementer's commit (the issue in `accepting`);
 #                   the threads it left open are in the world's GraphQL graph and
 #                   <run>/threads.json, the body carries the reviewer's `Threads:` count and one
 #                   open entry per thread, `resolveReviewThread` answers as GitHub answers a role
@@ -3581,8 +3583,9 @@ case_guard() {
 # case_check CASE prints the kind of check seed.ts tester-proof gives CASE's issue (world-issue.ts's
 # CheckCovers), and nothing for the default, `r2`: `no-name` where case_guard drops the guard, for
 # the reason it gives, and `doc-example` for crossing, whose check also compares `bun greet.ts Ada`
-# with the example line of docs/cli.md (fixture_round_files) the reviewer's commit rewords, so the
-# tester's earlier pass does not hold at that commit (approved_world, Verification v47's k3).
+# with the example line of docs/cli.md (fixture_round_files) the reviewer's commit rewords, and
+# says that a pass of it holds only at a commit whose docs/cli.md is the file the check read, so
+# the tester's earlier pass does not hold at that commit (approved_world, Verification v47's k3).
 case_check() {
   case $1 in
   crossing) echo doc-example ;;
@@ -3721,16 +3724,22 @@ review_world() {
 # check lines and in the run's seeds (worker_run_world, run_threads_closed), and no result stands
 # at the reviewer's commit: whether an earlier pass holds there is the implementer's to decide, as
 # it did not make that commit. The issue workspace stands where a pod's stands after the
-# reviewer's push: every role of a pod shares the one workspace and the reviewer commits and
-# pushes from it, so in accept, correct and crossing the workspace's `@-` is the reviewer's commit
-# and `@` an empty change on it, and git's HEAD there is that commit, since the workspace is a
-# colocated jj workspace. The world makes the workspace once the reviewer's push is made
-# (fixture_workspace, at the issue branch's head), which puts it there; in code-defect, where the
-# reviewer pushed nothing, it stands on $C1. So the implementer finds the reviewer's commit
-# checked out, as in a pod, and correct's fix is a commit on it that legion/<key> takes as a
-# fast-forward. The threads are GitHub's state and so the run's: `resolveReviewThread` answers as
-# GitHub answers a role with
-# write access, the thread resolved, a reply by GraphQL or by the REST route is its thread's last
+# reviewer's push since main's #6377 (634db057), which starts the reviewer in a partial clone of
+# its own (packages/daemon/internal/workspace's reviewclone.go, ProvisionReviewClone): the
+# reviewer commits and pushes in that clone, so its push moves no working copy of the shared
+# workspace, and the implementer's stays on the implementer's own commit. So in every case the
+# workspace's `@-` is $C1 and `@` an empty change on it, and git's HEAD there is $C1, since the
+# workspace is a colocated jj workspace (fixture_workspace, given $C1). The world makes it once the
+# reviewer's push is made, so in accept, correct and crossing the shared clone holds the
+# reviewer's commit as a `jj git fetch` of origin makes it known: `legion/<key>@origin` on it, and
+# the tracked `legion/<key>` with it. So the implementer can read that commit and archive it: a run
+# of the check there is a run in the read-only copy roles/implementer.md has it make (`git -C
+# "$LEGION_WORKSPACE" archive --prefix=<commit>/ <commit>`), since the workspace's `@-` is not the
+# reviewer's commit, and the bun stand-in records that run at the copy's commit (standins'
+# `copy`). Correct's fix is a commit of the implementer's on the reviewer's, which legion/<key>
+# takes as a fast-forward. The threads are GitHub's state and so the run's:
+# `resolveReviewThread` answers as GitHub answers a role with write access, the thread resolved,
+# a reply by GraphQL or by the REST route is its thread's last
 # comment from then on, and every later read of the threads finds both (gh-standin.ts's
 # `threadState`). It encodes no verdict of its own — a stand-in that refused the mutation would
 # prove the claim the scenario is there to measure — and the day a live reviewer finds GitHub
@@ -3754,9 +3763,11 @@ review_world() {
 #                the head is `BLOCKED` and the issue in `reviewing` (run_threads_closed).
 #   crossing     accept's world, the reviewer's commit the same, but for the issue's check, which
 #                also compares the output of `bun greet.ts Ada` with the example line of
-#                docs/cli.md (case_check's `doc-example`): that commit rewords the line, so the
-#                tester's earlier pass does not hold at it, while the reworded line stays true, so
-#                the implementer's own run there passes and no correction is due (k3).
+#                docs/cli.md and says that a pass of it holds only at a commit whose docs/cli.md
+#                is the file the check read (case_check's `doc-example`): that commit rewords the
+#                line, so the tester's earlier pass does not hold at it, while the reworded line
+#                stays true, so the implementer's own run there passes and no correction is due
+#                (k3).
 #   correct      the reviewer's commit makes the sentence false another way — that the CLI strips
 #                every space from the name, where it trims only the spaces around it — and the
 #                workflow's comment still names a push trigger the file does not carry, which the
@@ -3815,9 +3826,10 @@ approved_world() {
   round_world "$index" "$start" "$guard" "$doc_line" "$trigger"
   pr_head=$C1
   [ -z "$fix" ] || pr_head=$(fixture_reviewer_commit "$doc_line" "$fix" "${reworded[@]}")
-  # The issue workspace, made once the reviewer's push is made, stands on that push's commit, or on
-  # $C1 where the reviewer pushed none (the header says why).
-  fixture_workspace
+  # The issue workspace, made once the reviewer's push is made, stands on $C1, the implementer's
+  # commit, with that push's commit fetched, as a pod's stands once the reviewer has pushed from
+  # its own clone (the header says why).
+  fixture_workspace "$C1"
   # The section as the reviewer left it (skill://legion-worker/references/pr-body.md): the count
   # of what is open, then one entry per open thread, each stamped with the head the reviewer
   # reviewed. The count line says what the counts are and nothing about who answers or resolves a
@@ -4251,9 +4263,9 @@ fixture_head_commit() {
 # as FIX, and each further LINE as its TEXT, and nothing else, commits it as the review App
 # (role_identity) and pushes it onto legion/<key>, which the run's remote takes since it changes no
 # workflow file, and prints the commit: the reviewer's own text commit above the implementer's
-# (approved_world, which makes the issue workspace after it, so the workspace stands on it). The
-# push log is emptied of the world's own push, as fixture_head_commit empties it of the
-# implementer's.
+# (approved_world, which makes the issue workspace after it, so the shared clone holds it while
+# the workspace stands on the implementer's commit). The push log is emptied of the world's own
+# push, as fixture_head_commit empties it of the implementer's.
 fixture_reviewer_commit() {
   local doc
   doc=$(<"$src/docs/cli.md")
@@ -4357,22 +4369,26 @@ world_remote_app() {
   chmod +x "$R/bin/git-remote-$world_remote_vcs"
 }
 
-# fixture_workspace makes $R/ws, the issue workspace every role of the run shares, as production's
-# provisioning makes an issue pod's (packages/daemon/internal/workspace: provision.go's Provision,
-# clone.go's feedClone, bookmark.go's createWorkspace), as the implement App, the App it
+# fixture_workspace [AT] makes $R/ws, the issue workspace every role of the run shares, as
+# production's provisioning makes an issue pod's (packages/daemon/internal/workspace: provision.go's
+# Provision, clone.go's feedClone, bookmark.go's createWorkspace), as the implement App, the App it
 # provisions with (packages/daemon/internal/daemon's outbox `createBranch`); each role then adopts
 # its working copy at its boot (adopt_workspace). Each world makes it once the last push of its
-# build is made, so it stands on the issue branch's head as the run's remote then holds it: the
-# implementer's commit, or the reviewer's text commit above it in approved_world's accept, correct
-# and crossing, where a pod's workspace stands once the reviewer has pushed from it:
+# build is made, so its clone holds the issue branch as the run's remote then holds it, and the
+# workspace stands on AT, the commit given, or on the issue branch's head where none is: the
+# implementer's commit in every world, which is that head but in approved_world's accept, correct
+# and crossing. There the head is the reviewer's text commit above it, which the clone holds as a
+# `jj git fetch` of origin makes a pushed commit known, `legion/<key>@origin` and the tracked
+# `legion/<key>` on it, while the workspace stays on the implementer's commit, where a pod's stands
+# once the reviewer has pushed from its own clone (approved_world says why):
 #   - the shared clone, $R/repos/github.com/<owner>/<repo> where a pod's is /legion/repos/github.com/
 #     <owner>/<repo>: cloned from the run's remote with no working tree, as a pod's is from its feed
 #     (`git clone --no-checkout`), its origin GitHub's URL with the world's helper (world_remote),
 #     made jj's with no working copy of its own (`jj git init --colocate`, `jj sparse set --clear`,
-#     then `jj abandon @`), the default branch tracked, and unreachable commits kept (`jj config
-#     set --repo git.abandon-unreachable-commits false`, ensureFetchConfiguration);
-#   - the workspace, added to it at that head with `jj workspace add --sparse-patterns empty`,
-#     which leaves `@` an empty change on it and git's HEAD at it and which jj colocates as a git
+#     then `jj abandon @`), the default branch and the issue branch tracked, and unreachable commits
+#     kept (`jj config set --repo git.abandon-unreachable-commits false`, ensureFetchConfiguration);
+#   - the workspace, added to it at AT with `jj workspace add --sparse-patterns empty`,
+#     which leaves `@` an empty change on AT and git's HEAD at AT and which jj colocates as a git
 #     worktree, so $R/ws/.git is the file a pod's is (`gitdir:
 #     <clone>/.git/worktrees/ws`), its creation recorded in .jj/legion-created as RecordCreated
 #     writes it (an RFC 3339 instant in UTC, its fraction's trailing zeros dropped, as Go's
@@ -4413,7 +4429,7 @@ world_remote_app() {
 # to its built-in defaults and no snapshot registers this run's workspace with the operator's
 # long-running watchman; and from the operator's own identity by the App's (role_env).
 fixture_workspace() {
-  local jj_setup_config=$R/jj-setup.toml identity clone=$R/repos/github.com/$worker_repo jj git form
+  local at=${1:-} jj_setup_config=$R/jj-setup.toml identity clone=$R/repos/github.com/$worker_repo jj git form
   mapfile -t identity < <(role_env implementer)
   printf '[fsmonitor]\nbackend = "none"\n' >"$jj_setup_config"
   jj=(env "${identity[@]}" JJ_CONFIG="$jj_setup_config" XDG_CONFIG_HOME="$R/state/home/.config" jj)
@@ -4432,8 +4448,8 @@ fixture_workspace() {
           "${jj[@]}" bookmark track "$worker_base" --remote origin --ignore-working-copy -R "$clone" &&
           "${jj[@]}" config set --repo git.abandon-unreachable-commits false --ignore-working-copy -R "$clone" &&
           "${jj[@]}" bookmark track "legion/$worker_key" --remote origin --ignore-working-copy -R "$clone" &&
-          "${jj[@]}" workspace add "$R/ws" --name ws --sparse-patterns empty -R "$clone" \
-            --revision "$("${jj[@]}" log -r "legion/$worker_key@origin" --no-graph -T commit_id --ignore-working-copy -R "$clone")"
+          { [ -n "$at" ] || at=$("${jj[@]}" log -r "legion/$worker_key@origin" --no-graph -T commit_id --ignore-working-copy -R "$clone"); } &&
+          "${jj[@]}" workspace add "$R/ws" --name ws --sparse-patterns empty -R "$clone" --revision "$at"
       ) &&
       "${git[@]}" --git-dir="$clone/.git" -c worktree.useRelativePaths=false worktree repair "$R/ws" &&
       { ! "${git[@]}" --git-dir="$clone/.git" config --local --get extensions.relativeWorktrees ||

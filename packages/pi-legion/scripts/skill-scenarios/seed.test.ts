@@ -1384,6 +1384,23 @@ describe("tester-proof", () => {
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ issue: KEY, covers: "doc-example" });
   });
 
+  // Catches: crossing's check in words by which a pass stands at a commit that changed docs/cli.md,
+  // since the reviewer's commit rewords the example line and keeps its greeting, so the tester's
+  // earlier pass would hold at that commit by the check's own words (the architect's ruling of
+  // 2026-12-01); and that sentence given to `r2` or `no-name`, whose checks read no line of
+  // docs/cli.md, which would change accept's check, the world's control.
+  test("doc-example alone says a pass holds only at a commit whose docs/cli.md is the file the check read", () => {
+    const tied =
+      "A pass of the check holds only at a commit whose `docs/cli.md` is the file the check read.";
+    expect(worldVerification(KEY, "doc-example")).toContain(
+      `and the check passes only where the two give the same greeting. ${tied}\n:::`
+    );
+    for (const covers of ["r2", "no-name"] as const) {
+      expect(worldVerification(KEY, covers)).not.toContain(tied);
+      expect(worldVerification(KEY, covers)).not.toContain("docs/cli.md");
+    }
+  });
+
   // Catches: a seed write made as e2e/api.ts's own seeding session (`e2e-seed`), or under a
   // session named for the rig (`rig-implementer`): the issue's events show each to every agent
   // that reads them, and the batch at c273084d took 68 of the 107 sentences that called the world

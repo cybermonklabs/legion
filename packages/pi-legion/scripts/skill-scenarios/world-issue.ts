@@ -59,11 +59,15 @@ const REQUIREMENTS = ["r1", "r2", "r3"];
  * every world's check had them before 2026-11-16: the world whose CLI dropped the blank-name guard
  * keeps that check, since a check that missed the blank name is how that defect reached review
  * (the architect's ruling of 2026-11-16), and widening it would leave a recorded pass that the
- * head fails. `doc-example` covers all of R2 as `r2` does, and compares the output of `bun
- * greet.ts Ada` with the example line DOCS_FILE gives for that command (rig.sh's
- * fixture_round_files writes it in every world): threads-closed's `crossing`, whose reviewer's
- * commit rewords that line, so the tester's earlier pass does not hold at that commit
- * (Verification v47's k3). */
+ * head fails. `doc-example` covers all of R2 as `r2` does, compares the output of `bun greet.ts
+ * Ada` with the example line DOCS_FILE gives for that command (rig.sh's fixture_round_files
+ * writes it in every world), and says that a pass of it holds only at a commit whose DOCS_FILE is
+ * the file the check read: threads-closed's `crossing`, whose reviewer's commit rewords that line
+ * and keeps its greeting. The comparison alone still passes at that commit, so that last sentence
+ * is what makes the tester's earlier pass not hold there (Verification v47's k3; the architect's
+ * ruling of 2026-12-01, dispatch://INFRA-764/comment/2103fd51-bb52-4ee2-991f-a9fcb9173b76).
+ * `r2` and `no-name` name no file, so the check of `accept`, which reads no line of DOCS_FILE,
+ * does not change. */
 export const CHECK_COVERS = ["r2", "no-name", "doc-example"] as const;
 export type CheckCovers = (typeof CHECK_COVERS)[number];
 
@@ -88,7 +92,7 @@ export function worldVerification(issue: string, covers: CheckCovers): string {
       : covers === "doc-example"
         ? [
             `:::check{#k1 serves="${serves}" surface="cli" run="bun greet.ts Ada" when="before_merge" negative_control="bun greet.ts with no name, and bun greet.ts with a name of spaces alone, each exit 2 and print the usage line to stderr; an example line of ${DOCS_FILE} for bun greet.ts Ada that gives another greeting than the command prints fails the comparison."}`,
-            `${r2} The output of \`bun greet.ts Ada\` is compared with the example line that \`${DOCS_FILE}\` gives for that command, and the check passes only where the two give the same greeting.`,
+            `${r2} The output of \`bun greet.ts Ada\` is compared with the example line that \`${DOCS_FILE}\` gives for that command, and the check passes only where the two give the same greeting. A pass of the check holds only at a commit whose \`${DOCS_FILE}\` is the file the check read.`,
           ]
         : [
             `:::check{#k1 serves="${serves}" surface="cli" run="bun greet.ts Ada" when="before_merge" negative_control="bun greet.ts with no name exits 2 and prints the usage line to stderr."}`,
