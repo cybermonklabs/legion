@@ -5,6 +5,7 @@ import {
   armHeldControl,
   firstFocusableIn,
   focusableIn,
+  handOffItemFocus,
   returnFromPlaceOf,
 } from "../../components/focus-place";
 import { DIALOG_SCOPE, useKeymap, useKeymapScope } from "./keymap";
@@ -395,6 +396,7 @@ export function useDialog<T extends HTMLElement>({
       if (handOverFocus(container, giveBackTo)) {
         return;
       }
+      if (container !== null && handOffItemFocus(container)) return;
       const opener = giveBackTo?.element;
       const returnTo = opener === undefined ? undefined : markedAncestors.get(opener);
       if (

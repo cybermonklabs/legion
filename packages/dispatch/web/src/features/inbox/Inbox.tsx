@@ -1230,6 +1230,7 @@ export function Inbox({
     dismissRows,
     inboxRef,
     leftByReader,
+    answerRecorded: (id) => answered.current === id,
     listScroller,
     mode,
     paneRef,

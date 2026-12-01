@@ -415,6 +415,12 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('useInboxHandOff | - | form | if (mode === "reading") return …', {
     reason: REASONS[15],
   }),
+  ...answers('useInboxHandOff | - | form | (mode === "columns") ? …', { reason: REASONS[15] }),
+  ...answers('useInboxHandOff | - | form | if (mode === "list") return …', { reason: REASONS[15] }),
+  ...answers(
+    'useInboxHandOff | - | form | if (container.matches(dismissSelector) || answerRecorded(place.id) || ((mode !== "columns" || leftByReader(place.id)) && (place.id !== paneSelection.id || place.container !== paneRef.current || !byId.has(place.id)))) return …',
+    { reason: REASONS[15] }
+  ),
   ...answers(
     'Inbox | - | form | if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) return …',
     { reason: REASONS[13] }

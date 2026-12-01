@@ -3,6 +3,7 @@ import {
   type FocusEvent,
   type RefObject,
   type SyntheticEvent,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -12,6 +13,7 @@ import {
   armHandOff,
   armOnPress,
   finishFocusPlace,
+  holdHandOff,
   inSightNow,
   pressOfWrite,
   useFocusPlace,
@@ -31,9 +33,15 @@ type ItemPlace =
   | { kind: "row"; index: number; ask: boolean }
   | { kind: "pane"; id: string; container: Element; index: number; ask: boolean };
 
-type HandOff = { next: string; press: WritePress; target: "dismiss" | "scroller" };
+type HandOff = {
+  next: string;
+  press: WritePress;
+  release: () => void;
+  target: "dismiss" | "scroller";
+};
 
 export function useInboxHandOff({
+  answerRecorded,
   byId,
   dismissRows,
   inboxRef,
@@ -46,6 +54,7 @@ export function useInboxHandOff({
   reach,
   rows,
 }: {
+  answerRecorded: (id: string) => boolean;
   byId: ReadonlyMap<string, InboxListRow>;
   dismissRows: (rows: readonly InboxDismissRow[]) => void;
   inboxRef: RefObject<HTMLElement | null>;
@@ -61,6 +70,11 @@ export function useInboxHandOff({
   const keyDismiss = useRef<WritePress>(null);
   const readingHandOff = useRef<HandOff | null>(null);
   const itemPlace = useRef<ItemPlace | null>(null);
+
+  const clearReadingHandOff = useCallback(() => {
+    readingHandOff.current?.release();
+    readingHandOff.current = null;
+  }, []);
 
   const containerOf = (element: Element): Element | null => {
     const pane = paneRef.current;
@@ -88,17 +102,19 @@ export function useInboxHandOff({
       if (target === "scroller" && paneRef.current !== null && paneSelection.id === next) {
         return paneScroller() ?? inboxRef.current;
       }
-      readingHandOff.current = { next, press: pressOfWrite(), target };
+      clearReadingHandOff();
+      const press = pressOfWrite();
+      readingHandOff.current = { next, press, release: holdHandOff(press), target };
       return inboxRef.current;
     }
-    return listScroller.current ?? inboxRef.current;
+    return mode === "columns" ? (listScroller.current ?? inboxRef.current) : inboxRef.current;
   };
 
   useLayoutEffect(() => {
     const handoff = readingHandOff.current;
     if (handoff === null) return;
     if (pressOfWrite() !== handoff.press) {
-      readingHandOff.current = null;
+      clearReadingHandOff();
       return;
     }
     if (paneSelection.id !== handoff.next) return;
@@ -114,8 +130,8 @@ export function useInboxHandOff({
       // On a phone, reach opens More before calling back to focus its button.
       reach(control, (target) => {
         if (!canFinish() || !pane.contains(target)) return;
-        readingHandOff.current = null;
         finishFocusPlace(target);
+        clearReadingHandOff();
       });
     };
     const selector = `[data-inbox-dismiss="${CSS.escape(handoff.next)}"]`;
@@ -149,6 +165,7 @@ export function useInboxHandOff({
             container.matches(dismissSelector) ? "dismiss" : "scroller"
           );
         }
+        if (mode === "list") return inboxRef.current;
         if (place.ask) return nextPaneControl(place, "scroller");
       }
       const remaining = rows();
@@ -166,14 +183,18 @@ export function useInboxHandOff({
     },
     (container) => {
       const place = itemPlace.current;
-      return (
-        place?.kind !== "pane" ||
+      if (place?.kind !== "pane") return "local";
+      if (
         container.matches(dismissSelector) ||
+        answerRecorded(place.id) ||
         ((mode !== "columns" || leftByReader(place.id)) &&
           (place.id !== paneSelection.id ||
             place.container !== paneRef.current ||
             !byId.has(place.id)))
-      );
+      ) {
+        return "replacement";
+      }
+      return false;
     }
   );
 
@@ -205,11 +226,14 @@ export function useInboxHandOff({
 
   useEffect(() => {
     const dropWhereFocusLands = () => {
-      if (document.activeElement !== inboxRef.current) readingHandOff.current = null;
+      if (document.activeElement !== inboxRef.current) clearReadingHandOff();
     };
     document.addEventListener("focusin", dropWhereFocusLands);
-    return () => document.removeEventListener("focusin", dropWhereFocusLands);
-  }, [inboxRef]);
+    return () => {
+      document.removeEventListener("focusin", dropWhereFocusLands);
+      clearReadingHandOff();
+    };
+  }, [clearReadingHandOff, inboxRef]);
 
   const dismissThread = (named: InboxDismissRow, keyTarget?: EventTarget | null) => {
     if (keyTarget instanceof Element && inboxRef.current?.contains(keyTarget)) {

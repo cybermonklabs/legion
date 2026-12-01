@@ -254,6 +254,15 @@ export function returnFromPlaceOf(opener: HTMLElement): () => void {
   };
 }
 
+// A held control or a closing dialog can lose focus in a descendant-only commit, before
+// the item owner renders. Give them the same reader the owner's layout effect uses.
+const itemLossReaders = new WeakMap<Element, () => boolean>();
+
+/** Gives a closing dialog's item owner first use of the focus it lost. */
+export function handOffItemFocus(container: Element): boolean {
+  return armed?.claimedContainer === container || itemLossReaders.get(container)?.() === true;
+}
+
 /**
  * Keeps the keyboard focus off the page's body when a press takes away the element holding it
  * while the component around it stays - a page control that removes itself, a menu's trigger
@@ -330,13 +339,13 @@ export function returnFromPlaceOf(opener: HTMLElement): () => void {
 export function useFocusPlace(
   containerOf: (element: Element) => Element | null,
   fallback: (container: Element) => HTMLElement | null,
-  /** Claims item losses for this hand-off rather than the held control's regional fallback. */
-  ownsLoss?: (container: Element) => boolean
+  /** Selects the local walk or the item's replacement; false leaves the regional fallback alone. */
+  ownsLoss?: (container: Element) => "local" | "replacement" | false
 ): (event: FocusEvent) => void {
   const place = useRef<Place | null>(null);
-  useLayoutEffect(() => {
+  const readLoss = () => {
     const held = place.current;
-    if (held === null) return;
+    if (held === null) return false;
     if (held.element === document.activeElement) {
       // Read again from the page this commit left, so a control drawn or taken away before it
       // moves its place with it. A portal's element keeps the place it was handed.
@@ -350,31 +359,38 @@ export function useFocusPlace(
           around.spots = spotsOf(held.element, around.region);
         }
       }
-      return;
+      return false;
     }
     // Lost inside a list or a panel a control of the container opened outside it, which stays:
     // the list's to hand on, as `MultiSelect` does in an effect of this commit or a later one. The
     // place is kept for the focus the list hands on (`portalRegionOf`).
-    if (held.portal !== null && !held.element.isConnected && present(held.portal)) return;
-    place.current = null;
-    if (held.element.isConnected || !focusOnDocument() || outOfSight(held.element)) return;
+    if (held.portal !== null && !held.element.isConnected && present(held.portal)) return false;
+    if (held.element.isConnected || !focusLost() || outOfSight(held.element)) {
+      place.current = null;
+      return false;
+    }
     const press = armed;
     const owned = ownsLoss?.(held.container);
     if (
       press === null ||
       owned === false ||
       !(causedByReader(held.element) || (owned && pressMadeIn(held.container)))
-    )
-      return;
+    ) {
+      // A child can lose its control before the item owner's commit announces the replacement.
+      if (press === null || ownsLoss === undefined) place.current = null;
+      return false;
+    }
     // The selection bar's landing is owed: the loss is held back for it, and read again at the
     // next commit, until the press ends (above).
-    if (armed?.yieldsTo?.() === true) {
-      place.current = held;
-      return;
+    if (press.yieldsTo?.() === true) return false;
+    place.current = null;
+    if (owned) {
+      press.claimedLoss = held.element;
+      press.claimedContainer = held.container;
     }
-    if (owned) press.claimedLoss = held.element;
     let walked: HTMLElement[] = [];
-    if (held.container.isConnected) {
+    // The pane wrapper may survive the item it held. Do not walk its new item's controls.
+    if (owned !== "replacement" && held.container.isConnected) {
       const controls = focusableIn(held.container);
       walked = walkBack(
         controls,
@@ -383,6 +399,10 @@ export function useFocusPlace(
       );
     }
     const fallbackControl = fallback(held.container);
+    if (owned === "replacement" && fallbackControl !== null && present(fallbackControl)) {
+      if (focusNoScroll(fallbackControl) && armed === press) press.keepRedraw(fallbackControl);
+      return true;
+    }
     const candidates =
       fallbackControl === null || takesText(fallbackControl)
         ? walked
@@ -399,6 +419,12 @@ export function useFocusPlace(
       }
     }
     if (target !== null && armed === press) press.keepRedraw(target);
+    return owned !== undefined;
+  };
+  const readCommittedLoss = useRef(readLoss);
+  useLayoutEffect(() => {
+    readCommittedLoss.current = readLoss;
+    readLoss();
   });
   return (event) => {
     const element = event.target;
@@ -426,6 +452,12 @@ export function useFocusPlace(
       portal: null,
       spots: spotsOf(element, container),
     };
+    if (ownsLoss !== undefined) {
+      const recorded = place.current;
+      const read = () => place.current === recorded && readCommittedLoss.current();
+      itemLossReaders.set(element, read);
+      itemLossReaders.set(container, read);
+    }
   };
 }
 
@@ -435,6 +467,7 @@ export function useFocusPlace(
  *  for the foot's pass (`SelectionBar`). */
 function handOffHeldControl(control: Element, place: RegionPlace): void {
   if (!control.isConnected && place.region.matches(SELECTION_BAR)) return;
+  if (itemLossReaders.get(control)?.() === true) return;
   const press = armed;
   if (
     press !== null &&
@@ -1073,6 +1106,7 @@ interface ArmedPress {
   readonly blankInBar: (pressed: Element) => boolean;
   /** The lost control whose component placed it without the regional fallback. */
   claimedLoss: Element | null;
+  claimedContainer: Element | null;
   /** The control the press landed on: the nearest of the element it landed on and the elements
    *  around it that a row holds as a control by markup (`ROW_CONTROL`) - the button a span or an
    *  icon of it is drawn in - else that element. */
@@ -1704,6 +1738,7 @@ function armPress(
   const press: ArmedPress = {
     addRoot,
     blankInBar,
+    claimedContainer: null,
     claimedLoss: null,
     control,
     end,

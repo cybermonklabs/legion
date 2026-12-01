@@ -41,7 +41,15 @@ async function pressAndRelease(
   control: Locator,
   method: string,
   path: RegExp,
-  { beforeRelease, key = "Enter" }: { beforeRelease?: () => Promise<unknown>; key?: string } = {}
+  {
+    beforeRelease,
+    key = "Enter",
+    whileHeld,
+  }: {
+    beforeRelease?: () => Promise<unknown>;
+    key?: string;
+    whileHeld?: Locator;
+  } = {}
 ) {
   const page = control.page();
   const pressed = await captureControl(control, "before the write");
@@ -52,7 +60,12 @@ async function pressAndRelease(
     await page.keyboard.press(key);
     await expect.poll(held.count, { message: `${key} sends one write` }).toBe(1);
     await afterPress(page);
-    await expectRetainedFocus(pressed, "while the write is held");
+    if (whileHeld === undefined) {
+      await expectRetainedFocus(pressed, "while the write is held");
+    } else {
+      await expect(whileHeld).toHaveAttribute("aria-disabled", "true");
+      await expect(whileHeld).toBeFocused();
+    }
     await beforeRelease?.();
   } finally {
     await held.release();
@@ -152,6 +165,7 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
       key: "ArrowDown",
       method: "PUT",
       path: new RegExp(`/api/v1/me/asks/${askId}/snooze$`),
+      whileHeld: head.getByRole("button", { name: /^Snoozing…/ }),
     };
   }
   if (write === "decline") {
@@ -197,8 +211,8 @@ for (const [write, title] of inboxWrites) {
           { label: "Hold" },
         ]);
         await page.goto("/");
-        const { control, key, method, path } = await openWrite(page, ask.id, write);
-        await pressAndRelease(control, method, path, { key });
+        const { control, key, method, path, whileHeld } = await openWrite(page, ask.id, write);
+        await pressAndRelease(control, method, path, { key, whileHeld });
 
         await expect(inboxRow(page, ask.id)).toHaveCount(0);
         await expect(inboxPane(page).getByTestId(`ask-${ask.id}`)).toHaveCount(0);
