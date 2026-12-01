@@ -10,13 +10,13 @@ import (
 var QuintStages = []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}
 
 // quintStagesAt returns the stages a Quint model runs at a depth: typecheck always, test where it
-// has Quint tests, a search stage where the depth has its bounds and a property it checks, and
-// go-tests where a property it checks names a Go test.
+// has Quint tests, its own or an input the depth reads (InputAt), a search stage where the depth
+// has its bounds and a property it checks, and go-tests where a property it checks names a Go test.
 func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	stages := []string{"typecheck"}
 	inputs, _ := m.get("inputs").([]any)
 	if len(texts(facts.config, "tests")) != 0 || slices.ContainsFunc(inputs, func(in any) bool {
-		return in.(object).text("use") == "quint-test" && in.(object).text("depth") == name
+		return in.(object).text("use") == "quint-test" && InputAt(in.(object).text("depth"), name)
 	}) {
 		stages = append(stages, "test")
 	}

@@ -87,6 +87,25 @@ func TestDepthLegsRefusals(t *testing.T) {
 	})
 }
 
+// A run at deep reads a ci input too (InputAt), so a model whose Quint tests are ci inputs alone
+// runs test at deep, and a leg of its deep depth runs it.
+func TestDeepLegsRunTheQuintTestsOfCIInputs(t *testing.T) {
+	f := legsFixture(t)
+	delete(f.depth("ci"), "legs")
+	f.write(fixtureDir+"/extra_test.qnt", "module extra_test {}\n")
+	f.model["inputs"] = []any{fields{"path": fixtureDir + "/extra_test.qnt", "depth": "ci", "use": "quint-test"}}
+	f.depth("deep")["legs"] = []fields{
+		{"name": "quint", "stages": []string{"typecheck", "test", "simulate", "exhaustive"}},
+		{"name": "go", "stages": []string{"go-tests"}},
+	}
+	f.valid(1)
+	f.depth("deep")["legs"] = []fields{
+		{"name": "quint", "stages": []string{"typecheck", "simulate", "exhaustive"}},
+		{"name": "go", "stages": []string{"go-tests"}},
+	}
+	f.refused("depths.deep.legs", "no leg runs test, which depths.deep runs, so no leg decides the model's Quint tests")
+}
+
 // Each leg of a deep depth runs as a job of its own, so each leg's bounds must fit the job's limit:
 // a leg with exhaustive and without simulate runs in TLC the witness that simulation decides
 // when both run in one leg.

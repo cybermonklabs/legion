@@ -13,6 +13,10 @@ func (p Property) ChecksAt(depth string) bool {
 	return depth == "" || len(p.Depths) == 0 || slices.Contains(p.Depths, depth)
 }
 
+// InputAt reports whether a run at depth reads an input declared at inputDepth: a ci input at
+// every depth, a deep input at deep alone. Validation and the runner share it.
+func InputAt(inputDepth, depth string) bool { return inputDepth == "ci" || depth == "deep" }
+
 // ChecksStage is the search-stage contract shared by validation, budgets and runs.
 func (p Property) ChecksStage(stage string) bool {
 	return p.GoTest == "" && p.Theorem == "" && (p.Stage == "" || p.Stage == stage) &&

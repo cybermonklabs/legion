@@ -26,7 +26,7 @@ type treeOptions struct {
 func (s *session) inputs(model manifest.Model, use string) []string {
 	var paths []string
 	for _, input := range model.Inputs {
-		if input.Use == use && (input.Depth == "ci" || s.options.Depth == "deep") {
+		if input.Use == use && manifest.InputAt(input.Depth, s.options.Depth) {
 			paths = append(paths, input.Path)
 		}
 	}
