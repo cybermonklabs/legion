@@ -92,7 +92,7 @@ If simulation is absent or a property's effective main file or module differs, t
 The count excludes properties not selected at `deep`, their faults, and properties and faults checked by Go.
 When at least one selected non-temporal hold can run in `exhaustive`, the count adds each family's `timeout` once, because one shard runs per family.
 It also adds the `transpile` bound once for each entry the counted runs read, and once for each counted fault, which patches a tree of its own.
-The Job deadline, which `job` reads from the same count, covers those transpiles too.
+The Job deadline (see [Build Jobs](#build-jobs)) counts otherwise: `job` runs `exhaustive` alone, with no simulation to settle a check, so it counts the depth it runs as if simulation were absent, adding the TLC run of each check that a sampled witness or another simulated result would otherwise settle, with the transpiles those runs read. It adds no family, since `job` refuses a model whose depth runs families.
 
 ## Commands
 
