@@ -327,11 +327,10 @@ export function AskBody({
       ? answerLabel
       : undefined;
   // Each `RefusableButton` send refuses the draft as it stands with its reason, as its accessible
-  // description and, once the reader presses it or its Ctrl/Cmd+Enter, on a line under the box,
-  // and keeps the focus. A write of the form, whichever send it is, and inside `NoTooltips` the
-  // read after it hold each of them the same way (`held`, and `busy` for the send pressed), as
-  // does an upload the draft is waiting on (`busy`): `aria-disabled`, never `disabled`, and a
-  // press does nothing. Ask back instead is the exception its own comment names.
+  // description and, once the reader presses it or its Ctrl/Cmd+Enter, on a line under the box.
+  // Every one of them is held while the form refuses (`held={refusing}`), and its own send in
+  // flight and an upload the draft is waiting on hold it by `busy`. Ask back instead is the
+  // exception its own comment names.
   const answerActions = ({
     reasonId,
     refusedPress,

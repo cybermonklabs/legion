@@ -44,8 +44,9 @@ const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
  * `onRefusedPress`. `busy` - a press already in flight, which its label names - holds the button
  * the same way, by `heldPress`'s rule (`held-press.ts`): `aria-disabled`, never `disabled`, so the
  * button the reader pressed keeps the focus, and a press of it does nothing, a submit button's
- * included. A busy press is no refused one: `onRefusedPress` does not hear it. `held` holds it so
- * too, with its own label.
+ * included. A busy press is no refused one: `onRefusedPress` does not hear it. `held` keeps the
+ * button's own label and never lets a press reach `onPress`, but a held press of a refused button
+ * is still a refused one, which `onRefusedPress` hears.
  */
 export function RefusableButton({
   busy,
@@ -70,9 +71,9 @@ export function RefusableButton({
   readonly className?: string;
   /** The id of a line on screen that bears on the press, read after the reason. */
   readonly describedBy?: string;
-  /** Holds the button as `busy` does, with its own label kept: `aria-disabled`, the focus kept,
-   *  and a press of it does nothing. A host holds it while a write the press must wait for is
-   *  out. */
+  /** `aria-disabled`, with the focus and the button's own label kept: a press does not reach
+   *  `onPress`. A press of a button that is also refused is still a refused press, which
+   *  `onRefusedPress` hears, as it does not hear a busy one. */
   readonly held?: boolean;
   readonly look?: keyof typeof LOOKS;
   /** Told of the press as it starts, before the browser moves the focus; a host that keeps the
