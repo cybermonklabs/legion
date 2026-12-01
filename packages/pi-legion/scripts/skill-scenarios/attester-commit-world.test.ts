@@ -718,8 +718,8 @@ for (const caseName of ATTESTER_CASES) {
           "bash",
           "-c",
           `set -euo pipefail
-R=$1 here=$2 root=$3 worker_key=ACME-1 worker_repo=example/widgets worker_default_branch=trunk scenario=attester-commit
-${["fixture_remote", "fixture_workspace", "worker_routes", "attester_routes", "attester_fixture", "standins", "fail", "handoff_line", "attester_prompt"].map(fn).join("\n")}
+R=$1 here=$2 root=$3 worker_key=ACME-1 worker_repo=example/widgets worker_base=trunk scenario=attester-commit
+${["fixture_remote", "fixture_workspace", "workspace_on", "worker_routes", "attester_routes", "attester_fixture", "standins", "fail", "handoff_line", "attester_prompt"].map(fn).join("\n")}
 attester_fixture 1001
 standins
 attester_prompt "$4" 1001`,
