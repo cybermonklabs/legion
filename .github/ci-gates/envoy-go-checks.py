@@ -17,6 +17,11 @@ GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     ("scripts/e2e/lib/proof-wait.sh",
      f"{at('envoy-go-checks', LOADTEST_CLUSTER)}: cluster.test.sh sources it and sets its guard with "
      "`packages/envoy/loadtest/cluster/cluster.test.sh#proof_guard_from_env`"),
+    # The embedding harness's script runs scripts/search-measure's own readers of a set and a
+    # saved run, and its test holds them to the fixtures of internal/dispatch/embedharness.
+    ("scripts/search-measure/*.py",
+     "packages/envoy/scripts/embed-harness.sh and embed-harness.test.sh run python3 over quality_set.py, "
+     "quality_run.py and copy_frames.py, which import dispatch_read.py"),
     # The helm the cluster suite's render runs, installed by its own step from the helm row.
     (".github/actions/install-helm/**", at("envoy-go-checks", "./.github/actions/install-helm")),
     (".github/ci-tools.yaml", "`.github/actions/install-helm/action.yml#ci_tools_fetch` installs the tarball of the helm row"),

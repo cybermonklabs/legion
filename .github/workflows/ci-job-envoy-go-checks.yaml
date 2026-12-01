@@ -356,6 +356,9 @@ jobs:
       - name: Night layout test for vector-set-night.sh (a stand-in pg_dump; no Postgres)
         run: ../../.github/scripts/harness-pool.sh start scripts/vector-set-night.test.sh bash scripts/vector-set-night.test.sh
         working-directory: packages/envoy
+      - name: Mode and saved-run tests for embed-harness.sh (a stand-in go; no database or model service)
+        run: ../../.github/scripts/harness-pool.sh start scripts/embed-harness.test.sh bash scripts/embed-harness.test.sh
+        working-directory: packages/envoy
       # approve-check.sh's scan of its session (scripts/approve/scan.ts), k31's step (e): it finds a
       # logged binding's key as bare PEM and as PEM inside a JSON string, finds a token of the
       # broker's shape in each form a file, a URL or an environment writes it in, and is UNKNOWN,

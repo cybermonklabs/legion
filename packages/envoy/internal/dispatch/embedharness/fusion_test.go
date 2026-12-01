@@ -1,0 +1,504 @@
+package embedharness
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
+)
+
+// world is a small Dispatch the head's own server serves: a database of its own, the API over it
+// with one current embedder, embed.DevClient, and the document service whose block-index tick
+// windows what is written.
+type world struct {
+	rig      harnessRig
+	handler  http.Handler
+	sets     *vectorsets.Sets
+	embedder embed.Embedder
+}
+
+const worldURL = "https://dispatch.example"
+
+// newWorld is a world whose server's current embedder is the dev embedder at dimension floats and
+// text version version: at text version 1 and 1,536 floats its set is the embeddings store's, as
+// main's is, and at any other it is a set of the new store.
+func newWorld(t *testing.T, version itemblocks.TextVersion, dimension int) *world {
+	t.Helper()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	embedder := embed.NewDev(dimension)
+	sets, err := vectorsets.Register(ctx, database, vectorsets.Setup{Current: &vectorsets.Key{
+		Identity: embedder.Identity(), TextVersion: version, Dimension: dimension, Embedder: embedder, Floor: vectorsets.DefaultFloor,
+	}})
+	if err != nil {
+		t.Fatalf("register the world's embedder: %v", err)
+	}
+	broker := events.NewBroker()
+	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins(worldURL), Settle: time.Hour})
+	t.Cleanup(func() {
+		if err := documents.Shutdown(context.Background()); err != nil {
+			t.Errorf("shut down the document service: %v", err)
+		}
+	})
+	people := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("the world's signing key"), nil)
+	if err := people.Record(ctx, "alice"); err != nil {
+		t.Fatalf("record alice: %v", err)
+	}
+	agents, err := auth.ParseSharedAgentTokens("the-worlds-agents")
+	if err != nil {
+		t.Fatalf("parse the agents' bearer: %v", err)
+	}
+	deps, err := api.NewDeps(api.DepsInput{
+		Store: database, Identity: identity.HeaderIdentity{People: people}, AgentTokens: agents,
+		ServerURL: worldURL, Docs: documents, Events: broker, VectorSets: sets,
+	})
+	if err != nil {
+		t.Fatalf("build the API's dependencies: %v", err)
+	}
+	mux := http.NewServeMux()
+	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
+	return &world{rig: harnessRig{database: database, documents: documents}, handler: mux, sets: sets, embedder: embedder}
+}
+
+// request sends one request to the world's server as alice, fails the test unless it answers
+// want, and decodes the answer into a T.
+func request[T any](t *testing.T, w *world, method, target string, body any, want int) T {
+	t.Helper()
+	var encoded []byte
+	if body != nil {
+		var err error
+		if encoded, err = json.Marshal(body); err != nil {
+			t.Fatalf("encode %s %s: %v", method, target, err)
+		}
+	}
+	sent := httptest.NewRequest(method, target, bytes.NewReader(encoded))
+	sent.Header.Set("Content-Type", "application/json")
+	sent.Header.Set("X-Dispatch-User", "alice")
+	answer := httptest.NewRecorder()
+	w.handler.ServeHTTP(answer, sent)
+	if answer.Code != want {
+		t.Fatalf("%s %s: status=%d body=%s, want %d", method, target, answer.Code, answer.Body.String(), want)
+	}
+	var value T
+	if err := json.Unmarshal(answer.Body.Bytes(), &value); err != nil {
+		t.Fatalf("decode the answer of %s %s: %v", method, target, err)
+	}
+	return value
+}
+
+// written is what the test reads of a write route's answer: an issue's key, and the id of a
+// document, which the upload of a project's document answers under artifact.
+type written struct {
+	Key      string `json:"key"`
+	Artifact struct {
+		ID string `json:"id"`
+	} `json:"artifact"`
+}
+
+// The corpus of a world: two projects, whose issues, documents, comments, asks and messages share
+// some words with the queries below and not others, so each list of a search holds rows the other
+// does not. Every text differs from every other, so no two rows of a list score the same.
+func (w *world) seed(t *testing.T) {
+	t.Helper()
+	post := func(target string, body any) written {
+		return request[written](t, w, http.MethodPost, target, body, http.StatusCreated)
+	}
+	issue := func(project, title, spec string) string {
+		return post("/api/v1/issues", map[string]any{"project": project, "title": title, "spec": spec, "force": true}).Key
+	}
+	for _, project := range []string{"HARN", "OTHR"} {
+		post("/api/v1/projects", map[string]string{"key": project, "name": project + " project"})
+	}
+	lamp := issue("HARN", "Lighthouse lamp rotation schedule",
+		"# Rotation\n\nThe lamp turns every twelve seconds through the night.\n\n# Fuel\n\nParaffin is delivered each month by the tender.\n")
+	pilots := issue("HARN", "Harbour pilot rota",
+		"The pilots rotate weekly. The lamp at the pier head is checked by the duty pilot.\n")
+	fog := issue("HARN", "Fog signal maintenance",
+		"The fog horn compressor is serviced each spring.\n")
+	orchard := issue("OTHR", "Orchard pruning plan",
+		"Prune the apple trees in winter. The lamp in the shed needs a new wick.\n")
+	post("/api/v1/issues/"+lamp+"/comments", map[string]any{"body": "The lamp rotation gear was oiled today."})
+	post("/api/v1/issues/"+fog+"/comments", map[string]any{"body": "Compressor belts replaced, and the fog horn sounds clean."})
+	post("/api/v1/issues/"+orchard+"/comments", map[string]any{"body": "A new lamp wick is on order for the shed."})
+	post("/api/v1/issues/"+pilots+"/messages", map[string]any{"body": "The duty pilot swapped shifts for the weekend."})
+	post("/api/v1/issues/"+fog+"/messages", map[string]any{"body": "Spring service of the compressor is booked."})
+	post("/api/v1/issues/"+lamp+"/asks", map[string]any{
+		"question": "Which paraffin grade for the lamp?",
+		"options":  []map[string]string{{"label": "Standard"}, {"label": "Low sulphur"}},
+	})
+	handbook := post("/api/v1/projects/HARN/artifacts", map[string]string{
+		"name":    "Keeper handbook",
+		"content": "# Night watch\n\nThe keeper logs the lamp rotation hourly.\n\n# Storm\n\nIn a storm the fog signal sounds every thirty seconds.\n",
+	})
+	post("/api/v1/artifacts/"+handbook.Artifact.ID+"/comments", map[string]any{"body": "The storm section should name the fog signal interval."})
+}
+
+// index gives every owner of the world its windows, as the block-index tick's window arm writes
+// them, and has the world's embedder embed every row of its server's set through the embedding
+// queue.
+func (w *world) index(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	for pass := 0; ; pass++ {
+		tick, err := w.rig.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil)
+		if err != nil {
+			t.Fatalf("a tick of the block-index reconciliation: %v", err)
+		}
+		if tick.Windows == 0 && !tick.Full {
+			break
+		}
+		if pass == 30 {
+			t.Fatal("thirty ticks of the block-index reconciliation still had work")
+		}
+	}
+	deps := embedqueue.Deps{Store: w.rig.database, Embedder: w.embedder, Set: *w.sets.State().Current}
+	for {
+		succeeded, failed, blocked, _, err := embedqueue.ProcessBatch(ctx, deps)
+		if err != nil {
+			t.Fatalf("embed the world's rows: %v", err)
+		}
+		if failed > 0 {
+			t.Fatalf("the embedding queue failed %d rows", failed)
+		}
+		if succeeded == 0 || blocked {
+			return
+		}
+	}
+}
+
+// searchAnswer is what the test reads of GET /api/v1/search/results.
+type searchAnswer struct {
+	Results []struct {
+		ID    string `json:"id"`
+		Kind  string `json:"kind"`
+		Owner struct {
+			Key     string `json:"key"`
+			Project string `json:"project"`
+		} `json:"owner"`
+		Rank    float64 `json:"rank"`
+		BlockID *string `json:"block_id"`
+	} `json:"results"`
+	Degraded string `json:"degraded"`
+	Query    struct {
+		Broadened bool `json:"broadened"`
+	} `json:"query"`
+}
+
+// search is the world's server's answer to query, as score_set.py's runner asks for it: the
+// query's words and its project, fifty results, and keywords alone where keywordsOnly is set.
+func (w *world) search(t *testing.T, query Query, keywordsOnly bool) searchAnswer {
+	t.Helper()
+	parameters := url.Values{"q": {query.Text}, "limit": {"50"}}
+	if query.Project != "" {
+		parameters.Set("project", query.Project)
+	}
+	if keywordsOnly {
+		parameters.Set("keywords_only", "true")
+	}
+	return request[searchAnswer](t, w, http.MethodGet, "/api/v1/search/results?"+parameters.Encode(), nil, http.StatusOK)
+}
+
+// results is answer's results as a saved run holds them, as score_set.py's runner writes each
+// (quality_run.py's _result): the owner is the issue's key, or a document's project.
+func (a searchAnswer) results() []RunResult {
+	results := make([]RunResult, len(a.Results))
+	for index, hit := range a.Results {
+		score := hit.Rank
+		result := RunResult{ID: hit.ID, Kind: hit.Kind, Rank: index + 1, Score: &score, BlockID: hit.BlockID}
+		if owner := hit.Owner.Key; owner != "" {
+			result.Owner = &owner
+		} else if owner := hit.Owner.Project; owner != "" && hit.Kind == KindDocument {
+			result.Owner = &owner
+		}
+		results[index] = result
+	}
+	return results
+}
+
+// items is the items of results, in order.
+func items(results []RunResult) []Item {
+	listed := make([]Item, len(results))
+	for index, result := range results {
+		listed[index] = result.Item()
+	}
+	return listed
+}
+
+// writeSetDump writes queries as embed-harness.sh's dump-set mode writes a set, and answers the
+// file's path.
+func writeSetDump(t *testing.T, queries []Query) string {
+	t.Helper()
+	var dump bytes.Buffer
+	lines := json.NewEncoder(&dump)
+	if err := lines.Encode(map[string]any{"set": map[string]int{"version": 1, "queries": len(queries)}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range queries {
+		filters := map[string]string{}
+		if query.Project != "" {
+			filters["project"] = query.Project
+		}
+		if err := lines.Encode(map[string]any{
+			"id": query.ID, "text": query.Text, "part": query.Part, "class": query.Class,
+			"held_out": query.HeldOut, "filters": filters, "pool": query.Pool,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "set-dump.jsonl")
+	if err := os.WriteFile(path, dump.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// storeDigest is a digest of every row of the embeddings store with the vector it holds, which a
+// harness run must leave as it found it.
+func storeDigest(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var digest string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*)::text || ' rows ' || coalesce(md5(string_agg(
+			kind || ' ' || id || ' ' || content_hash || ' ' || coalesce(embedded_hash, '') || ' ' || coalesce(model, '') || ' ' || coalesce(embedding::text, ''),
+			'|' order by kind, id)), '')
+		from embeddings`).Scan(&digest); err != nil {
+		t.Fatalf("digest the embeddings store: %v", err)
+	}
+	return digest
+}
+
+// The queries of the test, each a query of the tuning half but the last:
+//
+//   - words: words that several items hold, so both lists answer and some rows are in both;
+//   - key: an issue's key, which leads the page by the own-key lead;
+//   - project: a query narrowed to the other project;
+//   - broadened: a sentence whose words together match no item, so its keyword-only answer is the
+//     fallback's, while its meaning list holds rows: the full search runs no fallback and answers
+//     the meaning list alone;
+//   - fallback: words that together match no item and are near none, so the full search runs the
+//     fallback too and answers the keyword-only answer;
+//   - nothing: a word no item holds;
+//   - held: a query of the held-out half, which the harness leaves out.
+func worldQueries() []Query {
+	return []Query{
+		{ID: "words", Text: "lamp rotation", Part: "a", Class: "short", Pool: map[string]int{"issue:HARN-1": 3}},
+		{ID: "horn", Text: "fog horn compressor", Part: "a", Class: "short", Pool: map[string]int{}},
+		{ID: "key", Text: "HARN-3", Part: "a", Class: "key", Pool: map[string]int{}},
+		{ID: "project", Text: "lamp wick", Part: "a", Class: "short", Project: "OTHR", Pool: map[string]int{}},
+		{ID: "broadened", Text: "how often does the keeper sound the fog signal during storms at night", Part: "b", Class: "question", Pool: map[string]int{}},
+		{ID: "fallback", Text: "zebra crossing paraffin", Part: "a", Class: "short", Pool: map[string]int{}},
+		{ID: "nothing", Text: "xylophone", Part: "a", Class: "short", Pool: map[string]int{}},
+		{ID: "held", Text: "pilot rota", Part: "a", Class: "short", HeldOut: true, Pool: map[string]int{}},
+	}
+}
+
+// TestHarnessFusionIsTheHeadsFusion holds the harness's fusion to the head's own search
+// (dispatch://INFRA-5538, RC7), on a small database in every run of the suite: for each query,
+// the harness's fused list at the set's floor equals the head's full search, hit for hit.
+//
+// The head's server answers each query twice, by keywords alone and in full. The keyword-only
+// answers go into a saved run, as a copy run of main collects them. The harness then runs as it
+// runs on a copy (runHarness): it samples the corpus, reads each item's texts through the head's
+// own window writer and SQL functions, embeds them through the candidate's client, ranks each
+// query's meaning list and fuses it with the keyword-only answers at each floor. Its fused run at
+// the floor 0.25 must be the head's full answers. So must the keyword-only answers fused with the
+// meaning list read through the meaning-only rendering of the head's arms, the reading the two
+// controls on a copy make (fusedThroughTheArms); and the harness's top 10 must hold the whole of
+// that rendering's (sampleShare), since here the sample is the corpus.
+//
+// It runs in two worlds. In the first the server's set is the embeddings store's, at main's text,
+// so the statement read is main's own and the harness's setup is the candidate at text version 1,
+// the one candidate of the run, which is also the model of the world's current vectors. In the
+// second the server's set is a set of the new store at text version 2 and another size, so the
+// rendering is the one of such a set and the harness's setup is the candidate at text version 2,
+// with each issue's text at the length the head's own function cuts it at: its texts are then the
+// texts the head's writers queued for that set, or the lists would differ. Its candidates are a
+// gate run's: the model of the current vectors, which is measured at no step, and the chosen one.
+func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		version    itemblocks.TextVersion
+		dimension  int
+		steps      Steps
+		candidates string
+		setup      func(specRunes int) string
+	}{
+		{"the embeddings store's set at text version 1", itemblocks.TextOne, embed.DefaultDimension, StepsAll,
+			"name=dev,kind=dev,size=1536,current=true",
+			func(int) string { return TextOneLabel("dev") }},
+		{"a set of the new store at text version 2", itemblocks.TextTwo, 1024, StepsNew,
+			"name=production,kind=dev,size=1536,current=true,steps=none\nname=dev,kind=dev,size=1024,steps=new",
+			func(specRunes int) string { return LengthLabel("dev", specRunes) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			w := newWorld(t, row.version, row.dimension)
+			w.seed(t)
+			w.index(t)
+			read := *w.sets.State().Current
+			identity := w.embedder.Identity()
+
+			set, err := ReadSet(writeSetDump(t, worldQueries()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			queries := set.Tuning()
+			keywordAnswers, fullAnswers := make([]searchAnswer, len(queries)), make([]searchAnswer, len(queries))
+			answered := 200
+			keywords := SavedRun{Header: RunHeader{Label: "main", SetVersion: set.Version, Mode: ModeKeywordsOnly, ProgramVersion: "1", Limit: 50}}
+			for index, query := range queries {
+				keywordAnswers[index], fullAnswers[index] = w.search(t, query, true), w.search(t, query, false)
+				if fullAnswers[index].Degraded != "" || keywordAnswers[index].Degraded != "" {
+					t.Fatalf("query %s: the head answered degraded (%q, %q)", query.ID, keywordAnswers[index].Degraded, fullAnswers[index].Degraded)
+				}
+				keywords.Lines = append(keywords.Lines, RunLine{ID: query.ID, Requests: []RunRequest{{At: runTime(time.Now()), Status: &answered}}, Results: keywordAnswers[index].results()})
+			}
+			keywordsPath := filepath.Join(t.TempDir(), "keywords_only.jsonl.gz")
+			if err := WriteSavedRun(keywordsPath, keywords); err != nil {
+				t.Fatal(err)
+			}
+			if keywords, err = ReadSavedRun(keywordsPath); err != nil {
+				t.Fatal(err)
+			}
+
+			// The scenes the queries stand for, so that a corpus that stopped staging one fails here.
+			by := map[string]int{}
+			for index, query := range queries {
+				by[query.ID] = index
+			}
+			if answer := fullAnswers[by["key"]]; len(answer.Results) == 0 || answer.Results[0].ID != "HARN-3" || answer.Results[0].Rank < OwnKeyLead {
+				t.Fatalf("the query that names HARN-3 answers %+v, want that issue first, at the own-key lead", answer.Results)
+			}
+			if !keywordAnswers[by["broadened"]].Query.Broadened || fullAnswers[by["broadened"]].Query.Broadened || len(fullAnswers[by["broadened"]].Results) == 0 {
+				t.Fatalf("the sentence's keyword-only answer broadened=%t and its full answer broadened=%t with %d results; want the first broadened and the second not, with results",
+					keywordAnswers[by["broadened"]].Query.Broadened, fullAnswers[by["broadened"]].Query.Broadened, len(fullAnswers[by["broadened"]].Results))
+			}
+			if !fullAnswers[by["fallback"]].Query.Broadened || len(fullAnswers[by["fallback"]].Results) == 0 {
+				t.Fatalf("the words near no item answer broadened=%t with %d results in full; want the fallback's answer", fullAnswers[by["fallback"]].Query.Broadened, len(fullAnswers[by["fallback"]].Results))
+			}
+			if len(fullAnswers[by["nothing"]].Results) != 0 {
+				t.Fatalf("the word no item holds answers %+v", fullAnswers[by["nothing"]].Results)
+			}
+			both, meaningOnly := 0, 0
+			for index := range queries {
+				keywordItems := items(keywordAnswers[index].results())
+				for _, item := range items(fullAnswers[index].results()) {
+					if slices.Contains(keywordItems, item) {
+						both++
+					} else {
+						meaningOnly++
+					}
+				}
+			}
+			if both == 0 || meaningOnly == 0 {
+				t.Fatalf("the full answers hold %d rows the keyword-only answers hold too and %d they do not; want some of each", both, meaningOnly)
+			}
+
+			var specRunes int
+			if err := w.rig.database.Pool.QueryRow(ctx, `select embedding_issue_spec_runes()`).Scan(&specRunes); err != nil {
+				t.Fatalf("read the length the head cuts an issue's spec at: %v", err)
+			}
+			candidates, err := ParseCandidates(row.candidates)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := storeDigest(t, w.rig.database)
+			cfg := harnessConfig{
+				set: set, out: t.TempDir(), candidates: candidates, specRunes: []int{specRunes},
+				sampleSize: 1000, seed: defaultSeed, limit: defaultLimit, keywords: &keywords, concurrency: 2,
+			}
+			runs := runHarness(t, ctx, w.rig, cfg)
+			if after := storeDigest(t, w.rig.database); after != before {
+				t.Errorf("the harness changed the embeddings store: it held %s, and holds %s", before, after)
+			}
+			var live int
+			if err := w.rig.database.Pool.QueryRow(ctx, `select count(*) from embedding_sets where identity = $1 and dropped_at is null`, harnessSetIdentity).Scan(&live); err != nil || live != 0 {
+				t.Errorf("the harness left %d of its vector sets live (%v), want each recorded dropped", live, err)
+			}
+
+			setup := row.setup(specRunes)
+			wantRuns := 1 + len(FittedFloors()) + 1
+			if row.steps == StepsAll {
+				wantRuns *= 3
+			}
+			if len(runs) != wantRuns {
+				t.Errorf("the harness wrote %d saved runs, want %d: each setup's meaning list and its fused list at each fitted floor and the control floor", len(runs), wantRuns)
+			}
+			floor, err := FloorOf(vectorsets.DefaultFloor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fusedRun, err := ReadSavedRun(runs[FloorLabel(setup, floor)])
+			if err != nil {
+				t.Fatalf("the harness's fused run of %s at the floor %s: %v", setup, floor, err)
+			}
+			meaningRun, err := ReadSavedRun(runs[setup])
+			if err != nil {
+				t.Fatalf("the harness's meaning run of %s: %v", setup, err)
+			}
+			if len(fusedRun.Lines) != len(queries) || len(meaningRun.Lines) != len(queries) {
+				t.Fatalf("the harness's runs answer %d and %d queries, want the tuning half's %d", len(fusedRun.Lines), len(meaningRun.Lines), len(queries))
+			}
+			if _, held := fusedRun.Line("held"); held {
+				t.Error("the harness answered a query of the held-out half")
+			}
+
+			vectors, err := EmbedTexts(ctx, w.embedder, row.dimension, queryTexts(queries), embed.InputQuery, NewPace(w.embedder.Limits()), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			arms := fusedThroughTheArms(t, ctx, w.rig.database, read, identity, floor.Value(), queries, vectors, keywords)
+			head := make([][]Row, len(queries))
+			for index, query := range queries {
+				want := items(fullAnswers[index].results())
+				line, _ := fusedRun.Line(query.ID)
+				if got := items(line.Results); !slices.Equal(got, want) {
+					t.Errorf("query %s: the harness's fused list at the floor %s is\n%s\nand the head's full search answers\n%s", query.ID, floor, describe(line.Results), describe(fullAnswers[index].results()))
+				}
+				if got := items(FusedResults(arms[index], defaultLimit)); !slices.Equal(got, want) {
+					t.Errorf("query %s: the keyword-only answer fused with the meaning-only rendering of the head's arms is\n%s\nand the head's full search answers\n%s",
+						query.ID, describe(FusedResults(arms[index], defaultLimit)), describe(fullAnswers[index].results()))
+				}
+				answer, err := keywordAnswerOf(ctx, w.rig.database, query, keywords.Lines[index])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if answer.Broadened != keywordAnswers[index].Query.Broadened {
+					t.Errorf("query %s: the harness reads its keyword-only answer as broadened=%t, and the head answered it broadened=%t", query.ID, answer.Broadened, keywordAnswers[index].Query.Broadened)
+				}
+				if head[index], err = meaningOnlyRows(ctx, w.rig.database, meaningOnlyStatement(t, read, query.Project != ""), vectors[index], floor.Value(), identity, query.Project); err != nil {
+					t.Fatalf("query %s: %v", query.ID, err)
+				}
+			}
+			if mean, counted := sampleShare(queries, head, meaningRun); counted == 0 || mean != 1 {
+				t.Errorf("the harness's top %d holds a mean share of %v of the head's meaning top %d over %d queries; want all of it, since the sample is the whole corpus", controlTop, mean, controlTop, counted)
+			}
+			if t.Failed() {
+				t.Logf("the world's set is %s; the harness's setup is %s; its runs are in %s", read, setup, strings.TrimSuffix(runs[setup], setup+".jsonl.gz"))
+			}
+		})
+	}
+}

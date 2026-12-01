@@ -1,0 +1,511 @@
+package embedharness
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+)
+
+// The variables that configure a run of the harness, which packages/envoy/scripts/embed-harness.sh
+// sets from its arguments. A measurement reads its settings here, in a test file: no server
+// process reads any of them.
+const (
+	// harnessEnv turns TestEmbeddingHarness on, beside benchtime.DatabaseURLEnv, the copy.
+	harnessEnv = "DISPATCH_EMBED_HARNESS"
+	// fusionControlEnv and sampleControlEnv turn on the two controls that read a copy.
+	fusionControlEnv = "DISPATCH_EMBED_HARNESS_FUSION_CONTROL"
+	sampleControlEnv = "DISPATCH_EMBED_HARNESS_SAMPLE_CONTROL"
+
+	setEnv         = "DISPATCH_EMBED_HARNESS_SET"
+	outEnv         = "DISPATCH_EMBED_HARNESS_OUT"
+	candidatesEnv  = "DISPATCH_EMBED_HARNESS_CANDIDATES"
+	specRunesEnv   = "DISPATCH_EMBED_HARNESS_SPEC_RUNES"
+	sampleEnv      = "DISPATCH_EMBED_HARNESS_SAMPLE"
+	seedEnv        = "DISPATCH_EMBED_HARNESS_SEED"
+	limitEnv       = "DISPATCH_EMBED_HARNESS_LIMIT"
+	keywordsEnv    = "DISPATCH_EMBED_HARNESS_KEYWORDS"
+	serverURLEnv   = "DISPATCH_EMBED_HARNESS_SERVER_URL"
+	commitEnv      = "DISPATCH_EMBED_HARNESS_COMMIT"
+	concurrencyEnv = "DISPATCH_EMBED_HARNESS_CONCURRENCY"
+	fullEnv        = "DISPATCH_EMBED_HARNESS_FULL"
+	runEnv         = "DISPATCH_EMBED_HARNESS_RUN"
+	floorEnv       = "DISPATCH_EMBED_HARNESS_FLOOR"
+	setIDEnv       = "DISPATCH_EMBED_HARNESS_SET_ID"
+)
+
+const (
+	// defaultSampleSize is S, the size of the random sample of the corpus, in items: 50,000, the
+	// first size the plan of dispatch://INFRA-5538 names. The sample control doubles it when the
+	// harness's top 10 holds less than 0.8 of the head's (TestHarnessSampleControl).
+	defaultSampleSize = 50000
+	// nearestPerQuery is how many of each query's nearest items by the copy's current vectors the
+	// sample holds: the near misses, without which a candidate is scored among easy negatives.
+	nearestPerQuery = 50
+	// defaultLimit is how many results a saved run keeps for a query: the limit the runner of
+	// score_set.py asks a search for.
+	defaultLimit       = 50
+	defaultSeed        = "1"
+	defaultConcurrency = 4
+)
+
+// harnessConfig is one run of the harness.
+type harnessConfig struct {
+	set        Set
+	out        string
+	candidates []Candidate
+	// specRunes is the candidate lengths L of RC2: how many runes of its spec an issue's text
+	// holds at text version 2.
+	specRunes  []int
+	sampleSize int
+	seed       string
+	limit      int
+	// keywords is main's keyword-only saved run, nil for a run that fuses nothing.
+	keywords    *SavedRun
+	commit      string
+	concurrency int
+	signIn      SignIn
+}
+
+// envInt is the whole number above zero the variable name holds, and fallback where it is unset.
+func envInt(t *testing.T, name string, fallback int) int {
+	t.Helper()
+	value := os.Getenv(name)
+	if value == "" {
+		return fallback
+	}
+	number, err := strconv.Atoi(value)
+	if err != nil || number < 1 {
+		t.Fatalf("%s=%q: expected a whole number above zero", name, value)
+	}
+	return number
+}
+
+// harnessConfigFromEnv reads a run's configuration from the variables embed-harness.sh sets. The
+// candidate lengths default to the one length the head's own text of version 2 is cut at
+// (embedding_issue_spec_runes), read from the database rig names.
+func harnessConfigFromEnv(t *testing.T, rig harnessRig) harnessConfig {
+	t.Helper()
+	cfg := harnessConfig{
+		out:         os.Getenv(outEnv),
+		sampleSize:  envInt(t, sampleEnv, defaultSampleSize),
+		seed:        cmp.Or(os.Getenv(seedEnv), defaultSeed),
+		limit:       envInt(t, limitEnv, defaultLimit),
+		commit:      os.Getenv(commitEnv),
+		concurrency: envInt(t, concurrencyEnv, defaultConcurrency),
+	}
+	var err error
+	if cfg.set, err = ReadSet(os.Getenv(setEnv)); err != nil {
+		t.Fatalf("%s: %v", setEnv, err)
+	}
+	if info, err := os.Stat(cfg.out); err != nil || !info.IsDir() {
+		t.Fatalf("%s=%q: expected the directory the saved runs go to", outEnv, cfg.out)
+	}
+	if cfg.candidates, err = ParseCandidates(os.Getenv(candidatesEnv)); err != nil {
+		t.Fatalf("%s: %v", candidatesEnv, err)
+	}
+	for _, runes := range strings.Split(os.Getenv(specRunesEnv), ",") {
+		if runes == "" {
+			continue
+		}
+		length, err := strconv.Atoi(runes)
+		if err != nil || length < 1 || slices.Contains(cfg.specRunes, length) {
+			t.Fatalf("%s=%q: expected a comma-separated list of lengths, each a whole number above zero, once", specRunesEnv, os.Getenv(specRunesEnv))
+		}
+		cfg.specRunes = append(cfg.specRunes, length)
+	}
+	if len(cfg.specRunes) == 0 {
+		var length int
+		if err := rig.database.Pool.QueryRow(context.Background(), `select embedding_issue_spec_runes()`).Scan(&length); err != nil {
+			t.Fatalf("read the length the head cuts an issue's spec at: %v", err)
+		}
+		cfg.specRunes = []int{length}
+	}
+	if path := os.Getenv(keywordsEnv); path != "" {
+		keywords, err := ReadSavedRun(path)
+		if err != nil {
+			t.Fatalf("%s: %v", keywordsEnv, err)
+		}
+		if keywords.Header.Mode != ModeKeywordsOnly || keywords.Header.SetVersion != cfg.set.Version {
+			t.Fatalf("%s: a %s run of set version %d, want a %s run of set version %d", keywordsEnv, keywords.Header.Mode, keywords.Header.SetVersion, ModeKeywordsOnly, cfg.set.Version)
+		}
+		cfg.keywords = &keywords
+	}
+	cfg.signIn = signInFromEnv(t)
+	return cfg
+}
+
+// signInFromEnv is the keyless Azure sign-in the server's own three settings name
+// (DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE),
+// which embed-harness.sh sets from its --azure arguments: all three, or none, where no azure
+// candidate can be built.
+func signInFromEnv(t *testing.T) SignIn {
+	t.Helper()
+	tenant, client, tokenFile := os.Getenv("DISPATCH_AZURE_TENANT_ID"), os.Getenv("DISPATCH_AZURE_CLIENT_ID"), os.Getenv("DISPATCH_AZURE_FEDERATED_TOKEN_FILE")
+	if tenant == "" && client == "" && tokenFile == "" {
+		return SignIn{}
+	}
+	tokens, err := embed.NewEntraTokenSource(embed.EntraConfig{TenantID: tenant, ClientID: client, TokenFile: tokenFile, Scope: embed.DefaultEntraScope})
+	if err != nil {
+		t.Fatalf("the keyless Azure sign-in: %v", err)
+	}
+	return SignIn{AzureTokens: tokens}
+}
+
+// compareItems orders items by kind, in Kinds' order, then by id.
+func compareItems(a, b Item) int {
+	return cmp.Or(cmp.Compare(slices.Index(Kinds[:], a.Kind), slices.Index(Kinds[:], b.Kind)), cmp.Compare(a.ID, b.ID))
+}
+
+// harnessSample is the sample of one run: its items with what a meaning list says of each, in
+// kind and id order, and the passages of each windowed item at each text version.
+type harnessSample struct {
+	items    []RankedItem
+	one, two windowTexts
+}
+
+// issueKeys is the keys of the sample's issues, in order.
+func (s harnessSample) issueKeys() []string {
+	var keys []string
+	for _, item := range s.items {
+		if item.Kind == KindIssue {
+			keys = append(keys, item.ID)
+		}
+	}
+	return keys
+}
+
+// windowed is the sample's documents, comments, asks and messages with their passages of texts,
+// one text version's; an item with no window at that version is left out.
+func (s harnessSample) windowed(texts windowTexts) []SampleItem {
+	var items []SampleItem
+	for _, item := range s.items {
+		if passages := texts[item.Item]; len(passages) > 0 {
+			items = append(items, SampleItem{RankedItem: item, Passages: passages})
+		}
+	}
+	return items
+}
+
+// issues is the sample's issues with their texts of passages (issuePassages); an issue with no
+// text is left out.
+func (s harnessSample) issues(passages map[string][]Passage) []SampleItem {
+	var items []SampleItem
+	for _, item := range s.items {
+		if item.Kind != KindIssue {
+			continue
+		}
+		if text := passages[item.ID]; len(text) > 0 {
+			items = append(items, SampleItem{RankedItem: item, Passages: text})
+		}
+	}
+	return items
+}
+
+// buildSample builds the sample of a run, as RC3 of dispatch://INFRA-5538 says: the pooled items
+// of the tuning half's queries; each such query's nearestPerQuery nearest items by the copy's
+// current vectors, read through main's own meaning arms with no floor (meaningOnlyStatement over
+// copyCurrentSet), the query embedded by current, the candidate whose client is production's
+// model; and a random sample of cfg.sampleSize items of the corpus (randomItems). It then reads
+// each windowed item's passages at both text versions (windowPassages), and logs the counts the
+// pull request states.
+//
+// A database that holds no current vectors has none to be near, and its sample is the pool and
+// the random sample alone.
+func buildSample(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessConfig, queries []Query, current Candidate, client Client) harnessSample {
+	t.Helper()
+	chosen := map[Item]bool{}
+	pooled := 0
+	for _, query := range queries {
+		for key := range query.Pool {
+			item, err := PoolItem(key)
+			if err != nil {
+				t.Fatalf("query %s: %v", query.ID, err)
+			}
+			if !chosen[item] {
+				chosen[item] = true
+				pooled++
+			}
+		}
+	}
+	read, held, err := copyCurrentSet(ctx, rig.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nearest := 0
+	if held {
+		if read.Dimension != current.Size {
+			t.Fatalf("the copy's current %s, and candidate %s, marked current, embeds at %d dimensions: it is not the model of the copy's vectors", read, current.Name, current.Size)
+		}
+		vectors, err := EmbedTexts(ctx, client, current.Size, queryTexts(queries), embed.InputQuery, NewPace(client.Limits()), cfg.concurrency)
+		if err != nil {
+			t.Fatalf("embed the queries for the copy's current vectors: %v", err)
+		}
+		for index, query := range queries {
+			statement := meaningOnlyStatement(t, read, query.Project != "")
+			rows, err := meaningOnlyRows(ctx, rig.database, statement, vectors[index], 0, read.Identity, query.Project)
+			if err != nil {
+				t.Fatalf("query %s: its nearest items by the copy's current vectors: %v", query.ID, err)
+			}
+			for _, row := range rows[:min(len(rows), nearestPerQuery)] {
+				if !chosen[row.Item] {
+					chosen[row.Item] = true
+					nearest++
+				}
+			}
+		}
+	}
+	drawn, err := randomItems(ctx, rig.database, cfg.seed, cfg.sampleSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	random := 0
+	for _, item := range drawn {
+		if !chosen[item] {
+			chosen[item] = true
+			random++
+		}
+	}
+	items := make([]Item, 0, len(chosen))
+	for item := range chosen {
+		items = append(items, item)
+	}
+	slices.SortFunc(items, compareItems)
+	facts, err := itemFacts(ctx, rig.database, items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample := harnessSample{}
+	byKind := map[string]int{}
+	for _, item := range items {
+		if fact, held := facts[item]; held {
+			sample.items = append(sample.items, fact)
+			byKind[item.Kind]++
+		}
+	}
+	windowed := make([]Item, 0, len(sample.items))
+	for _, item := range sample.items {
+		windowed = append(windowed, item.Item)
+	}
+	var unwindowed int
+	sample.one, sample.two, unwindowed = windowPassages(t, ctx, rig, windowed)
+	passages := func(texts windowTexts) (count int) {
+		for _, list := range texts {
+			count += len(list)
+		}
+		return count
+	}
+	t.Logf("the sample: %d items of the %d chosen (%d pooled, %d more among each query's %d nearest by the copy's current vectors, %d more of the random %d with seed %q); "+
+		"%d issues, %d documents, %d comments, %d asks, %d messages; %d passages at text version 1 and %d at text version 2; %d items the window arm wrote no window for",
+		len(sample.items), len(items), pooled, nearest, nearestPerQuery, random, cfg.sampleSize, cfg.seed,
+		byKind[KindIssue], byKind[KindDocument], byKind[KindComment], byKind[KindAsk], byKind[KindMessage],
+		passages(sample.one), passages(sample.two), unwindowed)
+	return sample
+}
+
+// queryTexts is the text of each of queries, in order: what a client embeds as a query. It is
+// never logged.
+func queryTexts(queries []Query) []string {
+	texts := make([]string, len(queries))
+	for index, query := range queries {
+		texts[index] = query.Text
+	}
+	return texts
+}
+
+// harnessSetup is one setup of a candidate: its label, the two rankings its meaning list is made
+// of (the windowed kinds' and the issues'), and what its saved runs' headers record.
+type harnessSetup struct {
+	label           string
+	windows, issues *Ranking
+	settings        map[string]any
+}
+
+// rows is the setup's meaning list of the query at index query, across kinds.
+func (s harnessSetup) rows(query int) []Row {
+	return MergeRows(s.windows.Rows(query), s.issues.Rows(query))
+}
+
+// runHarness is one run of the harness on the database rig names: it builds the sample
+// (buildSample), embeds the tuning half's queries and the sample's passages through each
+// candidate's client (NewClient, RankItems), at each text step the candidate is measured at, and
+// writes each setup's meaning list as a saved run of score_set.py into cfg.out. With main's
+// keyword-only run it also writes each setup's list fused with those answers (Fuse) at each
+// fitted floor and at the control floor, and holds the control: at 1.01 the fused answer of every
+// query is its keyword-only answer. It answers the path of each saved run by its label.
+//
+// A candidate's two window texts are each embedded once, and its issues once at text version 1
+// and once at each candidate length, since an issue's text is all that differs between the
+// setups of one window text.
+func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessConfig) map[string]string {
+	t.Helper()
+	queries := cfg.set.Tuning()
+	if len(queries) == 0 {
+		t.Fatal("the set holds no query of the tuning half")
+	}
+	clients := make([]Client, len(cfg.candidates))
+	current := -1
+	for index, candidate := range cfg.candidates {
+		client, err := NewClient(candidate, cfg.signIn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clients[index] = client
+		if candidate.Current {
+			current = index
+		}
+	}
+	if current < 0 {
+		t.Fatal("no candidate is marked current")
+	}
+	sample := buildSample(t, ctx, rig, cfg, queries, cfg.candidates[current], clients[current])
+	var answers []KeywordAnswer
+	if cfg.keywords != nil {
+		answers = make([]KeywordAnswer, len(queries))
+		for index, query := range queries {
+			line, _ := cfg.keywords.Line(query.ID)
+			var err error
+			if answers[index], err = keywordAnswerOf(ctx, rig.database, query, line); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	issueTexts := map[int]map[string][]Passage{}
+	issuesAt := func(specRunes int) []SampleItem {
+		if _, read := issueTexts[specRunes]; !read {
+			passages, err := issuePassages(ctx, rig.database, sample.issueKeys(), specRunes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			issueTexts[specRunes] = passages
+		}
+		return sample.issues(issueTexts[specRunes])
+	}
+
+	written := map[string]string{}
+	for index, candidate := range cfg.candidates {
+		if candidate.Steps == StepsNone {
+			continue
+		}
+		client, pace, started := clients[index], NewPace(clients[index].Limits()), time.Now()
+		vectors, err := EmbedTexts(ctx, client, candidate.Size, queryTexts(queries), embed.InputQuery, pace, cfg.concurrency)
+		if err != nil {
+			t.Fatalf("candidate %s: embed the queries: %v", candidate.Name, err)
+		}
+		ranked := make([]RankedQuery, len(queries))
+		for at, query := range queries {
+			ranked[at] = RankedQuery{Vector: vectors[at], Project: query.Project}
+		}
+		rank := func(what string, items []SampleItem) *Ranking {
+			ranking, err := NewRanking(ranked)
+			if err != nil {
+				t.Fatalf("candidate %s: %v", candidate.Name, err)
+			}
+			count := 0
+			for _, item := range items {
+				count += len(item.Passages)
+			}
+			began := time.Now()
+			if err := RankItems(ctx, client, candidate.Size, ranking, items, pace, cfg.concurrency, nil); err != nil {
+				t.Fatalf("candidate %s: %s: %v", candidate.Name, what, err)
+			}
+			t.Logf("candidate %s: embedded %s, %d items in %d passages, in %s", candidate.Name, what, len(items), count, time.Since(began).Round(time.Second))
+			return ranking
+		}
+		settings := func(text, issueText string) map[string]any {
+			return map[string]any{
+				"candidate": candidate.Name, "kind": candidate.Kind, "size": candidate.Size,
+				"passage_text": text, "issue_text": issueText, "sample": cfg.sampleSize, "seed": cfg.seed,
+			}
+		}
+		var setups []harnessSetup
+		windowsTwo := rank("the passages at text version 2", sample.windowed(sample.two))
+		if candidate.Steps == StepsAll {
+			issuesOne := rank("the issues at text version 1", issuesAt(0))
+			windowsOne := rank("the passages at text version 1", sample.windowed(sample.one))
+			setups = append(setups,
+				harnessSetup{TextOneLabel(candidate.Name), windowsOne, issuesOne, settings("1", "1")},
+				harnessSetup{ContextLabel(candidate.Name), windowsTwo, issuesOne, settings("2", "1")})
+		}
+		for _, specRunes := range cfg.specRunes {
+			issues := rank(fmt.Sprintf("the issues at text version 2 and %d runes of the spec", specRunes), issuesAt(specRunes))
+			setups = append(setups, harnessSetup{LengthLabel(candidate.Name, specRunes), windowsTwo, issues, settings("2", "2 at "+strconv.Itoa(specRunes)+" runes of the spec")})
+		}
+		for _, setup := range setups {
+			write := func(label string, floor *Floor, results func(query int) []RunResult) {
+				recorded := setup.settings
+				if floor != nil {
+					recorded = map[string]any{"floor": floor.String(), "keywords_run": cfg.keywords.Header.Label}
+					for name, value := range setup.settings {
+						recorded[name] = value
+					}
+				}
+				run := AnswerRun(RunSpec{
+					Label: label, SetVersion: cfg.set.Version, Limit: cfg.limit, Commit: cfg.commit,
+					Settings: recorded, StartedAt: started, EndedAt: time.Now(),
+				}, queries, results)
+				path := filepath.Join(cfg.out, label+".jsonl.gz")
+				if err := WriteSavedRun(path, run); err != nil {
+					t.Fatal(err)
+				}
+				written[label] = path
+			}
+			lists := make([][]Row, len(queries))
+			for query := range queries {
+				lists[query] = setup.rows(query)
+			}
+			write(setup.label, nil, func(query int) []RunResult { return MeaningResults(lists[query], cfg.limit) })
+			if answers == nil {
+				continue
+			}
+			for _, floor := range append(FittedFloors(), ControlFloor) {
+				write(FloorLabel(setup.label, floor), &floor, func(query int) []RunResult {
+					return FusedResults(Fuse(answers[query], lists[query], floor.Value()), cfg.limit)
+				})
+			}
+			// cc-floor's negative control: above any similarity no meaning row is ranked, so the
+			// fused answer is the keyword-only answer, hit for hit.
+			for query := range queries {
+				fused := FusedResults(Fuse(answers[query], lists[query], ControlFloor.Value()), cfg.limit)
+				keyword := answers[query].Hits[:min(len(answers[query].Hits), cfg.limit)]
+				if !slices.EqualFunc(fused, keyword, func(a, b RunResult) bool { return a.Item() == b.Item() }) {
+					t.Errorf("%s, query %s: at the floor %s the fused answer is not the keyword-only answer: the harness does not apply the floor, or does not fuse as the head does",
+						setup.label, queries[query].ID, ControlFloor)
+				}
+			}
+		}
+		t.Logf("candidate %s: wrote %d setups in %s", candidate.Name, len(setups), time.Since(started).Round(time.Second))
+	}
+	if len(written) == 0 {
+		t.Fatal("no candidate is measured: every candidate has steps=none")
+	}
+	return written
+}
+
+// TestEmbeddingHarness is the harness of dispatch://INFRA-5538 (RC3, RC7; the checks cc-models
+// and cc-floor): a measurement on a copy of the corpus, which packages/envoy/scripts/
+// embed-harness.sh runs as a named script of a copy run. It runs only with DISPATCH_EMBED_HARNESS=1
+// and the copy's database URL, so CI never runs it.
+func TestEmbeddingHarness(t *testing.T) {
+	// Not parallel: a measurement on a copy, which embeds through model services at their quota.
+	if os.Getenv(harnessEnv) != "1" {
+		t.Skip(harnessEnv + "=1 runs the embedding harness on the copy " + benchtime.DatabaseURLEnv + " names (scripts/embed-harness.sh); CI leaves both unset")
+	}
+	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
+	if databaseURL == "" {
+		t.Skip(benchtime.DatabaseURLEnv + " must name a copy of the corpus (scripts/embed-harness.sh)")
+	}
+	rig := openCopy(t, databaseURL, os.Getenv(serverURLEnv))
+	cfg := harnessConfigFromEnv(t, rig)
+	written := runHarness(t, context.Background(), rig, cfg)
+	t.Logf("the harness wrote %d saved runs of set version %d into %s, each of the tuning half's %d queries", len(written), cfg.set.Version, cfg.out, len(cfg.set.Tuning()))
+}

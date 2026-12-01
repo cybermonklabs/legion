@@ -322,6 +322,7 @@ packages/envoy:
       - internal/dispatch/redeliver             # 22 s
       - internal/dispatch/identity              # 14 s
       - internal/dispatch/vectorsets
+      - internal/dispatch/embedharness
       - internal/dispatch/texttreefill          # 9 s
       - internal/dispatch/githubapi             # 1 s
       - internal/dispatch/agentstream
