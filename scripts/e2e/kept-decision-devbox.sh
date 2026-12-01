@@ -155,13 +155,15 @@ collect_transcripts() {
 
 # remove_run_branches closes the open pull request on legion/<tree> and deletes that branch on the
 # smoke repository, for each tree of the run (the daemon makes the branch at admission,
-# daemon/outbox.go). It makes no gh call unless require_proof_human passed: a refused run's gh acts
-# as someone else.
+# daemon/outbox.go). A fork's pull request on a branch of that name is not the run's
+# (isCrossRepository), and stays open. It makes no gh call unless require_proof_human passed: a
+# refused run's gh acts as someone else.
 remove_run_branches() {
   local issue number
   [ -n "$proof_human" ] || return 0
   for issue in $tree1 $tree2 $tree3 $tree4 $tree5; do
-    number=$(timeout 60 gh -R "$repo" pr list --head "legion/$issue" --state open --json number --jq '.[0].number // empty' 2>/dev/null) || number=
+    number=$(timeout 60 gh -R "$repo" pr list --head "legion/$issue" --state open --json number,isCrossRepository \
+      --jq 'map(select(.isCrossRepository == false)) | .[0].number // empty' 2>/dev/null) || number=
     if [ -n "$number" ]; then
       timeout 60 gh -R "$repo" pr close "$number" --comment "Closed by the kept-decision run that opened it, at its teardown." >/dev/null 2>&1 &&
         note "closed the run's open pull request $repo#$number (legion/$issue)"

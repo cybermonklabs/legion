@@ -341,16 +341,22 @@ func (s *server) getArchitectureTreeV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // projectPlansV2Query is GET /api/v2/projects/{key}/plans's query: one page of the finished
-// issues, their close within [from, to), each bound optional.
+// issues, their close within [from, to), each bound optional, and with planned_or_rated=true only
+// those with a plan or at least one rating, as /api/v1's ?planned_or_rated=true keeps them.
 type projectPlansV2Query struct {
 	pageQuery
 	From *time.Time `query:"from"`
 	To   *time.Time `query:"to"`
+	// PlannedOrRated, true, lists only an issue with a plan or at least one rating, which the
+	// page's total then counts.
+	PlannedOrRated bool `query:"planned_or_rated"`
 }
 
 // listProjectPlansV2 answers GET /api/v2/projects/{key}/plans: one page of the finished issues GET
 // /api/v1/projects/{key}/plans lists (projectFinishedIssues), newest close first, the project held
-// to exist first and its close within from and to, which /api/v1 names since and until.
+// to exist first, its close within from and to, which /api/v1 names since and until, and only
+// those with a plan or a rating with planned_or_rated=true. The page is its limit and offset, so
+// the read takes no limit of /api/v1's and answers none of its counts but the page's total.
 func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -364,12 +370,12 @@ func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	finished, err := projectFinishedIssues(r.Context(), s.deps.Store.Pool, key, workflowstore.Window{Since: query.From, Until: query.To})
+	finished, err := projectFinishedIssues(r.Context(), s.deps.Store.Pool, key, workflowstore.Window{Since: query.From, Until: query.To}, workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(finished, query.pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(finished.Issues, query.pageQuery))
 }
 
 // architectureSourcesV2Query is GET /api/v2/projects/{key}/architecture-sources's query: one page.
