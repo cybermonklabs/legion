@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+    A daemon run inside an `agent-secrets` command, as the Claude Code test deployment
+    (`scripts/e2e/claude-backend-tmux.sh`) runs one, hands its roles gh directories whose token is
+    the secrets broker's placeholder (`agent-secrets-placeholder-…`), which only the broker's airlock
+    swaps for the real token. A pane's gh under `legion gh`, the leak guard's reads of GitHub and
+    the git credential helper's fork read now reach GitHub through the airlock with such a token:
+    each keeps the airlock proxy its caller's `HTTPS_PROXY` and `https_proxy` name, and
+    `SSL_CERT_FILE`, the airlock's certificate bundle, where they had dropped the proxy and every
+    trust store, so GitHub refused the placeholder with 401. Every other token keeps the
+    environment it kept before: a gh directory's real token keeps no airlock proxy and no trust
+    store, and a caller's own `GH_TOKEN` or `GITHUB_TOKEN` keeps the airlock proxy and no trust
+    store.
+time: 2026-12-01T22:20:00Z
+custom:
+    Issue: INFRA-7236

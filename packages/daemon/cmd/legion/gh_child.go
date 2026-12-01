@@ -20,16 +20,17 @@ import (
 // comes first so that a test of the allowlist reads it: a caller's name the allowlist wrongly kept
 // would win over the hook's own. It is an allowlist and never the caller's whole environment less
 // some names: a trust store the caller names (SSL_CERT_FILE, SSL_CERT_DIR, CURL_CA_BUNDLE,
-// GIT_SSL_CAINFO) would let a proxy read gh's token, an editor, browser or pager program runs with
-// the call's token directory, a GIT_DIR or GIT_WORK_TREE would point gh's git at another repository
-// than the one this command routed by, and a name a later gh learns to read reaches it from nobody
-// until it is named here.
+// GIT_SSL_CAINFO) would let a proxy read gh's token (the airlock's bundle in SSL_CERT_FILE, for a
+// directory whose token is the airlock's placeholder, is the one exception: ghChildKeeps), an
+// editor, browser or pager program runs with the call's token directory, a GIT_DIR or
+// GIT_WORK_TREE would point gh's git at another repository than the one this command routed by,
+// and a name a later gh learns to read reaches it from nobody until it is named here.
 func ghChildEnviron(environ []string, set map[string]string) []string {
 	forced := maps.Clone(ghChildForced)
 	maps.Copy(forced, set)
 	out := make([]string, 0, len(forced)+len(ghChildTestEnviron)+32)
 	out = append(out, ghChildTestEnviron...)
-	keeps := ghChildKeeps(environ)
+	keeps := ghChildKeeps(environ, forced["GH_CONFIG_DIR"])
 	for _, pair := range environ {
 		if name, value, _ := strings.Cut(pair, "="); forced[name] == "" && keeps(name, value) {
 			out = append(out, pair)
@@ -71,13 +72,15 @@ var ghChildForced = map[string]string{
 // legion binary holds no code that sets it, so no caller of it can.
 var ghChildTestEnviron []string
 
-// ghChildKeeps is which entries of environ gh keeps, each read as its name and its value: what a
-// program carrying the GitHub token gh will send keeps (leakguard.TokenChildKeeps for
-// leakguard.TokenOf(environ): PATH, HOME, TMPDIR, TERM, TZ, LANG, the LC_ names and the proxy
-// variables, less the secrets broker's airlock proxy and ALL_PROXY where gh sends its directory's
-// token inside an `agent-secrets` command), and these names, each with what reads it (cli/cli
-// v2.104.0 and v2.98.0, go-gh v2.17.0 and v2.13.0; the measure is every os.Getenv and os.LookupEnv
-// of their non-test code):
+// ghChildKeeps is which entries of environ gh keeps, each read as its name and its value, where gh
+// runs with the gh directory dir, "" for none: what a program carrying the GitHub token gh will
+// send keeps (leakguard.TokenChildKeeps for leakguard.TokenOf(environ) and, where that is the
+// directory's, dir's own token (ghDirToken): PATH, HOME, TMPDIR, TERM, TZ, LANG, the LC_ names and
+// the proxy variables, less the secrets broker's airlock proxy and ALL_PROXY where gh sends its
+// directory's token inside an `agent-secrets` command, unless that token is the airlock's
+// placeholder, which keeps them and the airlock's bundle, SSL_CERT_FILE), and these names, each
+// with what reads it (cli/cli v2.104.0 and v2.98.0, go-gh v2.17.0 and v2.13.0; the measure is
+// every os.Getenv and os.LookupEnv of their non-test code):
 //
 //   - XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_STATE_HOME and XDG_CACHE_HOME, where gh keeps its state
 //     and cache (go-gh pkg/config/config.go:276-327);
@@ -102,16 +105,25 @@ var ghChildTestEnviron []string
 //     shared check alone and none of the role's private-name rules; and LEGION_ROLE and
 //     LEGION_ISSUE, which both log.
 //
-// Everything else stays out: the trust stores, GIT_SSL_CAINFO, GIT_SSL_NO_VERIFY, SSLKEYLOGFILE,
-// GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_CONFIG_PARAMETERS, GIT_CEILING_DIRECTORIES,
-// GIT_DISCOVERY_ACROSS_FILESYSTEM, GH_EDITOR, EDITOR, VISUAL, GIT_EDITOR, GH_BROWSER, BROWSER,
-// PAGER, GH_HOST, GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN, GH_TELEMETRY_ENDPOINT_URL,
-// GH_TELEMETRY, DO_NOT_TRACK, GH_DEBUG, GH_FORCE_TTY, and CLAUDE_CONFIG_DIR and DOCKER_CONFIG, which
-// only `gh skills` and `gh attestation verify oci://` read and no Legion caller runs through
-// `legion gh`, among them. A caller's GH_DEBUG is not gh's: runGhChild hands gh one of its own
-// (ghDebugValue) where it reads gh's standard error, and takes the lines it adds out of it.
-func ghChildKeeps(environ []string) func(name, value string) bool {
-	tokenChild := leakguard.TokenChildKeeps(environ, leakguard.TokenOf(environ))
+// Everything else stays out: the trust stores (but SSL_CERT_FILE for the airlock's placeholder,
+// above), GIT_SSL_CAINFO, GIT_SSL_NO_VERIFY, SSLKEYLOGFILE, GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR,
+// GIT_CONFIG_PARAMETERS, GIT_CEILING_DIRECTORIES, GIT_DISCOVERY_ACROSS_FILESYSTEM, GH_EDITOR, EDITOR,
+// VISUAL, GIT_EDITOR, GH_BROWSER, BROWSER, PAGER, GH_HOST, GH_ENTERPRISE_TOKEN,
+// GITHUB_ENTERPRISE_TOKEN, GH_TELEMETRY_ENDPOINT_URL, GH_TELEMETRY, DO_NOT_TRACK, GH_DEBUG,
+// GH_FORCE_TTY, and CLAUDE_CONFIG_DIR and DOCKER_CONFIG, which only `gh skills` and `gh
+// attestation verify oci://` read and no Legion caller runs through `legion gh`, among them. A
+// caller's GH_DEBUG is not gh's: runGhChild hands gh one of its own (ghDebugValue) where it reads
+// gh's standard error, and takes the lines it adds out of it.
+//
+// dir is the directory gh is handed (ghChildEnviron's GH_CONFIG_DIR), never the caller's
+// GH_CONFIG_DIR, so the token read is the one gh sends. A dir whose hosts.yml cannot be read, or
+// names no token, gives gh no token to send, and keeps what a token that is no placeholder keeps.
+func ghChildKeeps(environ []string, dir string) func(name, value string) bool {
+	source, token := leakguard.TokenOf(environ), ""
+	if source == leakguard.DirectoryToken && dir != "" {
+		token, _ = ghDirToken(dir)
+	}
+	tokenChild := leakguard.TokenChildKeeps(environ, source, token)
 	return func(name, value string) bool { return tokenChild(name, value) || ghChildNames[name] }
 }
 
