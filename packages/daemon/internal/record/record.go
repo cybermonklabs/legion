@@ -1107,7 +1107,7 @@ type PhaseRow struct {
 	// StartPromotedWorker, StartArchitect and ResumeAwaitedRoot). It is the finer of the
 	// two numbers a completion is held to: the issue's generation is the same for every entry of
 	// one run, where the entry is new at each one, which is what tells one testing phase from the
-	// testing phase after a move back (api/handoff.go). A start that hands
+	// testing phase after a move back (intake.EntryFence). A start that hands
 	// the role no work it was not already on leaves it where it stands — the send of this entry's
 	// own work to a claim behind it, the held phase's retry, and every start of no entry
 	// (SuperviseRequest.Entry, which lists them) — and unlike HandoffCommit it is never reset:
@@ -1170,14 +1170,15 @@ type PhaseRow struct {
 	// inserted before raising any entry on it, and after the start of a mid-phase worker a
 	// re-admitted tree's first run brings back, which moves no phase back.
 	//
-	// One rule of the daemon reads it and no other: the completion route's entry fence, which
-	// takes a completion of an earlier entry when the commit it names is the head the record
-	// holds, and refuses it however the heads read when the entry standing now was raised by a
-	// move back (api/handoff.go). Such an entry asks for the phase's work to be done again, which
+	// One rule of the daemon reads it and no other: the entry fence (intake.EntryFence), which
+	// the completion route judges and the workflow's handoff judges again under the fact's lock. It
+	// takes a completion of an earlier entry when the commit it names is the head the record holds,
+	// and refuses it however the heads read when the entry standing now was raised by a move back
+	// (intake.BehindEntryClause). Such an entry asks for the phase's work to be done again, which
 	// is what the earlier entry's verdict must not stand in for, and the heads cannot say so: the
 	// move back that sends work back at a head that did not move leaves the two heads equal. The
 	// counts beside it cannot say so either — Pass rises on every move back and a phase is never
-	// re-entered without one, so a fence on the count would refuse the case the route exists to
+	// re-entered without one, so a fence on the count would refuse the case the fence exists to
 	// take.
 	EntryMovedBack bool
 	// EntryFrom is the phase the start that raised that entry moved the issue from, written beside
@@ -4225,8 +4226,9 @@ func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 // EntriesDiffer is whether entry, the one a claim serves (supervise.Claim.ServingAt, which api's
 // claimServes reads), and rowEntry, the one its role's phases row stands on
 // (PhaseRow.Entry), are both set and differ. Either one 0 is nothing to compare, for the reasons
-// the completion route's entry fence gives (api's entryFence). It is the one comparison that fence
-// and the owed answer (api's owedBy, through PhaseOwed) make, so the two routes read one rule.
+// the completion route's entry fence gives (intake.EntryFence, which the route and the workflow
+// both run). That fence and the owed answer (api's owedBy, through PhaseOwed) make the one
+// comparison, so the two routes read one rule.
 func EntriesDiffer(entry, rowEntry int64) bool {
 	return entry != 0 && rowEntry != 0 && entry != rowEntry
 }

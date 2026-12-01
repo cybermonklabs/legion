@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The identities of TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn: the role the
@@ -429,7 +431,10 @@ func (r *identityRig) currentIn(t *testing.T, kind, id, tuple string) []graphsto
 // publish runs the real outbox until every event of the issue is published, with the claim store
 // it reads a role's holder from naming the proved session: the record of what each batch
 // delivered is the writer of the role's held_by tuple, the session's part_of it, and every
-// delivered_to tuple.
+// delivered_to tuple. Its one bound is the test binary's deadline (testwait.Until,
+// testwait.Receive): an outbox a loaded machine runs late still ends the wait, one that never
+// publishes fails the test by name, with the count of the issue's events still unpublished, and
+// one that does not stop once cancelled fails it by name too.
 func (r *identityRig) publish(t *testing.T, issue string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -445,24 +450,12 @@ func (r *identityRig) publish(t *testing.T, issue string) {
 	}()
 	defer func() {
 		cancel()
-		<-stopped
+		testwait.Receive(t, "the outbox to stop once publish cancelled it", stopped)
 	}()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var unpublished int
-		if err := r.database.Pool.QueryRow(context.Background(), `
-			select count(*) from events where issue_key = $1 and published_at is null
-		`, issue).Scan(&unpublished); err != nil {
-			t.Fatalf("count the unpublished events of %s: %v", issue, err)
-		}
-		if unpublished == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the outbox left %d events of %s unpublished", unpublished, issue)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("the outbox to publish every event of %s (the count unpublished)", issue), func() (int, bool) {
+		unpublished := unpublishedEvents(t, r.database, issue)
+		return unpublished, unpublished == 0
+	})
 }
 
 // provedSessionHoldsTheRole is the roles claim store and session lookup the outbox resolves a
