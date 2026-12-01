@@ -85,6 +85,17 @@ func (p *reviewerPods) behind(c supervise.Claim) bool {
 	return below
 }
 
+// awaitsFloorRound reports a launch with no process that waits on the same live pod
+// that cannot start its reviewer. A wait for a different pod cannot change a pause hold.
+func (p *reviewerPods) awaitsFloorRound(c supervise.Claim) bool {
+	uid := podOf(c.AwaitsPod)
+	if c.Locator != nil || uid == "" {
+		return false
+	}
+	live, _, below := p.belowFloor(c)
+	return below && live.Pod == uid
+}
+
 // waits is the rule at a task's send and a held message's (supervise.Deps.DeliveryWaits,
 // outbox.deliverHeld): a reviewer process already running in an issue pod below the floor is
 // handed nothing there, whichever backend runs it and whatever contract its plugin records. What

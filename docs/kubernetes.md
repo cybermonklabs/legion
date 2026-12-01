@@ -5390,11 +5390,10 @@ The launcher makes every such read, this one and the reads below where no role p
 So a configuration a live role writes into the workspace's `.jj` between the read's guards and jj's read, which jj loads, makes jj run a program that reads no launcher token, writes no reviewer's clone and can unmount no cover.
 A pod made by a daemon before that entry runs a role-init that makes no such clone, so a reviewer starts or relaunches only in a pod at or above the floor.
 The Sandbox runtime refuses a reviewer's launch that would keep a pod below it until the pod's update round replaces the pod (`reviewerAwaitsFloor`, `internal/runtime/sandbox/relaunch.go`), and a reviewer whose process already runs in such a pod is handed no task and no held message there (`reviewerPods.waits`, `internal/daemon/reviewer_pod.go`).
-The wait exempts the update round from `pod_update_max_open_rounds` and `pod_update_rounds_per_minute`, but an active project pause still prevents replacement.
-After resume, a held merge-forward message can wake a released reviewer without delivering the message to the old pod.
-If the launch waits for replacement at the contract floor, the message does not prevent the round from opening.
-The launch keeps the round's normal grace.
-The message stays queued, and the [ended pause's disk check](#pausing-a-project) still requires a clean read of every head before replacement.
+The wait exempts the update round from `pod_update_max_open_rounds` and `pod_update_rounds_per_minute`. It does not override an active pause or an ended pause's hold.
+After resume, a held conflict notice or merge-forward message can wake a released reviewer without delivering it to the old pod.
+When its launch awaits that pod's round at the contract floor, a held message for that reviewer does not keep the old pod.
+The message stays queued. The launch keeps the round's normal grace, and the [ended pause's disk check](#pausing-a-project) still requires a clean read of every head before replacement.
 The daemon logs the wait once for the pod:
 `supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor`, with `issue`, `pod`, `contract` (the contract the pod records, `none` where it records none) and `floor`.
 The round asks each role in the pod to push and answer as every round does, and the reviewer starts in the pod that replaces it.
@@ -10779,6 +10778,7 @@ These rules pass over it:
   Over such a pod it is refused 409 `POD_HELD_BY_PAUSE` where a claim of the issue records the pod, by its process or a launch that waits on the pod, and 404 `NO_POD` where no claim records it (`openPodUpdateUnderLimits`, `internal/daemon/podupdate.go`, and `postRequestedPodUpdate`, `internal/daemon/podupdate_request.go`).
   The exception is a launch that the runtime refuses until the pod's round replaces the pod (`AwaitingPodRound`): it keeps its claim launching, which counts as a claim that may run, so a hold kept for it would keep the launch and the round waiting for ever.
   So a round reads a hold that only such launches need as it reads one that nothing needs (`podHolds.awaited`, `internal/daemon/podupdate.go`).
+  A queued merge-forward row or role message for a reviewer awaiting that pod's round at the contract floor counts toward the reviewer's claim, not the old pod (`pausePodNeededOnlyByClaims`, `internal/store/pause_pod_holds.go`).
   After the resume, a held pod that nothing needs, or only such launches, holds no round: a round that was open goes on, and the controller's request opens one, and neither starts a role.
   A launch that the pause owes such a role keeps the pod until the round's bound.
   Such a round replaces the pod only after the same all-heads read finds nothing on it that origin lacks, whatever drift opened the round.

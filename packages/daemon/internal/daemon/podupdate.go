@@ -475,8 +475,8 @@ func (h podHolds) owedLaunch(role claim.Role) bool {
 // round any of claims records opened, and every hold whose pause still owes a role of its pod a
 // launch, with each role it owes one. These are the holds a round's bound can move by
 // (podHolds.since) and the holds that can still keep a pod for a role (podHolds.owes). Each
-// issue's holds are read through its claims of claims (podHolds.awaited), so claims carries the pod
-// each launch waits on (podUpdateGroups, roundGroup).
+// issue's holds are read through its claims (podHolds.awaited). A reviewer whose launch
+// awaits its live pod's round at the contract floor does not keep that pod for queued messages.
 func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Claim, now time.Time) (map[string]podHolds, error) {
 	since := now
 	groups := map[string][]supervise.Claim{}
@@ -486,12 +486,8 @@ func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Clai
 			since = *c.UpdateOpenedAt
 		}
 		groups[c.Issue] = append(groups[c.Issue], c)
-		if c.Role == claim.RoleReviewer && c.Locator == nil {
-			if uid := podOf(c.AwaitsPod); uid != "" {
-				if pod, _, below := s.reviewerPods.belowFloor(c); below && pod.Pod == uid {
-					floorWaits = append(floorWaits, c.Issue)
-				}
-			}
+		if s.reviewerPods.awaitsFloorRound(c) {
+			floorWaits = append(floorWaits, c.Issue)
 		}
 	}
 	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now, floorWaits)

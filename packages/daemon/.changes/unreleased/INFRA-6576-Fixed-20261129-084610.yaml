@@ -14,10 +14,11 @@ body: |-
     over such a pod is no longer held by the pause, and the controller's replace_pod opens one; it
     replaces the pod only after the same read. The same holds for a held pod that only a launch
     waiting for that round needs, which before waited for ever: the launch was refused until the
-    round replaced the pod, and the pause held the round for the launch. A queued merge-forward
-    message can wake a released reviewer without being delivered to the old pod. If the launch
-    waits on the contract floor, the update round opens and keeps its normal grace. The message
-    stays queued. Where the read keeps such a pod, the daemon
+    round replaced the pod, and the pause held the round for the launch. A held conflict notice
+    or merge-forward message can wake a released reviewer without going to its old pod. When
+    the launch awaits the old pod's round at the contract floor, its held messages do not keep
+    the pod. The round keeps its grace and the messages stay queued. Where the disk read keeps
+    such a pod, the daemon
     tells the controller by an update-stalled notice that names the pod, the
     waiting roles and what the read found, again only when a later read finds something else,
     and once it has told the controller it opens no other round over the pod while that read

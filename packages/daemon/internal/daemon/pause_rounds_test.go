@@ -816,6 +816,18 @@ func TestAPodlessRoundIsNotKeptForAPauseResumeWhoseRoleCameUp(t *testing.T) {
 // The replacement still requires a clean read of every head.
 func TestAPostPauseRoundReplacesABelowFloorPodThatOnlyAHeldReviewerMessageWaitsOn(t *testing.T) {
 	t.Parallel()
+	t.Run("merge-forward", func(t *testing.T) {
+		t.Parallel()
+		testPostPauseReviewerRound(t, false)
+	})
+	t.Run("conflict notice", func(t *testing.T) {
+		t.Parallel()
+		testPostPauseReviewerRound(t, true)
+	})
+}
+
+func testPostPauseReviewerRound(t *testing.T, conflict bool) {
+	t.Helper()
 	contracts := sandboxContracts()
 	below := beforeReviewerClone(t)
 	floor, isBelow := contracts.Below(below)
@@ -836,9 +848,13 @@ func TestAPostPauseRoundReplacesABelowFloorPodThatOnlyAHeldReviewerMessageWaitsO
 	rig.driftsBy(floor)
 	rig.refuseUntilReplaced(reviewer)
 
-	// The issue stands in reviewing, and its pull request's record holds the implementer's merge
-	// forward of its head, so the workflow holds the reviewer while the merge runs.
+	// In reviewing, the recorded head can either be waiting for a merge forward or still
+	// need attention from the reviewer after GitHub confirms its conflict.
 	const head = "c0de"
+	var message record.OutboxPayload = record.MergeForwardMessage{
+		Role: reviewer, Step: record.MergeForwardHold, Head: head, Base: "main", Phase: phase.Reviewing,
+		PullRequest: 42, Why: record.ConflictCheckNotGreen,
+	}
 	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := rig.records.Issue(ctx, tx, podUpdateIssue)
 		if err != nil {
@@ -851,20 +867,33 @@ func TestAPostPauseRoundReplacesABelowFloorPodThatOnlyAHeldReviewerMessageWaitsO
 		if err := rig.records.PutIssue(ctx, tx, *issue); err != nil {
 			return err
 		}
-		return rig.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: podUpdateIssue, Repo: podUpdateRepo,
-			Number: 42, Branch: "legion/" + podUpdateIssue, HeadSHA: head, HeadUpdatedAt: podUpdateStart.Add(-time.Hour), Failing: []string{},
-			CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: &record.MergeForward{Head: head, Base: "main", Phase: phase.Reviewing,
-				Why: record.ConflictCheckNotGreen, AskedAt: podUpdateStart.Add(-time.Hour)}})
+		pr := record.PullRequest{State: record.PullRequestOpen, Issue: podUpdateIssue, Repo: podUpdateRepo,
+			Number: 42, Branch: "legion/" + podUpdateIssue, HeadSHA: head, HeadUpdatedAt: podUpdateStart.Add(-time.Hour),
+			Failing: []string{}, CheckRuns: []record.AttemptRun{}, Base: "main"}
+		if conflict {
+			pr.ConflictingHead = head
+			notice := record.ConflictDelivery{Generation: issue.Generation, Phase: phase.Reviewing,
+				Repo: podUpdateRepo, Number: pr.Number, Head: head}
+			message = record.RoleMessage{Role: string(token), Body: record.ConflictNotice(&pr), Conflict: &notice}
+			if err := rig.records.PutPullRequest(ctx, tx, pr); err != nil {
+				return err
+			}
+			return rig.records.PutConflictNotice(ctx, tx, podUpdateIssue, record.ConflictNoticeState{
+				Generation: issue.Generation, Head: head, Phase: phase.Reviewing, Owner: token,
+			})
+		}
+		pr.MergeForward = &record.MergeForward{Head: head, Base: "main", Phase: phase.Reviewing,
+			Why: record.ConflictCheckNotGreen, AskedAt: podUpdateStart.Add(-time.Hour)}
+		return rig.records.PutPullRequest(ctx, tx, pr)
 	}); err != nil {
-		t.Fatalf("record the issue in reviewing with its pull request's merge forward: %v", err)
+		t.Fatalf("record the issue in reviewing with a held notice for its head: %v", err)
 	}
 
 	heldAt, queuedAt, resumedAt := podUpdateStart.Add(-20*time.Minute), podUpdateStart.Add(-10*time.Minute), podUpdateStart.Add(-time.Minute)
 	pause := openLegionPause(t, rig.pool, heldAt)
 	holdLegionPod(t, rig.st, pause, podUpdateIssue, heldAt)
-	hold := record.MergeForwardMessage{Role: reviewer, Step: record.MergeForwardHold, Head: head, Base: "main", Phase: phase.Reviewing,
-		PullRequest: 42, Why: record.ConflictCheckNotGreen}
-	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, podUpdateIssue, hold, queuedAt))
+	row := mustOutboxRow(t, podUpdateIssue, message, queuedAt)
+	enqueueOutbox(t, rig.pool, rig.records, row)
 	postgres, ok := rig.records.(*record.Postgres)
 	if !ok {
 		t.Fatalf("the rig's record store is %T, want the Postgres store the pause service marks held rows through", rig.records)
@@ -878,18 +907,18 @@ func TestAPostPauseRoundReplacesABelowFloorPodThatOnlyAHeldReviewerMessageWaitsO
 		}}); err != nil {
 		t.Fatalf("resume LEGION: %v", err)
 	}
-	if len(released) != 1 || released[0].OutboxRow.Kind != record.OutboxKindMergeForward {
-		t.Fatalf("the resume released %+v, want the reviewer's merge-forward hold alone", released)
+	if len(released) != 1 || released[0].OutboxRow.Kind != row.Kind {
+		t.Fatalf("the resume released %+v, want only a %s row", released, row.Kind)
 	}
 	rowID := released[0].OutboxRow.ID
 	stillQueued := func(when string) {
 		t.Helper()
 		var marked int64
 		if err := rig.pool.QueryRow(rig.ctx, `select coalesce(held_by_pause, 0) from outbox where id = $1`, rowID).Scan(&marked); err != nil {
-			t.Fatalf("%s: read the reviewer's held merge-forward hold, row %d: %v", when, rowID, err)
+			t.Fatalf("%s: read the reviewer's held row %d: %v", when, rowID, err)
 		}
 		if marked != pause {
-			t.Fatalf("%s: the reviewer's merge-forward hold is marked with pause %d, want %d", when, marked, pause)
+			t.Fatalf("%s: the reviewer's message is marked with pause %d, want %d", when, marked, pause)
 		}
 	}
 	stillQueued("after the resume")
@@ -901,15 +930,15 @@ func TestAPostPauseRoundReplacesABelowFloorPodThatOnlyAHeldReviewerMessageWaitsO
 
 	lane := &outbox{pool: rig.pool, records: rig.records, project: podUpdateProject, dispatchProject: "LEGION",
 		supervisor: rig.sup, trees: rig.st, notices: rig.listener, log: rig.log, now: rig.clock.Now}
-	listed, err := lane.listDue(rig.ctx, podUpdateIssue, []record.OutboxKind{record.OutboxKindMergeForward}, rig.clock.Now().UTC())
+	listed, err := lane.listDue(rig.ctx, podUpdateIssue, []record.OutboxKind{row.Kind}, rig.clock.Now().UTC())
 	if err != nil {
-		t.Fatalf("list the issue's due merge-forward rows: %v", err)
+		t.Fatalf("list the issue's due %s rows: %v", row.Kind, err)
 	}
 	if len(listed) != 1 || listed[0].ID != rowID {
 		t.Fatalf("the outbox lists %+v as due after the resume, want the reviewer's held hold, row %d", listed, rowID)
 	}
 	if err := lane.runRow(rig.ctx, listed[0]); err != nil {
-		t.Fatalf("run the reviewer's held merge-forward hold: %v", err)
+		t.Fatalf("run the reviewer's held %s row: %v", row.Kind, err)
 	}
 	if c := rig.claimOf(reviewer); c.State != supervise.StateLaunching || c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {
 		t.Fatalf("delivery left the reviewer %s at %+v waiting on %+v, want it launching with no process and waiting on pod %s",
@@ -919,7 +948,7 @@ func TestAPostPauseRoundReplacesABelowFloorPodThatOnlyAHeldReviewerMessageWaitsO
 		t.Fatal("delivery did not record the reviewer waiting for the below-floor pod")
 	}
 	if attempts, delivered := rig.listener.snapshot(); attempts != 0 || len(delivered) != 0 {
-		t.Fatalf("the held hold was published %d times (%+v) to the reviewer of the pod below the floor, want none", attempts, delivered)
+		t.Fatalf("the message was published %d times (%+v) to the reviewer of the pod below the floor, want none", attempts, delivered)
 	}
 	stillQueued("after its attempt")
 
@@ -928,6 +957,9 @@ func TestAPostPauseRoundReplacesABelowFloorPodThatOnlyAHeldReviewerMessageWaitsO
 	if c := rig.claimOf(reviewer); c.UpdateRound != podUpdateRound {
 		t.Fatalf("after the pause ended, the reviewer still waits for pod %s but records no replacement round: got %q, want %q",
 			podUpdatePod, c.UpdateRound, podUpdateRound)
+	}
+	if failures := loggedLines(t, rig.logs.String(), "outbox row failed"); len(failures) != 0 {
+		t.Fatalf("waiting on the contract floor logged an outbox failure: %v", failures)
 	}
 	// The delivery recorded a launch owed by the pause. It retains the round's grace,
 	// but not an unbounded hold on the pod.

@@ -106,15 +106,12 @@ type PausePodHold struct {
 	// once, and the roles are in order. Every other read of a hold leaves Owed nil. The daemon reads
 	// it for the one exception of an update round (internal/daemon's podHolds.owes).
 	Owed []claim.Role
-	// ClaimsOnlySince is, as PausePodHoldsSince reads it, the end of the latest pause of the project
-	// since the hold's own (holdEnded) where the hold stands and only claims of the issue still need
-	// its pod (pausePodNeededOnlyByClaims). It can disregard a queued merge-forward message
-	// addressed to a reviewer waiting for the pod's round at the contract floor. It is zero
-	// when the hold has other work, and every other read of a hold leaves it zero.
-	// ClaimsOnly is those claims: each claim of the issue that
-	// may run (claimMayRun) or whose role a pause still owes a launch, by token. A round reads the
-	// hold as unused where each of them waits for that round to replace the pod (internal/daemon's
-	// podHolds.awaited). Decline is the issue's decline on record (idle_release_declines, as the
+	// ClaimsOnlySince is the end of the latest pause since this hold opened, when the hold
+	// still stands and pausePodNeededOnlyByClaims is true. Otherwise it is zero.
+	// ClaimsOnly lists the tokens that may run or are owed a launch (claimMayRun,
+	// pauseOwesLaunch). Only PausePodHoldsSince fills these fields. A round can treat the
+	// hold as unused when all those claims await that round.
+	// Decline is the issue's decline on record (idle_release_declines, as the
 	// idle view reads it) beside such a hold, and the zero pods.IdleDecline otherwise; ControllerTold
 	// is whether that row is the controller's: its role is the controller, and the controller was
 	// told of its pod (recordDecline). The sweep opens no round over the pod again while a read of
@@ -256,16 +253,19 @@ func unusedPausePod(project, issue string) string {
 		and not exists (` + pauseOwesLaunch(project, issue) + `)`
 }
 
-// pausePodNeededOnlyByClaims requires an ended pause and a claim for each launch still owed.
-// A held merge-forward message for a reviewer cannot need the old pod while that reviewer's
-// claim is waiting for the pod's round at the contract floor. The round may disregard that
-// message without removing it. The idle release always passes false for reviewerWaiting.
+// pausePodNeededOnlyByClaims requires an ended pause, no queued held work other than
+// the waiting reviewer's messages, and a claim for every owed launch. reviewerWaiting
+// is a SQL boolean on the hold's issue. unusedPausePod passes false for both its readers.
 func pausePodNeededOnlyByClaims(project, issue, reviewerWaiting string) string {
 	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null)
 		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null
-			and ((` + reviewerWaiting + `) and o.kind = 'merge_forward'
-				and o.payload->>'role' = '` + string(claim.RoleReviewer) + `'
-				and o.payload->>'step' in ('hold', 'landed', 'review')) is not true)
+			and ((` + reviewerWaiting + `) and (
+				(o.kind = 'merge_forward' and o.payload->>'role' = '` + string(claim.RoleReviewer) + `')
+				or (o.kind = 'role_message' and exists (select 1 from claims reviewer
+					where reviewer.project = ` + project + ` and reviewer.issue = ` + issue + `
+					and reviewer.role = '` + string(claim.RoleReviewer) + `'
+					and reviewer.token = o.payload->>'role'))
+			)) is not true)
 		and not exists (` + pauseOwesLaunch(project, issue) + ` and not exists (select 1 from claims oc
 			where oc.project = ` + project + ` and oc.issue = ` + issue + ` and oc.role = owed.role))`
 }
@@ -312,8 +312,9 @@ func pauseOwesLaunch(project, issue string) string {
 // over a hold that stands (OpenPausePodHoldTx), so the standing hold reads what that later pause
 // owes the pod's roles. A later pause that opened a hold of its own belongs to that hold instead.
 // A standing hold can first become unused at the end of the latest pause (holdEnded).
-// floorWaits names issues where the reviewer launch waits on the live pod's round at the contract
-// floor. Its held merge-forward messages count toward the reviewer's claim, not the old pod.
+//
+// floorWaits names issues whose reviewer awaits the live pod's round at the contract floor.
+// Only ClaimsOnlySince uses it. UnusedSince still counts every queued held row.
 func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time, floorWaits []string) ([]PausePodHold, error) {
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
