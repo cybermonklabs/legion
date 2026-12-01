@@ -4,13 +4,19 @@ package modelreplay
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -22,7 +28,11 @@ const installHint = "Install with `bash .github/actions/install-model-tools/inst
 
 // QuintRunner runs the pinned Quint in the repository containing the test package.
 type QuintRunner struct {
-	root, binary, home string
+	root, binary, home, version, evaluator string
+	evaluatorPath                          string
+	env                                    []string
+	// binaryDigest and evaluatorDigest key the trace cache; only a cached call takes them.
+	binaryDigest, evaluatorDigest string
 }
 
 // Quint finds and checks the pinned CLI and evaluator. Missing tools are test failures.
@@ -68,7 +78,66 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	if _, err := exec.LookPath(path); err != nil {
 		return QuintRunner{}, fmt.Errorf("QUINT_HOME lacks the executable pinned evaluator %s: %w", path, err)
 	}
-	return QuintRunner{root: root, binary: binary, home: home}, nil
+	return QuintRunner{
+		root: root, binary: binary, home: home, version: version, evaluator: evaluator, evaluatorPath: path,
+	}, nil
+}
+
+// withToolDigests is q with the digests of both executables, which only the cache key reads, so a
+// run without the cache reads neither file. A digest already set is kept.
+func (q QuintRunner) withToolDigests() (QuintRunner, error) {
+	var err error
+	if q.binaryDigest == "" {
+		if q.binaryDigest, err = executableDigest(q.binary); err != nil {
+			return q, err
+		}
+	}
+	if q.evaluatorDigest == "" && q.evaluatorPath != "" {
+		if q.evaluatorDigest, err = executableDigest(q.evaluatorPath); err != nil {
+			return q, err
+		}
+	}
+	return q, nil
+}
+
+// executableDigests holds every digest this test binary has taken, by the identity of the file
+// it read, so an executable no process of the run has written is read once.
+var executableDigests sync.Map
+
+// executableIdentity is the file a digest was taken from: the same bytes at the same place,
+// where a file written again differs in its size or in the moment it last changed.
+type executableIdentity struct {
+	path          string
+	device, inode uint64
+	size, changed int64
+}
+
+// A digest is taken the first time a cached call needs it, and again only once the file's size or
+// modification time changes; a tool rewritten with both kept is not seen (packages/envoy/README.md).
+func executableDigest(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("hash executable %s: %w", path, err)
+	}
+	identity := executableIdentity{path: path, size: info.Size(), changed: info.ModTime().UnixNano()}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		identity.device, identity.inode = uint64(stat.Dev), uint64(stat.Ino)
+	}
+	if taken, ok := executableDigests.Load(identity); ok {
+		return taken.(string), nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("hash executable %s: %w", path, err)
+	}
+	defer file.Close()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		return "", fmt.Errorf("hash executable %s: %w", path, err)
+	}
+	taken := hex.EncodeToString(digest.Sum(nil))
+	executableDigests.Store(identity, taken)
+	return taken, nil
 }
 
 func repoRoot() (string, error) {
@@ -136,28 +205,19 @@ func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	if !filepath.IsLocal(opts.Main) || opts.Traces < 1 || opts.Samples < 1 || opts.Steps < 1 || opts.Seed == "" {
 		t.Fatalf("model replay unavailable: invalid Quint run options: %+v", opts)
 	}
-	scratch := t.TempDir()
-	file := filepath.Join(q.root, opts.Main)
-	args := []string{"run", file, "--mbt", "--out-itf=" + filepath.Join(scratch, "trace_{seq}.itf.json"),
-		"--n-traces=" + strconv.Itoa(opts.Traces), "--max-samples=" + strconv.Itoa(opts.Samples),
-		"--max-steps=" + strconv.Itoa(opts.Steps), "--seed=" + opts.Seed,
-		"--n-threads=1", "--backend=rust", "--verbosity=1"}
-	if opts.Module != "" {
-		args = append(args, "--main="+opts.Module)
+	// One snapshot feeds both the cache key and every child command of this call.
+	q.env = q.environment()
+	if cache := os.Getenv(TraceCacheEnv); cache != "" {
+		return q.cached(t, cache, opts)
 	}
-	cmd := exec.CommandContext(t.Context(), q.binary, args...)
-	cmd.Dir = filepath.Dir(file)
-	cmd.Env = append(cmd.Environ(), "QUINT_HOME="+q.home, "NO_COLOR=1", "FORCE_COLOR=0")
-	out, err := cmd.CombinedOutput()
-	if text := string(out); strings.Contains(text, "Fetching Rust evaluator") || strings.Contains(text, "Downloading Apalache") {
-		t.Fatalf("model replay unavailable: Quint tried to download a tool; %s\n%s", installHint, out)
-	}
-	if err != nil {
-		t.Fatalf("model replay unavailable: quint run %s: %v\n%s", opts.Main, err, out)
-	}
-	files, err := filepath.Glob(filepath.Join(scratch, "trace_*.itf.json"))
+	return q.generate(t, opts, t.TempDir())
+}
+
+func loadTraces(t testing.TB, main, dir string) []Trace {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "trace_*.itf.json"))
 	if err != nil || len(files) == 0 {
-		t.Fatalf("model replay unavailable: quint run %s wrote no ITF traces (%v)\n%s", opts.Main, err, out)
+		t.Fatalf("model replay unavailable: quint run %s left no ITF traces in %s (%v)", main, dir, err)
 	}
 	traces := make([]Trace, 0, len(files))
 	for _, path := range files {
@@ -169,6 +229,43 @@ func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 		traces = append(traces, trace)
 	}
 	return traces
+}
+
+// generate returns only decoded, validated traces from a successful Quint command.
+func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace {
+	t.Helper()
+	file := filepath.Join(q.root, opts.Main)
+	args := []string{"run", file, "--mbt", "--out-itf=" + filepath.Join(dir, "trace_{seq}.itf.json"),
+		"--n-traces=" + strconv.Itoa(opts.Traces), "--max-samples=" + strconv.Itoa(opts.Samples),
+		"--max-steps=" + strconv.Itoa(opts.Steps), "--seed=" + opts.Seed,
+		"--n-threads=1", "--backend=rust", "--verbosity=1"}
+	if opts.Module != "" {
+		args = append(args, "--main="+opts.Module)
+	}
+	cmd := exec.CommandContext(t.Context(), q.binary, args...)
+	cmd.Dir = filepath.Dir(file)
+	cmd.Env = append(q.environment(), "PWD="+cmd.Dir)
+	out, err := cmd.CombinedOutput()
+	if text := string(out); strings.Contains(text, "Fetching Rust evaluator") || strings.Contains(text, "Downloading Apalache") {
+		t.Fatalf("model replay unavailable: Quint tried to download a tool; %s\n%s", installHint, out)
+	}
+	if err != nil {
+		t.Fatalf("model replay unavailable: quint run %s: %v\n%s", opts.Main, err, out)
+	}
+	if files, err := filepath.Glob(filepath.Join(dir, "trace_*.itf.json")); err != nil || len(files) == 0 {
+		t.Fatalf("model replay unavailable: quint run %s wrote no ITF traces (%v)\n%s", opts.Main, err, out)
+	}
+	return loadTraces(t, opts.Main, dir)
+}
+
+func (q QuintRunner) environment() []string {
+	if q.env != nil {
+		return q.env
+	}
+	env := os.Environ()
+	// QUINT_HOME below is the effective value, not the caller's overwritten value.
+	env = slices.DeleteFunc(env, func(value string) bool { return strings.HasPrefix(value, "QUINT_HOME=") })
+	return append(env, "QUINT_HOME="+q.home, "NO_COLOR=1", "FORCE_COLOR=0")
 }
 
 func readTraceFile(path string) (Trace, error) {

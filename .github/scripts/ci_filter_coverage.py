@@ -50,8 +50,8 @@ from pathlib import Path
 import yaml
 from audited_scripts import Unreadable, reading_of
 from go_build_tags import constraint_names, decode_stream, go_files, go_skips_dir, is_tag, platforms
-from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter, UniqueKeyLoader,
-                            events, glob_regex, merge_group_check_name, unread_filter_patterns)
+from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter,
+                            UniqueKeyLoader, events, glob_regex, merge_group_check_name, unread_filter_patterns)
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go cache families WORKFLOW's jobs restore.
@@ -1285,11 +1285,11 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     if job and (SCOPE_STEP_ID not in ids or SCOPE_STEP_ID in filter_steps):
         problems.append(error(WORKFLOW, f"the changes job has no step of id {SCOPE_STEP_ID} that writes "
                                         f"{SCOPE_OUTPUT}, the every-job term `{EVERY_JOB_TERM}` every output but "
-                                        f"{REF_OUTPUT} opens with: without it a dispatch of main, a tag's or one "
-                                        f"given every-job selects no job by that term, and an output written "
-                                        f"instead with `github.event_name == 'workflow_dispatch'` selects every job "
-                                        f"on every dispatch of a branch, whatever its diff touches; give the job "
-                                        f"the step \"Read whether this run selects every job\""))
+                                        f"{REF_OUTPUT} opens with: without it a run that should select every job "
+                                        f"selects no job by that term, and an output written instead with "
+                                        f"`github.event_name == 'workflow_dispatch'` selects every job on every "
+                                        f"dispatch of a branch, whatever its diff touches; give the job the step "
+                                        f"\"Read whether this run selects every job\""))
     outputs = job.get("outputs") or {}
     for name in sorted(filters):
         if name == LIST_SOURCE:
@@ -1342,8 +1342,8 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
         text = str(expression).strip()
         if not text.startswith(EVERY_JOB_TERM):
             problems.append(error(WORKFLOW, f"the changes job's output {output} does not open with the every-job "
-                                            f"term `{EVERY_JOB_TERM}`, so a dispatch of main or one given every-job "
-                                            f"does not select its job by that step, and a term of its own (an older "
+                                            f"term `{EVERY_JOB_TERM}`, so a run that should select every job does not "
+                                            f"select its job by that step, and a term of its own (an older "
                                             f"`github.event_name == 'workflow_dispatch' && 'true'`) selects it on "
                                             f"every dispatch of a branch whatever its diff touches; open it with "
                                             f"that term, as every other output does"))
@@ -1414,10 +1414,9 @@ LIST_OUTPUT = "matched_filters"
 # every_filter on FAIL-OPEN and FORCED), which holds no filter a step reads out of the list.
 GENERATE_STEP_ID = "generate"
 EVERY_FILTER_OUTPUT = "every_filter"
-# The list, opened with the every-job term as every other output is: a dispatch of main, a tag's or
-# one given every-job hands on `all`, as does a run whose filters fell open, while a dispatch of a
-# branch hands on the list its filter step wrote over its diff with its merge base with main, as a
-# merge group's does
+# The list, opened with the every-job term as every other output is: a run that selects every job
+# hands on `all`, as does a run whose filters fell open, while a dispatch of a branch hands on the
+# list its filter step wrote over its diff with its merge base with main, as a merge group's does
 # (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
 LIST_OUTPUT_VALUE = (f"{EVERY_JOB_TERM}'all' || steps.{GENERATE_STEP_ID}.outputs.{EVERY_FILTER_OUTPUT} "
                      f"== 'true' && 'all' || steps.filter.outputs.changes }}}}")
@@ -2665,11 +2664,10 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # posts a passing one.
 #
 # Each of the two carries the one `name:` DISPATCH_NAMES gives it, and no other. GitHub evaluates
-# a job's name only when the job runs. ci-ok runs on every event: it is `ci-ok` on a pull
-# request, a merge group and a dispatch of exactly refs/heads/main, and `ci-ok (dispatch)` on a
-# dispatch of any other ref. pr-title runs on a pull request that is not a draft, on a merge group
-# and on a dispatch, where its steps check nothing, and is named pr-title on the first two and
-# `pr-title (dispatch)` on the third (PR_TITLE_IF). A draft's run skips it, leaves the name
+# a job's name only when the job runs. ci-ok runs on every event, and is named `ci-ok` on every
+# run but a dispatch of any ref other than exactly refs/heads/main. pr-title runs on every run but
+# a draft's (PR_TITLE_IF), and its steps check nothing on a dispatch or a scheduled run, where it
+# carries a name of its own. A draft's run skips it, leaves the name
 # unevaluated, and its check run carries the expression's text, which is no pr-title either; a
 # dispatch once did the same, and its check run was named by the expression's literal text
 # (#5231's head 1bca361a). A dispatch of a branch tests the branch's own
@@ -2687,14 +2685,18 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # is_main=true only for exactly refs/heads/main, and the changes job hands it on as
 # REF_OUTPUT; a dispatch whose changes job wrote nothing (it failed) is no dispatch of main
 # either. pr-title needs no job, so it cannot read that output, and its name carries the event
-# alone: on a dispatch of main too it is `pr-title (dispatch)`, which main's ruleset does not read.
+# alone: on a dispatch of main too it is `pr-title (dispatch)`, which main's ruleset does not read;
+# a scheduled run carries no pull request either, so it is `pr-title (schedule)`
+# (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 # What keeps a skipped pr-title from posting a pass named pr-title is that its name is an
 # expression at all.
 #
 # A MERGE_GROUP_CHECKS check (workflow_paths.py) is posted on a pull request's head by another
-# workflow, so its ci.yaml job runs on a merge group's first attempt alone (MERGE_GROUP_CHECK_IF)
-# and carries merge_group_check_name's expression, whose condition is that `if:`: every other run
-# skips it, evaluates no name, and posts the expression's text, never the check.
+# workflow, so its ci.yaml job runs on a merge group's first attempt and on a scheduled run
+# (MERGE_GROUP_CHECK_JOB_IF) and carries merge_group_check_name's expression, which is the check on
+# that attempt alone: a scheduled run, which no merge group started, is `<check> (schedule)`, as
+# pr-title's is, and every other run skips the job, evaluates no name, and posts the expression's
+# text, never the check.
 VERDICT_JOB = "ci-ok"
 REF_OUTPUT = "ref_is_main"
 REF_OUTPUT_VALUE = "${{ steps.ref.outputs.is_main }}"
@@ -2705,10 +2707,11 @@ REF_STEP_RUN = ('if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true;
 DISPATCH_OFF_MAIN = f"github.event_name == 'workflow_dispatch' && needs.changes.outputs.{REF_OUTPUT} != 'true'"
 DISPATCH_NAMES = {
     "ci-ok": f"${{{{ {DISPATCH_OFF_MAIN} && 'ci-ok (dispatch)' || 'ci-ok' }}}}",
-    "pr-title": "${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || 'pr-title' }}",
+    "pr-title": ("${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || "
+                 "github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}"),
 }
 # pr-title's one `if:`: every event this file runs on, a draft's pull request apart, so its name is
-# evaluated on a dispatch too.
+# evaluated on a dispatch and a scheduled run too.
 PR_TITLE_IF = "${{ !github.event.pull_request.draft }}"
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
 # `if:` it carries: it runs after a failed verdict (always()), on no dispatch but one of exactly
@@ -2723,9 +2726,8 @@ RECONCILE_IF = (f"${{{{ always() && (github.event_name != 'workflow_dispatch' ||
 
 
 def dispatch_name(job_id: str) -> str:
-    """The one `name:` a REQUIRED_CHECKS job carries: `<job id> (dispatch)` on a dispatch of any
-    ref but exactly refs/heads/main, and the job id on every other run that evaluates it. A run
-    that skips the job evaluates no name, and its check run carries this expression's text."""
+    """The one `name:` a REQUIRED_CHECKS job carries (the comment above VERDICT_JOB says why). A
+    run that skips the job evaluates no name, and its check run carries this expression's text."""
     return DISPATCH_NAMES[job_id]
 
 
@@ -2739,9 +2741,9 @@ def quoted_names(named: str) -> set:
 # doomed merge-group run, which runs only on merge_group, holds `actions: write`, runs no
 # dependency code, reports no result to ci-ok and is no job a verdict waits for, VERDICT_JOB,
 # which reports no verdict to itself and judges the jobs its needs: names, and every other
-# REQUIRED_CHECKS job (pr-title, and private-names, which runs on a merge group alone), whose own
-# check run is a required check of its own: the queue reads it rather than the verdict, so it
-# carries no report step and the verdict waits for nothing of it.
+# REQUIRED_CHECKS job (pr-title, and private-names), whose own check run is a required check of its
+# own: the queue reads it rather than the verdict, so it carries no report step and the verdict
+# waits for nothing of it.
 EXEMPT_LIST = "CI_OK_EXEMPT"
 # ENV_ALLOWED above and ci-ok-report.sh's yq read write the same keys again.
 
@@ -2838,12 +2840,16 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
             if named != want_name:
                 carried = f"carries `name: {named}`" if "name" in (job or {}) else "carries no `name:`"
                 kind = " that another workflow posts on a pull request's head" if merge_group else ""
-                why = (f"it reports {job_id} on a merge group's first attempt alone and every run that skips it "
-                       f"posts the expression's text, never a passing {job_id}" if merge_group else
+                others = (f"every other run that runs the job reports {job_id}" if job_id == VERDICT_JOB else
+                          f"a pull request's and a merge group's run report {job_id}, and a dispatch of main "
+                          f"and a scheduled run, which carry no pull request's text to check, report "
+                          f"{job_id} (dispatch) and {job_id} (schedule)")
+                why = (f"it reports {job_id} on a merge group's first attempt alone, a scheduled run, which no "
+                       f"merge group started, reports {job_id} (schedule), and every run that skips it posts the "
+                       f"expression's text, never a passing {job_id}" if merge_group else
                        f"a workflow_dispatch run of any ref but exactly refs/heads/main, which tests that ref's tree "
                        f"rather than a merge with the base, reports under a name of its own and never sits beside "
-                       f"the pull request's {job_id} on the branch's head, while every other run that runs the job "
-                       f"reports {job_id}")
+                       f"the pull request's {job_id} on the branch's head, while {others}")
                 problems.append(error(WORKFLOW, f"job {job_id} {carried}, and {job_id} is a check main's "
                                                 f"ruleset requires{kind}: give it `name: {want_name}`, so that {why}"))
             continue
@@ -2902,10 +2908,11 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                         f"GitHub writes for a job it skips"))
     for check in MERGE_GROUP_CHECKS:
         merge_job = jobs.get(check)
-        if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_IF:
+        if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:
             problems.append(error(WORKFLOW, f"job {check} carries `if: {squash(str(merge_job.get('if', '')))}`: "
-                                            f"give it `if: {MERGE_GROUP_CHECK_IF}`, the condition its name holds, "
-                                            f"so it runs on a merge group's first attempt and nowhere else"))
+                                            f"give it `if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name "
+                                            f"holds, so it runs on a merge group's first attempt and on a scheduled "
+                                            f"run, and nowhere else"))
     verdict = jobs.get(VERDICT_JOB)
     if verdict is None:
         problems.append(error(WORKFLOW, f"this file has no {VERDICT_JOB} job, the check main's ruleset "
@@ -4254,6 +4261,9 @@ def check() -> int:
     rules.check_binaries_fill(data.BINARIES_FILLS, problems)
     rules.check_workspace_table(data.WORKSPACES, problems)
     rules.check_one_merge_group_workflow(problems)
+    # Rule 27: what ci-results.yaml and ci-results-push.yaml, the workflow that calls it, hold, and
+    # that each program check of .dispatch/spec names a job of ci-results.yaml that reports.
+    rules.check_ci_results_workflow(problems)
     # Rule 26: a job that runs the results action runs go test only as a line of its list. Its
     # line says what it read of the jobs that run the action, zero included.
     report += ci_report_rule.check_report_steps(rules.directory_workflows(), problems)

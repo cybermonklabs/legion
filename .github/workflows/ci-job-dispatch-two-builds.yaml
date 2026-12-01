@@ -435,12 +435,14 @@ jobs:
   # for the row's owning tree, which fixes the row, and no ground for a skip.
   #
   # A merge-group run runs it, as a job of its own beside the one above, so the group fails before
-  # the merge and its wall time does not grow; so does the approval-time run of a large pull request
-  # (`pull_request_review`, .github/workflows/large-pr-lanes.yaml), which runs what the queue would.
-  # A pull request's run (`full-ci`) or a dispatched run costs what it did. The `if:` reads the
-  # caller's event: a called workflow's `github` context is its caller's.
+  # the merge and its wall time does not grow; so do the approval-time run of a large pull request
+  # (`pull_request_review`, .github/workflows/large-pr-lanes.yaml), which runs what the queue
+  # would, and the daily scheduled run, which audits the queue's selection. A pull request's run
+  # (`full-ci`) or a dispatched run, also one that selects every job, does not run it. The `if:`
+  # reads the caller's event: a called workflow's `github` context is its caller's.
+  # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   dispatch-two-builds-same:
-    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review') && inputs.dispatch_two_builds_go == 'true'
+    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule') && inputs.dispatch_two_builds_go == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
