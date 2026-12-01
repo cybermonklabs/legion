@@ -370,6 +370,18 @@
       "jj": false
     },
     {
+      "script": "answer-runner-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "ANSWER_RUNNER_EVIDENCE_DIR",
+      "timeout_minutes": 40,
+      "why_hosted": "Run on amd64 Ubuntu 24.04 with Docker and kubectl. The script creates a throwaway kind cluster and uses the worker image published for its checkout's own commit. Only workflow_dispatch at a branch's head has that image. The GitHub and model fixtures need no credentials.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "shared-clone-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

@@ -1,0 +1,285 @@
+//go:build e2e && linux
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const answerKindBinary = "answer-kind.test"
+
+// The live driver does not use TestMain's environment or database fixture. When the daemon
+// re-execs itself (relay, shim or a pane's wrapper), run that subcommand of the image's real CLI.
+// This preserves the production executable lookup and does not override any daemon launch path.
+func init() {
+	if filepath.Base(os.Args[0]) != answerKindBinary || len(os.Args) < 2 || strings.HasPrefix(os.Args[1], "-") {
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	var err error
+	switch os.Args[1] {
+	case "proof-daemon":
+		err = runAnswerKindDaemon(ctx, os.Getenv("ANSWER_KIND_CONFIG"))
+	case "proof-model":
+		err = runAnswerKindModel(ctx, os.Getenv("NATS_URLS"))
+	default:
+		const legion = "/opt/legion/bin/legion"
+		err = syscall.Exec(legion, append([]string{legion}, os.Args[1:]...), os.Environ())
+	}
+	stop()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func runAnswerKindDaemon(ctx context.Context, file string) error {
+	cfg, err := config.Load(file, nil)
+	if err != nil {
+		return err
+	}
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets" {
+			io.WriteString(w, `{"full_name":"acme/widgets","default_branch":"main","visibility":"public"}`)
+			return
+		}
+		// Do not forward an unhandled call to GitHub.
+		slog.Info("kind GitHub fixture refusal", "method", r.Method, "path", r.URL.Path)
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+	}))
+	defer gh.Close()
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	return run(ctx, cfg, log, overrides{
+		githubAPI: gh.URL, workflowTokens: idleRigAppTokens{&workflowTokenRecorder{}},
+	})
+}
+
+const answerKindAsker = "answer-kind-asker"
+const answerKindModel = "claude-sonnet-5-5"
+const answerKindWarm = "A27 seed turn complete."
+
+// Each answer carries its own marker. The most recent marked user message is the question,
+// not a marker that remains in the resumed session from a previous batch.
+var answerKindMarker = regexp.MustCompile(`\bA27-(four|oom|after)-[1-4]\b`)
+
+type answerKindRequest struct {
+	Model    string `json:"model"`
+	Messages []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	} `json:"messages"`
+	Tools []struct {
+		Name string `json:"name"`
+	} `json:"tools"`
+}
+
+func (r answerKindRequest) marker() string {
+	for i := len(r.Messages) - 1; i >= 0; i-- {
+		if r.Messages[i].Role == "user" {
+			if id := answerKindMarker.Find(r.Messages[i].Content); id != nil {
+				return string(id)
+			}
+		}
+	}
+	return ""
+}
+
+type answerKindCall struct {
+	Active int `json:"active"`
+	Total  int `json:"total"`
+}
+
+type answerKindModelRig struct {
+	mu      sync.Mutex
+	calls   map[string]answerKindCall
+	release chan struct{}
+	once    sync.Once
+	replies []listenerwire.Envelope
+}
+
+func (m *answerKindModelRig) call(id string, delta int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	call := m.calls[id]
+	call.Active += delta
+	if delta > 0 {
+		call.Total++
+	}
+	m.calls[id] = call
+}
+
+func (m *answerKindModelRig) messages(w http.ResponseWriter, req *http.Request) {
+	var body answerKindRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 16<<20)).Decode(&body); err != nil || body.Model != answerKindModel {
+		writeInvalidRequest(w, anthropicRefusal("the kind proof serves only its fixture model"))
+		return
+	}
+	// The panes get an ordinary text turn. The engine must supply both its question and a reply
+	// tool, so a missing/corrupted question cannot accidentally satisfy the barrier.
+	if req.URL.Path == "/pane/v1/messages" {
+		streamAnthropicBlocks(w, body.Model, "end_turn", anthropicText(answerKindWarm))
+		return
+	}
+	id := body.marker()
+	hasReply := false
+	for _, tool := range body.Tools {
+		hasReply = hasReply || tool.Name == "reply"
+	}
+	if id == "" || !hasReply {
+		writeInvalidRequest(w, anthropicRefusal("the answer has no A27 question marker or reply tool"))
+		return
+	}
+	m.call(id, 1)
+	defer m.call(id, -1)
+	switch {
+	case strings.HasPrefix(id, "A27-four-"):
+		select {
+		case <-m.release:
+		case <-req.Context().Done():
+			return
+		}
+	case strings.HasPrefix(id, "A27-oom-"):
+		// No success or error is sent for this batch. The container exit must break the request.
+		<-req.Context().Done()
+		return
+	}
+	streamAnthropicBlocks(w, body.Model, "tool_use", anthropicToolUse("toolu_"+id, "reply", map[string]any{
+		"kind": "answered", "text": "Answered " + id, "needs": "",
+	}))
+}
+
+func (m *answerKindModelRig) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	for _, prefix := range []string{"/pane", "/answer"} {
+		mux.HandleFunc("POST "+prefix+"/v1/messages", m.messages)
+		mux.HandleFunc("POST "+prefix+"/v1/messages/count_tokens", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"input_tokens":1000}`)
+		})
+	}
+	mux.HandleFunc("GET /calls", func(w http.ResponseWriter, _ *http.Request) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		json.NewEncoder(w).Encode(m.calls)
+	})
+	mux.HandleFunc("POST /release", func(w http.ResponseWriter, _ *http.Request) {
+		m.once.Do(func() { close(m.release) })
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /replies", func(w http.ResponseWriter, _ *http.Request) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		json.NewEncoder(w).Encode(m.replies)
+	})
+	return mux
+}
+
+func newAnswerKindModel() *answerKindModelRig {
+	return &answerKindModelRig{calls: make(map[string]answerKindCall), release: make(chan struct{}), replies: []listenerwire.Envelope{}}
+}
+
+func runAnswerKindModel(ctx context.Context, natsURL string) error {
+	m := newAnswerKindModel()
+	nc, err := nats.Connect(natsURL, nats.Timeout(5*time.Second))
+	if err != nil {
+		return err
+	}
+	defer nc.Close()
+	// Read the asker copy the real Envoy listener relays. Count by the original send's event ID,
+	// never by a reply's text or by the daemon's self-report.
+	if _, err := nc.Subscribe("notifications.envoy.deliver."+answerKindAsker, func(msg *nats.Msg) {
+		// The listener requires this acknowledgement for connection probes and deliveries.
+		// Record the envelope before acknowledging it, as the live proof's inbox does.
+		defer func() {
+			if msg.Reply != "" {
+				msg.Respond([]byte("done"))
+			}
+		}()
+		var reply listenerwire.Envelope
+		if err := json.Unmarshal(msg.Data, &reply); err != nil || reply.InReplyTo == "" {
+			return
+		}
+		m.mu.Lock()
+		m.replies = append(m.replies, reply)
+		m.mu.Unlock()
+	}); err != nil {
+		return err
+	}
+	if err := nc.FlushTimeout(5 * time.Second); err != nil {
+		return err
+	}
+	server := &http.Server{Addr: ":9080", Handler: m.handler(), ReadHeaderTimeout: 5 * time.Second}
+	go func() { <-ctx.Done(); server.Close() }()
+	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func TestAnswerRunnerKindModelUsesNewestQuestion(t *testing.T) {
+	var req answerKindRequest
+	if err := json.Unmarshal([]byte(`{"messages":[{"role":"user","content":"A27-four-1"},{"role":"user","content":[{"type":"text","text":"A27-oom-2"}]},{"role":"assistant","content":"A27-four-1"}]}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	if got := req.marker(); got != "A27-oom-2" {
+		t.Fatalf("question marker = %q, want the current user's question A27-oom-2", got)
+	}
+}
+
+func TestAnswerRunnerKindModelHoldsUntilReleaseOrDisconnect(t *testing.T) {
+	model := newAnswerKindModel()
+	handler := model.handler()
+	start := func(ctx context.Context, id string) <-chan string {
+		body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"tools":[{"name":"reply"}]}`, answerKindModel, id)
+		req := httptest.NewRequestWithContext(ctx, "POST", "/answer/v1/messages", strings.NewReader(body))
+		done := make(chan string, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			done <- w.Body.String()
+		}()
+		testwait.Eventually(t, id+" to be held", func() bool {
+			model.mu.Lock()
+			defer model.mu.Unlock()
+			return model.calls[id] == (answerKindCall{Active: 1, Total: 1})
+		})
+		return done
+	}
+	released := start(t.Context(), "A27-four-1")
+	ctx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	interrupted := start(ctx, "A27-oom-1")
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/release", nil))
+	if body := testwait.Receive(t, "the released Anthropic stream", released); !strings.Contains(body, "Answered A27-four-1") || !strings.Contains(body, "event: message_stop") {
+		t.Fatalf("the released response does not contain the reply tool call and message_stop:\n%s", body)
+	}
+	disconnect()
+	if body := testwait.Receive(t, "the disconnected handler to return", interrupted); body != "" {
+		t.Fatalf("the interrupted response wrote bytes: %q", body)
+	}
+}

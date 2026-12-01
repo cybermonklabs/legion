@@ -276,6 +276,11 @@ Each item below names a script, then what it proves.
   on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, an issue pod Legion's own loader, `sandboxOptions` and Sandbox runtime build from a `legion.yaml` giving the issue pod `issue: {memory: 32Gi, memory_request: 8Gi}` is admitted, scheduled and recorded `Burstable`, its `roles` container carrying exactly that request and limit, while one from a file with no `resources` block stays `Guaranteed`;
   `legion config check` names the Burstable issue pod and refuses a request past its limit or that is no quantity, naming the key
 
+- `answer-runner-kind.sh`
+
+  four stopped Oh My Pi sessions answer in a native sidecar under 4Gi on a throwaway kind cluster.
+  An out-of-memory kill restarts that sidecar alone, and the daemon faults each interrupted answer once and answers a new question.
+
 - `controller-sweep-kind.sh`
 
   on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, the project controller Legion's own loader, `sandboxOptions` and boot's Sandbox runtime factory launch from a `controller: daemon` `legion.yaml` over a real Postgres store keeps its Sandbox and volume through five orphan sweeps at grace 0 told claims read before its launch, because the store holds its claim unretired, and loses both to the first sweep once the claim is retired;
@@ -4214,6 +4219,40 @@ The pod's reservation, its admission, scheduling and QoS class, Agent Sandbox's 
 `burstable_kind_test.go`, untagged, builds both files through the loader and each runtime through `sandboxOptions` and `sandbox.New` on every `go test`, holds the providers Secret to the key each file names, and installs the check the runtime's own reader serves as a pod's launcher installs it, so a contract change that refuses either fails CI, not the next live run.
 It cannot see what the cluster holds: a pod that needs an object the driver does not create fails only the live run, and no CI job makes the live run, since `.github/e2e-scripts.json` lists the three kind proofs under `elsewhere`, which `e2e.yaml` refuses by name.
 `BURSTABLE_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript, both `legion.yaml` files and each pod's manifest as the API server holds it.
+
+## answer-runner-kind.sh
+
+```sh
+gh workflow run e2e.yaml --ref <branch> -f script=answer-runner-kind.sh
+bash scripts/e2e/answer-runner-kind.sh
+ANSWER_RUNNER_KIND_CONTROL=1 bash scripts/e2e/answer-runner-kind.sh
+```
+
+Run on amd64 Linux with Docker, Go, kubectl, git, curl, jq and sha256sum.
+The branch's worker image must exist at its `sha-<12 hex of HEAD>` tag before the proof runs.
+The script reads that tag's digest and installs the pinned kind binary, unless `LEGION_E2E_KIND` names one.
+
+The daemon runs inside the worker image with the production `run` function in a tagged Go test binary.
+The driver substitutes GitHub's API and App tokens only.
+The rig builds Envoy and Dispatch from the checkout and uses PostgreSQL with pgvector.
+The daemon starts four Oh My Pi panes under tmux, runs one turn per pane, and suspends each claim.
+An Anthropic Messages fixture can hold four separate requests open until the script releases them or the runner dies.
+
+| Check | Evidence |
+| :--- | :--- |
+| `daemon-pod` | The native sidecar and daemon share a disk-backed `answer-runner` volume capped at 2Gi. The script reads and prints both container memory limits. |
+| `four-concurrent-answers` | The fixture holds all four requests at once. The daemon's process list contains no Oh My Pi, the runner's cgroup peak is below 4Gi, and the script prints the engine directory size. |
+| `daemon-readiness-through-oom` | A process touches anonymous memory inside the runner's cgroup until the kernel kills the container. The script reads readiness and restart counts once a second. Only the runner restarts. |
+| `faults-and-controller` | Envoy relays one daemon fault reply per interrupted question. `legion state --json` puts the four questions in `questionsForController`. |
+| `answer-after-restart` | A new question succeeds through the replacement runner. No interrupted answer made a second model call or posted a second reply. |
+
+The control removes `runner_socket` and the sidecar.
+It puts Oh My Pi and the same memory load in the daemon's 4Gi container.
+It must fail at `daemon-readiness-through-oom` because the daemon stops being ready or its restart count changes.
+
+`ANSWER_RUNNER_EVIDENCE_DIR` holds the transcript, pod status, logs, replies, and readiness samples.
+If unset, the script creates and prints a new evidence directory under `${TMPDIR:-/tmp}`.
+The script deletes the cluster and its service containers on exit.
 
 ## controller-sweep-kind.sh
 
