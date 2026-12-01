@@ -135,6 +135,28 @@ func TestTheIssueRoomStepTakesNoBootRunAnOlderProcessOverlapped(t *testing.T) {
 	}
 }
 
+// bootBackfillLiveFailedMatch is the line the boot's run logs where its read of the live server
+// processes fails (bootBackfillLiveFailedLine), written out as the lines above are.
+const bootBackfillLiveFailedMatch = `msg="dispatch: the boot's run of the backfill failed to read the live server processes, so the issue room step runs a backfill of its own"`
+
+// A read of the live server processes that fails cannot show that no older process was live beside
+// the boot's run, so bootBackfillOverlapped counts it as one: it answers true and logs the failed
+// read with which read of the run it was. The read here fails on a context cancelled before it.
+func TestTheBootRunCountsAFailedReadOfTheLiveProcessesAsAnOverlap(t *testing.T) {
+	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
+	database := storetest.Open(t)
+	logged := new(logtest.Buffer)
+	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	overlapped := bootBackfillOverlapped(ctx, database, "as its passes end")
+	failed := logged.Lines(bootBackfillLiveFailedMatch)
+	if !overlapped || !strings.Contains(failed, `read="as its passes end"`) {
+		t.Fatalf("over a read of the live server processes that failed, the boot's run answered %t and logged %q, want true and the failed read's line with read=\"as its passes end\":\n%s",
+			overlapped, failed, logged.String())
+	}
+}
+
 // registerOlderProcess adds a live server process that lists no issue_room - a server_processes
 // row with no capabilities, as a build before the column registers none - whose heartbeat is a day
 // ahead, so it stays live until deregisterOlderProcess deletes it, and answers its instance. It
