@@ -1087,16 +1087,21 @@ test("an approval whose Verification changed since its request is approved from 
         if (mark === null || title === null || previous === null || more === null) {
           throw new Error("the strip lost its mark, its title or one of its controls");
         }
-        // The visible text can be in its own span or directly in the pill, beside the sr-only text.
-        const shown = mark.querySelector(":scope > :not(.sr-only)") ?? mark;
-        let shownText = shown.firstChild;
+        // The shown name: the mark's first text that is drawn, past its sr-only words and any
+        // aria-hidden ghost the strip measures its minimum by (`visibility: hidden`).
+        const walker = document.createTreeWalker(mark, NodeFilter.SHOW_TEXT);
+        let shownText = walker.nextNode();
         while (
           shownText !== null &&
-          (shownText.nodeType !== Node.TEXT_NODE || !shownText.textContent?.trim())
+          (!shownText.textContent?.trim() ||
+            shownText.parentElement === null ||
+            shownText.parentElement.closest(".sr-only") !== null ||
+            getComputedStyle(shownText.parentElement).visibility !== "visible")
         ) {
-          shownText = shownText.nextSibling;
+          shownText = walker.nextNode();
         }
-        if (shownText === null) {
+        const shown = shownText?.parentElement;
+        if (shownText === null || shown === null || shown === undefined) {
           throw new Error("the strip's mark has no visible label text");
         }
         const words = document.createRange();
@@ -1169,13 +1174,15 @@ test("an approval whose Verification changed since its request is approved from 
 const LONG_KEY_PROJECT = "INFRAXYZ";
 
 const LONG_KEY_TITLE = "A key as long as the owner's";
+// The second request's issue: another title, since Dispatch refuses a near-duplicate issue (409).
+const SECOND_LONG_KEY_TITLE = "Ledger rotation under a second key";
 
 /** Seeds a request whose spec is approved and whose Verification advances to the given version. */
-async function seedLongKeyRequest(finalVersion: number): Promise<string> {
+async function seedLongKeyRequest(finalVersion: number, title: string): Promise<string> {
   const issue = await createIssue({
     project: LONG_KEY_PROJECT,
     spec: PAIR_SPEC,
-    title: LONG_KEY_TITLE,
+    title,
   });
   expect(issue.key, "the seeded key is not ten characters long").toHaveLength(10);
   const spec = issue.primary_artifact_id;
@@ -1206,16 +1213,16 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
   browser,
 }) => {
   await createProject({ key: LONG_KEY_PROJECT, name: "Long keys" });
-  const v12 = await seedLongKeyRequest(12);
-  const v2 = await seedLongKeyRequest(2);
+  const v12 = await seedLongKeyRequest(12, LONG_KEY_TITLE);
+  const v2 = await seedLongKeyRequest(2, SECOND_LONG_KEY_TITLE);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    for (const [version, width, askId, key] of [
-      [12, 390, v12, "INFRAXYZ-1"],
-      [12, 360, v12, "INFRAXYZ-1"],
-      [12, 320, v12, "INFRAXYZ-1"],
-      [2, 320, v2, "INFRAXYZ-2"],
+    for (const [version, width, askId, key, issueTitle] of [
+      [12, 390, v12, "INFRAXYZ-1", LONG_KEY_TITLE],
+      [12, 360, v12, "INFRAXYZ-1", LONG_KEY_TITLE],
+      [12, 320, v12, "INFRAXYZ-1", LONG_KEY_TITLE],
+      [2, 320, v2, "INFRAXYZ-2", SECOND_LONG_KEY_TITLE],
     ] as const) {
       await test.step(`${width} px beside v${version}`, async () => {
         await page.setViewportSize({ height: 664, width });
@@ -1227,8 +1234,8 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
         await expect(awaits).toHaveText(awaitsText);
         await expect(awaits).toHaveAttribute("title", awaitsText);
         const owner = strip.locator("[data-inbox-reading-title] a");
-        await expect(owner).toHaveAttribute("title", `${key} ${LONG_KEY_TITLE}`);
-        await expect(owner).toHaveAccessibleName(new RegExp(`^${key}\\s?${LONG_KEY_TITLE}$`));
+        await expect(owner).toHaveAttribute("title", `${key} ${issueTitle}`);
+        await expect(owner).toHaveAccessibleName(new RegExp(`^${key}\\s?${issueTitle}$`));
         if (width === 320) {
           // The mark and owner have both reached their expected text before measuring the glyphs.
           const markText = await awaits.evaluate(readStripText);
