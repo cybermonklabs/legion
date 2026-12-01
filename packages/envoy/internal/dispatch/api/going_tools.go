@@ -1036,7 +1036,6 @@ var goingReadTools = map[string]goingReadTool{
 	"dispatch_check_markdown":                    {},
 	"dispatch_find_related":                      {},
 	"dispatch_check_result":                      {},
-	"dispatch_list_repo_mappings":                {},
 	"dispatch_check_app_installation":            {},
 	"dispatch_list_architecture_sources":         {},
 	"dispatch_list_project_architecture_sources": {},

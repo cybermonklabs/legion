@@ -845,16 +845,6 @@ var DispatchTools = []DispatchTool{
 		Label: ToolLabel{Kind: "read", Verb: "check", Present: "Checking a result of {check} on {issue}", Past: "Checked a result of {check} on {issue}"},
 	},
 	{
-		Name:        "dispatch_list_repo_mappings",
-		Description: "List the GitHub repository to project mappings as the last release left them, each with whether it was its project's default and the name it was renamed to. Nothing changes them any more, and Dispatch finds no project from a repository: a project's default repository is the one dispatch set-default-repository sets.",
-		Arguments:   []ToolField{},
-		Example:     json.RawMessage("{}"),
-		Routes: []ToolRoute{
-			{Method: "GET", Pattern: "/api/v1/settings/repo-projects"},
-		},
-		Label: ToolLabel{Kind: "read", Verb: "list", Present: "Listing which repositories map to which projects", Past: "Listed which repositories map to which projects", Count: "mapping"},
-	},
-	{
 		Name:        "dispatch_check_app_installation",
 		Description: "Say whether Dispatch's GitHub App is installed on a repository, which Dispatch needs to read it and to receive its webhook events. Use it when a repository's pull requests or architecture do not reach Dispatch.",
 		Arguments: []ToolField{

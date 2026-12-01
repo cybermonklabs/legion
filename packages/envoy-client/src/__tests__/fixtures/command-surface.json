@@ -1,5 +1,5 @@
 {
-  "commands": 152,
+  "commands": 151,
   "refusals": 34,
   "runs": [
     {
@@ -2373,27 +2373,6 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/projects/{key}/spec-sources\"}"
-      ]
-    },
-    {
-      "tool": "dispatch_list_repo_mappings",
-      "call": "valid",
-      "args": {},
-      "requests": [
-        {
-          "method": "GET",
-          "path": "/api/v1/settings/repo-projects",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "{\"route\":\"GET /api/v1/settings/repo-projects\"}"
       ]
     },
     {

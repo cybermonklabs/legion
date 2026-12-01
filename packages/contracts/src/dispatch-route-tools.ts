@@ -382,22 +382,6 @@ export const dispatchRouteToolSpecs = [
     }),
   },
   {
-    name: "dispatch_list_repo_mappings",
-    label: {
-      kind: "read",
-      verb: "list",
-      present: "Listing which repositories map to which projects",
-      past: "Listed which repositories map to which projects",
-      count: "mapping",
-    },
-    example: {},
-    description:
-      "List the GitHub repository to project mappings as the last release left them, each with whether it was its project's default and the name it was renamed to. Nothing changes them any more, and Dispatch finds no project from a repository: a project's default repository is the one dispatch set-default-repository sets.",
-    arguments: () => ({}),
-    strict: true,
-    routes: get("/api/v1/settings/repo-projects"),
-  },
-  {
     name: "dispatch_check_app_installation",
     label: {
       kind: "read",

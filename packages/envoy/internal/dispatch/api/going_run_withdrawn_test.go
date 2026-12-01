@@ -966,7 +966,6 @@ var goingPostlessReads = map[string]goingPostlessRead{
 	"GET /api/v1/settings/delivery":                  {reason: "the delivery timeline's configuration"},
 	"GET /api/v1/settings/new-issue":                 {reason: "the deployment's settings for a new issue"},
 	"GET /api/v1/settings/project-default-assignees": {reason: "each project's default assignee"},
-	"GET /api/v1/settings/repo-projects":             {reason: "which project each repository maps to"},
 	"GET /api/v1/users":                              {reason: "everyone who has signed in"},
 	"GET /api/v1/whoami":                             {reason: "the signed-in principal"},
 	"POST /api/v1/issues/{key}/results/dry-run":      {reason: "a result check's verdict on what the call sends"},
