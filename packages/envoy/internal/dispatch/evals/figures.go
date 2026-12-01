@@ -25,11 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
 
-// The stored figures (dispatch://INFRA-2916, k8; migration 20261120072042) are the eval list's
-// folds of the ranges the Evals tab offers, kept ahead of the read, so a paint of an offered range
-// reads its figures by key where it would read every day row of the range and fold them
-// (DayWindowIn, SeriesValuesOf). k8 measured the first paint at 84 days with a compare range on the
-// farm's slowest node: 95.6 ms of database time over the day rows, 12.2 ms over the stored rows.
+// The stored figures (migration 20261120072042) are the eval list's folds of the ranges the Evals
+// tab offers, kept ahead of the read, so a paint of an offered range reads its figures by key where
+// it would read every day row of the range and fold them (DayWindowIn, SeriesValuesOf). Measured on
+// the farm's slowest node, the first paint at 84 days with a compare range took 95.6 ms of database
+// time over the day rows, 12.2 ms over the stored rows.
 //
 //   - eval_range_figures holds, for each project, cut (figureCut: '' for the project's own rows, or
 //     a repository), range (one of FigureLengths and its end day, exclusive) and eval, the
@@ -45,18 +45,18 @@ import (
 //
 // Each is kept for every cut a read folds: the project's own rows (repo '', the all-repositories
 // day rows: its own and those of the owner keys it reads under the published defaults, owners.go),
-// which a read that names no repository folds, the first paint of the Evals tab k8 measured; and
-// each repository's, which a read that names that one repository folds (DayWindowIn with it, R16's
-// header filter): the rows of the repository the project reads, its own and its owner keys', and,
+// which a read that names no repository folds, the Evals tab's first paint; and each repository's,
+// which a read that names that one repository folds (DayWindowIn with it, the header's repository
+// filter): the rows of the repository the project reads, its own and its owner keys', and,
 // of the repository it publishes as its default, its own rows stored under
 // legionfacts.DefaultRepo (repoCut), which belong to that cut alone and to none where the project
 // publishes no default (cutOf). No cut of legionfacts.DefaultRepo itself is stored: no read names
 // it. At INFRA's size the fold of the day rows of one repository read 35,297 rows at 84 days with a
-// compare range, 75 to 175 ms on the farm, past R8's 150 ms (the eval list's 84-day read bound),
-// where its stored cut answered in at most 17 ms at 04de13fa. Each is kept for the rows of each
-// deploy repository apart, as the day rows are (deploy_repos.go): a fold of the evals that read the
-// deploy repository for each repository whose rows of them are kept, and a read looks up the fold
-// of the repository recorded with the rows (DeployRepoIn).
+// compare range, 75 to 175 ms on the farm, past the 150 ms of database time a first paint at 84
+// days with a compare range may take, where its stored cut answered in at most 17 ms. Each is kept
+// for the rows of each deploy repository apart, as the day rows are (deploy_repos.go): a fold of
+// the evals that read the deploy repository for each repository whose rows of them are kept, and a
+// read looks up the fold of the repository recorded with the rows (DeployRepoIn).
 //
 // A range exists for every length of FigureLengths and every end day from the day after the
 // eval's first row through FigureLead days after today: a compare range ends on any day before the
@@ -86,8 +86,8 @@ import (
 // repository, the cut of the key's repository and the project's own (""). At INFRA's size the
 // two defaults' cuts hold about 290,000 range rows, and on the farm at ten times INFRA's rate,
 // Postgres just restarted, the fold of the own cut alone over every day of its delivery evals took
-// 3.45 s: no write folds a cut's history again inside R14's 2 s for a move to reach every view. So
-// the move's own commit (publishDefaults) marks each cut it moves stale (eval_figure_cuts_stale,
+// 3.45 s: no write folds a cut's history again inside the 2 s a move has to reach every open page.
+// So the move's own commit (publishDefaults) marks each cut it moves stale (eval_figure_cuts_stale,
 // with a generation each mark moves), the own cut among them, naming the evals whose rows it moved
 // there, read from the stored rows (staleMarksOf): at INFRA, 6 of its 40 evals hold rows under
 // legionfacts.DefaultRepo. Where a mark names only computed evals, the page folds their first
@@ -730,9 +730,9 @@ type evalSpan struct {
 // lateral ends in `offset 0`, which keeps Postgres from pulling it up into a join: pulled up, the
 // stamps' read took the estimate of the view's widest arm, refused a nested loop into eval_days and
 // read every listed row of every project (181 to 304 ms on the farm to answer the 75 rows of one
-// closed issue's day, dispatch://INFRA-2916, k29 at 4dbab72a), and the stored rows' read hashed the
-// spans against every stored day row of the project. The spans go in chunks of at most
-// statementBytes (statementChunks), each read by both statements.
+// closed issue's day), and the stored rows' read hashed the spans against every stored day row of
+// the project. The spans go in chunks of at most statementBytes (statementChunks), each read by
+// both statements.
 func movedFigureDays(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, spans ...map[string]daySpan) (map[figureGroupKey]map[time.Time]bool, error) {
 	var named []evalSpan
 	for _, evalID := range spannedEvals(spans) {
@@ -989,9 +989,9 @@ func readFigurePlan(ctx context.Context, q delivery.Querier, scope figureScope, 
 // (eval_project_owners) is one range of eval_days_stamps (project, eval, writer, day), as
 // movedFigureDays reads their stamps, where a read of a cut reads every listed row of the cut's
 // days through eval_days_window (project, repo, day), every eval's: a production rule's refold read
-// 10,792 rows of two cuts in 184 to 274 ms on the farm at ten times INFRA's size
-// (dispatch://INFRA-2916). The evals go in statements of at most statementBytes (statementChunks),
-// each with the pairs (eval, series) whose samples its folds read (readsSamples).
+// 10,792 rows of two cuts in 184 to 274 ms on the farm at ten times INFRA's size. The evals go in
+// statements of at most statementBytes (statementChunks), each with the pairs (eval, series) whose
+// samples its folds read (readsSamples).
 func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, spans map[string]daySpan) (map[figureGroupKey]*figureGroup, error) {
 	type given struct {
 		entry       Entry
@@ -1311,9 +1311,8 @@ func readFigureGroups(ctx context.Context, q delivery.Querier, scope figureScope
 // statement at a time, and then folds them on up to figureFoldWorkers goroutines and writes them
 // as they are folded (figurePlan.foldAndWrite): the folds of the later ranges run while the
 // earlier ones are written, so the fold's time and the writes' time overlap, where a production
-// rule's rewrite on the farm folded for 280-350 ms and then wrote for 400-480 ms
-// (dispatch://INFRA-2916, phase H). entries is the project's evals by id, every eval spans names
-// among them.
+// rule's rewrite on the farm folded for 280-350 ms and then wrote for 400-480 ms. entries is the
+// project's evals by id, every eval spans names among them.
 func refoldFigures(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[string]Entry, spans ...map[string]daySpan) error {
 	_, err := refoldMoved(ctx, tx, scope, entries, spans...)
 	return err
@@ -1716,16 +1715,14 @@ func compareDayFigureKeys(a, b dayFigureKey) int {
 // goroutines at once (foldInChunks of figurePlan.fold, whose folds of one group share it as a
 // write's do), each into a target of its own, and gathered on the calling goroutine, which sends
 // every statement of tx, one at a time: so the rows it upserts and deletes, and the order each
-// statement takes them in, are those a fold on one goroutine gives. On one goroutine the fold was
-// most of each first paint when a move's commit folded them: on the farm at INFRA's size, gaps of
-// up to 500 ms in which no statement took over 10 ms, in a commit whose first paints of three cuts
-// took 0.8-1.7 s and left some views 2.02-2.17 s after the move, past R14's 2 s
-// (dispatch://INFRA-2916). It writes nothing while it folds, as figurePlan.foldAndWrite does: its
-// range upserts take the ranges in the byte order of their keys, in which the cuts of a repository
-// interleave (a key orders by length and end day before eval and deploy repository), so they could
-// begin only once a repository's last cut is folded, and a plan of every cut would hold all their
-// rows at once, where it holds one cut's; and it deletes the stored rows no fold built, which it
-// reads once every cut is folded.
+// statement takes them in, are those a fold on one goroutine gives. On one goroutine the fold is
+// most of a first paint's time: on the farm at INFRA's size, a first paint folded so showed gaps
+// of up to 500 ms in which no statement took over 10 ms. It writes nothing while it folds, as
+// figurePlan.foldAndWrite does: its range upserts take the ranges in the byte order of their keys,
+// in which the cuts of a repository interleave (a key orders by length and end day before eval and
+// deploy repository), so they could begin only once a repository's last cut is folded, and a plan
+// of every cut would hold all their rows at once, where it holds one cut's; and it deletes the
+// stored rows no fold built, which it reads once every cut is folded.
 func buildFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[string]Entry, repo *string, every bool, ends figureEnds) error {
 	read := ends.rows()
 	cuts, err := readFigureCuts(ctx, tx, scope.project, read, repo)
@@ -1887,12 +1884,10 @@ func readFigureCuts(ctx context.Context, q delivery.Querier, project string, r R
 // it up into a join: pulled up, the generic plan a cached statement settles on read
 // eval_days_window by the repository and the days alone, every project's rows of the repository,
 // and joined the keys to them. So it reads the cut's rows of those days and no other row, the rows
-// the batch's fold of the cut reads (readFigureGroups, DayWindowIn, 16.8 ms a call on the farm),
-// where the statement before it, one join of every key's rows of those days bounded by the keys
-// alone, the repository a filter over the two, read every listed row the keys hold of those days:
-// a stale cut's refold at INFRA's size called it 205 times in 157 s, at 703 ms and about 233,000
-// buffers a call, 144 s of the 157 (dispatch://INFRA-2916, Job infra2916-refoldstats-sd-kpj25, at
-// b613db5e).
+// the batch's fold of the cut reads (readFigureGroups, DayWindowIn, 16.8 ms a call on the farm). A
+// join of every key's rows of those days bounded by the keys alone, the repository a filter over
+// the two, reads every listed row the keys hold of those days: in a stale cut's refold at INFRA's
+// size it took 703 ms and about 233,000 buffers a call, called 205 times, 144 s of the refold's 157.
 const cutDeployReposQuery = `
 	select $4::text, d.deploy_repo
 	from eval_project_owners o

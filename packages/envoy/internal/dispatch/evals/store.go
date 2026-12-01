@@ -355,8 +355,8 @@ type windowEval struct {
 // row's eval and owner by the strings of evals, which every row of an eval shares, and reads its
 // counts as windowCounts does. One row's destinations serve each row in turn, so a row allocates
 // only the values it holds. Measured in a builds Job over the 30,480 rows of an 84-day read with a
-// compare range (19,560 holding counts), the row loop took 16.9 ms where the scan before it, which
-// read each row's eval id and owner as strings and its counts by encoding/json, took 33.0 ms.
+// compare range (19,560 holding counts), the row loop took 16.9 ms, where a scan that reads each
+// row's eval id and owner as strings and its counts by encoding/json took 33.0 ms.
 func scanWindowRows(evals []windowEval, repo bool) pgx.RowToFunc[WindowRow] {
 	var inWindow bool
 	var number int64

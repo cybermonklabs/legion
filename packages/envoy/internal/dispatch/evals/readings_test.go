@@ -1039,8 +1039,7 @@ func (r *refresherRig) expectStampReads(t *testing.T, what, evalID string, reads
 // transaction through reads of the stamps of those two days alone, each a span of its own
 // (movedFigureDays), which read exactly the rows of eval_days those spans hold, the 30 rows of each
 // day; one span from the first day to the last read the 30 rows of each of the 89 days between as
-// well (check k29 of dispatch://INFRA-2916). The stored figures are then the fold of the rows that
-// stand.
+// well. The stored figures are then the fold of the rows that stand.
 func TestAReadingsWriteOfAMonthsOldDayAndTodayFoldsThoseDaysAlone(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)

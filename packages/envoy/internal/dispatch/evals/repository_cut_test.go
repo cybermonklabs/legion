@@ -15,12 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
 
-// TestARepositorysCutReadsEachSeriesOnEveryDayItsEvalHoldsARowOf: R12 counts a cut's days by the
-// eval, "one row per measure per day"
-// (dispatch://INFRA-2916/comment/354d442b-ee5c-4d48-8c6a-d876d23be7d7). On a day a repository's cut
-// holds a row of an eval, a series of it the day holds no row of, because the repository's part of
-// it was empty and is stored as no row (repositoryRows), counts 0 that day, as the project's own
-// zero row of it does.
+// TestARepositorysCutReadsEachSeriesOnEveryDayItsEvalHoldsARowOf: a cut counts its days by the
+// eval, its day rows being one row per measure per day. On a day a repository's cut holds a row of
+// an eval, a series of it the day holds no row of, because the repository's part of it was empty
+// and is stored as no row (repositoryRows), counts 0 that day, as the project's own zero row of it
+// does.
 //
 // The history is eight Legion trees, one a day, every root of which owns acme/legion, so every
 // issue and filing resolves to acme/legion and its cut holds the project's issues on every day.

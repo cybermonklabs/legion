@@ -996,9 +996,10 @@ func markMovedKey(ctx context.Context, tx pgx.Tx, definition Definition, repos [
 // and one batch of a project's figures walk, to (serverRefresherSchedule, refoldStaleCuts,
 // walkFigures, refoldBatchDays). refoldCut and buildFigures hold the locks of the logged evals they
 // fold (lockLogged) for the whole batch, and a readings write of such an eval waits on that lock,
-// so the server's batch is kept well inside R14's 2 s: a batch of 28 end days of INFRA's late
-// history, 5.7 s on the build farm, would hold the write past it. A schedule with no budget, a
-// test's or RefreshThrough's, has no readings write beside it to keep waiting short.
+// so the server's batch is kept well inside the 2 s a write has to reach every open page: a batch
+// of 28 end days of INFRA's late history, 5.7 s on the build farm, would hold the write past it. A
+// schedule with no budget, a test's or RefreshThrough's, has no readings write beside it to keep
+// waiting short.
 const refoldBatchBudget = 250 * time.Millisecond
 
 // refoldBatchDays is how many end days the next batch of a stale cut's refold, or of a project's
@@ -1021,20 +1022,20 @@ func refoldBatchDays(days int, took, budget time.Duration, most int) int {
 // the cut then reads where it reads no other (builtCut.refolded). Its windows end on the last
 // FigureLead+1 end days, from through-FigureLead to through: the refresher's pass of a UTC day
 // folds the figures through FigureLead days after it (FigureLead), so a read from midnight to
-// midnight of the days before today, as the bench's first paint and the tests' reads of a preset
-// make it, ends today, through-FigureLead (api/evals.go's evalDaysOf); the live view's read of a
-// preset, from its days before the moment it reads to that moment (api's evalsQuery), ends
-// tomorrow, the end day after; and just after a midnight, before the pass of the new day moves
-// through on, each ends a day later, up to through. Every range of FigureLengths ends on each of
-// them, the windows of every offered length; and on each day one of FigureLengths before each of
-// them, the compare ranges such a window names: the range of the same length before it, as the
-// bench's first paint names it, one day longer, as the live view reads a preset's, or kept a day
-// back by a page held open across a midnight, each of whatever length, since a compare range need
-// not be as long as its window. One window back too: every range ends on each day 84 or 85 days
-// before each compare end of a window of 84 or 85 days (FigureLengths' two longest, the 84-day
-// preset and the live view's 85 days), the compare ranges of the reads one window back, of 84 or 85
-// days, whose window ends where such a compare range of the current window ends, and so on an end
-// day above; the bench's k16 fallback reads one of them beside the reads of the current window.
+// midnight of the days before today, as the tests' reads of a preset make it, ends today,
+// through-FigureLead (api/evals.go's evalDaysOf); the live view's read of a preset, from its days
+// before the moment it reads to that moment (api's evalsQuery), ends tomorrow, the end day after;
+// and just after a midnight, before the pass of the new day moves through on, each ends a day
+// later, up to through. Every range of FigureLengths ends on each of them, the windows of every
+// offered length; and on each day one of FigureLengths before each of them, the compare ranges
+// such a window names: the range of the same length before it, or one day longer, as the live
+// view reads a preset's, or kept a day back by a page held open across a midnight, each of
+// whatever length, since a compare range need not be as long as its window. One window back too:
+// every range ends on each day 84 or 85 days before each compare end of a window of 84 or 85
+// days (FigureLengths' two longest, the 84-day preset and the live view's 85 days), the compare
+// ranges of the reads one window back, of 84 or 85 days, whose window ends where such a compare
+// range of the current window ends, and so on an end day above; a read may name one of them
+// beside the reads of the current window.
 // Its days are every day such a window holds, from twice figureSpan days before its first window
 // end day, the first day of the earliest 85-day window one window back, through the day before
 // through: a read reads the day rows of its window, the per-day arrays, with its ranges
@@ -1190,8 +1191,9 @@ type FirstPaint struct {
 // scope's last end day already. From its commit a first paint of the cut reads the stored figures
 // of every eval of it (builtCut.refolded). Its caller holds the refresher's lease (RefresherLease),
 // so no batch of the cut's refold runs beside it: a refresher pass, which folds every owed first
-// paint before the rest of each refold (refoldStaleCuts), the boot (FoldFirstPaintsAtBoot) and the
-// bench's k16 fallback. It logs the batch as the refold logs each of its batches.
+// paint before the rest of each refold (refoldStaleCuts), the boot (FoldFirstPaintsAtBoot), and
+// any caller outside this package, which must hold it too. It logs the batch as the refold logs
+// each of its batches.
 func FoldFirstPaint(ctx context.Context, pool *store.Pool, build, project, repo string) (FirstPaint, error) {
 	return foldOwedFirstPaint(ctx, pool, build, staleCut{project: project, repo: repo}, firstPaintOf, lockLoggedEvals)
 }
@@ -1238,7 +1240,7 @@ type loggedEvals int
 
 const (
 	// lockLoggedEvals takes their locks (lockLogged) and folds them with the rest: the refold's
-	// first-paint batch, the boot's and the bench's (FoldFirstPaint, refoldStaleBatch).
+	// first-paint batch and the boot's (FoldFirstPaint, refoldStaleBatch).
 	lockLoggedEvals loggedEvals = iota
 	// skipLoggedEvals folds nothing of a cut whose mark names one, explicitly or by naming every
 	// eval, and leaves its first paint owed: the fold after a commit, which takes no eval lock
@@ -1369,9 +1371,9 @@ func (p FirstPaintsAtBoot) LogArgs() []any {
 // FoldFirstPaintsAtBoot has the first paint of every stale cut whose mark owes one folded before
 // the server serves (owedFirstPaints), so the first read after a restart or a deploy of a cut that
 // a move of a default repository or the boot's rename pass marked reads the stored figures of its
-// first paint, inside R8's 150 ms of database time, where a fold of the day rows of every eval of
-// a marked cut took up to 435 ms at INFRA's size (the bench's k16 fallback, -stale-all). Where no
-// process holds the refresher's lease (RefresherLease) it takes it, as a refresher pass does
+// first paint, inside the 150 ms of database time a first paint may take, where a fold of the day
+// rows of every eval of a marked cut took up to 435 ms at INFRA's size. Where no process holds the
+// refresher's lease (RefresherLease) it takes it, as a refresher pass does
 // (duty.Exclusive with no period), reads the owed marks again under it and folds each one's first
 // paint (FoldFirstPaint), each in a transaction of its own; while another process holds it, that
 // process's refresher pass folds them first in its refold (refoldStaleCuts), and the boot waits
@@ -1645,11 +1647,12 @@ func (r *refresh) refoldStaleBatch(ctx context.Context, cut staleCut, days int) 
 // folded the cut's first end day, and when it took those locks (the zero time where it took none):
 // a cut's refold is whole once a run of calls from nil reaches it, so the one call of a transaction
 // that passes days past the scope's span folds a cut whole, as a move's own commit could where
-// that fits R14's 2 s. A cut that holds no stored figure and no row has nothing to fold. Newest
-// first, every end day after the one it left stands folded from the rows that stand once it
-// commits, of which a read reads the stored figures (builtCut.refolded): the refold begins at the
-// last end day its project's figures were folded through after the move that marked the cut, and
-// the figures walk folds each later one from the rows as they then stand (walkFigures).
+// that fits the 2 s a move has to reach every open page. A cut that holds no stored figure and no
+// row has nothing to fold. Newest first, every end day after the one it left stands folded from
+// the rows that stand once it commits, of which a read reads the stored figures
+// (builtCut.refolded): the refold begins at the last end day its project's figures were folded
+// through after the move that marked the cut, and the figures walk folds each later one from the
+// rows as they then stand (walkFigures).
 func refoldCut(ctx context.Context, tx pgx.Tx, scope figureScope, repo string, evals []string, from *time.Time, days int) (next time.Time, done bool, locked time.Time, err error) {
 	entries, err := readEntries(ctx, tx, scope.project, evals)
 	if err != nil {

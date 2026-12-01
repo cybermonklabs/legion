@@ -270,8 +270,8 @@ func (r *refresherRig) seedEarlyCloses(t *testing.T, history *legionEval, closes
 // day, and folds their stored figures in it (foldFiguresInTx): every read of the stamps it sends
 // there (movedFigureDays) names the two days alone, each a span of its own, and reads exactly the
 // rows of eval_days those spans hold, EVAL's Legion rows of the two days, where one span from the
-// first day to the last read the 29 days between as well (k29 of dispatch://INFRA-2916). The same
-// pass's read of the figures' change log (figureChanges) then reads, on the pool and in no
+// first day to the last read the 29 days between as well. The same pass's read of the figures'
+// change log (figureChanges) then reads, on the pool and in no
 // transaction (refoldChanged), the span the log holds of each eval the commit wrote, from the first
 // close day to the last (one change of each eval a transaction, migration 20261117100014), and no
 // day outside the spans the changes name; it finds nothing moved, the page having folded both days,

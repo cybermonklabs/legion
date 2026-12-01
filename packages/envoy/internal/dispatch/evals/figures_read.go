@@ -12,8 +12,8 @@ import (
 
 // The read of the stored figures (figures.go): the eval list's read of an offered range answers
 // each eval from its stored rows, by lookup, where the day rows' read (DayWindowIn) would fold every
-// row of the window and the compare range again. k8 measured the first paint of 84 days with a
-// compare range on the farm's slowest node: 95.6 ms of database time over the day rows, 12.2 ms
+// row of the window and the compare range again. Measured on the farm's slowest node, the first
+// paint of 84 days with a compare range took 95.6 ms of database time over the day rows, 12.2 ms
 // over the stored rows, with the answers equal byte for byte.
 
 // FiguresOffered reports whether the stored figures can answer a read of window and compare (nil

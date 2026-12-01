@@ -207,22 +207,22 @@ func judgingProject(defaults map[string]string, deployRepo string) string {
 // stored under legionfacts.DefaultRepo (cutOf), where its own default moves, and, for each owner
 // key it gains, loses or reads otherwise through the repository, that of the key's repository and
 // the project's own rows (""), each of which folds the key's rows (noteMovedCuts). It folds the
-// history of none of them: on the farm at ten times INFRA's rate, Postgres just restarted, the fold
-// of the project's own rows over every day of its delivery evals that the commit made before took
-// 3.45 s of the 3.9 s from the PUT to the commit, past R14's 2 s, and at INFRA's size the two
-// defaults' cuts hold about 290,000 range rows. Of those cuts the marks name the evals that hold
-// its rows under legionfacts.DefaultRepo, 6 of INFRA's 40, and those of the owner keys it gains or
-// loses, and every other eval's stored figures of them stand, read as they are meanwhile. Every
-// write of the commit lands together, so a read answers the old defaults and figures or the new
-// ones, and a first paint of a cut the move marked from the day rows of the evals its mark names
-// until the fold after the commit or the pass's refold has folded it. The refresher's pass whose
-// page commits the move folds each marked cut again once the work of the pass before its refold is
-// done, its pages, and, in a pass that builds the gap's batch of the walks, that batch and the
-// figures walk's too (refresh): first each first paint still owed, and then the rest of the marked
-// evals, newest end day first, batch after batch, each in a short transaction of its own
-// (refoldStaleCuts). It answers what the commit published, which the page logs once it commits
-// (movePublished.log), and the marks it wrote, whose cuts' first paints the page folds after its
-// drain.
+// history of none of them: on the farm at ten times INFRA's rate, Postgres just restarted, a fold
+// of the project's own rows over every day of its delivery evals in the commit took 3.45 s of the
+// 3.9 s from the PUT to the commit, past the 2 s a move has to reach every open page, and at
+// INFRA's size the two defaults' cuts hold about 290,000 range rows. Of those cuts the marks name
+// the evals that hold its rows under legionfacts.DefaultRepo, 6 of INFRA's 40, and those of the
+// owner keys it gains or loses, and every other eval's stored figures of them stand, read as they
+// are meanwhile. Every write of the commit lands together, so a read answers the old defaults and
+// figures or the new ones, and a first paint of a cut the move marked from the day rows of the
+// evals its mark names until the fold after the commit or the pass's refold has folded it. The
+// refresher's pass whose page commits the move folds each marked cut again once the work of the
+// pass before its refold is done, its pages, and, in a pass that builds the gap's batch of the
+// walks, that batch and the figures walk's too (refresh): first each first paint still owed, and
+// then the rest of the marked evals, newest end day first, batch after batch, each in a short
+// transaction of its own (refoldStaleCuts). It answers what the commit published, which the page
+// logs once it commits (movePublished.log), and the marks it wrote, whose cuts' first paints the
+// page folds after its drain.
 func publishDefaults(ctx context.Context, tx pgx.Tx, move *defaultsMove) (movePublished, error) {
 	projects := slices.AppendSeq(make([]string, 0, len(move.live)), maps.Keys(move.live))
 	slices.Sort(projects)
@@ -370,11 +370,12 @@ func noteMovedCuts(cuts map[staleCut]*movedCut, project, was, now string, before
 // legionfacts.DefaultRepo (DefaultRowEvalsQuery); and of a cut whose owner keys it moves, each of
 // the project's evals of a slug a listed row of one of those keys holds (ownerEvalsQuery, asReader).
 // It answers each cut's ids in byte order, and leaves out a cut that holds no row the move moved,
-// whose stored figures stand. The reads are bounded by eval_days' indexes, inside R14's 2 s: the
-// first one range of eval_days_window for each project whose default moves, every listed row it
-// holds under legionfacts.DefaultRepo (at INFRA's size, 21,993 rows of 6 of its 40 evals); the
-// second a walk of each owner key's eval ids through eval_days_stamps, one probe for each eval of
-// it and one past the last, in statements of at most statementBytes.
+// whose stored figures stand. The reads are bounded by eval_days' indexes, inside the 2 s a move
+// has to reach every open page: the first one range of eval_days_window for each project whose
+// default moves, every listed row it holds under legionfacts.DefaultRepo (at INFRA's size, 21,993
+// rows of 6 of its 40 evals); the second a walk of each owner key's eval ids through
+// eval_days_stamps, one probe for each eval of it and one past the last, in statements of at most
+// statementBytes.
 func staleMarksOf(ctx context.Context, tx pgx.Tx, cuts map[staleCut]*movedCut) (map[staleCut][]string, error) {
 	var projects, owners []string
 	for cut, moved := range cuts {
