@@ -267,7 +267,7 @@ func TestTheCarriedRouteNamesItsBodyAndItsRefusals(t *testing.T) {
 // and that airlock's names, with documentation saying what the list is. Its tag's omitzero leaves
 // it out of a capability's entry, so the page reads it as an array of strings or absent.
 func TestTheReleaseDocumentsEachNamesVariables(t *testing.T) {
-	a, err := readAPI(filepath.Join("..", "..", "..", ".."))
+	a, err := readAPI(repoRoot())
 	if err != nil {
 		t.Fatal(err)
 	}

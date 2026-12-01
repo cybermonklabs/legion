@@ -189,8 +189,8 @@ func TestAPlaceholderGoesInItsKindsVariablesAndItsOwnName(t *testing.T) {
 	t.Run("AZLOGIN fills its own variable with the whole login document", func(t *testing.T) {
 		t.Parallel()
 		s := newCipherStandIn(t)
-		s.answerReleaseCapture(t, "release-azure-login.json", map[string]string{"AZLOGIN": "AIRLOCK_AZURE_LOGIN"})
-		entry := releaseEntry{from: "AIRLOCK_AZURE_LOGIN"}.servedEntry(t, "release-azure-login.json")
+		captures := s.answerReleaseCapture(t, "release-azure-login.json", map[string]string{"AZLOGIN": "AIRLOCK_AZURE_LOGIN"})
+		entry := captures.servedEntry(t, releaseEntry{from: "AIRLOCK_AZURE_LOGIN"})
 		if entry.Value == entry.Slots["azure-federated"] {
 			t.Fatalf("the captured login's value is its slot's placeholder alone, so the row cannot tell the document from it")
 		}
@@ -248,8 +248,8 @@ func TestAnAWSPairFillsItsThreeVariablesWhateverItsKind(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := newCipherStandIn(t)
-			s.answerRelease(t, "release-empty-variables.json", map[string]releaseEntry{"AIRLOCK_AWS_PROBE": row.entry})
-			entry := row.entry.servedEntry(t, "release-empty-variables.json")
+			captures := s.answerRelease(t, "release-empty-variables.json", map[string]releaseEntry{"AIRLOCK_AWS_PROBE": row.entry})
+			entry := captures.servedEntry(t, row.entry)
 			child := s.requireChild(t, binary, keyDir, stale, "AIRLOCK_AWS_PROBE")
 			requireSlots(t, child, entry, entry.Slots[slotAWSSessionToken])
 			requireChildValue(t, child, "AIRLOCK_AWS_PROBE", entry.Value)
@@ -267,24 +267,24 @@ func TestAnAWSPairFillsItsThreeVariablesWhateverItsKind(t *testing.T) {
 	t.Run("a pair named AWS_ACCESS_KEY_ID fills it from its slot", func(t *testing.T) {
 		t.Parallel()
 		s := newCipherStandIn(t)
-		s.answerReleaseCapture(t, "release-empty-variables.json", map[string]string{"AWS_ACCESS_KEY_ID": "AIRLOCK_AWS_KEY"})
-		entry := releaseEntry{from: "AIRLOCK_AWS_KEY"}.servedEntry(t, "release-empty-variables.json")
+		captures := s.answerReleaseCapture(t, "release-empty-variables.json", map[string]string{"AWS_ACCESS_KEY_ID": "AIRLOCK_AWS_KEY"})
+		entry := captures.servedEntry(t, releaseEntry{from: "AIRLOCK_AWS_KEY"})
 		child := s.requireChild(t, binary, keyDir, stale, "AWS_ACCESS_KEY_ID")
 		requireSlots(t, child, entry, entry.Slots[slotAWSSessionToken])
 	})
 	t.Run("a pair of two slots named AWS_SESSION_TOKEN fills it with its value", func(t *testing.T) {
 		t.Parallel()
 		s := newCipherStandIn(t)
-		s.answerReleaseCapture(t, "release-aws-no-session.json", map[string]string{"AWS_SESSION_TOKEN": "AIRLOCK_AWS_TWO_SLOTS"})
-		entry := releaseEntry{from: "AIRLOCK_AWS_TWO_SLOTS"}.servedEntry(t, "release-aws-no-session.json")
+		captures := s.answerReleaseCapture(t, "release-aws-no-session.json", map[string]string{"AWS_SESSION_TOKEN": "AIRLOCK_AWS_TWO_SLOTS"})
+		entry := captures.servedEntry(t, releaseEntry{from: "AIRLOCK_AWS_TWO_SLOTS"})
 		child := s.requireChild(t, binary, keyDir, stale, "AWS_SESSION_TOKEN")
 		requireSlots(t, child, entry, entry.Value)
 	})
 	t.Run("a pair of two slots leaves AWS_SESSION_TOKEN unset", func(t *testing.T) {
 		t.Parallel()
 		s := newCipherStandIn(t)
-		s.answerReleaseCapture(t, "release-aws-no-session.json", map[string]string{"AIRLOCK_AWS_PROBE": "AIRLOCK_AWS_TWO_SLOTS"})
-		entry := releaseEntry{from: "AIRLOCK_AWS_TWO_SLOTS"}.servedEntry(t, "release-aws-no-session.json")
+		captures := s.answerReleaseCapture(t, "release-aws-no-session.json", map[string]string{"AIRLOCK_AWS_PROBE": "AIRLOCK_AWS_TWO_SLOTS"})
+		entry := captures.servedEntry(t, releaseEntry{from: "AIRLOCK_AWS_TWO_SLOTS"})
 		child := s.requireChild(t, binary, keyDir, stale, "AIRLOCK_AWS_PROBE")
 		requireSlots(t, child, entry, "")
 		requireChildValue(t, child, "AIRLOCK_AWS_PROBE", entry.Value)
@@ -293,12 +293,12 @@ func TestAnAWSPairFillsItsThreeVariablesWhateverItsKind(t *testing.T) {
 		t.Parallel()
 		s := newCipherStandIn(t)
 		sessionTok := releaseEntry{file: "release-variables.json", from: "AIRLOCK_ANTHROPIC_KIND", variables: []string{"AWS_SESSION_TOKEN"}, shift: 10}
-		s.answerRelease(t, "release-aws-no-session.json", map[string]releaseEntry{
+		captures := s.answerRelease(t, "release-aws-no-session.json", map[string]releaseEntry{
 			"AIRLOCK_AWS_PROBE": {from: "AIRLOCK_AWS_TWO_SLOTS"},
 			"SESSIONTOK":        sessionTok,
 		})
-		entry := releaseEntry{from: "AIRLOCK_AWS_TWO_SLOTS"}.servedEntry(t, "release-aws-no-session.json")
-		placeholder := sessionTok.servedEntry(t, "release-aws-no-session.json").Value
+		entry := captures.servedEntry(t, releaseEntry{from: "AIRLOCK_AWS_TWO_SLOTS"})
+		placeholder := captures.servedEntry(t, sessionTok).Value
 		child := s.requireChild(t, binary, keyDir, stale, "AIRLOCK_AWS_PROBE", "SESSIONTOK")
 		requireSlots(t, child, entry, placeholder)
 		requireChildValue(t, child, "AIRLOCK_AWS_PROBE", entry.Value)
@@ -307,8 +307,8 @@ func TestAnAWSPairFillsItsThreeVariablesWhateverItsKind(t *testing.T) {
 		t.Parallel()
 		s := newCipherStandIn(t)
 		named := releaseEntry{from: "AIRLOCK_AWS_TWO_SLOTS", variables: awsVariables}
-		s.answerRelease(t, "release-aws-no-session.json", map[string]releaseEntry{"AIRLOCK_AWS_PROBE": named})
-		entry := named.servedEntry(t, "release-aws-no-session.json")
+		captures := s.answerRelease(t, "release-aws-no-session.json", map[string]releaseEntry{"AIRLOCK_AWS_PROBE": named})
+		entry := captures.servedEntry(t, named)
 		child := s.requireChild(t, binary, keyDir, stale, "AIRLOCK_AWS_PROBE")
 		requireSlots(t, child, entry, "")
 		requireChildValue(t, child, "AIRLOCK_AWS_PROBE", entry.Value)
@@ -360,7 +360,7 @@ func TestTheChildInheritsNoValueOfAGrantedVariable(t *testing.T) {
 			"utwo.owner":  {from: "AIRLOCK_DEMO_TOKEN", variables: []string{"U_TWO"}, shift: 30},
 			"AWSPAIR":     {from: "AIRLOCK_AWS_KEY"},
 		}
-		s.answerRelease(t, "release-empty-variables.json", served)
+		captures := s.answerRelease(t, "release-empty-variables.json", served)
 		var staleParent, staleValues []string
 		for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_READ", "U_ONE", "UONE", "MOVED", "U_TWO", "utwo.owner",
 			"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWSPAIR"} {
@@ -368,9 +368,10 @@ func TestTheChildInheritsNoValueOfAGrantedVariable(t *testing.T) {
 			staleValues = append(staleValues, "stale-"+key)
 		}
 		child := s.requireChild(t, binary, keyDir, append(staleParent, "UNRELATED=keep"), "GITHUB_READ", "UONE=MOVED", "utwo.owner", "AWSPAIR")
-		entry := func(name string) AirlockName { return served[name].servedEntry(t, "release-empty-variables.json") }
+		entry := func(name string) AirlockName { return captures.servedEntry(t, served[name]) }
+		github := entry("GITHUB_READ")
 		for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_READ"} {
-			requireChildValue(t, child, key, entry("GITHUB_READ").Value)
+			requireChildValue(t, child, key, github.Value)
 		}
 		requireChildValue(t, child, "MOVED", entry("UONE").Value)
 		requireChildValue(t, child, "U_TWO", entry("utwo.owner").Value)
@@ -448,6 +449,15 @@ func decodeBoth(t *testing.T, file string) GrantValues {
 	}
 	if before.Airlock == nil {
 		return now
+	}
+	if now.Airlock.ProxyURL != before.Airlock.ProxyURL {
+		t.Errorf("%s: proxy_url decodes otherwise with the client before this change", file)
+	}
+	if now.Airlock.CACertificate != before.Airlock.CACertificate {
+		t.Errorf("%s: ca_certificate decodes otherwise with the client before this change", file)
+	}
+	if now.Airlock.ProxyPassword != before.Airlock.ProxyPassword {
+		t.Errorf("%s: proxy_password decodes otherwise with the client before this change", file)
 	}
 	if len(now.Airlock.Names) != len(before.Airlock.Names) {
 		t.Fatalf("%s holds %d airlock names for this client and %d for the client before this change", file, len(now.Airlock.Names), len(before.Airlock.Names))
@@ -842,8 +852,8 @@ func TestATargetedReleaseFillsItsVariables(t *testing.T) {
 		t.Fatalf("release-targeted.json's locations are %q, want the target the request signs, %q", release.Locations, signed)
 	}
 	s := newCipherStandIn(t)
-	s.answerReleaseCapture(t, "release-targeted.json", map[string]string{"AIRLOCK_GITHUB_APP": "AIRLOCK_GITHUB_APP"})
-	entry := releaseEntry{from: "AIRLOCK_GITHUB_APP"}.servedEntry(t, "release-targeted.json")
+	captures := s.answerReleaseCapture(t, "release-targeted.json", map[string]string{"AIRLOCK_GITHUB_APP": "AIRLOCK_GITHUB_APP"})
+	entry := captures.servedEntry(t, releaseEntry{from: "AIRLOCK_GITHUB_APP"})
 	child := s.requireChild(t, binary, keyDir, nil, "--target", "acme-org", "AIRLOCK_GITHUB_APP")
 	requireChildValue(t, child, "AIRLOCK_GITHUB_APP", entry.Value)
 	var document struct {
@@ -859,26 +869,19 @@ func TestATargetedReleaseFillsItsVariables(t *testing.T) {
 	}
 }
 
-// TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides: a release may fill a variable the run
-// itself writes only where the run does not write it. With an airlock entry the run writes the
-// proxy's variables and git's pairs, and keeps the session's own and git's inherited
-// configuration; a value-only grant writes neither, so its value may go there. A release that
-// names such a variable for a name an alias moves elsewhere writes nothing there, and collides
-// only where the drop would take away a value the run keeps. A trust variable collides only where
-// the command needs the bundle, which the trust decision says from the command's environment, with
-// what the release fills and takes away in it, while the airlock root stays where the inherited
-// environment places it. The trust rows run in this process: they change the system store, a
-// variable of this process.
+// proxyRelease serves the one-variable capture under name with the given variables.
+func proxyRelease(t *testing.T, name string, variables ...string) *cipherStandIn {
+	t.Helper()
+	s := newCipherStandIn(t)
+	s.answerRelease(t, "release-variables.json", map[string]releaseEntry{name: {from: "AIRLOCK_ANTHROPIC_KIND", variables: variables}})
+	return s
+}
+
+// TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides checks the trust decision against the
+// environment the command will get after the release. A trust variable collides only where the
+// command needs the bundle. The airlock root still comes from the inherited environment.
 func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
-	// Not parallel: its trust rows set a package variable the package's other tests read (useSystemTrustFiles) and change the working directory (t.Chdir).
-	binary := buildAgentSecrets(t)
-	keyDir := newKeyDir(t)
-	proxyRelease := func(t *testing.T, name string, variables ...string) *cipherStandIn {
-		t.Helper()
-		s := newCipherStandIn(t)
-		s.answerRelease(t, "release-variables.json", map[string]releaseEntry{name: {from: "AIRLOCK_ANTHROPIC_KIND", variables: variables}})
-		return s
-	}
+	// Not parallel: useSystemTrustFiles sets a package variable, and t.Chdir changes the working directory.
 
 	// The rows in this process. root is a parseable root the release carries, held by rootFile,
 	// which each of the eight trust file settings names.
@@ -982,9 +985,16 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 		requireChildValue(t, child, "NODE_EXTRA_CA_CERTS", files.bundle)
 		requireChildValue(t, child, "OTHER", capturePlaceholder(1))
 	})
+}
 
-	// The rows that run the built agent-secrets, whose parent holds AGENT_SECRETS_URL unless a row
-	// says otherwise (runAgentSecrets).
+// TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun checks collisions with the
+// session's own variables, the proxy variables and git's configuration in the built binary.
+func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	keyDir := newKeyDir(t)
+
+	// The parent holds AGENT_SECRETS_URL unless a row says otherwise (runAgentSecrets).
 	t.Run("UONE=OTHER whose release names AGENT_SECRETS_URL, which the parent holds", func(t *testing.T) {
 		t.Parallel()
 		s := proxyRelease(t, "UONE", "AGENT_SECRETS_URL")

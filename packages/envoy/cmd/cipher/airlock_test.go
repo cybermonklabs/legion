@@ -43,7 +43,7 @@ func testRelease(name string, hosts []string, slots map[string]string) *AirlockR
 // prepareAirlock is prepareProxyFilesFor with one environment as both agent-secrets' own and the
 // command's, as a test that releases no value into the command's environment has, and no refusal.
 func prepareAirlock(environ []string, release *AirlockRelease, grantID string, expiresAt *time.Time) (airlockFiles, error) {
-	return prepareProxyFilesFor(environ, environ, release, grantID, expiresAt, nil)
+	return prepareProxyFilesFor(environ, environ, release, grantID, expiresAt)
 }
 
 // releasedOf is releasedVariables' answer for a run that names each released name with no

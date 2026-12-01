@@ -582,7 +582,7 @@ func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 		store := b.ID()
 		t.Run(store, func(t *testing.T) {
 			settings := storeSettings(store, "agent-secrets-vm")
-			settings["kinds"] = []map[string]any{{"name": "github", "variables": []string{"GH_TOKEN", "GITHUB_TOKEN"}}, {"name": "example", "variables": []string{}}}
+			settings["kinds"] = fakeSettingsKinds
 			broker := newChainBroker(t, settings)
 			r := newChainRig(t, binary, broker)
 			r.withMetadata()

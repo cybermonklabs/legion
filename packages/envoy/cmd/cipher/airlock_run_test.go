@@ -13,7 +13,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -201,13 +200,13 @@ func (s *cipherStandIn) answerSettings(t *testing.T, settings Settings) {
 // answerReleaseCapture makes every release answer the release capture file with each captured
 // entry served unedited under the name the row requests (answerRelease): served maps each
 // requested name to the captured name whose entry it gets.
-func (s *cipherStandIn) answerReleaseCapture(t *testing.T, file string, served map[string]string) {
+func (s *cipherStandIn) answerReleaseCapture(t *testing.T, file string, served map[string]string) releaseCaptures {
 	t.Helper()
 	entries := make(map[string]releaseEntry, len(served))
 	for requested, captured := range served {
 		entries[requested] = releaseEntry{from: captured}
 	}
-	s.answerRelease(t, file, entries)
+	return s.answerRelease(t, file, entries)
 }
 
 // releaseEntry is one entry a row's release serves under a name the row requests (answerRelease):
@@ -232,12 +231,35 @@ type releaseEntry struct {
 	handedOver  string
 }
 
+// releaseCaptures holds the original entries of each capture used to build a release. Tests use
+// these entries to check what the command receives without decoding the same captures again.
+type releaseCaptures struct {
+	file    string
+	entries map[string]capturedEntries
+}
+
+type capturedEntries struct {
+	values, names map[string]json.RawMessage
+}
+
+// from returns the entries for file, reading the capture only on the first lookup.
+func (c releaseCaptures) from(t *testing.T, file string) capturedEntries {
+	t.Helper()
+	if entries, ok := c.entries[file]; ok {
+		return entries
+	}
+	_, values, names, _ := captureRelease(t, file)
+	entries := capturedEntries{values, names}
+	c.entries[file] = entries
+	return entries
+}
+
 // answerRelease makes every release answer the release capture file, with the stand-in's own
 // address as its proxy_url and each entry of served under the name the row requests, in values or
 // in airlock.names as its capture holds it (answerReleaseThrough).
-func (s *cipherStandIn) answerRelease(t *testing.T, file string, served map[string]releaseEntry) {
+func (s *cipherStandIn) answerRelease(t *testing.T, file string, served map[string]releaseEntry) releaseCaptures {
 	t.Helper()
-	s.answerReleaseThrough(t, file, served, s.srv.URL, "")
+	return s.answerReleaseThrough(t, file, served, s.srv.URL, "")
 }
 
 // answerReleaseThrough makes every release answer the release capture file, with proxyURL as its
@@ -247,25 +269,26 @@ func (s *cipherStandIn) answerRelease(t *testing.T, file string, served map[stri
 // lacks a requested name exits 1 before the command starts (cmdExec's check for a name that was
 // not released). A release that serves no airlock entry carries no airlock member, as the broker
 // answers a grant it holds no name of back for.
-func (s *cipherStandIn) answerReleaseThrough(t *testing.T, file string, served map[string]releaseEntry, proxyURL, caCertificate string) {
+func (s *cipherStandIn) answerReleaseThrough(t *testing.T, file string, served map[string]releaseEntry, proxyURL, caCertificate string) releaseCaptures {
 	t.Helper()
-	capture, _, _, airlock := captureRelease(t, file)
+	capture, values, names, airlock := captureRelease(t, file)
+	captures := releaseCaptures{file: file, entries: map[string]capturedEntries{file: {values, names}}}
 	servedValues, servedNames := map[string]json.RawMessage{}, map[string]json.RawMessage{}
 	for requested, entry := range served {
 		from := cmp.Or(entry.file, file)
-		_, values, names, _ := captureRelease(t, from)
-		if value, ok := values[entry.from]; ok {
+		entries := captures.from(t, from)
+		if value, ok := entries.values[entry.from]; ok {
 			if entry.handedOver != "" {
 				value = mustJSON(t, entry.handedOver)
 			}
 			servedValues[requested] = value
-		} else if held, ok := names[entry.from]; ok {
+		} else if held, ok := entries.names[entry.from]; ok {
 			servedNames[requested] = entry.edit(t, held)
 		} else {
 			t.Fatalf("the capture %s holds no entry %s to serve as %s", from, entry.from, requested)
 		}
 	}
-	answer := maps.Clone(capture)
+	answer := capture
 	answer["values"] = mustJSON(t, servedValues)
 	switch {
 	case len(servedNames) == 0:
@@ -284,6 +307,7 @@ func (s *cipherStandIn) answerReleaseThrough(t *testing.T, file string, served m
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.release = body
+	return captures
 }
 
 // captureRelease is the release capture file as answerRelease reads it: the whole answer, its
@@ -345,13 +369,11 @@ func (e releaseEntry) edit(t *testing.T, held json.RawMessage) json.RawMessage {
 	})
 }
 
-// servedEntry is the airlock entry e serves in a release answered from the capture file
-// (answerRelease), edited, as the client decodes it: what a row's child is checked against.
-func (e releaseEntry) servedEntry(t *testing.T, file string) AirlockName {
+// servedEntry decodes e's edited airlock entry from the capture used to serve it.
+func (c releaseCaptures) servedEntry(t *testing.T, e releaseEntry) AirlockName {
 	t.Helper()
-	from := cmp.Or(e.file, file)
-	_, _, names, _ := captureRelease(t, from)
-	held, ok := names[e.from]
+	from := cmp.Or(e.file, c.file)
+	held, ok := c.from(t, from).names[e.from]
 	if !ok {
 		t.Fatalf("the capture %s holds no airlock entry %s", from, e.from)
 	}
@@ -425,11 +447,13 @@ func (s *cipherStandIn) callLog() []string {
 // childRan is what the command each row runs prints when it runs.
 const childRan = "the-child-ran\n"
 
+var childCommand = []string{"--", "sh", "-c", "echo the-child-ran"}
+
 // runNames runs agent-secrets words -- sh -c 'echo the-child-ran' against s, in the parent
 // environment runAgentSecrets gives it, which holds AGENT_SECRETS_URL.
 func (s *cipherStandIn) runNames(t *testing.T, binary, keyDir string, words ...string) (stdout, stderr string, exit int) {
 	t.Helper()
-	return runAgentSecrets(t, binary, s.URL(), keyDir, nil, slices.Concat(words, []string{"--", "sh", "-c", "echo the-child-ran"})...)
+	return runAgentSecrets(t, binary, s.URL(), keyDir, nil, slices.Concat(words, childCommand)...)
 }
 
 // requireRefusedBeforeTheRequest fails t unless the run of words against s exited exit with
@@ -453,9 +477,7 @@ func requireRan(t *testing.T, s *cipherStandIn, binary, keyDir string, signed []
 	if exit != 0 || stdout != childRan {
 		t.Errorf("%q: exit %d, stdout %q, stderr %q; want exit 0 and the command run", words, exit, stdout, stderr)
 	}
-	if got := s.signedNames(); len(got) != 1 || !slices.Equal(got[0], signed) {
-		t.Errorf("%q: the stand-in verified the signed names %q, want one request that signs %q", words, got, signed)
-	}
+	requireSigned(t, s, signed...)
 }
 
 // runIsolated runs agent-secrets args against s, from the directory dir where it is not "", in the
@@ -547,7 +569,7 @@ func requireRefusedAfterTheRelease(t *testing.T, s *cipherStandIn, binary, keyDi
 	t.Helper()
 	runtime := t.TempDir()
 	stdout, stderr, exit := s.runIsolated(t, binary, keyDir, "", append(slices.Clone(parent), "XDG_RUNTIME_DIR="+runtime),
-		slices.Concat(words, []string{"--", "sh", "-c", "echo the-child-ran"})...)
+		slices.Concat(words, childCommand)...)
 	if exit != exitUsageError || stdout != "" || stderr != line {
 		t.Errorf("%q: exit %d, stdout %q, stderr %q; want exit %d, no command run, and stderr %q", words, exit, stdout, stderr, exitUsageError, line)
 	}

@@ -541,9 +541,9 @@ In order: get a secret and run a command with it in its environment; put a value
 of a kind that declares at most one variable) in another variable alone; ask without running
 anything; show a request's state; show this session's enrollment and live grants; end one of this
 session's grants. For a secret behind the airlock, its placeholder goes in each variable its kind
-declares and in the variable of its own name where that name is a shell name (an AWS key pair
+declares and in the variable of its own name where that name is a shell name. An AWS key pair
 fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
-from its slots).
+from its slots and takes no `=VARIABLE`.
 
 From your own shell (outside every agent session), under this machine's login:
 

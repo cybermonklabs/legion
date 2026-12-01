@@ -111,15 +111,19 @@ func requireGitPairs(t *testing.T, child []string, want ...gitPair) {
 	t.Helper()
 	requireChildValue(t, child, "GIT_CONFIG_COUNT", strconv.Itoa(len(want)))
 	for i, pair := range want {
-		requireChildValue(t, child, "GIT_CONFIG_KEY_"+strconv.Itoa(i), pair.key)
-		requireChildValue(t, child, "GIT_CONFIG_VALUE_"+strconv.Itoa(i), pair.value)
+		index := strconv.Itoa(i)
+		requireChildValue(t, child, "GIT_CONFIG_KEY_"+index, pair.key)
+		key := "GIT_CONFIG_VALUE_" + index
+		if got := childValues(child, key); len(got) != 1 || got[0] != pair.value {
+			t.Errorf("the command's %s: %s; want it once, holding %s", key, shownValues(got), shownChildValue(pair.value))
+		}
 	}
 	for _, entry := range child {
 		key, _, _ := strings.Cut(entry, "=")
 		for _, prefix := range []string{"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"} {
 			if index, ok := strings.CutPrefix(key, prefix); ok {
-				if i, err := strconv.Atoi(index); err != nil || i >= len(want) {
-					t.Errorf("the command holds %s, past its %d pairs", key, len(want))
+				if i, err := strconv.Atoi(index); err != nil || i < 0 || i >= len(want) || index != strconv.Itoa(i) {
+					t.Errorf("the command holds %s, not a canonical index in its %d pairs", key, len(want))
 				}
 			}
 		}
@@ -585,6 +589,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 		{name: "GIT_CONFIG_COUNT=007", count: "007", start: 7},
 		{name: "GIT_CONFIG_COUNT=+1", count: "+1", start: 1},
 		{name: "GIT_CONFIG_COUNT=-0", count: "-0", start: 0},
+		{name: "GIT_CONFIG_COUNT=-18446744073709551615", count: "-18446744073709551615", start: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -598,7 +603,7 @@ func TestGitPairsForEachBoundHost(t *testing.T) {
 			requireGitPairs(t, child, slices.Concat(inherited, tablePairs(proxyOf(t, child)))...)
 		})
 	}
-	for _, count := range []string{"abc", "1 ", "+", "-1", "2147483648"} {
+	for _, count := range []string{"abc", "1 ", "+", "-1", "2147483648", "-18446744073709551616"} {
 		t.Run(fmt.Sprintf("GIT_CONFIG_COUNT=%q, which git refuses", count), func(t *testing.T) {
 			t.Parallel()
 			world := newGitWorld(t)

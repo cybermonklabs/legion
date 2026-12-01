@@ -51,7 +51,7 @@ func recordBrokerCalls(t *testing.T) func() []string {
 func TestNoSecretFormAsksTheBrokerForACredential(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.recordBrokerCalls, t.Setenv at secret_broker_calls_test.go:39); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStoreRig(t, func(t *testing.T, rig storeRig) {
-		rig.settings.Kinds = []SettingsKind{{Name: "github", Variables: []string{"GH_TOKEN", "GITHUB_TOKEN"}}, {Name: "example", Variables: []string{}}}
+		rig.settings.Kinds = fakeSettingsKinds
 		startSecretBrokerWith(t, rig.settings, rig.answer)
 		store := rig.store
 		store.put(t, "HELD_TEST", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, "v1")

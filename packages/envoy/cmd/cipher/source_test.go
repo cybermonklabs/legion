@@ -112,7 +112,7 @@ func TestExecFormNamesItsSourceBeforeItExecs(t *testing.T) {
 	keyDir := newKeyDir(t)
 	const prefix = "agent-secrets: GRANT_ME from the broker AGENT_SECRETS_URL names"
 	withKinds := func(settings Settings) *Settings {
-		settings.Kinds = []SettingsKind{{Name: "github", Variables: []string{"GH_TOKEN", "GITHUB_TOKEN"}}, {Name: "example", Variables: []string{}}}
+		settings.Kinds = fakeSettingsKinds
 		return &settings
 	}
 	for _, row := range []struct {

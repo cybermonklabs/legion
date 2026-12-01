@@ -1946,17 +1946,22 @@ the proxy before any token is minted for it. `dispatch review` sends a person's 
 
 What the command gets is the placeholder and the way to spend it. `agent-secrets NAME[=VARIABLE] --
 command` puts each placeholder in every variable the release names for its kind and in the variable
-of its own name where that name is a shell name, fills `AWS_ACCESS_KEY_ID`,
-`AWS_SECRET_ACCESS_KEY` and, when present, `AWS_SESSION_TOKEN` from an AWS key pair's slots, moves
-a value or a kind of at most one variable's placeholder into `VARIABLE` alone under `NAME=VARIABLE`,
-and drops inherited values of those variables and of each granted name; for a run naming a dotted
-name, it reads the broker's declared kinds from `GET /v1/settings` before asking for anything, and
-refuses forms it cannot carry out (exit 2). It also points `HTTPS_PROXY` at the broker's proxy port
-with that grant's proxy password, appends `GIT_CONFIG_*` pairs after any inherited pairs so git
-sends bound hosts through the run's proxy and answers a GitHub grant's placeholder from a
-credential helper without writing a file, writes a trust bundle (every trust file the command's own
-environment named, and the system roots where it named none, plus every root the release carries)
-and a wgetrc naming it, and sets `NO_PROXY` so the grant's bound hosts reach the proxy while
+of its own name where that name is a shell name. It fills `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY` from an AWS key pair's slots, and `AWS_SESSION_TOKEN` only when the pair
+has a session slot. It moves a value, or the placeholder of a kind that declares at most one variable,
+into `VARIABLE` alone under `NAME=VARIABLE`. An AWS key pair takes no `=VARIABLE`. The client drops
+inherited values of those variables and of each granted name. For a run naming a dotted name, it
+reads the broker's declared kinds from `GET /v1/settings` before asking for anything and refuses
+forms it cannot carry out (exit 2).
+
+The client points `HTTPS_PROXY` at the broker's proxy port with that grant's proxy password.
+It appends `GIT_CONFIG_*` pairs after inherited pairs, giving git the run's proxy for bound hosts
+and a credential helper that answers a GitHub grant's placeholder, without writing git config.
+A configuration file's entry for a longer URL (`http.https://HOST/PATH/.proxy`) still wins for a
+URL under that path. Inherited `GIT_CONFIG_PARAMETERS` (`git -c`) still wins over the run's helper
+pairs. The client writes a trust bundle (every trust file the command's own environment named,
+and the system roots where it named none, plus every root the release carries) and a wgetrc naming
+it. It sets `NO_PROXY` so the grant's bound hosts reach the proxy while
 loopback, the private ranges and, in a Kubernetes pod, the cluster API server's address stay
 direct. The environment it reads is the one the command will have, released values and drops
 included. A trust file or `WGETRC` named

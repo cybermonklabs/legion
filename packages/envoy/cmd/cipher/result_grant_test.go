@@ -218,22 +218,7 @@ func TestResultGrantGivesGitTheRunsProxy(t *testing.T) {
 	if proxy == "" {
 		t.Fatal("the child has no HTTPS_PROXY")
 	}
-	if got, _ := childVar(stdout, "GIT_CONFIG_COUNT"); got != "1" {
-		t.Errorf("the child's GIT_CONFIG_COUNT = %q, want 1", got)
-	}
-	if got, _ := childVar(stdout, "GIT_CONFIG_KEY_0"); got != "http.https://"+capturedResultsHost+"/.proxy" {
-		t.Errorf("the child's GIT_CONFIG_KEY_0 = %q, want http.https://%s/.proxy", got, capturedResultsHost)
-	}
-	// The proxy URL carries the placeholder as its password, so neither value is printed.
-	if got, _ := childVar(stdout, "GIT_CONFIG_VALUE_0"); got != proxy {
-		t.Errorf("the child's GIT_CONFIG_VALUE_0 is a value of %d bytes, want the child's HTTPS_PROXY, of %d", len(got), len(proxy))
-	}
-	for _, line := range strings.Split(stdout, "\n") {
-		key, value, _ := strings.Cut(line, "=")
-		if (strings.HasPrefix(key, "GIT_CONFIG_KEY_") && key != "GIT_CONFIG_KEY_0") || strings.HasPrefix(value, "credential.") {
-			t.Errorf("the child holds %s=%s, want no pair but the proxy's", key, value)
-		}
-	}
+	requireGitPairs(t, envEntries(stdout), proxyPair(capturedResultsHost, proxy))
 }
 
 // TestResultGrantsCommandGetsNoOIDCRequest: result-grant asks GitHub for the run's token with the

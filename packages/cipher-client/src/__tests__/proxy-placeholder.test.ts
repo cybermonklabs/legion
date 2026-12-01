@@ -83,13 +83,10 @@ test("a sign-in is traded for the proxy placeholder and how the session reaches 
   const rows: Record<string, (answer: Record<string, unknown>) => void> = {
     "an answer whose name entry names no variables": () => {},
     "an answer whose name entry names its variables": (answer) => {
-      (answer["proxy"] as Record<string, unknown>)["names"] = {
-        DISPATCH_APPROVE_TOKEN: {
-          value: PLACEHOLDER,
-          slots: { value: PLACEHOLDER },
-          hosts: ["dispatch.example"],
-          variables: ["GH_TOKEN"],
-        },
+      const proxy = answer["proxy"] as { names: Record<string, Record<string, unknown>> };
+      proxy.names["DISPATCH_APPROVE_TOKEN"] = {
+        ...proxy.names["DISPATCH_APPROVE_TOKEN"],
+        variables: ["GH_TOKEN"],
       };
     },
   };

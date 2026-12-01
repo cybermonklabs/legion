@@ -460,6 +460,12 @@ var fakeSettings = Settings{
 	Fields:        map[string]string{"kms_key_name": "projects/000000000000/locations/global/keyRings/example/cryptoKeys/agent-secrets", "gcp_project": "000000000000"},
 }
 
+// fakeSettingsKinds is the declared kind list served by tests that need a broker with kinds.
+var fakeSettingsKinds = []SettingsKind{
+	{Name: "github", Variables: []string{"GH_TOKEN", "GITHUB_TOKEN"}},
+	{Name: "example", Variables: []string{}},
+}
+
 // fakeSourceText is the source the CLI names for a line about a secret from this fake broker: its
 // host and the store fakeSettings describes. It is built with the CLI's own renderer, because
 // what each of these lines must carry is the source, not one spelling of it; source_test.go pins
