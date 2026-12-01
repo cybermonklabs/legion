@@ -2272,6 +2272,52 @@ check "passes" "$(is "$status" 0)"
 check "reads the one gate on app" \
   "$(contains "$out" '^report: called step "Test the library": 6 files (filter app)$')"
 
+# called_second_job <root>: called_input_gate's gated step moved into a second job of called.yaml,
+# `second`, as ci-job-lint.yaml's notices step sits in its go-notices job beside its job lint. The
+# gate stays on ci.yaml's job called, which runs both jobs of the file, and its Run cites the step
+# in the job that holds it now.
+called_second_job() {
+  called_input_gate "$1"
+  replace "$1/.github/workflows/called.yaml" \
+    $'      - name: Test the library\n        if: inputs.app == \'true\'\n        run: go test ./lib\n        working-directory: mod\n' ""
+  cat >> "$1/.github/workflows/called.yaml" <<'YAML'
+  second:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Test the library
+        if: inputs.app == 'true'
+        run: go test ./lib
+        working-directory: mod
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: called
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+YAML
+  replace "$1/.github/ci-gates/called.app.py" 'at("called", "Test the library", CALLED)' 'at("second", "Test the library", CALLED)'
+}
+
+echo "case: a called step gated in a second job of the file its caller runs"
+root=$(fixture called-second-job)
+called_second_job "$root"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "reads the step's if: as the gate on app, in the job that holds it" \
+  "$(contains "$out" '^report: called step "Test the library": 6 files (filter app)$')"
+
+# The same name gated in both jobs answers to two steps, so the gate names neither of them.
+echo "case: a called step gated in a second job, and a step of its name gated in the first"
+root=$(fixture called-second-job-twice)
+called_second_job "$root"
+replace "$root/.github/workflows/called.yaml" $'  called:\n    runs-on: ubuntu-24.04\n    steps:\n' \
+  $'  called:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Test the library\n        if: inputs.app == \'true\'\n        run: go test ./lib\n        working-directory: mod\n'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "with the gate's refusal, naming both jobs that hold a step of the name" \
+  "$(contains "$out" 'gate app names step "Test the library" of called, but no single step of that name has an if: on needs.changes.outputs.app, nor one reading app out of needs.changes.outputs.matched_filters; the 2 steps of that name are in jobs called and second of .github/workflows/called.yaml')"
+
 # list_gate <root>: the called step reads its filter out of the changes job's one list of the
 # filters that matched, as the test job's harness steps do: ci.yaml's changes job hands on the
 # paths filter's own `changes` output as matched_filters, `all` on a run that selects every job

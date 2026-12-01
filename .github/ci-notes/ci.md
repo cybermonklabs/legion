@@ -1358,7 +1358,7 @@ no other family holds; .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
 so the standard library and the envoy module's dependencies compiled for darwin ride in
 neither the go-envoy nor the
 go-envoy-test entry, which the other envoy jobs download), go-envoy-infra (envoy-infra-build
-and envoy-infra-go) and go-notices (lint's notices step). Every family but go-docs is filled by
+and envoy-infra-go) and go-notices (lint's go-notices job). Every family but go-docs is filled by
 .github/workflows/ci-caches.yaml, which builds those sets on a push to main and saves them;
 go-docs stays with docs-pages.yaml, which saves it on that same push. Each family is kept per
 runner architecture, keyed on the runner's architecture and on the Go version its job's
@@ -1366,7 +1366,7 @@ setup-go installed: a build cache holds the objects of the architecture that com
 an entry an x86_64 runner filled would give a job on ubuntu-24.04-arm its modules and none of
 its objects, so each family is filled on every runner one of its jobs runs on.
 go-notices puts the architecture before the OS in its key and the other families put it after:
-its entry holds go-licenses, a program lint's notices step runs, and a run of a workflow file
+its entry holds go-licenses, a program lint's go-notices job runs, and a run of a workflow file
 older than the architecture in the key restores by go-notices-<os>-, which an <os>-<arch> key
 starts with (ci-job-lint.yaml's restore step says what that did). go-daemon, go-notices,
 go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet and go-browser-binaries are filled on every push to main: the fill
@@ -2668,6 +2668,21 @@ job's record, and says so in their rows. The repository variable `QUALITY_REPORT
 Secrets and variables, Actions, Variables) turns the build and the report off at once, without a
 commit; deleting the variable turns them on again.
 
+## The go-notices job beside lint
+
+The go-notices cache restore, the release-path check and the notices step run in a job of their
+own, go-notices, beside the job lint of ci-job-lint.yaml, and no longer at the end of lint's steps.
+dispatch://INFRA-5794's R5 holds an unlabelled pull request's longest chain of jobs (each job from
+its start to its end, plus the longest chain of the jobs it needs) to 9 minutes at the median; at
+4a192712 three probe runs read 10.27, 7.80 and 9.07 minutes, and `lint / lint`, at 6.9 to 9.4
+minutes, set the chain. In those runs the restore took 64 to 75 s, the release-path check 2 s and
+the notices step 112 to 117 s, about 3 minutes that lint and the chain no longer wait for. The
+cost is one more runner on every non-draft run, with its own checkout and Go setup; where the
+go_notices filter matched nothing, its three steps skip. The two jobs run side by side under
+ci.yaml's job lint, which still calls the one file and keeps the `if:` and the gates of these
+steps, each job ends with its own ci-ok report for lint, and lint's check run keeps its name,
+`lint / lint`, beside the new `lint / go-notices`.
+
 ## Why every Biome step prints every warning and error
 
 Every step that runs Biome over a tree links here, and each but lint's whole-tree check carries
@@ -3561,8 +3576,8 @@ pinned by its SHA-256 in audited_scripts.AUDITED_SCRIPTS, as envoy-infra-build's
 and go-test-step-expansion.py, check-ci-filters.sh's TAG_RUNS rule and the test-reach search read
 the step through that one reading. The gcp natslive tests pull no image: they install helm,
 nats-server, the config reloader and the exporter with go install, at the versions the clustered
-hub runs, and render the vendored chart in gcp/testdata. The per-target compile runs in the lint
-job's notices step.
+hub runs, and render the vendored chart in gcp/testdata. The per-target compile runs in the notices
+step of lint's go-notices job.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
@@ -4536,6 +4551,9 @@ a script that runs one, or a test that starts one. A lookup (`lookup-only: true`
 and is not held to it. The step that broke this was a test: lint's "Check every NATS server a
 script starts or installs is one the floor takes" runs `bun test scripts/e2e/lib/nats-image.test.ts`,
 and that file runs `go build ./natsversion/cmd/natsfloor` when it loads.
+The restore and the notices steps it serves have since moved into a job of their own, lint's
+go-notices (.github/ci-notes/ci.md#the-go-notices-job-beside-lint), where no step before the
+restore runs go, and the floor test runs on in lint with no restore.
 
 Each restore step carries a `# why:` line naming this section: those of ci.yaml's job workflows,
 ci-caches.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml and
