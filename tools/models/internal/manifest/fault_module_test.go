@@ -44,6 +44,15 @@ func TestFaultModuleRefusesADepthWithExhaustive(t *testing.T) {
 	f.refused("depths.ci.faults", "a depth with exhaustive runs each fault as a patch, so it takes no fault module")
 }
 
+// Without exhaustive, deep would pass the other refusals, and then no depth would run a fault's patch.
+func TestFaultModuleRefusesTheDeepDepth(t *testing.T) {
+	f := newFixture(t)
+	f.addFaultModule(faultModuleSource)
+	delete(f.depth("deep"), "exhaustive")
+	f.depth("deep")["faults"] = fields{"main": "faults_ci.qnt", "module": "faults_ci"}
+	f.refused("depths.deep.faults", "each fault keeps its patch, which runs at deep, so deep takes no fault module")
+}
+
 func TestFaultModuleRefusesADepthWithoutSimulate(t *testing.T) {
 	f := newFixture(t)
 	f.addFaultModule(faultModuleSource)

@@ -51,6 +51,9 @@ func TestFaultModuleMakesOneWitnessCallAndNoPatchTree(t *testing.T) {
 			t.Errorf("made a patch tree: %v", c.Args)
 			return checker.Output{Code: 1}
 		case isFaultModuleCall(c):
+			if holdDir != "" {
+				t.Error("a property check started before the fault module's call, which the stage starts first")
+			}
 			calls = append(calls, c)
 			return checker.Output{Text: "[ok] No violation found (3ms).\ncaught_no_guard was observed in 2 trace(s) out of 10000 explored (0.02%)\ncaught_double_enter was observed in 5 trace(s) out of 10000 explored (0.05%)\n"}
 		}
@@ -78,22 +81,57 @@ func TestFaultModuleMakesOneWitnessCallAndNoPatchTree(t *testing.T) {
 	}
 }
 
+func TestTypecheckFailsAFaultModuleWithATypeError(t *testing.T) {
+	s, m := faultModuleFixture(t)
+	var files []string
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		if c.Args[1] != "typecheck" {
+			t.Fatalf("a checker ran for a stage the run left out: %v", c.Args)
+		}
+		file := filepath.Base(c.Args[2])
+		files = append(files, file)
+		result, code := `{"stage":"typechecking","modules":[{}],"types":{}}`, 0
+		if file == "faults_ci.qnt" {
+			result, code = `{"errors":[{"message":"Trying to unify (int, int) => int with <a & b>"}]}`, 1
+		}
+		if err := os.WriteFile(c.Args[len(c.Args)-1], []byte(result), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return checker.Output{Code: code}
+	}
+	s.runSearchForTest(t, *m, []string{"typecheck"})
+	var rows []string
+	for _, row := range s.results.Rows {
+		if row.Stage == "typecheck" {
+			rows = append(rows, strings.SplitN(row.Line(), " [backend=", 2)[0]+" "+row.Bounds)
+		}
+	}
+	want := []string{"PASS fixture typecheck: Quint checked types and effects main=model.qnt", "FAIL fixture typecheck: Quint reported errors main=faults_ci.qnt"}
+	if !slices.Equal(files, []string{"model.qnt", "faults_ci.qnt"}) || !slices.Equal(rows, want) || s.results.ExitCode() != 1 {
+		t.Fatalf("typechecked %v; rows %q, want %q; exit %d", files, rows, want, s.results.ExitCode())
+	}
+}
+
 func TestFaultModuleRowsCatchOrHaveNoResultAndTimeTheCallOnce(t *testing.T) {
 	s, m := faultModuleFixture(t)
+	skip := faultPatch(t, s, "skip-guard", "model/model.qnt", "baseline", "skip-guard")
+	skip.Violates = "mutex" // mutex's second fault, so its end event shows whether the call counts once.
+	m.Faults = append(m.Faults, skip)
 	model := selected(*m, "simulate")
 	s.results.Models = []selection.Model{model}
 	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
 		if isFaultModuleCall(c) {
-			return checker.Output{Text: "[ok] No violation found (3ms).\ncaught_no_guard was observed in 31 trace(s) out of 10000 explored (0.31%)\n", Elapsed: new(2 * time.Second)}
+			return checker.Output{Text: "[ok] No violation found (3ms).\ncaught_no_guard was observed in 31 trace(s) out of 10000 explored (0.31%)\n" +
+				"caught_skip_guard was observed in 4 trace(s) out of 10000 explored (0.04%)\n", Elapsed: new(2 * time.Second)}
 		}
 		return checker.Output{Text: simOK, Elapsed: new(time.Second)}
 	}
 	s.model(t.Context(), model, nil)
 	rows := faultRows(s.results.Rows)
-	if len(rows) != 2 {
+	if len(rows) != 3 {
 		t.Fatalf("fault rows = %+v", rows)
 	}
-	caught, missed := rows[0], rows[1]
+	caught, missed, alsoCaught := rows[0], rows[1], rows[2]
 	if caught.Property != "mutex" || caught.Fault != "no-guard" || caught.Stage != "simulate" || caught.Verdict.Status != verdict.Pass ||
 		caught.Verdict.Detail != "caught: observed caught_no_guard" || caught.Bounds != faultModuleBounds || caught.Seed != "0x6542" ||
 		caught.Elapsed == nil || *caught.Elapsed != 2*time.Second {
@@ -104,6 +142,10 @@ func TestFaultModuleRowsCatchOrHaveNoResultAndTimeTheCallOnce(t *testing.T) {
 		missed.Verdict.Explored == nil || *missed.Verdict.Explored != 10000 || s.results.ExitCode() != 1 {
 		t.Errorf("unreached fault row = %+v, exit %d", missed, s.results.ExitCode())
 	}
+	if alsoCaught.Property != "mutex" || alsoCaught.Fault != "skip-guard" || alsoCaught.Verdict.Status != verdict.Pass ||
+		alsoCaught.Elapsed == nil || *alsoCaught.Elapsed != 2*time.Second {
+		t.Errorf("second caught fault row of mutex = %+v", alsoCaught)
+	}
 	const line = "PASS fixture mutex fault no-guard simulate: caught: observed caught_no_guard [backend=quint 0.35.0 / rust-evaluator 0.8.0; bounds=" +
 		faultModuleBounds + "; seed=0x6542; completed=yes; samples=10000; time=2.0s]"
 	if stdout := s.Stdout.(fmt.Stringer).String(); !strings.Contains(stdout, line+"\n") {
@@ -113,15 +155,17 @@ func TestFaultModuleRowsCatchOrHaveNoResultAndTimeTheCallOnce(t *testing.T) {
 	for _, timing := range s.results.Timings[m.ID] {
 		labels = append(labels, timing.Label)
 	}
-	if want := []string{"simulate (fault module samples=10000 steps=30 threads=1)", "simulate (hold samples=100 steps=12 threads=1)"}; !slices.Equal(labels, want) {
+	if want := []string{"simulate (hold samples=100 steps=12 threads=1)", "simulate (fault module samples=10000 steps=30 threads=1)"}; !slices.Equal(labels, want) {
 		t.Errorf("timings = %v, want the fault module's call once: %v", labels, want)
 	}
 	summary := s.results.Summary()
 	for _, text := range []string{
 		"- `fixture`: 3.0s total checker time.\n",
-		"  - simulate (fault module samples=10000 steps=30 threads=1): 2.0s, +0.0s to +0.0s (0.0s wall)\n",
+		// The span after the time comes from the real clock.
+		"  - simulate (fault module samples=10000 steps=30 threads=1): 2.0s, ",
 		"- `fixture` / `mutex` / fault `no-guard` (simulate): **PASS** — caught: observed caught_no_guard; samples=10000; time=2.0s\n",
 		"- `fixture` / `exclusive` / fault `double-enter` (simulate): **NORESULT** — no trace reached caught_double_enter in 10000 samples; samples=10000; time=2.0s\n",
+		"- `fixture` / `mutex` / fault `skip-guard` (simulate): **PASS** — caught: observed caught_skip_guard; samples=10000; time=2.0s\n",
 	} {
 		if strings.Count(summary, text) != 1 {
 			t.Errorf("summary lacks one %q:\n%s", text, summary)
@@ -132,15 +176,23 @@ func TestFaultModuleRowsCatchOrHaveNoResultAndTimeTheCallOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	found := map[string]bool{}
+	var ends []string
 	for _, e := range reportEvents(t, path) {
 		for _, row := range rows {
 			if e.Action == "output" && e.Test == row.Property && e.Output == row.Line()+"\n" {
 				found[row.Fault] = true
 			}
 		}
+		if e.Test == "mutex" && e.Elapsed != nil {
+			ends = append(ends, fmt.Sprintf("%s %.2f", e.Action, *e.Elapsed))
+		}
 	}
-	if !found["no-guard"] || !found["double-enter"] {
+	if !found["no-guard"] || !found["double-enter"] || !found["skip-guard"] {
 		t.Errorf("report events lack fault rows: %v", found)
+	}
+	// The hold call's 1.0s and the fault module's 2.0s, which each of mutex's two faults shows.
+	if want := []string{"pass 3.00"}; !slices.Equal(ends, want) {
+		t.Errorf("mutex end events = %v, want %v", ends, want)
 	}
 }
 
@@ -171,6 +223,58 @@ func TestFaultModuleCallThatDidNotCompleteHasNoResult(t *testing.T) {
 					!strings.Contains(row.Line(), "completed=no") {
 					t.Errorf("row = %+v", row)
 				}
+			}
+		})
+	}
+}
+
+// An interrupt during the fault module's call, the stage's longest, keeps the property rows that
+// finished and records no fault row. Once the call has completed, its rows stay too, the NORESULT
+// of a witness no trace reached among them.
+func TestFaultModuleInterruptKeepsThePropertyRowsThatFinished(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		completed bool
+		faults    []string
+	}{
+		{name: "during the call"},
+		{name: "after the call completed", completed: true, faults: []string{
+			"PASS fixture mutex fault no-guard simulate: caught: observed caught_no_guard",
+			"NORESULT fixture exclusive fault double-enter simulate: no trace reached caught_double_enter in 10000 samples",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := faultModuleFixture(t)
+			s.options.Jobs = 2 // The fault module's call runs beside the hold call.
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			held, module := make(chan struct{}), make(chan struct{})
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if !isFaultModuleCall(c) {
+					defer close(held)
+					if tc.completed {
+						<-module
+						cancel()
+					}
+					return checker.Output{Text: simOK}
+				}
+				defer close(module)
+				if tc.completed {
+					return checker.Output{Text: "[ok] No violation found (3ms).\ncaught_no_guard was observed in 2 trace(s) out of 10000 explored (0.02%)\n"}
+				}
+				<-held
+				cancel()
+				return checker.Output{Code: -1, Problem: "interrupted"}
+			}
+			s.model(ctx, selected(*m, "simulate"), nil)
+			var rows []string
+			for _, row := range s.results.Rows {
+				rows = append(rows, strings.SplitN(row.Line(), " [backend=", 2)[0])
+			}
+			want := append([]string{"PASS fixture mutex simulate: no violation of mutex found", "PASS fixture exclusive simulate: no violation of exclusive found"}, tc.faults...)
+			want = append(want, "NORESULT fixture selection: interrupted")
+			if !slices.Equal(rows, want) {
+				t.Fatalf("rows %q, want %q", rows, want)
 			}
 		})
 	}

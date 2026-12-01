@@ -243,6 +243,9 @@ func (v validator) depths(value any, facts modelFacts) error {
 			}
 			continue
 		}
+		if d.has("faults") && name == "deep" {
+			return v.error(field+".faults", "each fault keeps its patch, which runs at deep, so deep takes no fault module")
+		}
 		if d.has("faults") && d.has("exhaustive") {
 			return v.error(field+".faults", "a depth with exhaustive runs each fault as a patch, so it takes no fault module")
 		}

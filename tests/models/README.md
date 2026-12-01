@@ -47,7 +47,7 @@ The validator refuses unknown fields.
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. |
 | `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults. Holds keep the stage's `module`. |
-| `depths.<depth>.faults` | Optional fault module at a Quint depth with `simulate` and no `exhaustive`: `main` relative to `dir`, the `module` in that file, and positive `samples` and `steps` that default to the depth's `simulate` values; the module declares a witness `caught_<fault>` (the fault's name with each `-` as `_`) for each planted fault of a Quint property that the depth checks, and "Planted faults" says how `run` uses it. |
+| `depths.<depth>.faults` | Optional fault module at a Quint depth other than `deep` with `simulate` and no `exhaustive`: `main` relative to `dir`, the `module` in that file, and positive `samples` and `steps` that default to the depth's `simulate` values; the module declares a witness `caught_<fault>` (the fault's name with each `-` as `_`) for each planted fault of a Quint property that the depth checks, and "Planted faults" says how `run` uses it. |
 | `depths.<depth>.exhaustive` | Quint exhaustive settings: positive TLC `workers`, JVM `heap` such as `2G`, and optional `main` and `module` overrides. |
 | `depths.<depth>.exhaustive.temporal_module` | Optional module in the effective exhaustive main file for temporal properties and their faults. Other searches keep the stage's `module`. |
 | `depths.<depth>.exhaustive.timeout` | Positive Go duration for each exhaustive check, default `1800s`. See [TLC time bounds](#tlc-time-bounds). |
@@ -142,7 +142,7 @@ Without `--stage`, `run` selects every stage of each selected model.
 
 | Model | Stage | What it checks |
 | --- | --- | --- |
-| Quint | `typecheck` | Types and effects of the main file and the main file overrides at the chosen depth. |
+| Quint | `typecheck` | Types and effects of the main file, the main file overrides at the chosen depth, and that depth's fault module file. |
 | Quint | `test` | Declared Quint tests and selected `quint-test` files, using `quint.test_backend`. |
 | Quint | `simulate` | Samples executions for invariants, expected violations, witnesses and the depth's fault module, using the pinned Rust evaluator. |
 | Quint | `exhaustive` | Checks invariants, temporal properties, expected violations and witnesses using TLC. |
@@ -228,16 +228,18 @@ A run whose `--stage` leaves out the stage a fault names, or the stage its prope
 A selected fault that no selected stage can run, such as an unstaged fault on a witness or a temporal property when `exhaustive` is not selected, records `NOTRUN` with detail `fault requires exhaustive`.
 For a Lean property checked by Go, the runner uses `go-tests` and does not fuzz.
 
-At a depth with no `exhaustive` stage, `depths.<depth>.faults` may name one Quint fault module whose runs each start with one planted fault, with one witness for each fault.
+At a depth other than `deep` with no `exhaustive` stage, `depths.<depth>.faults` may name one Quint fault module whose runs each start with one planted fault, with one witness for each fault.
 A fault is caught when a run reaches its witness; a fault whose witness no run reaches has no result, never a pass.
 `validate` refuses two faults that would share a witness, such as `no-guard` and `no_guard`.
 Each fault keeps its patch, which still runs at `deep` and at every other depth without a fault module.
+So `deep` takes no fault module: `validate` refuses `depths.deep.faults`.
 At a depth with a fault module, `run` makes no patched tree for the faults of Quint properties.
 It makes one `quint run` call over the module instead, with the depth's simulate seed, the module's `samples` and `steps`, `--no-invariant`, and `--witnesses` followed by each selected fault's witness.
 The call runs in the baseline's scratch tree as one checker of the `simulate` stage, beside the property checks, and takes one slot of the `--jobs` pool.
 Each fault gets one `simulate` row, in manifest order: `PASS` when at least one trace reached its witness, and `NORESULT` when no trace reached it or the call did not complete.
 As with a patch, a fault whose property did not pass unpatched has no result.
-Each row shows the call's time, and the summary counts that time once.
+Each row shows the call's time, and the summary and a property's end event in the `--report` events count that time once.
+The call starts before the property checks, but the stage records it after them, so an interrupt during the call keeps the property rows that finished and records no fault row.
 A fault of a property checked by Go keeps its patch and runs in `go-tests`.
 `--depth sim` takes no fault module, so it runs the faults as patches.
 

@@ -15,6 +15,7 @@ type searchBatch struct {
 	kind, limits string // limits replaces the stage's own in the batch's timing label.
 	elapsed      *time.Duration
 	settled      string // A check another stage decided, so this stage records no row for it.
+	completed    bool   // Its call completed, though a row may have no result: a witness no trace reached.
 }
 
 func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Property, follows bool) searchBatch {
@@ -85,11 +86,6 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	var tasks []func(context.Context) searchBatch
 	groupedHolds := len(holds) != 0 && !q.unavailable()
 	groupedWitnesses := len(witnesses) != 0 && !q.tlc()
-	if q.faultModule != nil {
-		// The fault module's one call is independent of the baseline, so it starts first,
-		// beside the property checks; its rows wait for their properties' verdicts below.
-		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.faultModule.batch(ctx, tree) })
-	}
 	if groupedHolds {
 		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.holdBatch(ctx, tree, holds, follows) })
 	}
@@ -117,6 +113,19 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		tasks = append(tasks, func(ctx context.Context) searchBatch { return one(ctx, p) })
 	}
 	tasks = append(tasks, waiting...)
+	var order []int
+	if q.faultModule != nil {
+		// The fault module's one call is independent of the baseline, so it starts first, beside
+		// the property checks. Collection, which an interrupt stops at a check it cut short, reaches
+		// it last, so an interrupt during the stage's longest call keeps the property rows that
+		// finished. Its rows wait for their properties' verdicts below.
+		order = make([]int, 0, len(tasks)+1)
+		order = append(order, len(tasks))
+		for i := range tasks {
+			order = append(order, i)
+		}
+		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.faultModule.batch(ctx, tree) })
+	}
 	rows := make(map[string]report.Row, len(props))
 	var faultRows []report.Row
 	settled := make(map[string]bool)
@@ -134,8 +143,10 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		}
 	}
 	workers := max(1, q.workers)
-	unfinished := func(batch searchBatch) bool { return batch.settled == "" && unfinishedRows(batch.rows) }
-	runCheckPool(ctx, q.options.Jobs, workers, len(tasks), func(ctx context.Context, i int) searchBatch { return tasks[i](ctx) }, unfinished, collect)
+	unfinished := func(batch searchBatch) bool {
+		return batch.settled == "" && !batch.completed && unfinishedRows(batch.rows)
+	}
+	runCheckPoolInOrder(ctx, q.options.Jobs, workers, len(tasks), order, func(ctx context.Context, i int) searchBatch { return tasks[i](ctx) }, unfinished, collect)
 	// A combined violation can leave holds undecided; only these need a second wave.
 	var unresolved []manifest.Property
 	for _, p := range props {

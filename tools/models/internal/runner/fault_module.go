@@ -51,7 +51,8 @@ func (fm *faultModule) batch(ctx context.Context, tree string) searchBatch {
 		witnesses[i] = manifest.Property{Name: manifest.FaultWitness(f.Name), Kind: "witness"}
 	}
 	batch := fm.witnessBatch(ctx, tree, witnesses)
-	batch.kind, batch.limits = "fault module", fm.limits
+	// Read before an unreached witness's row turns NORESULT, so an interrupt still collects the call.
+	batch.kind, batch.limits, batch.completed = "fault module", fm.limits, !unfinishedRows(batch.rows)
 	for i, f := range fm.faults {
 		row := &batch.rows[i]
 		row.Property, row.Fault = f.Violates, f.Name
