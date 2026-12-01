@@ -49,11 +49,13 @@ import (
 // are the ones it wrote: jj's import and `jj workspace add` leave loose refs of their own, keep
 // refs under refs/jj among them. commit is the commit every ref a row writes names, the remote's
 // main, which the clone holds. cover is the cover the pack's namespace is built over, laid out for
-// the row (coverUnder) beside the clone.
+// the row (coverUnder) beside the clone. objects is the clone's objects once a row has split them
+// (splitObjects), which fill the names of the inventory's paths that depend on them.
 type packClone struct {
 	*jjClone
-	commit string
-	cover  RoleCover
+	commit  string
+	cover   RoleCover
+	objects fixturegit.Objects
 }
 
 func newPackClone(t *testing.T) *packClone {
@@ -94,6 +96,16 @@ func (c *packClone) writeRefs(refs ...string) {
 	if out, err := update.CombinedOutput(); err != nil {
 		c.t.Fatalf("git update-ref --stdin of %d refs: %v\n%s", len(refs), err, out)
 	}
+}
+
+// splitObjects splits the clone's objects as fixturegit.SplitObjects does — every one in one pack,
+// with a multi-pack-index, and a loose commit on top of commit — and writes refs/jj/keep/l0 at the
+// loose commit, beside the keep refs the row wrote at commit, so a pack of the refs reads the pack
+// and the loose object both. It keeps the split in objects.
+func (c *packClone) splitObjects() {
+	c.t.Helper()
+	c.objects = fixturegit.SplitObjects(c.run, c.gitDir, c.commit)
+	c.run.Run(c.clone, "git", "update-ref", "refs/jj/keep/l0", c.objects.Loose)
 }
 
 // keepRefs is n ref names under refs/jj/keep/, each name beginning with prefix.
@@ -1115,27 +1127,33 @@ func TestRefPackNoPackWhereTheLayoutGuardRefuses(t *testing.T) {
 	}
 }
 
-// The pack itself over the inventory's second axis: one pass of the sweep — its walk and removals
-// (workspace.GitLocksOf, decide), the dot-file's write (workspace.KeepPackDirectories), the layout
-// guard (workspace.PackRefsCommand) and git pack-refs — over each path fixturegit.GitLayout names,
-// each redirected outside the clone in each of its ways (fixturegit.GitPath.Redirects): a symlink
-// to a directory outside at a directory, a symlink to a file outside and a fifo at a file, a
-// commondir naming a copy of the git directory outside, and a configuration naming the reftable
-// store with reftable linked outside. internal/workspace's TestEachRemovalFollowsNoLink is the same
-// inventory for that package's other operations on a repository, and says how both axes were read:
-// the first from the calls the pack and the sweeps reach, the second from git's
-// gitrepository-layout page at the tag v2.47.3 and the paths the operations open themselves.
+// The pack itself over the inventory's second axis: the launcher's own first pass of the sweep
+// (serve) — its walk and removals (workspace.GitLocksOf, decide), the dot-file's write
+// (workspace.KeepPackDirectories), the layout guard (workspace.PackRefsCommand) and git pack-refs
+// — over each path fixturegit.GitLayout names, each redirected outside the clone in each of its
+// ways (fixturegit.GitPath.Redirects): a symlink to a directory outside at a directory, a symlink
+// to a file outside and a fifo at a file, a commondir naming a copy of the git directory outside,
+// a configuration naming the reftable store with reftable linked outside, a fifo at
+// config.worktree under extensions.worktreeConfig, an include.path naming a fifo outside, an
+// objects/info/alternates naming an object directory outside whose info/alternates or
+// multi-pack-index is a fifo, and a packed-refs.lock or a keep ref's lock held open under a
+// configuration that has git wait for it without end. internal/workspace's
+// TestEachRemovalFollowsNoLink is the same inventory for that package's other operations on a
+// repository, and says how both axes were read: the first from the calls the pack and the sweeps
+// reach, the second from git's gitrepository-layout page at the tag v2.47.3 and the paths the
+// operations open themselves.
 //
 // Each row is one path and one redirect, its subtest named after both: the clone newPackClone
-// builds with 64 loose keep refs written (writeRefs), the redirect planted
+// builds with 64 loose keep refs written at its commit (writeRefs) and its objects split
+// (splitObjects), so that the pack reads a pack and a loose object, the redirect planted
 // (fixturegit.Outside.Plant), whose place outside holds what git would read through it and a file
 // of each kind the pass touches, under namespaceScratch, which the pack's namespace shows as the
-// row sees it, and one pass, which must return within
-// fixturegit.OperationBound. Each row runs a first pass: it removes every lock the walk answered
-// that no process holds, whatever its age, as the launcher's own first pass and a role start's do,
-// so the sweep's own removals run over the redirect before the dot-file's write and the pack, and
-// it packs whatever the count; a clock pass would keep every lock a row plants, each younger than
-// its guard. The 64 refs are the count a clock pass packs at, so every pack has refs to prune.
+// row sees it, and one pass. The pass is the launcher's own first pass (serve, firstPass): it
+// removes every lock the walk answered that no process holds, whatever its age, so the sweep's own
+// removals run over the redirect before the dot-file's write and the pack, and it packs whatever
+// the count; a clock pass would keep every lock a row plants, each younger than its guard. Its one
+// bound over its locks and its pack is shortened to followBound, so a wait of git's ends there.
+// The 64 refs are the count a clock pass packs at, so every pack has refs to prune.
 //
 // The sweep's git is one program in every row, a stand-in that records each start and then runs
 // the real git in its place (recordingRealGit): a row the pass must refuse reads no start, and
@@ -1150,8 +1168,25 @@ func TestRefPackNoPackWhereTheLayoutGuardRefuses(t *testing.T) {
 // configuration, under which git rewrites the tables wherever reftable points; and a symlink or a
 // fifo at the dot-file, refused by the guard or by the dot-file's write. A link or fifo at
 // refs/jj/keep/x.lock, packed-refs.lock or packed-refs.new the first pass removes itself, and
-// nothing it names, so the real git runs there. In every row, after the pass, every entry of the
-// place outside is there as it was, by kind and content, and no entry was added there.
+// nothing it names, so the real git runs there; it runs over an include, an alternate and a held
+// lock too, each of which leaves every file the guard reads a regular one.
+//
+// In every row, after the pass, every entry of the place outside is there as it was, by kind and
+// content, and no entry was added there, and the pass returned within fixturegit.OperationBound
+// (ReturnsWithin), the row's watchdog, which holds followBound, the stop's grace
+// (procgroup.StopGrace) and the cleanup after the stop with seconds to spare. Where git runs, a
+// git that opens what the redirect planted and waits there is stopped at followBound, and the
+// launcher's line says the pack was stopped at its bound of followBound: that is the wait the
+// bound ends, and the row passes; a git that opens nothing there ends on its own, and the row
+// passes too. Which rows git waits on depends on its version. git 2.47.3, the pod's, was measured
+// to wait on a fifo at the loose object, at the pack index, at the multi-pack-index and at
+// config.worktree under extensions.worktreeConfig, on an include.path naming a fifo, and on an
+// alternate whose info/alternates or multi-pack-index is a fifo; git 2.56.1, CI's, waits on a fifo
+// at shallow and at info/grafts as well, neither of which 2.47.3 opens for the pack. A held lock's
+// row is the other kind: git's wait there is its lock timeout, which the pack's command pins
+// (core.packedRefsTimeout=1000, core.filesRefLockTimeout=100) over the -1 the clone's
+// configuration sets, so its pass keeps the lock the test's process holds and ends before
+// followBound, with no line of a stop.
 func TestRefPackFollowsNoLink(t *testing.T) {
 	t.Parallel()
 	tables := fixturegit.ReftableTables(t)
@@ -1163,15 +1198,18 @@ func TestRefPackFollowsNoLink(t *testing.T) {
 				t.Parallel()
 				c := newPackClone(t)
 				c.writeRefs(keepRefs("k", 64)...)
+				c.splitObjects()
 				git, started := recordingRealGit(t, realGit)
 				log := &lockedBuffer{}
 				s := c.sweep(log, procRoot(t, os.Getpid()))
-				s.git = git
-				planted := fixturegit.Outside{Commit: c.commit, Tables: tables, Dir: namespaceScratch(t, "")}.Plant(t, c.gitDir, path, redirect)
+				s.git, s.interval, s.firstBound = git, time.Hour, followBound
+				planted := fixturegit.Outside{Objects: c.objects, Tables: tables, Dir: namespaceScratch(t, "")}.Plant(t, c.gitDir, path, redirect)
 				before := fixturegit.Snapshot(t, planted.Outside)
-				what := "the sweep's first pass over " + path.Label() + " (" + path.Source + "), " + redirect.String() + ","
-				fixturegit.ReturnsWithin(t, planted.Path, what, func() { s.pass(context.Background(), true) })
+				what := "the launcher's first pass over " + path.Label() + " (" + path.Source + "), " + redirect.String() + ","
+				var took time.Duration
+				fixturegit.ReturnsWithin(t, planted.FIFO, what, func() { took = firstPass(s) })
 				fixturegit.RequireUnchanged(t, what, planted.Outside, before)
+				stopped := lineHolding(log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q was stopped at its bound of %s ", s.ws.Clone, followBound))
 				switch refusal {
 				case walkRefuses:
 					requireNoStart(t, started, log)
@@ -1190,10 +1228,42 @@ func TestRefPackFollowsNoLink(t *testing.T) {
 					if lineHolding(log, "did not start") {
 						t.Errorf("%s wrote that the pack did not start:\n%s", what, log.String())
 					}
+					switch {
+					case redirect == fixturegit.PackedRefsLockHeld || redirect == fixturegit.RefLockHeld:
+						if !lineHolding(log, "launcher: kept the git lock "+strconv.Quote(planted.Path)+",", "a process of the container holds it open") {
+							t.Errorf("%s wrote no line keeping the lock the test's process holds, so git met no lock of it to wait for:\n%s", what, log.String())
+						}
+						if stopped || took >= followBound {
+							t.Errorf("%s took %s against its bound of %s (stopped there: %t): the pack's pin of git's lock timeout did not end git's wait for the lock:\n%s", what, took, followBound, stopped, log.String())
+						}
+					case stopped:
+						t.Logf("%s had its git wait until the pass's bound of %s stopped it; the pass took %s", what, followBound, took)
+					}
 				}
 			})
 		}
 	}
+}
+
+// followBound is the bound of the launcher's first pass in TestRefPackFollowsNoLink's rows
+// (gitLockSweep.firstBound), one bound over its locks and its pack. It leaves 5 s past the 1 s the
+// pinned core.packedRefsTimeout waits for a lock, for the walk, the /proc read and the start of
+// the pack's namespace before it on a loaded machine (a race build under CI's load among them), so
+// a held lock's pin ends git's wait before the bound does; and it and the stop's grace
+// (procgroup.StopGrace) leave 3 s of fixturegit.OperationBound, the row's watchdog, to the cleanup
+// after the stop, which a first pass makes at once.
+const followBound = 6 * time.Second
+
+// firstPass runs the launcher's own first pass of s (serve), under s.firstBound, and answers how
+// long that pass took, once it has ended the ticker serve leaves running for the clock's passes.
+func firstPass(s *gitLockSweep) time.Duration {
+	ctx, cancel := context.WithCancel(context.Background())
+	began := time.Now()
+	done := s.serve(ctx)
+	took := time.Since(began)
+	cancel()
+	<-done
+	return took
 }
 
 // passRefusal is what refuses a redirect in the sweep's first pass before any git starts.
@@ -1211,15 +1281,20 @@ const (
 
 // refusalOf is what refuses path, redirected by redirect, in the sweep's first pass: the walk a
 // symlinked git directory or .git/worktrees, which gitWorktreeEntries refuses; the pack every
-// redirect workspace.PackRefsCommand's guard names and a fifo at the dot-file, which
-// KeepPackDirectories refuses; and nothing else, a link or fifo at a lock the walk answers among
-// them, which the first pass removes before the pack.
+// redirect workspace.PackRefsCommand's guard names — a link or a fifo in place of HEAD, config,
+// packed-refs or objects/info/alternates, a commondir of any kind, a link under refs/jj and the
+// reftable configuration — and a fifo at the dot-file, which KeepPackDirectories refuses; and
+// nothing else: a link or fifo at a lock the walk answers, which the first pass removes before the
+// pack, and an include, an alternate or a held lock, each of which leaves the files the guard
+// reads regular ones.
 func refusalOf(path fixturegit.GitPath, redirect fixturegit.Redirect) passRefusal {
+	inPlace := redirect == fixturegit.LinkToFile || redirect == fixturegit.FIFOInPlace
 	switch {
 	case redirect == fixturegit.LinkToDirectory && slices.Contains([]string{".", "worktrees"}, path.Name):
 		return walkRefuses
 	case redirect == fixturegit.LinkToDirectory && slices.Contains([]string{"refs", "refs/jj", "refs/jj/keep"}, path.Name),
-		slices.Contains([]string{"HEAD", "config", "packed-refs", "objects/info/alternates", "commondir", "refs/jj/keep/" + workspace.PackKeepFile}, path.Name),
+		inPlace && slices.Contains([]string{"HEAD", "config", "packed-refs", "objects/info/alternates", "refs/jj/keep/" + workspace.PackKeepFile}, path.Name),
+		path.Name == "commondir",
 		redirect == fixturegit.LinkToFile && path.Name == "refs/jj/keep/k0",
 		redirect == fixturegit.RefTableConfig:
 		return packRefuses
@@ -1374,7 +1449,7 @@ func TestRefPackAtTheFirstRoleStartWhereTheDirectoryIsNoWorkspace(t *testing.T) 
 // An empty packed-refs.new at the top of .git, which git cannot create while it is there, fails
 // every pack that starts, so the launcher's line quotes the end of what git printed; git 2.47.3
 // prints a line of a symlinked objects/info/alternates in its error, for one. The pass is a clock
-// pass over 64 loose refs, which packs and keeps that packed-refs.new, younger than its guard: a
+// pass over 65 loose refs, which packs and keeps that packed-refs.new, younger than its guard: a
 // first pass would remove it before its pack. The sweep's git runs the real git and keeps all it
 // printed (recordingSaidGit), and the marker's line is in none of that output and in no line the
 // launcher wrote. A row the walk or the pack's guard refuses starts no git (refusalOf) and holds
@@ -1404,7 +1479,7 @@ func TestRefPackReadsNoFileOfARole(t *testing.T) {
 			log := &lockedBuffer{}
 			s := c.sweep(log, procRoot(t, os.Getpid()))
 			s.git = git
-			at := path.In(c.gitDir, c.commit)
+			at := path.In(c.gitDir, c.objects)
 			if err := os.RemoveAll(at); err != nil {
 				t.Fatal(err)
 			}
@@ -1452,15 +1527,18 @@ func TestRefPackReadsNoFileOfARole(t *testing.T) {
 	})
 }
 
-// newMarkedPackClone is a pack clone with 64 loose refs, an empty packed-refs.new at the top of its
-// git directory that no process holds, and a marker: a file of a role's private directory under
-// the cover's roles directory, which the pack's namespace covers, holding one line no other file
+// newMarkedPackClone is a pack clone with 64 loose refs at its commit and its objects split
+// (splitObjects), a 65th loose ref at its loose commit, so every path of the inventory's axis that
+// names an object file names one the clone holds, an empty packed-refs.new at the top of its git
+// directory that no process holds, and a marker: a file of a role's private directory under the
+// cover's roles directory, which the pack's namespace covers, holding one line no other file
 // holds. It answers the clone, the marker's path and its line, which the row reads back outside
 // the namespace first, so a marker the row cannot read fails it there.
 func newMarkedPackClone(t *testing.T) (*packClone, string, string) {
 	t.Helper()
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 64)...)
+	c.splitObjects()
 	c.lock("packed-refs.new", "", 0)
 	marker := filepath.Join(c.cover.RolesDir, "reviewer", RolePrivateDir, "marker")
 	mkdirFixture(t, filepath.Dir(marker))

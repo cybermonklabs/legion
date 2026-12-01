@@ -35,26 +35,35 @@ import (
 // The pack itself, git pack-refs run by the launcher's sweep, is internal/launcher's
 // TestRefPackFollowsNoLink, over the same second axis. That axis is fixturegit.GitLayout, read
 // from git's gitrepository-layout page at the tag v2.47.3, every `<name>::` entry with its
-// placeholder filled, and the paths the operations open themselves (its doc comment says how);
-// each path gets each of its redirects (fixturegit.GitPath.Redirects): a symlink to a directory
-// outside at a directory, a symlink to a file outside and a fifo at a file, a commondir naming a
-// directory outside, and a configuration naming the reftable store with reftable linked outside.
+// placeholder filled and the files the page names in objects/[0-9a-f][0-9a-f] and objects/pack (a
+// loose object, a pack index and the multi-pack-index), and the paths the operations open
+// themselves (its doc comment says how); each path gets each of its redirects
+// (fixturegit.GitPath.Redirects): a symlink to a directory outside at a directory, a symlink to a
+// file outside and a fifo at a file, a commondir naming a directory outside, a configuration
+// naming the reftable store with reftable linked outside, a fifo at config.worktree under the
+// configuration that has git read it, an include.path naming a fifo outside, an
+// objects/info/alternates naming an object directory outside whose info/alternates or
+// multi-pack-index is a fifo, and a packed-refs.lock or a keep ref's lock held open by the test's
+// process under a configuration that has git wait for it without end.
 //
 // Each row is one operation over one path and one redirect, its subtest named after all three.
-// It copies one real repository with one commit and loose keep refs under refs/jj/keep, made once
+// It copies one real repository with one packed commit, one loose commit on top of it
+// (fixturegit.SplitObjects) and loose keep refs under refs/jj/keep at both, made once
 // (removalRepository), into the clone of a workspace laid out as Location lays one out, plants the
 // redirect (fixturegit.Outside.Plant), whose place outside holds what git would read through it
 // and a file of each kind an operation touches — a packed-refs.new, a packed-refs.lock, an x.lock,
-// a tmp_pack_x and files that each hold the commit, as a loose ref does — and runs the operation
-// under fixturegit.OperationBound. It then asserts that the operation returned within that bound,
-// that every entry of the place outside is there as it was, by kind and content, and that no
-// entry was added there, and, for a read whose answers the row removes, that no answered path's
-// directory resolves outside the git directory (removeAnswered). An operation may refuse the
-// redirect, pass over it or act on the path itself; any of those touches nothing outside.
+// a tmp_pack_x and files that each hold the loose commit, as a loose ref does — and runs the
+// operation under fixturegit.OperationBound, with the fifo the redirect planted, inside the
+// repository or outside it, given both ends once that bound has passed. It then asserts that the
+// operation returned within that bound, that every entry of the place outside is there as it was,
+// by kind and content, and that no entry was added there, and, for a read whose answers the row
+// removes, that no answered path's directory resolves outside the git directory (removeAnswered).
+// An operation may refuse the redirect, pass over it or act on the path itself; any of those
+// touches nothing outside.
 func TestEachRemovalFollowsNoLink(t *testing.T) {
 	t.Parallel()
-	template, commit := removalRepository(t)
-	outside := fixturegit.Outside{Commit: commit, Tables: fixturegit.ReftableTables(t)}
+	template, objects := removalRepository(t)
+	outside := fixturegit.Outside{Objects: objects, Tables: fixturegit.ReftableTables(t)}
 	operations := []struct {
 		name string
 		run  func(t *testing.T, ws Workspace, gitDir string)
@@ -95,7 +104,7 @@ func TestEachRemovalFollowsNoLink(t *testing.T) {
 						planted := outside.Plant(t, gitDir, path, redirect)
 						before := fixturegit.Snapshot(t, planted.Outside)
 						what := operation.name + " over " + path.Label() + " (" + path.Source + "), " + redirect.String() + ","
-						fixturegit.ReturnsWithin(t, planted.Path, what, func() { operation.run(t, ws, gitDir) })
+						fixturegit.ReturnsWithin(t, planted.FIFO, what, func() { operation.run(t, ws, gitDir) })
 						fixturegit.RequireUnchanged(t, what, planted.Outside, before)
 					})
 				}
@@ -105,23 +114,24 @@ func TestEachRemovalFollowsNoLink(t *testing.T) {
 }
 
 // removalRepository is a real git repository with one commit and three loose refs under
-// refs/jj/keep at it, k0 to k2, as jj writes them, and an objects/pack, where a partial pack is
-// left: its git directory, which each row copies, and the commit.
-func removalRepository(t *testing.T) (string, string) {
+// refs/jj/keep at it, k0 to k2, as jj writes them, its objects then split (fixturegit.SplitObjects)
+// into one pack holding that commit, with a multi-pack-index, and one loose commit on top of it,
+// which a fourth loose keep ref, l0, names: its git directory, which each row copies, and the
+// split objects. The split leaves an objects/pack, where a partial pack is left.
+func removalRepository(t *testing.T) (string, fixturegit.Objects) {
 	t.Helper()
 	repository := filepath.Join(t.TempDir(), "repository")
 	setup := fixturegit.Isolated(t, t.TempDir())
 	setup.Run(filepath.Dir(repository), fixturegit.InitWorkTree(repository, "main")...)
 	setup.Run(repository, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "base")
-	commit := setup.Run(repository, "git", "rev-parse", "HEAD")
+	base := setup.Run(repository, "git", "rev-parse", "HEAD")
 	for i := range 3 {
-		setup.Run(repository, "git", "update-ref", "refs/jj/keep/k"+strconv.Itoa(i), commit)
+		setup.Run(repository, "git", "update-ref", "refs/jj/keep/k"+strconv.Itoa(i), base)
 	}
 	gitDir := filepath.Join(repository, ".git")
-	if err := os.MkdirAll(filepath.Join(gitDir, "objects", "pack"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return gitDir, commit
+	objects := fixturegit.SplitObjects(setup, gitDir, base)
+	setup.Run(repository, "git", "update-ref", "refs/jj/keep/l0", objects.Loose)
+	return gitDir, objects
 }
 
 // removeAnswered removes each of paths, as the launcher's decide removes what its read answered,
