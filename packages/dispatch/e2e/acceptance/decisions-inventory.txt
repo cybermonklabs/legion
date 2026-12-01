@@ -1844,6 +1844,7 @@ packages/claude-envoy/codex/README.md	no
 packages/contracts/AGENTS.md	no
 packages/contracts/README.md	no
 packages/contracts/fixtures/classification/README.md	no
+packages/daemon/internal/notify/testdata/publish/README.md	no
 packages/daemon/internal/prompts/code_precedence_test.go	no
 packages/daemon/internal/prompts/common_part_test.go	no
 packages/daemon/internal/prompts/controller_test.go	no
