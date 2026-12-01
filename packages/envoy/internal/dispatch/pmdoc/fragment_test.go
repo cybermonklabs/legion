@@ -175,6 +175,25 @@ func TestACutReadsABackslashBeforeADelimiterAsCommonMarkDoes(t *testing.T) {
 	balanced(t, "a\\\\*b c", "a\\\\b c")
 }
 
+// The balancer's removals can draw as code what the cut did not, through what the display read
+// reads and the balancer does not, so where the balanced text's display read draws as code a text
+// the cut's own does not, the cut comes back as it stands. Without its last backtick "```a`"
+// opens a fenced code block at the text's start. In the second the literal URL holds the backticks
+// after it, so the cut draws no code, and the mend of the link's tail takes the URL out, which
+// leaves the double backticks opening a code span. In the third the mend of the `[` leaves the
+// backslash right before a backtick, which it then escapes, so the code span opens one backtick
+// later and reads `y-z` where the cut's reads "y-z`x ".
+func TestABalancedCutThatWouldDrawNewCodeComesBackAsItWasCut(t *testing.T) {
+	t.Parallel()
+	for _, fragment := range []string{
+		"```a`",
+		"see](https://x.io/p)``CORE-1`b ``",
+		"CORE-1\\[``y-z`x ``",
+	} {
+		balanced(t, fragment, fragment)
+	}
+}
+
 // The sentinels ts_headline writes around what a search matched (search.go's markStart and
 // markEnd), and CORE-1 as it marks a search for CORE-1: word by word (webMarkedCore1).
 const (

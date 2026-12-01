@@ -27,10 +27,12 @@ var (
 // is a search hit's ts_headline snippet (the 24 words around the match), widened back to the
 // source's own constructs (SearchSnippet). A cut can still land inside a mark, and the half it
 // leaves renders as its characters. The balancer below drops the delimiters that CommonMark would
-// have paired had the cut not happened, save where a removal would join two runs of backticks
-// (BalanceCutMarkdown), and nothing else: a run the parser would read as literal text anyway
-// (`Use ** for bold`, `2 * 3`, `snake_case`) is the author's and stays, and nothing inside a code
-// span or a tag (cutSpans) is ever a delimiter or a link's syntax.
+// have paired had the cut not happened, save where a removal would take a byte of a tag that is no
+// cut link's destination or join two runs of backticks (BalanceCutMarkdown), and nothing else: a
+// run the parser would read as literal text anyway (`Use ** for bold`, `2 * 3`, `snake_case`) is
+// the author's and stays, and nothing inside a code span or a tag (cutSpans) is ever a delimiter
+// or a link's syntax. Where the balanced text's display read would draw as code a text the cut's
+// own does not, the cut comes back as it stands.
 //
 // This began as the port of the browser's own balancer, which the palette ran on a snippet
 // before the server read one. That reading is gone from the browser with the rest of its
@@ -78,6 +80,9 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // The headline is found by the text ts_headline writes for the source: the source's own, but for
 // each tag its parser reads, which it writes as one space (placeTaggedHeadline), so
 // "zqai <img src=x> kept", which comes back as "zqai   kept" for zqai, is set back with its tag.
+// No headline holds a byte of a tag, so where the first place the source holds the headline's text
+// takes a byte of one, as it does where a comment holds a copy of the words after it, that is no
+// place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
 func SearchSnippet(headline, source, start, stop string) string {
 	plain := strings.NewReplacer(start, "", stop, "").Replace(headline)
 	at := -1
@@ -85,6 +90,10 @@ func SearchSnippet(headline, source, start, stop string) string {
 		at = strings.Index(source, plain)
 	}
 	end := at + len(plain)
+	if at >= 0 && strings.IndexByte(source[:end], '<') >= 0 &&
+		slices.ContainsFunc(headlineTags(source), func(tag headlineTag) bool { return takesTag(tag, at, end) }) {
+		at = -1
+	}
 	if at < 0 {
 		if placed, from, to, ok := placeTaggedHeadline(headline, plain, source, start, stop); ok {
 			headline, at, end = placed, from, to
@@ -260,10 +269,24 @@ func countWords(text string) int {
 // byte but one that a mended link holds whole in its destination.
 //
 // The balancer only takes bytes out, and each removal it makes - a leftover, a link's syntax and
-// destination, a run of backticks - keeps one rule: it is made only where the byte kept before it
-// and the byte kept after it are not both backticks. Two runs of backticks set side by side are
-// one run, which closes neither code span they stood between and pairs as neither did, so no
-// removal joins two. Removals that stand side by side are one removal to the rule.
+// destination, a run of backticks - keeps two rules. It takes no byte of a tag the text-search
+// parser reads in the text (headlineTags), whatever code span the tag starts in, but for a tag a
+// mended link's destination holds whole, which is that destination: the pairing reads a code span
+// first (cutSpans), so a tag whose `<` stands inside one is no span to it, but ts_headline wrote
+// that tag as a space all the same and SearchSnippet set it back as the source has it. And it is
+// made only where the byte kept before it and the byte kept after it are not both backticks. Two
+// runs of backticks set side by side are one run, which closes neither code span they stood
+// between and pairs as neither did, so no removal joins two. Removals that stand side by side are
+// one removal to that rule.
+//
+// Where the balanced text is not fragment, it is read as a reader is shown it (ReadForDisplay with
+// DisplayLatest), and where it draws as code - a text an inline code mark marks, or a code block's
+// text - a text that fragment's own read does not draw as code, fragment comes back as it stands;
+// fragment is read only where the balanced text draws some code. A removal can draw code through
+// what the display read reads and the balancer does not: "```a`" without its last backtick opens
+// a fenced code block; a literal URL can hold the backticks after it, and the mend of a link's tail
+// takes the URL out; the mend of a `[` can leave the backslash before it right before a backtick,
+// which it then escapes (TestABalancedCutThatWouldDrawNewCodeComesBackAsItWasCut).
 func BalanceCutMarkdown(fragment string) string {
 	text := mendCutLink(fragment, cutOpenLinkDestination)
 	text = mendCutLink(text, cutOpenLinkText)
@@ -334,7 +357,47 @@ func BalanceCutMarkdown(fragment string) string {
 		}
 		removals = slices.Insert(removals, at, cutRemoval{start: start, stop: stop})
 	}
-	return withoutRemovals(text, removals)
+	balanced := withoutRemovals(text, outsideTags(text, removals))
+	if balanced == fragment || !drawsNewCode(balanced, fragment) {
+		return balanced
+	}
+	return fragment
+}
+
+// drawsNewCode reports whether the display read of balanced (ReadForDisplay) draws as code a text
+// that the display read of fragment does not draw as code. fragment is read only where balanced
+// draws some code.
+func drawsNewCode(balanced, fragment string) bool {
+	drawn := displayCodeTexts(balanced)
+	if len(drawn) == 0 {
+		return false
+	}
+	held := make(map[string]bool)
+	for _, code := range displayCodeTexts(fragment) {
+		held[code] = true
+	}
+	for _, code := range drawn {
+		if !held[code] {
+			return true
+		}
+	}
+	return false
+}
+
+// displayCodeTexts is every text the display read of markdown draws as code, in document order:
+// each text an inline code mark marks, and each code block's text.
+func displayCodeTexts(markdown string) []string {
+	var codes []string
+	Walk(ReadForDisplay(markdown, DisplayLatest), func(node *Node) bool {
+		switch {
+		case node.Type == "code_block":
+			codes = append(codes, TextContent(node))
+		case node.Type == "text" && HasMark(node, "inlineCode"):
+			codes = append(codes, node.Text)
+		}
+		return true
+	})
+	return codes
 }
 
 // mendCutLink is text with the cut link that link, one of the three patterns, matches mended to
@@ -342,12 +405,14 @@ func BalanceCutMarkdown(fragment string) string {
 // matches once at most. The mend drops the match outside its first group: the link's syntax, which
 // is the `[` that opens the match, the `](` after the first group and the `)` that closes a closed
 // link's tail, and the destination between. It is no mend, and text comes back as it is, where it
-// would join two runs of backticks (BalanceCutMarkdown's rule), or where a span of text (cutSpans)
-// holds a byte of that syntax, which is then the span's, or crosses an edge of the match: starts
-// before the match and ends inside it, or starts inside it and ends past it. A span the match
-// holds whole with none of that syntax is fine: one the words hold stays with them, and one the
-// destination holds is the destination's, as `<a.md>` right after `](` is a link's destination to
-// CommonMark, and goes with the rest.
+// would break one of BalanceCutMarkdown's two rules: where a byte it drops is a byte of a tag the
+// text-search parser reads (headlineTags) that the destination does not hold whole, or where it
+// would join two runs of backticks. Nor is it one where a span of text (cutSpans) holds a byte of
+// that syntax, which is then the span's, or crosses an edge of the match: starts before the match
+// and ends inside it, or starts inside it and ends past it. A span or a tag the match holds whole
+// with none of that syntax is fine: one the words hold stays with them, and one the destination
+// holds is the destination's, as `<a.md>` right after `](` is a link's destination to CommonMark,
+// and goes with the rest.
 func mendCutLink(text string, link *regexp.Regexp) string {
 	match := link.FindStringSubmatchIndex(text)
 	if match == nil {
@@ -362,16 +427,26 @@ func mendCutLink(text string, link *regexp.Regexp) string {
 	} else if joinsBackticks(text, start, words) || joinsBackticks(text, wordsEnd, end) {
 		return text
 	}
-	// The offsets of the link syntax the mend drops, -1 where the pattern has none.
+	// The offsets of the link syntax the mend drops, -1 where the pattern has none, and the
+	// destination [destination, destinationEnd) between, empty where it has none.
 	syntax := [...]int{-1, -1, -1, -1}
+	destination, destinationEnd := end, end
 	if words > start {
 		syntax[0] = start // the `[`
 	}
 	if wordsEnd < end {
 		syntax[1], syntax[2] = wordsEnd, wordsEnd+1 // the `](`
+		destination = wordsEnd + 2
 		// No destination holds a `)`, so a match ending in one is a closed link's tail.
 		if text[end-1] == ')' {
 			syntax[3] = end - 1
+			destinationEnd = end - 1
+		}
+	}
+	for _, tag := range headlineTags(text) {
+		if (takesTag(tag, start, words) || takesTag(tag, wordsEnd, end)) &&
+			(tag.start < destination || tag.end > destinationEnd) {
+			return text
 		}
 	}
 	for _, span := range cutSpans(text) {
@@ -393,6 +468,32 @@ func mendCutLink(text string, link *regexp.Regexp) string {
 // cutRemoval is a range [start, stop) of a fragment the balancer takes out.
 type cutRemoval struct {
 	start, stop int
+}
+
+// takesTag reports whether taking [start, stop) out of a text takes a byte of tag.
+func takesTag(tag headlineTag, start, stop int) bool {
+	return start < stop && tag.start < stop && start < tag.end
+}
+
+// outsideTags is removals, which are in text order and disjoint, without each one that takes a byte
+// of a tag the text-search parser reads in text (headlineTags), which are in text order too.
+func outsideTags(text string, removals []cutRemoval) []cutRemoval {
+	if len(removals) == 0 {
+		return removals
+	}
+	tags := headlineTags(text)
+	kept := removals[:0]
+	// tag is the first tag that ends past the start of the removal the walk is at.
+	tag := 0
+	for _, removal := range removals {
+		for tag < len(tags) && tags[tag].end <= removal.start {
+			tag++
+		}
+		if tag == len(tags) || !takesTag(tags[tag], removal.start, removal.stop) {
+			kept = append(kept, removal)
+		}
+	}
+	return kept
 }
 
 // cutLeftovers is the characters of every run the pairing left over, in text order. The unmatched

@@ -182,6 +182,35 @@ func TestASearchSnippetTheTagsCannotPlaceIsReadAlone(t *testing.T) {
 	}
 }
 
+// ts_headline writes each tag of its source as a space, so no headline holds a byte of a tag, and
+// a place in the source that holds the headline's text and a byte of a tag is no place it read the
+// headline at: the headline is set back where the text ts_headline writes holds it. In the first
+// source the one word a window of it holds stands inside the tag `</a>` before it stands as a
+// word; in the second a comment holds a copy of the words after it, and the window is the first 24
+// of those words. Each headline is the window's words as the view writes them, with the match
+// marked; set back at the first place the source holds their text, the snippet was a tag's bytes.
+func TestASearchSnippetIsNoPlaceInsideATag(t *testing.T) {
+	t.Parallel()
+	prose := "zqai kept beta gamma delta epsilon one two three four five six seven eight nine ten " +
+		"eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen"
+	for _, test := range []struct{ source, headline, want string }{
+		{
+			source:   "</a> a" + strings.Repeat(" w", SearchSnippetWords),
+			headline: snippetStart + "a" + snippetStop,
+			want:     snippetStart + "a" + snippetStop,
+		},
+		{
+			source:   "<!--" + prose + " nineteen twenty--> " + prose + " nineteen twenty",
+			headline: snippetStart + strings.Replace(prose, "zqai", "zqai"+snippetStop, 1),
+			want:     snippetStart + strings.Replace(prose, "zqai", "zqai"+snippetStop, 1),
+		},
+	} {
+		if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != test.want {
+			t.Errorf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
+		}
+	}
+}
+
 // A tag is set back as the parser of Dispatch's own database reads it.
 // infra/gcp/dispatch_cloud.go declares the `dispatch` database with no charset or collation, and
 // Cloud SQL gives such a database character set UTF8 and collation en_US.UTF8 ("Create and
@@ -344,6 +373,25 @@ func TestACutReadsACodeSpanThatStartsBeforeATagAsCode(t *testing.T) {
 	if got := cutSpans(text); !slices.Equal(got, want) {
 		t.Errorf("cutSpans(%q) = %+v, want %+v", text, got, want)
 	}
+}
+
+// No removal the balancer makes takes a byte of a tag the text-search parser reads in the cut,
+// whatever code span the tag starts in. The pairing reads a code span first, so a tag whose `<`
+// stands inside one is no span to it (TestACutReadsACodeSpanThatStartsBeforeATagAsCode), and what
+// the tag holds past the code span is text it reads; but ts_headline wrote the whole tag as a space
+// and SearchSnippet set it back as the source has it. In each fragment below the parser reads one
+// comment from the `<!--` inside the first code span to the `-->` at the end, and it holds what
+// the balancer would take out: a leftover, a run of backticks that opens a code span the cut took
+// the closer of, and a link's `[`.
+func TestNoRemovalTakesAByteOfATagThatStartsInACodeSpan(t *testing.T) {
+	t.Parallel()
+	// The `~~` after c pairs with nothing and is the comment's, so it stays; the `***` before y is
+	// no tag's and goes.
+	balanced(t, "`<!--` c~~ --> ***y", "`<!--` c~~ --> y")
+	// The last backtick has no closer and no prose after it.
+	balanced(t, "`<!--` a `b -->", "`<!--` a `b -->")
+	// The `[` opens a link whose text the cut left open.
+	balanced(t, "`<!--` read [the docs -->", "`<!--` read [the docs -->")
 }
 
 // CommonMark reads `<a.md>` right after `](` as the link's destination in pointy brackets, so a
