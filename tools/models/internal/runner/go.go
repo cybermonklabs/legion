@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
@@ -77,8 +78,8 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 					var output bytes.Buffer
 					local.Stdout = &output
 					row, err := local.checkGo(ctx, m, m.GoTests[i], exe, depth, fuzz)
-					if interrupted := interruptErr(ctx); interrupted != nil {
-						err = interrupted
+					if interrupted := interruptErr(ctx); interrupted != nil && (err != nil || row.Verdict.Status == verdict.NoResult) {
+						err = interrupted // The interrupt cut this check short; a decided one keeps its row.
 					}
 					results[i] = result{row, local.results.GoEvents, output.String(), err}
 				}
@@ -86,10 +87,12 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 		})
 	}
 	workers.Wait()
+	var interrupted error
 	for i, test := range m.GoTests {
 		result := results[i]
 		if result.err != nil {
-			return result.err
+			interrupted = cmp.Or(interrupted, result.err)
+			continue // Leave out the check the interrupt cut short, and each one it stopped from starting.
 		}
 		if result.row.Model == "" {
 			continue
@@ -115,7 +118,7 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 			}
 		}
 	}
-	return nil
+	return interrupted
 }
 
 func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.GoTest, exe string, depth manifest.Depth, fuzzStage bool) (report.Row, error) {
