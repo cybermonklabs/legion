@@ -144,6 +144,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		VerdictAppID:  verdict,
 		Logger:        slog.Default(),
 		Pace:          cireconcile.RequestPace,
+		PassTimeout:   interval,
 		Instance:      instance.get,
 		CIResults:     delivery.NewCIResults(database.Pool, github, renames),
 		Renames:       renames,
