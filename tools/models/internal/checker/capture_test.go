@@ -29,7 +29,9 @@ func TestCaptureMeasuresStartedProcesses(t *testing.T) {
 
 // A command with a Deadline stops then, and reports its Timeout, the bound the deadline closes; one
 // whose deadline has passed does not start. The bound here is an hour, so only the deadline can
-// stop the command before the test's own timeout.
+// stop the command before the test's own timeout. The child says it started before the deadline
+// ends it, and the deadline is 5s ahead, the time TestCaptureCancellationStopsLiveProcessGroup
+// gives a child to say so, so a loaded machine that starts the child late still starts it.
 func TestCaptureStopsACommandAtItsDeadline(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "ran")
@@ -38,9 +40,24 @@ func TestCaptureStopsACommandAtItsDeadline(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil || out.Code != -1 || out.Problem != "timed out after 3600s" || out.Timeout != time.Hour || !out.Started.IsZero() {
 		t.Fatalf("a passed deadline: %+v (ran: %t)", out, err == nil)
 	}
-	out = Capture(t.Context(), Command{Args: script, Timeout: time.Hour, Deadline: time.Now().Add(200 * time.Millisecond)})
-	if out.Problem != "timed out after 3600s" || out.Timeout != time.Hour || !out.TimedOut() || out.Started.IsZero() {
-		t.Fatalf("a deadline ahead: %+v", out)
+	result := make(chan Output, 1)
+	go func() {
+		result <- Capture(t.Context(), Command{Args: script, Timeout: time.Hour, Deadline: time.Now().Add(5 * time.Second)})
+	}()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break // The child runs; only its deadline can end it.
+		}
+		select {
+		case out := <-result:
+			t.Fatalf("the command ended before its child said it started: %+v", out)
+		case <-tick.C:
+		}
+	}
+	if out := <-result; out.Problem != "timed out after 3600s" || out.Timeout != time.Hour || !out.TimedOut() || out.Started.IsZero() {
+		t.Fatalf("a deadline that ends a running child: %+v", out)
 	}
 }
 
