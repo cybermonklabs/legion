@@ -35,6 +35,7 @@ func runLinearRow(t *testing.T) {
 			runCountedLeaf(t, row, leaf)
 		})
 	}
+	runTimedRow(t, row)
 }
 
 // linearReading records each leaf's own builder size and its measured bounds.
