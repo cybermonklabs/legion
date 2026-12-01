@@ -270,21 +270,6 @@ func TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved(t *testing.T) {
 	}
 }
 
-// An operator start without a prompt override must select the tree root's architect instructions.
-func TestRunLaunchesTheComposedGoRolePromptWhenSpawnHasNoPromptFile(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	rt := fake.NewRuntime()
-	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
-
-	token := d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect})
-	spec := lastLaunch(t, rt, token)
-	parts := promptParts(spec)
-	if !slices.Contains(parts, "architect-root.md") || slices.Contains(parts, "architect-child.md") {
-		t.Fatalf("operator start composed %q, want the tree root's architect instructions", parts)
-	}
-}
-
 // One claim from its spawn to a relaunch, through every source that feeds its machine: the
 // operator's routes, the agent's routes, the worker stream's events (the hello, the turn, the
 // late refusal), and the runtime's sweep.

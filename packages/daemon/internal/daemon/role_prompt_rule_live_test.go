@@ -1,14 +1,8 @@
 //go:build e2e
 
-// The live proof that a role process is launched with the role prompt the daemon composed for its
-// role. Three roles of one tree each run a real pane: the tree's root architect, the planner of the
-// same issue, and the architect of a child of the root, a sub-architect. The prompt each pane's own
-// Oh My Pi was started with is the bytes of every part the composer gives that role, in the
-// composer's order, followed by a blank line and the addressing the launch carried, and nothing
-// after it (runtime.ComposePrompt, given no deployment or variant instructions by this rig). The
-// sub-architect's addressing names the root's architect as the architect above it
-// (addressingFragment, in specs.go). scripts/e2e/role-prompt-rule.sh builds this driver with
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
+// Three roles of one issue tree run real Oh My Pi processes. Send each a task and read the
+// request the model receives. Check its role guidance and whether the child's architect can
+// address the root's architect. scripts/e2e/role-prompt-rule.sh builds this driver with `-tags e2e`.
 //
 // Where this proof reads the prompt, and why it reads it there. It reads the prompt from what the
 // process itself was started with: the Oh My Pi process's own command line, /proc/<pid>/cmdline,
@@ -23,19 +17,8 @@
 // and appends the file's contents, and the launch writes that file before the process starts and
 // never while it runs (runtime.WriteSystemPrompt).
 //
-// What it holds that prompt against, and why. It holds no word of any prompt, so a sentence or a
-// heading of a part may change and the proof still passes. It holds each role's composition: the
-// parts of the composer's snapshot that prompts.Composer.Compose gives that role, in that order,
-// named by their paths below the state directory's prompts/ (composedParts, in
-// live_proof_test.go; at boot prompts.New writes roles/ from the role prompt parts the daemon
-// embeds). It reads the bytes of those parts from the snapshot once
-// the panes run. A part left out of a role's composition, or one added to it, fails the proof for
-// that role. A marker planted in the snapshot would need a write between the boot's New and the
-// launch's read of the parts, and this rig has no such moment: New rewrites every snapshot file
-// that does not hold its embedded bytes, and the boot relaunches the three seeded claims at once.
-// The unit tests of internal/prompts compose each role's parts (prompts_test.go's composition
-// table), but none of them starts a process, so none
-// says a role process was ever launched with them, and that is what this proof is for.
+// A separate snapshot from the driver's embedded prompts identifies each role's guidance.
+// This checks which artifact reaches the real process without pinning its words or filenames.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
 // own whole-daemon harness (startDaemonLogging) over the live-proof fixture (live_proof_test.go).
@@ -66,8 +49,10 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,14 +63,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -123,7 +111,8 @@ type rolePromptRuleLive struct {
 	// architect works it.
 	child string
 	// panes is each live claim's own model stand-in, the one thing its pane talks to.
-	panes map[claim.Token]*paneStandin
+	panes    map[claim.Token]*paneStandin
+	composer *prompts.Composer
 	// home and profile are the Oh My Pi home and profile every pane runs under.
 	home, profile string
 	// overlays is each claim's PI_CONFIG_FILES, in order.
@@ -134,17 +123,12 @@ type rolePromptRuleLive struct {
 }
 
 // ruleRole is one of the proof's three claims as the seed and the profile name it: the issue it
-// is on, the role, the provider name of the stand-in that role's pane talks to, and the name a
-// step gives it; and its composition.
+// is on, the role, the provider name of its stand-in and the name a step gives it.
 type ruleRole struct {
 	issue    string
 	role     claim.Role
 	provider string
 	name     string
-	// parts is the role's composition (composedParts): each part of the composer's snapshot that
-	// prompts.Composer.Compose gives the role, in its order, as a path below the state
-	// directory's prompts/ (snapshotDir).
-	parts []string
 }
 
 // launchedPrompt is one agent process's own system prompt, with the pid it was read from and the
@@ -155,13 +139,9 @@ type launchedPrompt struct {
 	prompt string
 }
 
-// TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive boots the daemon over three real
-// panes, reads the prompt each of those three processes was launched with, and holds that it is
-// the prompt the daemon composed for that role, so that every rule the role's prompt carries
-// reached the process. The planner's, the root architect's and the child's architect's prompts
-// are each the bytes of their own composition's parts, in order, followed by the addressing their
-// launch carried and nothing after it. The child's architect's addressing names the root's
-// architect as the architect above it.
+// TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive reads the model input of three
+// Oh My Pi processes. Each holds its own role guidance and address. The child architect's
+// address names the architect of the root.
 func TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -188,6 +168,7 @@ func newRolePromptRuleLive(t *testing.T) *rolePromptRuleLive {
 		issue:          proof.cfg.Project + "-1",
 		child:          proof.cfg.Project + "-2",
 		panes:          map[claim.Token]*paneStandin{},
+		composer:       roleProofComposer(t),
 		launched:       map[claim.Token]launchedPrompt{},
 	}
 	version, err := exec.Command(omp, "--version").Output()
@@ -218,18 +199,12 @@ func newRolePromptRuleLive(t *testing.T) *rolePromptRuleLive {
 	return r
 }
 
-// seededRoles is the three claims of the one tree that run a real pane, each with its
-// composition (composedParts). The issue is its own tree's root, so its architect claim is the
-// root architect's. The issue stands in planning, so the phase worker of that phase is the
-// planner. The child's issue is not its tree's root, so its architect claim is a sub-architect's.
+// seededRoles is the root's architect and planner, and the architect of its child.
 func (r *rolePromptRuleLive) seededRoles() []ruleRole {
 	return []ruleRole{
-		{issue: r.issue, role: claim.RoleArchitect, provider: ruleArchitectProvider, name: "root architect",
-			parts: composedParts[composedRole{claim.RoleArchitect, true}]},
-		{issue: r.issue, role: claim.RolePlanner, provider: rulePlannerProvider, name: "planner",
-			parts: composedParts[composedRole{claim.RolePlanner, false}]},
-		{issue: r.child, role: claim.RoleArchitect, provider: ruleSubArchitectProvider, name: "sub-architect",
-			parts: composedParts[composedRole{claim.RoleArchitect, false}]},
+		{issue: r.issue, role: claim.RoleArchitect, provider: ruleArchitectProvider, name: "root architect"},
+		{issue: r.issue, role: claim.RolePlanner, provider: rulePlannerProvider, name: "planner"},
+		{issue: r.child, role: claim.RoleArchitect, provider: ruleSubArchitectProvider, name: "sub-architect"},
 	}
 }
 
@@ -380,108 +355,80 @@ func (r *rolePromptRuleLive) subArchitectCarriesItsComposition() {
 	r.note("the %s's addressing names the root's architect as the architect above it at byte %d: %q", seeded.name, at+found, above)
 }
 
-// carriesItsComposition holds that the prompt the role's own Oh My Pi was launched with is the
-// role prompt the daemon composed for that role (runtime.ComposePrompt): from byte 0, the bytes
-// of each part of the role's composition as the composer's snapshot holds them, one after the
-// other in that order, the last with its trailing newlines dropped; then a blank line and the
-// addressing the role's launch carried, and nothing after it. It prints where each part stands,
-// and answers the byte at which the addressing begins.
-//
-// ComposePrompt puts only two things after the addressing: the launch's deployment instructions
-// and the instructions of each experiment arm it runs in. This rig gives a launch neither, so the
-// prompt's end is held exactly, and a launch that names either ends the proof naming the role and
-// the files it named.
-//
-// A part that is not where the composition puts it ends the proof naming the role, its pid, the
-// part, the byte it was looked for at, where its bytes stand instead, and the parts the launch
-// named, since that line is the whole evidence of a negative control's run.
+// carriesItsComposition identifies the guidance in the real process's prompt.
 func (r *rolePromptRuleLive) carriesItsComposition(seeded ruleRole) int {
 	t := r.t
 	t.Helper()
 	token := r.token(seeded.issue, seeded.role)
 	read, ok := r.launched[token]
 	if !ok {
-		t.Fatalf("step 1 read no command line for the %s (%s)", seeded.name, token)
+		t.Fatalf("no Oh My Pi process was read for %s", token)
 	}
-	launch := r.launchOf(token)
-	if launch.Prompt.DeploymentInstructionsPath != "" || len(launch.Prompt.VariantInstructionsPaths) > 0 {
-		t.Fatalf("the %s %s was launched with deployment instructions %q and variant instructions %v, which this rig gives no launch, so the end of its prompt is not the addressing this proof holds it to",
-			seeded.name, token, launch.Prompt.DeploymentInstructionsPath, launch.Prompt.VariantInstructionsPaths)
+	root := seeded.role == claim.RoleArchitect && seeded.issue == r.issue
+	guidance := roleProofText(t, r.composer, seeded.role, root)
+	addressing := r.launchOf(token).Prompt.Addressing
+	want := guidance + "\n\n" + addressing
+	if read.prompt != want {
+		t.Fatalf("%s (pid %d) started with the wrong role guidance or address", token, read.pid)
 	}
-	at := 0
-	for i, part := range seeded.parts {
-		body := r.snapshotPart(part)
-		if i == len(seeded.parts)-1 {
-			body = strings.TrimRight(body, "\n")
+	task := "Reply ready for the role guidance check: " + string(token)
+	status, _ := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
+		api.DeliverRequest{Task: task}, true)
+	if status != http.StatusOK {
+		t.Fatalf("deliver a task to %s: HTTP %d", token, status)
+	}
+	pane := r.panes[token]
+	testwait.Eventually(t, string(token)+" to send its task to the model", func() bool {
+		return pane.turnsHolding(task) > 0
+	})
+	pane.mu.Lock()
+	var body string
+	for _, turn := range pane.turnBodies {
+		if strings.Contains(turn, task) {
+			body = turn
+			break
 		}
-		if !strings.HasPrefix(read.prompt[at:], body) {
-			elsewhere := "its bytes stand nowhere in that prompt"
-			if found := strings.Index(read.prompt, body); found >= 0 {
-				elsewhere = fmt.Sprintf("its bytes stand at byte %d instead", found)
-			}
-			t.Fatalf("the %s %s ran Oh My Pi as pid %d, launched with a prompt of %d bytes that does not hold part %d of %d of its composition, %s (%d bytes), at byte %d, where the parts before it end; %s; its launch named %v",
-				seeded.name, token, read.pid, len(read.prompt), i+1, len(seeded.parts), part, len(body), at, elsewhere,
-				r.snapshotNames(launch.Prompt.RolePromptPaths))
-		}
-		r.note("part %d of %d of the %s's composition, %s, is bytes %d to %d of the prompt %s's own Oh My Pi (pid %d) was launched with",
-			i+1, len(seeded.parts), seeded.name, part, at, at+len(body), token, read.pid)
-		at += len(body)
 	}
-	end := "\n\n" + launch.Prompt.Addressing
-	if tail := read.prompt[at:]; tail != end {
-		if strings.HasPrefix(tail, end) {
-			t.Fatalf("the %s %s ran Oh My Pi as pid %d, launched with a prompt whose addressing, the one its launch carried, ends at byte %d and is followed by %d bytes its launch named no file for: %s",
-				seeded.name, token, read.pid, at+len(end), len(tail)-len(end), promptShown(tail[len(end):]))
-		}
-		t.Fatalf("the %s %s ran Oh My Pi as pid %d, launched with a prompt whose composition ends at byte %d and is not followed by a blank line and the addressing its launch carried; there it holds %s",
-			seeded.name, token, read.pid, at, promptShown(tail))
+	pane.mu.Unlock()
+	var request struct {
+		System []struct{ Text string } `json:"system"`
 	}
-	r.note("the %s's composition, %d parts and %d bytes, is followed by a blank line and the %d bytes of addressing its launch carried, which end the prompt",
-		seeded.name, len(seeded.parts), at, len(launch.Prompt.Addressing))
-	return at + len("\n\n")
+	if err := json.Unmarshal([]byte(body), &request); err != nil {
+		t.Fatalf("decode the request of %s: %v", token, err)
+	}
+	for _, block := range request.System {
+		if strings.Contains(block.Text, addressing) {
+			r.note("%s received its %d-byte role guidance and sent its address with a task to the model", token, len(guidance))
+			return len(guidance) + len("\n\n")
+		}
+	}
+	t.Fatalf("%s (pid %d) sent a task without its assigned address in the model request", token, read.pid)
+	return 0
 }
 
-// ---- what a step reads --------------------------------------------------------------------------
-
-// snapshotDir is the composer's snapshot below the daemon's state directory: prompts.New writes
-// roles/ from the role prompt parts the daemon embeds at boot, and a launch's composition names
-// files of it (prompts.Composer.Compose).
-func (r *rolePromptRuleLive) snapshotDir() string {
-	return filepath.Join(r.cfg.StateDir, "prompts")
-}
-
-// snapshotPart is the bytes of one part of the composer's snapshot, named by its path below
-// snapshotDir. A part that cannot be read, and an empty one, end the proof: an empty part stands
-// in every prompt, so finding it would show nothing.
-func (r *rolePromptRuleLive) snapshotPart(part string) string {
-	t := r.t
+func roleProofComposer(t *testing.T) *prompts.Composer {
 	t.Helper()
-	path := filepath.Join(r.snapshotDir(), part)
-	body, err := os.ReadFile(path)
+	c, err := prompts.New(t.TempDir())
 	if err != nil {
-		t.Fatalf("read the composer's %s, the part the proof holds a composition to: %v", path, err)
+		t.Fatalf("prepare the embedded prompt snapshot: %v", err)
 	}
-	if len(body) == 0 {
-		t.Fatalf("the composer's %s is empty, so finding it in a prompt would show nothing", path)
-	}
-	return string(body)
+	return c
 }
 
-// snapshotNames is each path as a failure names it: below snapshotDir when it is there, else
-// whole.
-func (r *rolePromptRuleLive) snapshotNames(paths []string) []string {
-	names := make([]string, 0, len(paths))
-	for _, path := range paths {
-		if rel, err := filepath.Rel(r.snapshotDir(), path); err == nil && !strings.HasPrefix(rel, "..") {
-			path = rel
-		}
-		names = append(names, path)
+func roleProofText(t *testing.T, c *prompts.Composer, role claim.Role, root bool) string {
+	t.Helper()
+	parts, err := c.Compose(role, root)
+	if err != nil {
+		t.Fatalf("compose guidance for %s (root %t): %v", role, root, err)
 	}
-	return names
+	text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths})
+	if err != nil || strings.TrimSpace(text) == "" {
+		t.Fatalf("read embedded guidance for %s (root %t): %v", role, root, err)
+	}
+	return text
 }
 
-// launchOf is the spec of the claim's latest launch, the one its live pane was started from: the
-// addressing it carried, and the role prompt files it named, which a failure prints.
+// launchOf reads the address the daemon assigned to the claim's latest launch.
 func (r *rolePromptRuleLive) launchOf(token claim.Token) runtime.SpawnSpec {
 	r.t.Helper()
 	launches := r.rt.LaunchesOf(token)

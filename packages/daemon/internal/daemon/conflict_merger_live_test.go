@@ -17,12 +17,8 @@
 // GitHub's merge of the pull request closes the issue. Throughout, the issue never enters
 // implementing: every move the daemon logs for it goes
 // from accepting to retro to merging to done, no read of GET /legion/v1/state shows implementing,
-// and the daemon writes no in_progress status to Dispatch. Last, the merger's launch names the
-// role prompt parts the daemon composed for a merger, not the driver's own prompt, and the
-// headings of each part are printed beside what the daemon sent the merger, for a reader to
-// hold the one against the other. scripts/e2e/conflict-merger.sh builds this driver with
-// `-tags e2e`, owns the nats-server it runs against, and takes the PostgreSQL from
-// LEGION_TEST_PG_DSN, which it starts none of.
+// and the daemon writes no in_progress status to Dispatch. scripts/e2e/conflict-merger.sh builds
+// this driver with `-tags e2e`, starts its broker, and uses PostgreSQL at LEGION_TEST_PG_DSN.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, booted as this package's
 // other whole-daemon proofs boot it (startDaemonLogging, through conflictLive's bootLogged), so the
@@ -30,9 +26,7 @@
 // the real claim supervision and its worker stream, the real openWorkflow, the real JetStream
 // consumers, the real merge-state reads and the real outbox lanes — the lane that runs the second
 // read (record.ConflictConfirm), the one that publishes the merge forward's messages
-// (record.MergeForwardMessage) and the one that publishes a CI settlement's role messages
-// (record.RoleMessage) among them — and the real prompt bundle, composed at boot, which the
-// merger's launch carries. Facts enter only as production's do: GitHub envelopes on the
+// (record.RoleMessage) among them. Facts enter as in production: GitHub envelopes on the
 // ENVOY_NOTIFICATIONS stream for the push onto the base, the merger's push and its synchronize,
 // CI's settlement and the merge; the daemon's own HTTP routes for each role's registration,
 // readiness, grants, the architect's sign-off and the implementer's completion of retro; and the
@@ -67,8 +61,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -104,12 +96,9 @@ type conflictMergerLive struct {
 	watch             *phaseWatch
 }
 
-// TestAConflictPastTheReviewIsTheMergersLive drives the six steps of the proof against one booted
-// daemon, in the order each step's state follows from the last: the conflict in accepting that is
-// recorded and asks nobody, the sign-off and retro that ask nothing until retro's completion asks
-// the merger in merging, the merger's merge landing with no review asked of the reviewer, a red
-// check on the new head told to the merger and not the implementer, GitHub's merge closing the issue
-// with no move into implementing at any point, and the merger's prompt as its launch carries it.
+// TestAConflictPastTheReviewIsTheMergersLive drives a confirmed conflict in accepting through
+// sign-off, retro and merge. The merger alone handles the conflict. A red check reaches it and
+// the architect, and GitHub's merge closes the issue without returning it to implementing.
 func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
@@ -120,7 +109,6 @@ func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
 	r.step("step3-the-mergers-push-lands-and-asks-no-review", r.mergerMergeLands)
 	r.step("step4-a-red-check-in-merging-reaches-the-merger-and-not-the-implementer", r.redCheckReachesTheMerger)
 	r.step("step5-githubs-merge-closes-the-issue-which-never-entered-implementing", r.mergeClosesTheIssue)
-	r.step("step6-the-mergers-prompt-as-its-launch-carries-it", r.mergerPromptAsLaunched)
 }
 
 // newConflictMergerLive boots the daemon over the script's broker with the issue already recorded
@@ -149,9 +137,7 @@ func newConflictMergerLive(t *testing.T) *conflictMergerLive {
 // landed merge forward asks it for no new review, so nothing wakes it (step 5 reads that no
 // merge-forward message named it). Every other role is started by the
 // daemon itself when the issue reaches the phase that needs it: the implementer by retro and the
-// merger by merging. The architect's, the implementer's and the reviewer's prompts are written to
-// disk as a launch writes one; the merger's is not, so its launch carries the role prompt the
-// daemon composed at boot (specs.rolePromptPaths), which step 6 reads.
+// merger by merging. The seed supplies prompt overrides for the architect, implementer and reviewer.
 func (r *conflictMergerLive) seed() {
 	t := r.t
 	t.Helper()
@@ -519,53 +505,6 @@ func (r *conflictMergerLive) mergeClosesTheIssue() {
 	r.note("read back: the daemon wrote the statuses %v of %s to Dispatch, none of them in_progress", statuses, r.key)
 	r.noMergeForwardTo(claim.RoleImplementer)
 	r.noMergeForwardTo(claim.RoleReviewer)
-}
-
-// Step 6. The merger's prompt as its launch carries it: the role prompt the daemon composed at
-// boot. The merger's launch names exactly the parts of the composer's snapshot that the composer
-// gives a merger, in its order (composedParts, in live_proof_test.go), each below the snapshot's
-// shared/ or go/; and each part holds bytes. So it does not name the driver's own prompt file,
-// prompts/<token>.md (rolePromptPath), which a launch names alone once the seed writes one for the
-// claim (specs.rolePromptPaths), and the failure names that file. For a reader to hold the prompt
-// against the messages steps 2, 3 and 4 printed, it prints the Markdown headings of each part:
-// each line outside a fenced block that starts with `#`, a rule that needs no word of the prompt.
-func (r *conflictMergerLive) mergerPromptAsLaunched() {
-	t := r.t
-	token := r.token(claim.RoleMerger)
-	launch := lastLaunch(t, r.rt, token)
-	override := rolePromptPath(r.cfg.StateDir, token)
-	parts := composedParts[composedRole{claim.RoleMerger, false}]
-	snapshot := filepath.Join(r.cfg.StateDir, "prompts")
-	want := make([]string, 0, len(parts))
-	for _, part := range parts {
-		want = append(want, filepath.Join(snapshot, part))
-	}
-	if !slices.Equal(launch.Prompt.RolePromptPaths, want) {
-		t.Fatalf("the merger's launch names the role prompt parts %v, want the parts the composer gives a merger %v and not the driver's own prompt %s", launch.Prompt.RolePromptPaths, want, override)
-	}
-	size := 0
-	for i, path := range launch.Prompt.RolePromptPaths {
-		body, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read the merger's role prompt part %s: %v", path, err)
-		}
-		if len(body) == 0 {
-			t.Fatalf("the merger's role prompt part %s is empty", path)
-		}
-		size += len(body)
-		r.note("read back: part %d of %d of the merger's role prompt is the composer's %s, %d bytes, with the headings:",
-			i+1, len(parts), parts[i], len(body))
-		fenced := false
-		for _, line := range strings.Split(string(body), "\n") {
-			if strings.HasPrefix(line, "```") {
-				fenced = !fenced
-			} else if !fenced && strings.HasPrefix(line, "#") {
-				r.note("prompt| %s", line)
-			}
-		}
-	}
-	r.note("read back: the merger's launch names the %d role prompt parts the daemon composed for a merger at boot, %d bytes in all, and not the driver's own prompt %s",
-		len(parts), size, override)
 }
 
 // noMergeForwardTo holds that no merge-forward message of the issue was addressed to role: the

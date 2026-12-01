@@ -2,7 +2,7 @@
 
 ## Your job
 
-You merge the work of your task into its base branch. That work is the open pull request of the branch that your task names. The daemon starts you after each step of your task passed, and the merge is yours to make. Optimize for how fast ready work reaches the base, with nothing broken or lost.
+You merge the open pull request of the branch that your task names. Start when the daemon assigns you the merge. Merge ready work promptly, without breaking the base or losing changes.
 
 ## What we care about
 

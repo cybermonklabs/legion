@@ -12,10 +12,8 @@
 # reviewer is asked for no new review. A required check
 # that settles red on the new head is told to the merger and the architect, not to the
 # implementer, and GitHub's merge closes the issue. No read of the state shows the issue in
-# implementing, and the daemon writes no in_progress status. Last, the merger's launch names the
-# role prompt parts the daemon composed for a merger and not the driver's own prompt, and the
-# headings of each part are printed beside the daemon's messages. The whole daemon is booted by
-# the function `legion start` calls, over a real PostgreSQL and a real nats-server, and driven only
+# implementing, and the daemon writes no in_progress status. The test boots the function
+# `legion start` calls, over a real PostgreSQL and a real nats-server, and drives it only
 # through GitHub envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP routes and its
 # worker stream, which the driver speaks as `legion worker-shim` does; every step is read back from
 # GET /legion/v1/state, from the operator's claim listing, from what the daemon published to the

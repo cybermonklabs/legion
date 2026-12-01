@@ -66,12 +66,8 @@ type composedRole struct {
 	root bool
 }
 
-// composedParts is, for each role a live proof holds a launch's role prompt to, the parts of the
-// composer's snapshot that prompts.Composer.Compose gives that role, in its order, as paths below
-// the state directory's prompts/: at boot prompts.New writes roles/ from the role prompt parts the
-// daemon embeds. It is this package's one copy of the composer's lists.
-// role_prompt_rule_live_test.go reads its three roles from it, and conflict_merger_live_test.go its
-// merger; the unit tests of internal/prompts hold the composer to their own.
+// composedParts is the fragment order of the historical flat prompt layout. The approved
+// version proof uses it only for its frozen base arm, not for current launches.
 var composedParts = map[composedRole][]string{
 	{claim.RoleArchitect, true}:  {"roles/architect.md", "roles/architect-root.md", "roles/pod.md", "roles/common.md"},
 	{claim.RoleArchitect, false}: {"roles/architect.md", "roles/architect-child.md", "roles/pod.md", "roles/common.md"},

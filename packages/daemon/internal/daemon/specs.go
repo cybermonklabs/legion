@@ -786,8 +786,7 @@ func RepositoriesSentence(owners []string) string {
 // order it gates them, each in backticks, which is the "Design gate steps" line the shared role
 // prompts read. A deployment that gates no step is told so by name, since a line that named
 // nothing would read as a line the daemon failed to fill. What each step asks of the architect,
-// and which document each records, is in its role parts (prompts/roles/architect-root.md and
-// prompts/go/architect-root.md).
+// and which document each records, is in the root architect's role prompt.
 //
 // The steps the line names are the ones every root must register. A deployment that gates spec
 // and not criteria holds a root on criteria too once its architect registers the Verification
@@ -812,8 +811,7 @@ func DesignGateFragment(steps []record.DesignStep) string {
 // is told last in its addressing: the project's `production_check` (check) as the file writes it
 // (config.Project.ProductionCheckWord), the role that works the production check a merge closing
 // one of the project's issues opens, or `off` for the empty role. It is the "Production check" line
-// the architect prompts read (prompts/roles/architect-root.md, prompts/roles/architect.md and
-// prompts/go/architect-common.md): where it names a role, the architect writes one `after_merge`
+// the architect prompt reads: where it names a role, the architect writes one `after_merge`
 // check for that check in each Verification document it writes, while the issue is open, since a
 // closed issue takes no new document; where it reads `off`, it writes none (dispatch://INFRA-175
 // R7). A root architect is told it after the design gate steps, and a sub-architect, which is
@@ -825,8 +823,7 @@ func ProductionCheckFragment(check claim.Role) string {
 
 // SlackChannelsFragment names the project's Slack channels, the list the controller answers
 // mentions from: its plugin subscribes to each one's mention topic itself, while the session holds
-// the controller role, so the model subscribes to nothing. What the controller does with a mention,
-// and with a delivery from a channel the list does not name, is the skill's.
+// the controller role. The controller prompt says which requests to act on.
 func SlackChannelsFragment(channels []string) string {
 	named := make([]string, 0, len(channels))
 	for _, channel := range channels {

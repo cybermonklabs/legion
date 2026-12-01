@@ -121,7 +121,7 @@ func runPromptFileChild(t *testing.T) {
 			Locator: &runtime.Locator{Runtime: "tmux", Claim: token, Incarnation: strconv.Itoa(os.Getpid()) + ":1"}}}})
 	}))
 	t.Cleanup(listing.Close)
-	run := &sessionsRun{arm: sessionsBase, s: &sessionsLive{base: filepath.Join(dir, "base")}}
+	run := &sessionsRun{arm: sessionsBase, s: &sessionsLive{t: t, base: filepath.Join(dir, "base")}}
 	run.t, run.project, run.omp = t, project, omp
 	run.d = &daemon{t: t, client: listing.Client(), base: listing.URL}
 	run.checkArm(member, claim.RoleReviewer)

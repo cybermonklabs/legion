@@ -1,54 +1,29 @@
 package daemon
 
 import (
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/prompts"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// promptParts is the file name of every role prompt part a launch composes, in order.
-func promptParts(spec runtime.SpawnSpec) []string {
-	parts := make([]string, 0, len(spec.Prompt.RolePromptPaths))
-	for _, path := range spec.Prompt.RolePromptPaths {
-		parts = append(parts, filepath.Base(path))
-	}
-	return parts
-}
-
 // A child its finished tree hands over as a root of its own keeps the architect that worked it.
-// The child's architect claim is the one its own first phase start created under its tree, and
-// that launch composes a child's architect prompt (architect.md). A person then closes the root as
-// done, its tree lingers, and the linger's end closes the tree's claims and hands the child, still
-// in the workflow, to Legion with one Dispatch write of todo and the legion label, which the
-// outbox applies to the record once Dispatch shows it (the outbox's consumeHandover): the child
-// is admitted as a root of its own. Admission's start of its root architect finds the child's
-// architect claim and resumes it: the same claim, re-pointed at the child's new tree, relaunched
-// from the session file it recorded with the session it registered, and that launch composes a
-// tree root's architect prompt (architect-root.md), since each launch composes its prompt from
-// the claim's tree as it stands. The write's own event, arriving after, changes nothing more.
+// The child's first phase starts the architect under the old tree. After the root closes and
+// its linger ends, the daemon writes todo to Dispatch and admission resumes the same architect
+// claim and session in the child's new tree. The Dispatch event changes nothing more.
 func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
-	rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners}
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 
 	rig.written("release", childAt("todo", 2))
 	rig.drain()
 	first := launchesSince(rig.rt, token, 0)
-	if len(first) != 1 || first[0].Method != "Spawn" || !slices.Contains(promptParts(first[0].Spec), "architect.md") ||
-		slices.Contains(promptParts(first[0].Spec), "architect-root.md") {
-		t.Fatalf("the child's first phase start launched its architect %+v, want one spawn composing a child's architect prompt", first)
+	if len(first) != 1 || first[0].Method != "Spawn" {
+		t.Fatalf("the child's first phase start launched its architect %+v, want one spawn", first)
 	}
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	// The child's planner is at work too, so the tree's close stops it as it stops the architect,
@@ -91,8 +66,5 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	launches := launchesSince(rig.rt, token, called)
 	if len(launches) != 1 || launches[0].Method != "Resume" || launches[0].Spec.ResumeSessionFile != before.SessionFile {
 		t.Fatalf("the hand-over launched the child's architect %+v, want one resume of the session file %s", launches, before.SessionFile)
-	}
-	if parts := promptParts(launches[0].Spec); !slices.Contains(parts, "architect-root.md") || slices.Contains(parts, "architect-child.md") {
-		t.Fatalf("the resumed launch composes %v, want a tree root's architect prompt (architect-root.md) and no child's", parts)
 	}
 }

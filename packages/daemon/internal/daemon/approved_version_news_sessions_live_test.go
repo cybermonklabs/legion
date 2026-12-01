@@ -172,6 +172,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -249,9 +250,10 @@ type sessionsLive struct {
 	// base is the directory the base commit's prompt files were extracted into, and baseCommit
 	// the commit, as a note names it.
 	base, baseCommit string
-	// checkout is this checkout, whose role prompt parts the head arm's panes run and whose
-	// packages the run builds (proofCheckoutRoot).
-	checkout string
+	// checkout names the source of the head arm. Its embedded prompt snapshot identifies the
+	// selected arm when the proof reads the prompt in the real Oh My Pi process.
+	checkout    string
+	headPrompts *prompts.Composer
 	// evidence is the directory each run's transcripts are copied into.
 	evidence string
 }
@@ -670,10 +672,8 @@ func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role) {
 		token, r.arm, len(want), role, from)
 }
 
-// sessionsPromptPaths is the role prompt parts of the checkout at checkout that a launch of key
-// composes, in that checkout's order. A checkout that holds prompts/go, as the base commit does,
-// predates the flat layout and composes in its own order (prompts.go at the base); any other is
-// this package's list (composedParts), or the one sessionsOwnParts adds.
+// sessionsPromptPaths reads the frozen base arm's fragments in their historical order. The
+// head arm uses the current daemon's assembled prompt instead.
 func sessionsPromptPaths(checkout string, key composedRole) ([]string, error) {
 	dir := filepath.Join(checkout, "packages", "daemon", "internal", "prompts")
 	parts := composedParts[key]
@@ -708,15 +708,16 @@ func sessionsPromptPaths(checkout string, key composedRole) ([]string, error) {
 	return paths, nil
 }
 
-// roleText is the role text arm's checkout holds for role, root's composition for an architect of
-// a root: its role prompt parts (sessionsPromptPaths) joined as a launch joins them. from is that
-// checkout, this one for the head arm and the base commit's extracted prompts for the base arm.
+// roleText identifies the artifact that should reach this arm's real Oh My Pi process.
 func (r *sessionsRun) roleText(arm string, role claim.Role, root bool) (text, from string) {
 	r.t.Helper()
-	from = r.s.checkout
-	if arm == sessionsBase {
-		from = r.s.base
+	if arm != sessionsBase {
+		if r.s.headPrompts == nil {
+			r.s.headPrompts = roleProofComposer(r.s.t)
+		}
+		return roleProofText(r.t, r.s.headPrompts, role, root), r.s.checkout
 	}
+	from = r.s.base
 	paths, err := sessionsPromptPaths(from, composedRole{role, root})
 	if err != nil {
 		r.t.Fatal(err)
