@@ -45,10 +45,11 @@ func (l Level) estimate(prompt int) int {
 	return prompt/charsPerToken + l.OutputTokens + l.ReasoningTokens
 }
 
-// modelCallTime is the most one model call of a run may take, its tool calls included, within
+// ModelCallTime is the most one model call of a run may take, its tool calls included, within
 // what is left of the run's working time; the watchdog gives up a step that runs past it and
-// watchdogGrace.
-const modelCallTime = 5 * time.Minute
+// watchdogGrace. The short answer's window, contracts.GoingRunWindow, is
+// contracts.GoingModelCallMax of them, which cmd/dispatch's TestEachBoundOfABackgroundRun holds.
+const ModelCallTime = 5 * time.Minute
 
 // watchdogGrace is how long past its model call's time a step may run before the watchdog gives
 // up its lease and counts its goroutine stuck.
@@ -109,7 +110,7 @@ func (l Level) cut(name string) string {
 
 // request is the agentloop request of the next step of a run of level that has spent used, where
 // spent answers "", on model: the model at the level's effort; what is left of the run's working
-// time, at most modelCallTime; the output tokens of one call; the size limits of one call; and
+// time, at most ModelCallTime; the output tokens of one call; the size limits of one call; and
 // room for one model call, the one call agentloop.Run makes of a step. A run with one call left
 // is given Calls 1, so that call is offered no tool and must answer; any other is given 2, so its
 // tools are offered and run, and the step ends after the first (OnStep). The caller adds the
@@ -123,7 +124,7 @@ func (l Level) request(model agentloop.Model, used agentwire.Budget) agentloop.R
 	model.Effort = l.Effort
 	return agentloop.Request{
 		Model:       model,
-		Bounds:      agentloop.Bounds{Time: min(left, modelCallTime), Calls: calls, OutputTokens: l.OutputTokens},
+		Bounds:      agentloop.Bounds{Time: min(left, ModelCallTime), Calls: calls, OutputTokens: l.OutputTokens},
 		StreamLimit: runStreamLimit,
 		ReplyLimit:  runReplyLimit,
 		NoCache:     true,

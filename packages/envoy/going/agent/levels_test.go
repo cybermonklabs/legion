@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // TestEachLevelSetsItsBudgetsAndEffort: Fast, Standard and Deep each bound a run's model calls,
@@ -142,18 +141,5 @@ func TestATimeStopSaysWhenTheModelWasBusy(t *testing.T) {
 				t.Errorf("the run that spent %+v stopped with %q, want %q", c.used, got, c.want)
 			}
 		})
-	}
-}
-
-// TestTheShortAnswersWindowIsFourModelCallsOfARun: the server's window for a short answer of the
-// command bar (contracts.GoingRunWindow) is the time four model calls of a background run may
-// take (spec R16): contracts.GoingModelCallMax calls of modelCallTime each, so GOING_RUN_MS in
-// packages/contracts/src/going.ts must follow a change of either.
-func TestTheShortAnswersWindowIsFourModelCallsOfARun(t *testing.T) {
-	if want := contracts.GoingModelCallMax * modelCallTime; contracts.GoingRunWindow != want {
-		t.Errorf("contracts.GoingRunWindow is %s, want contracts.GoingModelCallMax (%d) × modelCallTime (%s) = %s: "+
-			"the short answer's window is the time four model calls of a background run may take (spec R16), "+
-			"so GOING_RUN_MS in packages/contracts/src/going.ts must follow a change of either",
-			contracts.GoingRunWindow, contracts.GoingModelCallMax, modelCallTime, want)
 	}
 }

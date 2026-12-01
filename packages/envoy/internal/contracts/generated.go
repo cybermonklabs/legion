@@ -316,7 +316,7 @@ const GoingModelCallMax = 4
 const GoingWordsMax = 2000
 
 // GoingRunWindow is how long one run may take, measured from the POST that started it: the time
-// GoingModelCallMax model calls of a background run may take (going/agent's modelCallTime each),
+// GoingModelCallMax model calls of a background run may take (going/agent's ModelCallTime each),
 // which no card a person waits on meets: its end ends a run ANSWER_DID_NOT_ARRIVE where a model
 // call waits on its reply, and SERVER_BUSY where none does: the run waits for a slot or on the
 // pacer, a read runs out of time, or the window is spent before the next model call. A Dispatch

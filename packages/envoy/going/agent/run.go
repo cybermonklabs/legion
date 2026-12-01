@@ -35,7 +35,7 @@ const (
 	ReasonNoModel = "NO_MODEL: this server names no chat model (DISPATCH_ANSWERER), so its agent cannot work the run"
 	// codeModelFailed, codeModelRefused, codeModelTooLarge and codeModelCallTime are a model call
 	// that failed, that the model refused, whose stream or reply passed its limit, and that took
-	// past modelCallTime.
+	// past ModelCallTime.
 	codeModelFailed   = "MODEL_FAILED"
 	codeModelRefused  = "MODEL_REFUSED"
 	codeModelTooLarge = "MODEL_REPLY_TOO_LARGE"
@@ -731,7 +731,7 @@ func (w *worker) faulted(result agentloop.Result) stepOutcome {
 		if reason := w.level.spent(w.name, w.used); reason != "" {
 			return stepOutcome{state: agentwire.StateStopped, reason: reason, offers: []string{agentwire.OfferContinue}}
 		}
-		return stepOutcome{state: agentwire.StateFailed, reason: fmt.Sprintf("%s: a model call of this run took past %s", codeModelCallTime, modelCallTime)}
+		return stepOutcome{state: agentwire.StateFailed, reason: fmt.Sprintf("%s: a model call of this run took past %s", codeModelCallTime, ModelCallTime)}
 	case agentloop.FaultTooLarge:
 		return stepOutcome{state: agentwire.StateFailed, reason: fmt.Sprintf("%s: %s", codeModelTooLarge, result.Detail)}
 	case agentloop.FaultRefusal:

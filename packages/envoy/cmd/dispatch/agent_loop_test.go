@@ -1125,9 +1125,11 @@ func requireTheClaimGate(t *testing.T) {
 // answer of R3, the model call that stays in the server with Jev's (R15), keeps its bounds in a
 // real server: a person's new question ends the call of the one before; a stream past 4 MiB fails
 // the answer, and one within it does not; an answer the model writes after 31 s completes, inside
-// the run's 20-minute window (contracts.GoingRunWindow); an answer the model never writes fails at
-// the run's window, on a server started with a window of 3 s (DISPATCH_GOING_RUN_WINDOW), since 20
-// minutes are no wait a test can make; of 33 questions at once the 33rd waits for a free slot; and
+// the run's 20-minute window (contracts.GoingRunWindow); an answer the model never writes fails
+// ANSWER_DID_NOT_ARRIVE at the run's window, on a server started with a window of 3 s
+// (DISPATCH_GOING_RUN_WINDOW), since 20 minutes are no wait a test can make, and the default window
+// is the time four model calls of a background run may take (contracts.GoingModelCallMax ×
+// agent.ModelCallTime); of 33 questions at once the 33rd waits for a free slot; and
 // on a server of the 3 s window, a question that waits out its window for a slot ends SERVER_BUSY,
 // its model asked nothing. Jev's call is made in the same run, inside the same bounds, which
 // internal/dispatch/api's TestTheShortAnswerAndJevAreBoundedInTheServer holds with a decision
@@ -1235,6 +1237,12 @@ func requireTheShortAnswersBounds(t *testing.T) {
 		name, data := endingOf(t, short, askOf(t, short, "alice", "a question nobody answers", agenttest.Reply{Hold: never}), window+30*time.Second)
 		if took := time.Since(started); name != "error" || !strings.Contains(data, "ANSWER_DID_NOT_ARRIVE") || took < window-time.Second || took > window+6*time.Second {
 			t.Errorf("an answer the model never wrote ended %s %s after %s, want ANSWER_DID_NOT_ARRIVE at its window of %s", name, data, took, window)
+		}
+		// A server whose setting names no window ends a run at contracts.GoingRunWindow, the time
+		// four model calls of a background run may take (spec R16).
+		if want := contracts.GoingModelCallMax * agent.ModelCallTime; contracts.GoingRunWindow != want {
+			t.Errorf("the default window, contracts.GoingRunWindow, is %s, want contracts.GoingModelCallMax (%d) × agent.ModelCallTime (%s) = %s",
+				contracts.GoingRunWindow, contracts.GoingModelCallMax, agent.ModelCallTime, want)
 		}
 	})
 
