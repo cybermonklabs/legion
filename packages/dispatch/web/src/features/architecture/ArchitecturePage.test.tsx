@@ -22,6 +22,7 @@ import type {
   ArchitectureTreeIssue,
   ArchitectureTreeSource,
 } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { writesOf } from "../writes/write-store";
@@ -165,7 +166,10 @@ function renderPane(tree: ArchitectureTree, search = "") {
     <MemoryRouter initialEntries={[`/projects/CORE/architecture${search}`]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <ArchitecturePage project="CORE" />
+          {/* The signed-in shell draws the architecture pane inside main. */}
+          <main>
+            <ArchitecturePage project="CORE" />
+          </main>
           <LocationProbe />
         </KeymapProvider>
       </QueryClientProvider>
@@ -747,6 +751,71 @@ test("a row whose write is in flight keeps its place in the list, and focus land
       expect(within(list).getByRole("link", { name: "CORE-10 · Other loose end" })).toHaveFocus()
     );
   } finally {
+    pane.restore();
+  }
+});
+
+test.each([
+  ["Attach to…", "unassigned", "unassigned", "CORE-7", "Attach CORE-7 to components"],
+  ["Save reason", "unassigned", "unassigned", "CORE-7", "Save reason"],
+  ["Reconsider", "none", "not_architectural", "CORE-8", "Reconsider"],
+  ["Re-attach to…", "retired", "retired_links", "CORE-2", "Re-attach CORE-2 to components"],
+] as const)("%s hands the focus on at its press", async (label, view, list, key, controlName) => {
+  const user = userEvent.setup();
+  const neighbor = { key: "CORE-10", status: "backlog", title: "Other issue" } as const;
+  const initial = fixture({
+    not_architectural: [
+      ...(fixture().not_architectural ?? []),
+      {
+        ...neighbor,
+        inherited_from: null,
+        reason: "not code",
+      },
+    ],
+    retired_links: [
+      { ids: ["legacy-ui"], key: "CORE-2", status: "in_progress", title: "Two" },
+      { ...neighbor, ids: ["old-docs"] },
+    ],
+    unassigned: [...(fixture().unassigned ?? []), neighbor],
+  });
+  const pane = renderPane(initial, `?view=${view}`);
+  const answer = Promise.withResolvers<never>();
+  pane.patchIssue.mockImplementationOnce(() => answer.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const row = within(await screen.findByTestId(`attachment-${key}`));
+    if (label === "Save reason") {
+      await user.click(row.getByRole("button", { name: "Not architectural…" }));
+      await user.type(
+        row.getByRole("textbox", { name: `Why ${key} is not architectural` }),
+        "Not code"
+      );
+    }
+    const pressed = row.getByRole("button", { name: controlName });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    if (label === "Attach to…" || label === "Re-attach to…") {
+      const search = await screen.findByRole("combobox", { name: "Search components" });
+      await user.type(search, "dispatch server");
+      await user.keyboard("{ArrowDown}{Enter}{Escape}");
+    }
+    await waitFor(() => expect(pane.patchIssue).toHaveBeenCalledTimes(1));
+    expect(document.activeElement === pressed, `Focus was ${document.activeElement?.tagName}`).toBe(
+      true
+    );
+    expect(pressed).toHaveAttribute("aria-disabled", "true");
+
+    pane.getArchitecture.mockResolvedValue({
+      ...initial,
+      [list]: initial[list]?.filter((candidate) => candidate.key === neighbor.key),
+    });
+    await act(async () => answer.resolve({} as never));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(
+      screen.getByRole("link", { name: "CORE-10 · Other issue" })
+    );
+  } finally {
+    stopFixup();
     pane.restore();
   }
 });

@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { IssueClaimHolderState } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -12,6 +12,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
 import type { IssueClaim, IssueDetails, Message } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -184,6 +185,28 @@ test("offers the words to the agent holding the claim, and sends nothing until t
     await waitFor(() => expect(screen.getByText(offerLabel)).toBeDefined());
     expect(bar.createAgentMessage).not.toHaveBeenCalled();
   } finally {
+    bar.restore();
+  }
+});
+
+test(`${offerLabel} hands the focus on at its press`, async () => {
+  const user = userEvent.setup();
+  const bar = openBar(sessionClaim, "live");
+  const answer = Promise.withResolvers<Message>();
+  bar.createAgentMessage.mockImplementation(() => answer.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    await typeWords(user);
+    await user.click(await screen.findByRole("option", { name: offerLabel }));
+    await waitFor(() => expect(bar.createAgentMessage).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("option", { name: offerLabel })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Search" }));
+    await act(async () => {
+      answer.resolve({ deliveries: [{ delivery: "aside", state: "sent" }] } as Message);
+    });
+    await screen.findByTestId("search-send-to-agent-said");
+  } finally {
+    stopFixup();
     bar.restore();
   }
 });

@@ -4,7 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { holdNotifications } from "../../__tests__/commits";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -19,6 +21,7 @@ import type {
   MessageDelivery,
   UserAgentStates,
 } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { BroadcastPage } from "./BroadcastPage";
 import { messageDeliveryFields } from "./delivery-fixture";
@@ -112,13 +115,22 @@ function renderBroadcast(
     <MemoryRouter initialEntries={[{ pathname: "/agents/broadcasts/broadcast-1", state }]}>
       <QueryClientProvider client={queryClient}>
         <Routes>
-          <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
+          {/* The signed-in shell draws this page inside main. */}
+          <Route
+            element={
+              <main>
+                <BroadcastPage />
+              </main>
+            }
+            path="/agents/broadcasts/:id"
+          />
         </Routes>
       </QueryClientProvider>
     </MemoryRouter>
   );
   return {
     createMessageDelivery,
+    getBroadcast,
     putAgentState,
     queryClient,
     restore: () => {
@@ -348,6 +360,50 @@ test("a failed attempt offers the same-mode retry and the mode changes", async (
       .map((button) => button.textContent);
     expect(buttons).toEqual(["Retry", "Use BTW instead"]);
   } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test.each([
+  ["Retry", "steer", "failed"],
+  ["Use BTW instead", "steer", "failed"],
+  ["Use Send instead", "btw", "failed"],
+  ["Retry", "steer", "pending"],
+] as const)("%s hands the focus on once its write lands", async (label, delivery, state) => {
+  const user = userEvent.setup();
+  const first = attempt({
+    created_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+    delivery,
+    error: state === "failed" ? "no live session" : null,
+    state,
+  });
+  const page = renderBroadcast(broadcast([first]));
+  const read = Promise.withResolvers<BroadcastRead>();
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const button = await screen.findByRole("button", { name: label });
+    page.getBroadcast.mockImplementation(() => read.promise);
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(page.getBroadcast).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(button);
+
+    const refresh = holdNotifications();
+    try {
+      await act(async () => {
+        read.resolve(broadcast([first, attempt({ attempt: 2, envelope_id: "e2", state: "sent" })]));
+      });
+      refresh.tell();
+      await waitFor(() => expect(button).not.toBeInTheDocument());
+    } finally {
+      refresh.tell();
+    }
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getAllByRole("link", { name: "Planner" }).at(-1));
+  } finally {
+    stopFixup();
     page.view.unmount();
     page.restore();
   }

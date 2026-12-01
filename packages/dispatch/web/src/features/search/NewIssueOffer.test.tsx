@@ -11,6 +11,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ArtifactUploadResponse, Issue, Message } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -135,6 +136,25 @@ test("offers words that matched nothing as a new issue and writes nothing until 
     await offerFor(user);
     expect(bar.createIssue).not.toHaveBeenCalled();
   } finally {
+    bar.restore();
+  }
+});
+
+test(`Make a new issue from “${words}” hands the focus on at its press`, async () => {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  const answer = Promise.withResolvers<Issue>();
+  bar.createIssue.mockImplementation(() => answer.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    await user.click(await offerFor(user));
+    await waitFor(() => expect(bar.createIssue).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("option", { name: `Make a new issue from “${words}”` })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Search" }));
+    await act(async () => answer.resolve(issue("CORE-7")));
+    await waitFor(() => expect(bar.createMessage).toHaveBeenCalledTimes(1));
+  } finally {
+    stopFixup();
     bar.restore();
   }
 });

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { useReadBound } from "../../api/read-bound";
 import type {
   Agent,
   BroadcastExclusion,
@@ -10,6 +11,7 @@ import type {
   MessageDeliveryMode,
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
@@ -70,10 +72,12 @@ export function exclusionsFromState(state: unknown): readonly BroadcastExclusion
 }
 
 function BroadcastRecipientRow({
+  broadcastId,
   delivery,
   liveAgents,
   recipient,
 }: {
+  broadcastId: string;
   delivery: MessageDeliveryMode;
   /** `undefined` while the agent list's read is not current: every capability is then unknown
    *  (`capabilitiesForTarget`), never "not supported". */
@@ -82,13 +86,16 @@ function BroadcastRecipientRow({
 }): ReactNode {
   const text = useAgentText();
   const queryClient = useQueryClient();
+  const [, holdThrough] = useReadBound(["broadcast", broadcastId]);
   // The recipient is the session the broadcast addressed: `AgentName` draws it wherever the row
   // names it, and the row's accessible name is the same name as text.
   const recipientAgent: AgentPart = { sessionId: recipient.session_id, storedTitle: undefined };
   const label = text.sessionText(recipient.session_id, undefined);
   const retry = useKeyedWrite({
     label: (mode: MessageDeliveryMode) => `Delivery to ${label} again, as ${MODE_LABELS[mode]}`,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["broadcast"] }),
+    onMutate: pressOfWrite,
+    onSuccess: (_attempt, _mode, press: WritePress) =>
+      holdThrough(queryClient.invalidateQueries({ queryKey: ["broadcast"] }), press),
     method: "POST",
     write: (mode, bounds) => api.createMessageDelivery(recipient.message.id, mode, bounds),
   });
@@ -253,6 +260,7 @@ export function BroadcastPage(): ReactNode {
         <div className="space-y-3">
           {recipients.map((recipient) => (
             <BroadcastRecipientRow
+              broadcastId={id}
               delivery={broadcastMode}
               key={recipient.session_id}
               liveAgents={current ? agents : undefined}
