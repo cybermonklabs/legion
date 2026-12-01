@@ -20,9 +20,9 @@
 -- 13 as 20261129151022 gave them. The version alone makes those elements creatable.
 --
 -- Its release follows a deployed release that reads version 12: the first legion-envoy release
--- that carries #5542, whose migration is 20261129151022. A build of version 13 adds a `decision`
--- block, a `reading` block or an ask's `shaped` to a document that holds none. A build of version
--- 11 does not declare them, so it reads such a document as holding an element it does not know
+-- that carries 20261129151022. A build of version 13 adds a `decision` block, a `reading` block or
+-- an ask's `shaped` to a document that holds none. A build of version 11 does not declare them, so
+-- it reads such a document as holding an element it does not know
 -- (pmdoc.ErrUnknownElement) and answers 409 DOC_NEWER_CONTENT for it: while a release of this file
 -- rolls, the build it replaces must read them already, and a build of version 12 does. That build
 -- reads the store's schema at its own version (pmdoc.Install, asOfVersion): it leaves out

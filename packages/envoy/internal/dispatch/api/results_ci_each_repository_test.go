@@ -650,3 +650,32 @@ func TestACheckNamingARenamedRepositorysOldNameReadsItsRows(t *testing.T) {
 	}
 	requireCheckMember(t, servedCheckMembers(t, handler, issue.Key), "c1", "ci_repo", `"oldco/widgets"`)
 }
+
+// TestACheckNamingItsRepositoryWithAGitSuffixReadsItsRows: c1 names acme/widgets.git, a name the
+// rules of ci_repo take (refs.SplitGitHubRepo) and GitHub reads as acme/widgets, the name its rows
+// are stored under. #70 of acme/widgets is open at ciEachHeadH1, where go-checks passed, and #9 of
+// acme/infra at ciEachHeadH3, which holds no run of that name. c1 is read at #70's head alone and a
+// pass of it stands there, as a check naming acme/widgets is. Its ci_repo is served as written.
+func TestACheckNamingItsRepositoryWithAGitSuffixReadsItsRows(t *testing.T) {
+	// Not parallel: it writes c1 under the next release's manifest (newCIRepositoryRigOf), which
+	// every test of the package reads.
+	rig := newCIRepositoryRigOf(t, "acme/widgets.git")
+	rig.write("acme/widgets", 70, ciEachHeadH1)
+	rig.write("acme/infra", 9, ciEachHeadH3)
+	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(97, "go-checks", "success"))
+	rig.github.set("acme/infra", ciEachHeadH3, completedRun(98, "lint", "success"))
+	read := rig.read(t)
+
+	if read.PassStands.Answer != "yes" {
+		t.Errorf("c1 reads %q (reason %q), want yes: go-checks passed at the head of acme/widgets, the repository acme/widgets.git names",
+			read.PassStands.Answer, read.PassStands.Reason)
+	}
+	if subjects := ciSubjectCommits(read); !slices.Equal(subjects, []string{ciEachHeadH1}) {
+		t.Errorf("c1's subjects are at %v, want the head of #70 of acme/widgets (%s) alone", subjects, ciEachHeadH1)
+	}
+	ciReadWants(t, "c1's own read", read.CI, map[string]any{"state": "pass", "repo": "acme/widgets", "commit": ciEachHeadH1, "result": "ci-run:97"})
+	if asked := rig.github.requests("acme/infra", ciEachHeadH3); asked != 0 {
+		t.Errorf("GitHub was asked %d times for the check runs at the head of #9 of acme/infra, want never: it is no head of c1", asked)
+	}
+	requireCheckMember(t, servedCheckMembers(t, rig.handler, rig.issue), "c1", "ci_repo", `"acme/widgets.git"`)
+}
