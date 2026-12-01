@@ -17,6 +17,7 @@ import (
 // The negative control is a socks5Proxy whose forward dialer records nothing: the dialer then keeps
 // the proxy's own net.Conn, and the row fails.
 func TestASeverableDialThroughTheProxyKeepsItsTCPSocket(t *testing.T) {
+	t.Parallel()
 	parsed, err := url.Parse(testnats.URL(t))
 	if err != nil {
 		t.Fatalf("parse the server's URL: %v", err)
@@ -58,6 +59,8 @@ func TestASeverableDialThroughTheProxyKeepsItsTCPSocket(t *testing.T) {
 // the guard on Sever's answer fails it; one that reset no socket would let the first marker go out
 // once the link moves.
 func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing.T) {
+	// Not parallel: it reads back something the whole process shares, every goroutine's stack,
+	// which HoldStalledWrite reads to find its stalled write, and that read stops the world.
 	testnats.RequireSocketQueues(t)
 	const subject = "testbus.sever.marker"
 	start := func(t *testing.T) (*Client, *testnats.HandshakeHold, *nats.Conn, chan *nats.Msg, chan error, func()) {
