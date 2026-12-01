@@ -70,6 +70,30 @@ test("a host's maxLength replaces that default", () => {
   }
 });
 
+// The cap stays told while the box holds words, as main's Inbox box told it whatever it held,
+// under the whole query, which an ellipsis can cut short in the box.
+test("a box that holds words still tells its cap in its title, under the whole query", () => {
+  const capped = render(
+    <SearchBox label="Search labels" maxLength={8} onChange={() => undefined} value="drift" />
+  );
+  try {
+    expect(screen.getByRole("searchbox", { name: "Search labels" })).toHaveAttribute(
+      "title",
+      "drift\nAt most 8 characters"
+    );
+  } finally {
+    capped.unmount();
+  }
+  const uncapped = render(
+    <SearchBox label="Search" maxLength={null} onChange={() => undefined} value="drift" />
+  );
+  try {
+    expect(screen.getByRole("searchbox", { name: "Search" })).toHaveAttribute("title", "drift");
+  } finally {
+    uncapped.unmount();
+  }
+});
+
 // The command bar is the one box a reader may overrun: it names the limit under the list
 // rather than cutting the words they typed, so it takes a query the server would refuse.
 test("a null maxLength caps the box at nothing", () => {

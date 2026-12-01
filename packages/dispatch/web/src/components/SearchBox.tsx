@@ -44,8 +44,9 @@ export interface SearchBoxProps {
  * reader meets on the Inbox is the field they meet on a project (`MultiSelect`'s own option
  * search is the one other `type="search"`, and it belongs to that panel). It carries the focus
  * ring as well as the border, because a page whose shortcut lands the reader here must show
- * them where they are. A query longer than the box ends in an ellipsis while the reader is not in
- * it, with the whole query as its title. When empty, a capped box gives its limit in the title.
+ * them where they are. A capped box tells its limit in its title whatever it holds, as main's
+ * Inbox box did; a query longer than the box ends in an ellipsis while the reader is not in it,
+ * so the title's first line is the whole query and its second the limit.
  */
 export function SearchBox({
   className,
@@ -73,6 +74,8 @@ export function SearchBox({
           "aria-expanded": combobox.expanded,
           role: "combobox" as const,
         };
+  const cap = maxLength === null ? undefined : `At most ${maxLength} characters`;
+  const title = value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`;
   return (
     <input
       aria-label={label}
@@ -85,7 +88,7 @@ export function SearchBox({
       onKeyDown={onKeyDown}
       placeholder={placeholder}
       ref={ref}
-      title={value || (maxLength === null ? undefined : `At most ${maxLength} characters`)}
+      title={title}
       type="search"
       value={value}
       {...drives}

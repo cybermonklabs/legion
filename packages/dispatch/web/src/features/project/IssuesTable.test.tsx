@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -335,8 +336,9 @@ test("a row shows ten of its labels and a +N, and its opened labels stay open wh
 
   const search = screen.getByRole("searchbox", { name: "Search issues" });
   await user.type(search, "sextant");
-  // A query longer than the box ends in an ellipsis, so the whole query is the box's title.
-  expect(search).toHaveAttribute("title", "sextant");
+  // A query longer than the box ends in an ellipsis, so the whole query is the title's first
+  // line, and the box's cap its second, as main's Inbox box told it whatever it held.
+  expect(search).toHaveAttribute("title", `sextant\nAt most ${SEARCH_QUERY_MAX} characters`);
   await waitFor(() =>
     expect(screen.queryByRole("row", { name: "CORE-1 Work with many labels" })).toBeNull()
   );
