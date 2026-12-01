@@ -1201,6 +1201,12 @@ type Config struct {
 	// sweep of 1 or 5 seconds, 105 s at 10, 225 s at 30 and 360 s at 60. The broker refuses a
 	// shorter pair at boot and names the shortest lease that survives that sweep.
 	LeaseSeconds int
+	// BROKER_LEASE_TEST_SECONDS: an enrollment's lease, 1 to 3600 seconds, in place of
+	// BROKER_LEASE_SECONDS and not held to its floor, so a local stack can run a broker outage
+	// longer than a lease in seconds rather than minutes. Unset, it is 0 and BROKER_LEASE_SECONDS
+	// holds. For the broker's local stack alone: a production start, one whose store
+	// (BROKER_SECRETS_STORE) is no development store, is refused naming it.
+	LeaseTestSeconds int
 	// BROKER_SESSION_CARRY_SECONDS: how long what a session holds — its grants and its pending
 	// requests — waits on the enrollment of a box the session has left, for the next enrollment of
 	// that session name under the same principal, or under an account BROKER_SESSION_ACCOUNT_PAIRS
@@ -3786,6 +3792,7 @@ func Load(getenv func(string) string) (Config, error) {
 		min, max int
 	}{
 		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, 3600},
+		{"BROKER_LEASE_TEST_SECONDS", &cfg.LeaseTestSeconds, 0, 1, 3600},
 		{"BROKER_SESSION_CARRY_SECONDS", &cfg.SessionCarrySeconds, 43200, 0, 86400},
 		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, 300},
 		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 900, 1, 3600},

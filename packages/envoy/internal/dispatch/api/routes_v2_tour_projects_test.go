@@ -272,7 +272,7 @@ const tourInstallation = 77
 
 // architectureRepo tells the tour's GitHub to answer a repository of its own as one the App reads
 // with Contents: read and whose main branch exists, which is what a save of an architecture source
-// proves (checkArchitectureSource), answering it as owner/name. Its commits and its tree GitHub
+// proves (checkSourceAccess), answering it as owner/name. Its commits and its tree GitHub
 // does not answer, so a sync of it fails, and records the failure on its row.
 func (tour *routeTour) architectureRepo(t *testing.T) string {
 	t.Helper()
