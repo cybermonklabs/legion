@@ -333,25 +333,50 @@ func (h *HandshakeHold) TakeWriteLock(conn *natsgo.Conn) (release func(), err er
 }
 
 // HoldStalledWrite holds conn's nats.go connection lock with a write of nats.go's own, on a
-// connection through the hold that stays connected: it freezes the proxy (Freeze) and publishes to
-// conn until a write to the socket blocks under the lock, as a write to a socket whose peer has
-// stopped reading blocks. HoldWriteLock takes the lock itself, so only its release lets the lock go;
-// here the lock is the write's, so a reset or a close of the write's socket (bus.Client.Sever) fails
-// the write and lets the lock go, as it does in production.
+// connection through the hold that stays connected: it freezes the proxy (Freeze), gets the proxy's
+// reader of conn's socket to the freeze's gate, and only then publishes to conn until a write to
+// the socket blocks under the lock, as a write to a socket whose peer has stopped reading blocks.
+// HoldWriteLock takes the lock itself, so only its release lets the lock go; here the lock is the
+// write's, so a reset or a close of the write's socket (bus.Client.Sever) fails the write and lets
+// the lock go, as it does in production.
 //
-// It returns once that write can no longer complete before the release, which is what a row that
-// then waits behind the lock needs (stalledForGood). A write parked on its socket is not enough: a
-// parked write resumes whenever more of the socket's bytes move to the proxy's end, and after the
-// proxy is frozen they can go on moving for a while, through a relay read already under way or as
-// the proxy's receive window grows. The publish then returns and lets the lock go, and a publish
-// waiting for the lock takes it, as the hand-back in
-// TestALostHoldSeversAPendingHandBackBehindAConnectedRead did. The func it returns thaws the proxy
-// (Restore) and stops the publishes; the test's end calls it too. It waits through the shared
-// wait's helper form (testwait.InHelper), and when no write is stalled for good by the time that
-// wait gives up, or when the kernel does not report the socket's state, it fails the test by name
-// without ending its goroutine, which may be a hook's rather than the test's, and returns that
-// func. A row calls RequireSocketQueues first, on its own goroutine, so that a kernel that reports
-// no socket queues skips it outside CI rather than failing it here.
+// It returns once that write can no longer complete before the release or such a sever, which is
+// what a row that then waits behind the lock needs (stalledForGood). A write parked on its socket
+// is not enough: a parked write resumes whenever more of the socket's bytes move to the proxy's
+// end. The publish then returns and lets the lock go, and a publish waiting for the lock takes it.
+//
+// The order is what keeps those bytes where they are. A freeze stops a reader only at the gate,
+// and a reader parked in a read of its socket comes to the gate only after that read. So, with the
+// proxy frozen, HoldStalledWrite reads the local address of conn's socket (connSocketAddrOf), which
+// is the proxy's name for that connection's reader. It publishes one byte to conn, which ends such
+// a read. It waits until the proxy names that reader among those at the gate (gatedReaders). Only
+// then does it start the publishes that fill the socket (publishUntil).
+//
+// The reader has then made its last read before the first byte of those publishes is written. The
+// proxy's end sends a window update when a read frees room in its receive queue, so every update
+// that a read of this reader caused acknowledges no byte of the publishes. A row writes little
+// else to conn, so the reader left that queue all but empty, and the publishes' bytes are what
+// fill it and close its window. stalledForGood then reads the socket with its zero-window probe
+// timer armed and nothing in flight: the client has processed the acknowledgement of the last byte
+// it sent, a byte of the publishes. Linux drops an acknowledgement that acknowledges less than one
+// it has processed, and its window with it (tcp_ack, the old_ack path). The proxy's end gets no
+// new room without a read. So the write cannot complete before the release or a sever.
+//
+// Publishes begun right after the freeze fail a row this way. The reader's last read can come
+// after they have filled the proxy's queue. That read frees room, and the proxy's end sends a
+// window update. Under load the client processes that update only after stalledForGood has read
+// its socket, which until then shows all that stalledForGood reads. The write then completes and
+// lets the lock go, as it did in TestALostHoldSeversAPendingHandBackBehindAConnectedRead, whose
+// hand-back took the lock.
+//
+// The func it returns thaws the proxy (Restore) and stops the publishes; the test's end calls it
+// too. Both of its waits go through the shared wait's helper form (testwait.InHelper). It fails the
+// test by name without ending its goroutine, which may be a hook's rather than the test's, and
+// returns that func, in each of these cases: conn has no socket whose address it can read, the
+// one-byte publish fails, the reader is not at the gate or no write is stalled for good by the time
+// the wait gives up, or the kernel does not report the socket's state. A row calls
+// RequireSocketQueues first, on its own goroutine, so that a kernel that reports no socket queues
+// skips it outside CI rather than failing it here.
 func (h *HandshakeHold) HoldStalledWrite(t *testing.T, conn *natsgo.Conn) (release func()) {
 	t.Helper()
 	h.Freeze()
@@ -364,6 +389,24 @@ func (h *HandshakeHold) HoldStalledWrite(t *testing.T, conn *natsgo.Conn) (relea
 	lock, err := connLockOf(conn)
 	if err != nil {
 		t.Errorf("testnats: %v", err)
+		return release
+	}
+	reader, err := connSocketAddrOf(conn, lock)
+	if err != nil {
+		t.Errorf("testnats: %v", err)
+		return release
+	}
+	// The subject is publishUntil's. nats.go buffers so small a publish and leaves the write to its
+	// flusher, so the byte reaches the socket after Publish returns: the wait below is what says the
+	// reader is at the gate, with that byte read or without it.
+	if err := conn.Publish("testnats.stalled-write", []byte{0}); err != nil {
+		t.Errorf("testnats: publish one byte to wake the hold's proxy's reader of the client's socket at %s: %v", reader, err)
+		return release
+	}
+	if err := testwait.InHelper("testnats", fmt.Sprintf("the hold's proxy's reader of the client's socket at %s to wait at the freeze's gate, before the publishes that stall a write begin", reader), func() bool {
+		return h.gatedReaders()[reader]
+	}); err != nil {
+		t.Errorf("%v", err)
 		return release
 	}
 	publisher := make(chan uint64, 1)
@@ -397,7 +440,11 @@ func (h *HandshakeHold) HoldStalledWrite(t *testing.T, conn *natsgo.Conn) (relea
 //   - every established socket to the proxy that holds bytes to send has its zero-window probe
 //     timer armed (clientSockets), and its connection's reader is among those at the gate: the
 //     proxy's end has closed its receive window, the socket has nothing in flight, and the kernel
-//     moves none of its bytes until the proxy reads, which the first fact rules out;
+//     moves none of its bytes until the client processes a window update that a read of the
+//     proxy's caused. The first fact rules out a read still to come. A read already made does
+//     not open the window either: the reader of the write's socket reached the gate before the
+//     write's first byte was written (HoldStalledWrite), so the update such a read caused
+//     acknowledges less than the client has processed since, and the kernel drops it;
 //   - the goroutine was parked in the same write (writeParked, with no publish returned) from
 //     before the kernel's account was read until after it.
 //
@@ -556,6 +603,28 @@ func connLockOf(conn *natsgo.Conn) (*sync.RWMutex, error) {
 		return nil, errors.New("nats.go's Conn holds no mu sync.RWMutex, the connection lock the handshake hold reads (nats.go v1.55.0 nats.go:659)")
 	}
 	return (*sync.RWMutex)(unsafe.Pointer(field.UnsafeAddr())), nil
+}
+
+// connSocketAddrOf is the local address of conn's socket, as net.Addr.String writes it: the address
+// the hold's proxy names that connection's reader by (gatedReaders). nats.go keeps the socket in
+// Conn.conn (nats.go v1.55.0 nats.go:667) and does not export it, so it is read through reflect,
+// as connLockOf reads the lock; a nats.go whose Conn holds no such field is its error. A reconnect
+// of nats.go's writes that field under the connection lock (processOpErr, createConn), so the
+// field is read with lock, that lock (connLockOf), taken for reading. A connection with no socket
+// then is its error too: a reconnecting connection has none from the loss of its socket until a
+// dial of its next attempt succeeds.
+func connSocketAddrOf(conn *natsgo.Conn, lock *sync.RWMutex) (string, error) {
+	field := reflect.ValueOf(conn).Elem().FieldByName("conn")
+	if !field.IsValid() || field.Type() != reflect.TypeFor[net.Conn]() {
+		return "", errors.New("nats.go's Conn holds no conn net.Conn, the socket whose address the hold's proxy names its reader by (nats.go v1.55.0 nats.go:667)")
+	}
+	lock.RLock()
+	defer lock.RUnlock()
+	socket := *(*net.Conn)(unsafe.Pointer(field.UnsafeAddr()))
+	if socket == nil {
+		return "", errors.New("nats.go's Conn has no socket now, as a reconnecting connection has none until a dial succeeds, so its reader at the hold's proxy has no address to go by: HoldStalledWrite takes a connection that stays connected")
+	}
+	return socket.LocalAddr().String(), nil
 }
 
 // Answers runs each call at once, each on a goroutine of its own, and returns their answers in
