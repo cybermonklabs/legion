@@ -602,12 +602,12 @@ func (b *issueTreeBuilder) enterWalk() {
 	b.ancestors = b.tree.Ancestors
 }
 
-// placementCutSQL bounds the tuples placementSeqsStatement reads to the cut: at a seq up to $3 and,
-// where $4 is not null, at a time up to $4 (refs.TreeCut's bounds).
-const placementCutSQL = `t.seq <= $3 and ($4::timestamptz is null or t.at <= $4)`
+// treeCutSQL bounds the tuples t a statement of the tree read reads to the cut it binds as $3, its
+// seq, and $4, its time (treeCutBounds): at a seq up to $3 and, where $4 is not null, up to $4.
+const treeCutSQL = `t.seq <= $3 and ($4::timestamptz is null or t.at <= $4)`
 
 // placementSeqsStatement reads, for each node the arrays $1 and $2 name by its kind and its id, its
-// placement_seq at the cut (placementCutSQL, R8): the seq of its current part_of, read as a current
+// placement_seq at the cut (treeCutSQL, R8): the seq of its current part_of, read as a current
 // relation is read (graphstore.CurrentTupleRead: the newest tuple to each far end, kept while it
 // asserts), the newest of those, else, for a child issue that holds none, the seq of its current
 // child_of (childOfPlacementSQL). A node that holds neither answers no row, and neither does the
@@ -622,11 +622,11 @@ var placementSeqsStatement = `
 			select held.seq from (
 				` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
 	`t.from_kind = `+refs.StoredKindSQL("p.kind")+` and t.from_id = p.id and t.kind = '`+graphstore.TuplePartOf+`'
-				  and t.to_kind <> '`+graphstore.KindValue+`' and `+placementCutSQL) + `
+				  and t.to_kind <> '`+graphstore.KindValue+`' and `+treeCutSQL) + `
 			) held
 			where held.asserted
 			order by held.seq desc limit 1
-		), ` + childOfPlacementSQL("p.kind", "p.id", placementCutSQL) + `) as seq
+		), ` + childOfPlacementSQL("p.kind", "p.id", treeCutSQL) + `) as seq
 		from unnest($1::text[], $2::text[]) as p (kind, id)
 		where not (p.kind = '` + graphstore.KindIssue + `' and p.id = $5::text)
 		offset 0

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The tree read (`GET /api/v1/issues/{key}/tree`) no longer answers, under a node of another issue
+  it returns, a comment on a block a move of the node route placed under that node
+  (`PATCH /api/v1/issues/{key}/nodes/{id}`) or on a lens finding moved there, as a comment on the
+  node's text: a child's `?view=spec` that carries a requirement of the issue above as context
+  answered such a comment under it, though it returns neither the moved block nor the finding. A
+  node's text is the node and the blocks under it that the text places there, and a comment on
+  text comes only with the node it is on.
+time: 2026-12-01T08:54:09Z
+custom:
+    Issue: INFRA-1253

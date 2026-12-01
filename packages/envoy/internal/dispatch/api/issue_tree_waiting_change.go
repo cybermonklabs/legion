@@ -31,7 +31,7 @@ import (
 // not see. A block the read answers - a typed block under the decision, a reading - holds the
 // comments under it, and none of them is the decision's.
 
-// waitingValue is a lateral's body reading, at the read's cut (anchorContainerCut), the value of
+// waitingValue is a lateral's body reading, at the read's cut (treeCutSQL), the value of
 // attribute out of the node of kind whose id the SQL id names, as the walk of the tree reads a
 // node's value at a cut (anchorContainerValue): the newest tuple of that attribute by its time and
 // then its seq, held where it asserts and null where it retracts, its first line alone where
@@ -44,7 +44,7 @@ func waitingValue(kind, id, attribute string, opening bool) string {
 	return `select case when t.asserted then ` + held + ` end as held
 		from graph_tuples t
 		where t.from_kind = '` + kind + `' and t.from_id = ` + id + ` and t.kind = '` + attribute + `'
-		  and t.to_kind = '` + graphstore.KindValue + `' and ` + anchorContainerCut + `
+		  and t.to_kind = '` + graphstore.KindValue + `' and ` + treeCutSQL + `
 		order by t.at desc, t.seq desc
 		limit 1`
 }
@@ -66,7 +66,7 @@ func waitingChildren(kind string) string {
 			select distinct on (t.from_kind, t.from_id) t.from_kind, t.from_id, t.asserted
 			from graph_tuples t
 			where t.to_kind = '` + refs.BlockNodeKind + `' and t.to_id = climb.id and t.kind = '` + graphstore.TuplePartOf + `'
-			  and ` + anchorContainerCut + `
+			  and ` + treeCutSQL + `
 			order by t.from_kind, t.from_id, t.at desc, t.seq desc
 			offset 0) inbound
 		where inbound.from_kind = '` + kind + `'`
@@ -81,7 +81,7 @@ func waitingPlacement(kind, id string) string {
 			select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted, t.at, t.seq
 			from graph_tuples t
 			where t.from_kind = '` + kind + `' and t.from_id = ` + id + ` and t.kind = '` + graphstore.TuplePartOf + `'
-			  and t.to_kind <> '` + graphstore.KindValue + `' and ` + anchorContainerCut + `
+			  and t.to_kind <> '` + graphstore.KindValue + `' and ` + treeCutSQL + `
 			order by t.to_kind, t.to_id, t.at desc, t.seq desc
 		) held
 		where held.asserted
@@ -89,7 +89,7 @@ func waitingPlacement(kind, id string) string {
 		limit 1`
 }
 
-// waitingChangesStatement reads, at the read's cut ($3 and $4, anchorContainerCut), for each
+// waitingChangesStatement reads, at the read's cut ($3 and $4, treeCutSQL), for each
 // decision block $1 names, beside the moment $2 names for it - the later of when its words last
 // changed and of its last Keep, null where it holds neither - what places a Change under it: each
 // block that stands below it, down its part_of children whose newest standing part_of names their
