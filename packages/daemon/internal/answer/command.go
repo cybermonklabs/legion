@@ -127,15 +127,16 @@ const routesHeader = "# The Legion daemon's answer engine writes this file from 
 // limit (maxTokens) set to the output_tokens bound, with any omitMaxOutputTokens dropped so every
 // request carries the limit. So does each model of the provider that answers.prices prices (a key's
 // provider is the name before the first "/" and its model the rest, as config's readAnswerPrices
-// reads it) and that the provider neither lists nor overrides: such a model is one of Oh My Pi's
-// own built-in models, which a route of baseUrl, apiKey and api alone serves at the provider's
-// endpoint and key but at Oh My Pi's own output limit, so it gets an override of its own
-// (modelOverrides, made where the route holds no map of them) that holds the bound alone, and a
-// session on it passes run.checkModel's output limit check rather than ending NoProvider with no
-// model call. The routes' maps are written with their keys sorted (yaml.Marshal), so one routes
-// file and one answers block give the same bytes whatever order answers.prices is read in
-// (writeAgentFile). A provider answers.providers names that the file does not, or that names no
-// key, is refused.
+// reads it) and that the provider neither lists nor overrides, through an override of its own
+// (modelOverrides, made where the route holds no map of them) that holds the bound alone: where Oh
+// My Pi serves such a model, as one of its built-in models, a route of baseUrl, apiKey and api
+// alone serves it at the provider's endpoint and key but at Oh My Pi's own output limit, which the
+// override replaces with the bound, so a session on it passes run.checkModel's output limit check
+// rather than ending NoProvider with no model call; an override for a model Oh My Pi does not serve
+// matches no model and has no effect. The routes' maps are written with their keys sorted
+// (yaml.Marshal), so one routes file and one answers block give the same bytes whatever order
+// answers.prices is read in (writeAgentFile). A provider answers.providers names that the file
+// does not, or that names no key, is refused.
 func (e *Engine) routes() ([]byte, error) {
 	raw, err := os.ReadFile(e.answers.RoutesFile)
 	if err != nil {

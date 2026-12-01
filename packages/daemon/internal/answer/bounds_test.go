@@ -1,8 +1,11 @@
 package answer
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"math"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +130,73 @@ func TestAnswerOutputBoundOnABuiltInModel(t *testing.T) {
 	}
 	if model := r.readState().Model; model == nil || model.Provider != api.provider || model.ID != api.model || model.MaxTokens != limit {
 		t.Errorf("Oh My Pi resumes the session on the model %+v; want %s/%s with the output_tokens bound %d as its output limit", model, api.provider, api.model, limit)
+	}
+}
+
+// TestAnswerOnAnUnpricedBuiltInModelIsNoPrice answers on a session whose model,
+// anthropic/claude-sonnet-5-5, the engine's routes file does not list (builtInRoutes), while
+// answers.prices prices another model of the same provider alone: the routes give the session's
+// model no override, so it keeps Oh My Pi's own output limit, and checkModel reads the price before
+// the output limit, so the answer ends NoPrice, naming the model, with nothing to post and no
+// model call.
+func TestAnswerOnAnUnpricedBuiltInModelIsNoPrice(t *testing.T) {
+	api := anthropicMessages
+	r := newRig(t, api, withRoutes(builtInRoutes), withProviders([]string{api.provider}, api.provider+"/claude-haiku-4-5"))
+	before := len(r.stand.requests())
+	r.stand.then(step{body: api.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Fault != NoPrice || reply.Kind != NotAnswered || reply.Text != "" || !strings.Contains(reply.Detail, api.provider+"/"+api.model) {
+		t.Errorf("reply = %+v; want the no_price fault naming %s/%s, and nothing to post", reply, api.provider, api.model)
+	}
+	if got := len(r.stand.requests()) - before; got != 0 {
+		t.Errorf("the stand-in got %d model requests for the answer; want none", got)
+	}
+	if model := r.readState().Model; model == nil || model.Provider != api.provider || model.ID != api.model || model.MaxTokens == r.answers.Bounds.OutputTokens {
+		t.Errorf("Oh My Pi resumes the session on the model %+v; want %s/%s at Oh My Pi's own output limit, not the output_tokens bound %d", model, api.provider, api.model, r.answers.Bounds.OutputTokens)
+	}
+}
+
+// TestAnswerOnAProviderAnswersDoesNotNameIsNoProvider answers on a session whose model,
+// anthropic/claude-sonnet-5-5, is on a provider answers.providers does not name: it names only the
+// agents' routes file's elsewhere provider, and answers.prices prices only that provider's model,
+// while the engine's Oh My Pi holds a key of its own for anthropic (storeKey), so it serves the
+// session's model as one of its built-in models with no route of the engine's. checkModel reads the
+// provider first, so the answer ends NoProvider, saying answers.providers does not name the model's
+// provider, with nothing to post and no model call.
+func TestAnswerOnAProviderAnswersDoesNotNameIsNoProvider(t *testing.T) {
+	api := anthropicMessages
+	r := newRig(t, api, withProviders([]string{"elsewhere"}, "elsewhere/other-model"))
+	r.storeKey(api.provider, "stored-key-7c1e")
+	before := len(r.stand.requests())
+	r.stand.then(step{body: api.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Fault != NoProvider || reply.Kind != NotAnswered || reply.Text != "" ||
+		!strings.Contains(reply.Detail, api.provider+"/"+api.model+" is on a provider answers.providers does not name") {
+		t.Errorf("reply = %+v; want the no_provider fault saying answers.providers does not name %s/%s's provider, and nothing to post", reply, api.provider, api.model)
+	}
+	if got := len(r.stand.requests()) - before; got != 0 {
+		t.Errorf("the stand-in got %d model requests for the answer; want none", got)
+	}
+}
+
+// storeKey stores key as provider's API key in the engine's Oh My Pi's own credential store, as
+// `omp auth import` stores the credentials it is handed, run in the environment the engine's Oh My
+// Pi runs in (Engine.process), so every answer's process reads it. With it Oh My Pi serves the
+// provider's built-in models whatever the engine's routes hold.
+func (r *rig) storeKey(provider, key string) {
+	t := r.t
+	t.Helper()
+	credentials, err := json.Marshal(map[string]any{"version": 1, "credentials": []any{
+		map[string]any{"provider": provider, "credential": map[string]any{"type": "api_key", "key": key}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.engine.process(r.request(), t.TempDir())
+	command := exec.Command(r.omp, "auth", "import", "-")
+	command.Env, command.Dir, command.Stdin = p.env, p.dir, bytes.NewReader(credentials)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("omp auth import: %v: %s", err, output)
 	}
 }
 
