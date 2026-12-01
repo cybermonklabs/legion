@@ -190,17 +190,19 @@ one forward-token ci.yaml $'on: pull_request\njobs:\n  test:\n    uses: ./.githu
 check "a pull request's call that forwards GITHUB_TOKEN alone: exits 0" "$(is "$status" 0)"
 
 echo "case: private-names.yaml's job reads the term list, in its fixed shape alone"
-# trusted <name> [old new]: a fixture holding the repository's private-names.yaml, with one change.
+# trusted <name> [<old> <new>]...: a fixture holding the repository's private-names.yaml, with each
+# change made in turn.
 trusted() {
   local root
   root=$(fixture "$1")
+  shift
   if [ ! -f "$trusted_file" ]; then
     status=missing
     out="no $trusted_file"
     return
   fi
   cp "$trusted_file" "$root/.github/workflows/private-names.yaml"
-  if [ $# -eq 3 ]; then mutate "$root/.github/workflows/private-names.yaml" "$2" "$3"; fi
+  while [ $# -ge 2 ]; do mutate "$root/.github/workflows/private-names.yaml" "$1" "$2"; shift 2; done
   run_check "$root"
 }
 check "the repository holds .github/workflows/private-names.yaml" "$(is "$([ -f "$trusted_file" ] && echo yes)" yes)"
@@ -283,16 +285,16 @@ refuses "a long value in the tree scan's env" \
 refuses "a nested value in the tree scan's env" \
   "step 3, the scan of candidate/ carries another env: than its fixed one: PRIVATE_NAME_SCAN_ROOT is ..candidate., .other.., not .*/candidate" \
   "$tree_env" $'          PRIVATE_NAME_SCAN_ROOT:\n            - candidate\n            - other\n'
-refuses "a job env beside the timeout" "the job.s env sets BASH_ENV, which reaches every step" \
-  $'      JOB_TIMEOUT_MINUTES: 167' $'      BASH_ENV: candidate/x\n      JOB_TIMEOUT_MINUTES: 167'
-refuses "job defaults" "the job carries defaults, which can change what its steps run" \
-  $'    timeout-minutes: 167\n' $'    timeout-minutes: 167\n    defaults:\n      run:\n        working-directory: candidate\n'
-refuses "a job container" "the job carries container, which can change what its steps run" \
-  $'    timeout-minutes: 167\n' $'    timeout-minutes: 167\n    container: node:24\n'
-# The job's limit and the JOB_TIMEOUT_MINUTES it passes to gh-read.sh are each a whole number
-# written as one, and the two are equal; a job that carries no limit sets no JOB_TIMEOUT_MINUTES.
 job_limit=$'    timeout-minutes: 167\n'
 job_env_limit=$'      JOB_TIMEOUT_MINUTES: 167'
+refuses "a job env beside the timeout" "the job.s env sets BASH_ENV, which reaches every step" \
+  "$job_env_limit" $'      BASH_ENV: candidate/x\n'"$job_env_limit"
+refuses "job defaults" "the job carries defaults, which can change what its steps run" \
+  "$job_limit" "$job_limit"$'    defaults:\n      run:\n        working-directory: candidate\n'
+refuses "a job container" "the job carries container, which can change what its steps run" \
+  "$job_limit" "$job_limit"$'    container: node:24\n'
+# The job's limit and the JOB_TIMEOUT_MINUTES it passes to gh-read.sh are each a whole number
+# written as one, and the two are equal; a job that carries no limit sets no JOB_TIMEOUT_MINUTES.
 refuses "the job's timeout-minutes as an expression" \
   "the job carries .timeout-minutes: .*inputs.minutes.*., not a whole number of minutes" \
   "$job_limit" $'    timeout-minutes: ${{ inputs.minutes }}\n'
@@ -308,14 +310,7 @@ refuses "the job's JOB_TIMEOUT_MINUTES as a string" \
 refuses "the job's JOB_TIMEOUT_MINUTES with no timeout-minutes" \
   "the job.s env sets JOB_TIMEOUT_MINUTES but the job carries no timeout-minutes, the one value it may hold" \
   "$job_limit" ''
-root=$(fixture trusted-no-limit)
-status=missing
-if [ -f "$trusted_file" ]; then
-  cp "$trusted_file" "$root/.github/workflows/private-names.yaml"
-  mutate "$root/.github/workflows/private-names.yaml" "$job_limit" ''
-  mutate "$root/.github/workflows/private-names.yaml" "$job_env_limit" ''
-  run_check "$root"
-fi
+trusted trusted-no-limit "$job_limit" '' "$job_env_limit" ''
 check "a job with neither timeout-minutes nor JOB_TIMEOUT_MINUTES: exits 0" "$(is "$status" 0)"
 refuses "a runner of its own" "it runs on self-hosted, not a GitHub-hosted runner" \
   $'    runs-on: ubuntu-24.04\n' $'    runs-on: self-hosted\n'

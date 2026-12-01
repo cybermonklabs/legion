@@ -189,7 +189,7 @@ def environment_name(job):
     return None
 
 
-def whole(value):
+def whole_number(value):
     """Whether a parsed YAML value is a whole number written as one: an int, not a bool (which
     Python counts as an int), a string or an expression."""
     return type(value) is int and value >= 0
@@ -227,7 +227,7 @@ def scanner_gap(document, job):
         return f"it runs on {job.get('runs-on')}, not a GitHub-hosted runner ({shown(HOSTED)})"
     if environment_name(job) != "private-names":
         return "its environment is not private-names"
-    if "timeout-minutes" in job and not whole(job["timeout-minutes"]):
+    if "timeout-minutes" in job and not whole_number(job["timeout-minutes"]):
         return f"the job carries `{as_yaml('timeout-minutes', job['timeout-minutes'])}`, not a whole number of minutes"
     env = job.get("env") or {}
     if set(env) - {JOB_LIMIT}:
@@ -235,7 +235,7 @@ def scanner_gap(document, job):
     if isinstance(env, dict) and JOB_LIMIT in env:
         if "timeout-minutes" not in job:
             return f"the job's env sets {JOB_LIMIT} but the job carries no timeout-minutes, the one value it may hold"
-        if not whole(env[JOB_LIMIT]) or env[JOB_LIMIT] != job["timeout-minutes"]:
+        if not whole_number(env[JOB_LIMIT]) or env[JOB_LIMIT] != job["timeout-minutes"]:
             return (f"the job's env carries `{as_yaml(JOB_LIMIT, env[JOB_LIMIT])}`, not its timeout-minutes, "
                     f"the whole number {job['timeout-minutes']}")
     if job.get("permissions") != READ_SCOPES:
@@ -249,14 +249,14 @@ def scanner_gap(document, job):
         value = str(step.get(does, "")).strip()
         if not pattern.fullmatch(value):
             return f"{what} {'uses' if does == 'uses' else 'runs'} `{value}`, not {fixed}"
-        if "timeout-minutes" in step and not whole(step["timeout-minutes"]):
+        if "timeout-minutes" in step and not whole_number(step["timeout-minutes"]):
             return (f"{what} carries `{as_yaml('timeout-minutes', step['timeout-minutes'])}`, "
                     f"not a whole number of minutes")
         have = step.get(given)
         if "timeout-minutes" in keys and isinstance(have, dict) and STEP_LIMIT in have:
             if "timeout-minutes" not in step:
                 return f"{what} sets {STEP_LIMIT} in its {given}: but carries no timeout-minutes, the one value it may hold"
-            if not whole(have[STEP_LIMIT]) or have[STEP_LIMIT] != step["timeout-minutes"]:
+            if not whole_number(have[STEP_LIMIT]) or have[STEP_LIMIT] != step["timeout-minutes"]:
                 return (f"{what} carries `{as_yaml(STEP_LIMIT, have[STEP_LIMIT])}` in its {given}:, not its "
                         f"timeout-minutes, the whole number {step['timeout-minutes']}")
             have = {key: held for key, held in have.items() if key != STEP_LIMIT}

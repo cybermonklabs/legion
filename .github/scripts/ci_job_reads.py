@@ -2863,9 +2863,10 @@ COPY_STEPS = tuple(
     for part in (1, 2, 3)
 )
 PACKAGE_STEP = "Check the package holds every row of .github/ci-images.yaml"
-TOOL_COPY_STEPS = (
-    *(f"Fill the copy of every x86_64 tool asset the package does not hold (part {part} of 3)" for part in (1, 2, 3)),
-    *(f"Fill the copy of every aarch64 tool asset the package does not hold (part {part} of 3)" for part in (1, 2, 3)),
+TOOL_COPY_STEPS = tuple(
+    f"Fill the copy of every {machine} tool asset the package does not hold (part {part} of 3)"
+    for machine in ("x86_64", "aarch64")
+    for part in (1, 2, 3)
 )
 # The steps of the tool-fallback job the reads below cite. The job is one long drive of
 # .github/scripts/ci-tools-proof.sh, so each file it reads is read at a step with a name.

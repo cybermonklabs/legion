@@ -602,7 +602,8 @@ for row in document.get("tools") or []:
     in_name = [word for word in THIRD if word_in(name, word)]
     in_asset = [word for word in THIRD if word_in(asset, word)]
     third = list(dict.fromkeys(in_name + in_asset))
-    # The machine-neutral row: a name that reads x86_64, and an asset that names no machine.
+    # The machine-neutral row: a name that reads x86_64 and names no third machine, and an
+    # asset that names no machine.
     neutral = by_name == "x86_64" and not by_asset and not third
     if not third and (neutral or by_asset == [by_name]):
         if by_name == want:
@@ -612,7 +613,7 @@ for row in document.get("tools") or []:
     read = " and ".join(by_asset) or "neither x86_64 nor aarch64"
     if third:
         where = " and ".join(
-            part for part, hit in (("the row's name", in_name), ("that asset", in_asset)) if hit
+            place for place, hit in (("the row's name", in_name), ("that asset", in_asset)) if hit
         )
         verb = "name" if in_name and in_asset else "names"
         kind = "a third machine" if len(third) == 1 else "third machines"

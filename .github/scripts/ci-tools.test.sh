@@ -1729,17 +1729,14 @@ for arch in x86_64 aarch64; do
   run_real ci_tools_mirror_rows "$arch"
   check "real $arch no-part call exits 0" "$(is "$status" 0)"
   whole_arch=$out
-  run_real ci_tools_mirror_rows "$arch" 1
-  check "real $arch part 1 exits 0" "$(is "$status" 0)"
-  p1=$out
-  run_real ci_tools_mirror_rows "$arch" 2
-  check "real $arch part 2 exits 0" "$(is "$status" 0)"
-  p2=$out
-  run_real ci_tools_mirror_rows "$arch" 3
-  check "real $arch part 3 exits 0" "$(is "$status" 0)"
-  p3=$out
+  parts=()
+  for part in 1 2 3; do
+    run_real ci_tools_mirror_rows "$arch" "$part"
+    check "real $arch part $part exits 0" "$(is "$status" 0)"
+    parts+=("$out")
+  done
   check "real $arch parts 1, 2 and 3 together match the no-part list" \
-    "$(is "$(printf '%s\n%s\n%s\n' "$p1" "$p2" "$p3")" "$whole_arch")"
+    "$(is "$(printf '%s\n' "${parts[@]}")" "$whole_arch")"
 done
 
 summary "ci-tools.sh"
