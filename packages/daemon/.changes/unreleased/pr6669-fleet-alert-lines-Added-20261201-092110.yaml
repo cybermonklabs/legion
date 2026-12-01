@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  The daemon has one writer of the fleet alert line, the error line that tells a person of a case no
+  agent can hear or act on: the controller or a workflow role's claim out of reach after the
+  daemon's one relaunch of it in 6 hours, or while the daemon cannot relaunch it; Envoy listing no
+  live session, or the daemon failing to read Envoy's session list, for 20 minutes; and a claim's
+  current process locked out of its worker stream by an older one. Each line is one `ERROR` entry
+  of the daemon's JSON log whose message starts with the writer's fixed text
+  (`internal/fleetalert`'s `Prefix`), followed by a sentence that says what a person must do, with
+  the attributes `case`, `project` and, for a claim's case, `claim`. A line is written once for a
+  case and a claim until the caller ends that case.
+
+  The open lines are kept in the new table `fleet_alert_lines` (migration
+  `20261201074923_fleet_alert_lines`), so a daemon that boots again writes no second line for a
+  case that has not ended. The daemon reads them at its boot, before its worker stream listens, and
+  logs `fleet alert: lines open at boot` with the number it read; a failed read fails the boot. Its
+  stop waits for the writer's queued records before the store closes. This release writes no line
+  itself: the worker stream's lock-out and the claims' reach open their cases through the writer in
+  later releases. A rollback needs no statement: the release before names no such table.
+
+  A production check's look now says its bound as a sentence does: one day as `1 day`, 36 hours as
+  `36 hours`, one hour as `60 minutes` and 90 minutes as `90 minutes`, where it said `1 days`,
+  `1 hours` and `1h30m0s`.
+time: 2026-12-01T09:21:10Z
+custom:
+    Issue: pr6669
