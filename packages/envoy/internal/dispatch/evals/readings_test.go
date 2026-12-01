@@ -988,6 +988,194 @@ func TestAChangeOfADayAFirstPaintHoldsIsFoldedWhileItsMarkStands(t *testing.T) {
 	r.expectReads(t, "after the read of the change log", map[staleCut][]string{cut: {evalID}}, firstPaintReads(through), func(staleCut) bool { return true })
 }
 
+// TestANewSeriesOfAReadingsWriteIsFoldedAgainInBatchesInTheCutsItDoesNotWrite: over a project
+// whose figures are folded through today, a logged eval's readings of minutes of acme/web on each
+// of the six days before today, settled, stand folded in the project's own cut and in acme/web's,
+// whose stored ranges of the eval end on more end days than a batch of two holds. A readings write
+// then registers 30 new series of the eval, a first reading of each backfillDays days before today
+// and of no repository: its days and series pass what a write folds in its own transaction
+// (inlineFoldDaySeries), so it folds the first paint of the project's own cut, the one cut its rows
+// reach, and marks that cut alone (foldWrittenPaints); and its new series move the eval's fold key
+// (foldKeyOf), so every stored day row of the eval in acme/web's cut holds the key before, in a cut
+// no mark holds. It logs the versions of its series and one eval_days change of the eval over every
+// day it wrote, which spans every day of acme/web's history, all in one page of the change log. One
+// pass, in batches of two end days, then runs, traced (figureTransactions): when the figures' read
+// of the change log moves its cursor, acme/web's cut is marked naming the eval with its first paint
+// owed (markMovedKeys); every transaction of the pass that wrote stored ranges of the eval in a cut
+// wrote those of its first paint alone or those of two end days at most, acme/web's in more than
+// one transaction; no mark is left; and the stored figures are the fold of the rows that stand. Red
+// where that read folds again the days of its page's eval_days changes before it marks the cuts of
+// the page's moved fold keys: the fold then finds every stored day of the eval in acme/web's cut
+// moved and none left to a mark (leaveToRefolds), and folds every end day of the cut in one
+// transaction, after which no stored day row of the cut holds the key before, so no mark is made.
+func TestANewSeriesOfAReadingsWriteIsFoldedAgainInBatchesInTheCutsItDoesNotWrite(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	today := r.settleAtTheDatabasesClock(t)
+	const slug, count = "build-minutes", 30
+	evalID := EvalID(r.project, slug)
+	web := staleCut{project: r.project, repo: "acme/web"}
+	history := make([]json.RawMessage, 6)
+	for index := range history {
+		history[index] = row(t, map[string]any{"series": "minutes", "row_kind": "build", "row_key": fmt.Sprint(index), "value": float64(10 * (index + 1)),
+			"measured_at": today.AddDate(0, 0, -1-index).Add(9 * time.Hour), "attributes": map[string]any{"repo": web.repo}})
+	}
+	r.write(t, slug, alice, history...)
+	r.settle(t)
+	r.batch = 2
+	through := r.figuresFolded(t)[r.project]
+	if ends := r.count(t, `select count(distinct end_day) from eval_range_figures where project_key = $1 and repo = $2 and eval_id = $3`,
+		web.project, web.repo, evalID); ends <= r.batch {
+		t.Fatalf("%s's cut %q holds stored ranges of %s ending on %d end days, and the check needs more than a batch's %d", web.project, web.repo, evalID, ends, r.batch)
+	}
+	key := foldKeyOf(r.entries(t, evalID)[0])
+	added := make([]json.RawMessage, count)
+	for index := range added {
+		added[index] = row(t, map[string]any{"series": fmt.Sprintf("s%02d", index), "row_kind": "build", "row_key": fmt.Sprintf("s%02d", index), "value": float64(index) + 0.5,
+			"measured_at": today.AddDate(0, 0, -backfillDays).Add(time.Duration(index) * time.Minute)})
+	}
+	r.write(t, slug, alice, added...)
+	entry := r.entries(t, evalID)[0]
+	if size := daySeries(daySpans{evalID: {{first: today.AddDate(0, 0, -backfillDays), last: today}}}, entry, through); size <= inlineFoldDaySeries {
+		t.Fatalf("the write's days and series are %d, and the check needs more than the %d a write folds itself", size, inlineFoldDaySeries)
+	}
+	if foldKeyOf(entry) == key {
+		t.Fatalf("the write's new series left %s's fold key %d, and the check needs it moved", evalID, key)
+	}
+	if mark, held := r.staleMarks(t)[web]; held {
+		t.Fatalf("the write marked %s's cut %q (%v), and the check needs a cut it does not mark", web.project, web.repo, mark)
+	}
+	if before := r.count(t, `select count(*) from eval_day_figures where project_key = $1 and repo = $2 and eval_id = $3 and fold_key = $4`,
+		web.project, web.repo, evalID, key); before == 0 {
+		t.Fatalf("%s's cut %q holds no stored day row of %s under its fold key before the write, and the check needs its history folded again", web.project, web.repo, evalID)
+	}
+
+	var moved map[staleCut]cutMark
+	trace := &figureTransactions{open: map[*pgx.Conn]int{}, atMove: func() { moved = r.staleMarks(t) }}
+	plain := r.registry
+	r.registry = New(storetest.TracedStore(t, r.database, trace), r.documents, plain.events, plain.attributor)
+	r.pass(t)
+	r.registry = plain
+	if moved == nil {
+		t.Fatal("the pass never moved the figures' change cursor, and the check needs the marks its read of the change log left")
+	}
+	if mark, held := moved[web]; !held || mark.ready != nil || !slices.Equal(mark.evals, []string{evalID}) {
+		t.Errorf("when the figures' read of the change log moved its cursor, %s's cut %q stood marked %t (%v), want marked naming %s with its first paint owed",
+			web.project, web.repo, held, mark, evalID)
+	}
+	paint := firstPaintOf(through)
+	transactions, batches := trace.transactions(), 0
+	for index, transaction := range transactions {
+		writes := writesOf(transaction.statements)
+		written := slices.Clone(writes.goneRanges)
+		for _, stored := range writes.ranges {
+			written = append(written, stored.rangeFigureKey)
+		}
+		ends := map[string]map[time.Time]bool{}
+		for _, of := range written {
+			if of.eval != evalID {
+				continue
+			}
+			if ends[of.repo] == nil {
+				ends[of.repo] = map[time.Time]bool{}
+			}
+			ends[of.repo][measures.Midnight(of.end)] = true
+		}
+		for repo, days := range ends {
+			if repo == web.repo {
+				batches++
+			}
+			painted := true
+			for day := range days {
+				painted = painted && paint.holds(day)
+			}
+			if !painted && len(days) > r.batch {
+				t.Errorf("transaction %d of the pass, of the figures' read of the change log %t, wrote the stored ranges of %s in %s's cut %q ending on %d end days (%s), neither its first paint's nor a batch's %d at most",
+					index, transaction.changes, evalID, r.project, repo, len(days), endDaysText(days), r.batch)
+			}
+		}
+	}
+	if batches < 2 {
+		t.Errorf("the pass wrote the stored ranges of %s in %s's cut %q in %d transactions, and the check needs them in more than one batch", evalID, web.project, web.repo, batches)
+	}
+	if marks := r.staleMarks(t); len(marks) != 0 {
+		t.Errorf("the pass left the cuts %v marked, want its refold done", marks)
+	}
+	expectTruth(t, "after the pass after the write", r.storedFigures(t), r.truthFigures(t))
+	t.Logf("the pass made %d transactions; the marks when its read of the change log moved the cursor were %v; it wrote %s's stored ranges of %s's cut %q in %d of them",
+		len(transactions), moved, evalID, web.project, web.repo, batches)
+}
+
+// movesFiguresCursor reports whether data is the move of the stored figures' change cursor, with
+// which each page of the figures' read of the change log ends (moveFigureCursor).
+func movesFiguresCursor(data pgx.TraceQueryStartData) bool {
+	return strings.Contains(data.SQL, "insert into eval_days_cursor") && len(data.Args) > 0 && data.Args[0] == figuresCursor
+}
+
+// figureTransactions is a tracer (storetest.TracedStore) that records, on the pool it traces, each
+// transaction in the order it begins, with the statements it sends that write the stored figures
+// (figureStatementKind), and whether it is one of the figures' read of the change log: begun after
+// the read of that read's cursor (readsFiguresCursor) and before the cursor's move
+// (movesFiguresCursor). A statement of the stored figures sent in no transaction is recorded as one
+// of its own. At the first move of that cursor, before the statement is sent, it calls atMove.
+type figureTransactions struct {
+	mu      sync.Mutex
+	open    map[*pgx.Conn]int
+	sent    []figureTransaction
+	reading bool
+	atMove  func()
+	moved   sync.Once
+}
+
+// figureTransaction is one transaction figureTransactions records: whether it is one of the
+// figures' read of the change log, and its statements that write the stored figures.
+type figureTransaction struct {
+	changes    bool
+	statements []figureStatement
+}
+
+func (f *figureTransactions) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	moves := movesFiguresCursor(data)
+	if moves {
+		f.moved.Do(f.atMove)
+	}
+	statement := strings.ToLower(strings.TrimSpace(data.SQL))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case readsFiguresCursor(data):
+		f.reading = true
+	case moves:
+		f.reading = false
+	case strings.HasPrefix(statement, "begin"):
+		f.open[conn] = len(f.sent)
+		f.sent = append(f.sent, figureTransaction{changes: f.reading})
+	case statement == "commit", statement == "rollback":
+		delete(f.open, conn)
+	default:
+		kind := figureStatementKind(data.SQL)
+		if kind == "" {
+			break
+		}
+		index, open := f.open[conn]
+		if !open {
+			index = len(f.sent)
+			f.sent = append(f.sent, figureTransaction{changes: f.reading})
+		}
+		f.sent[index].statements = append(f.sent[index].statements, figureStatement{kind: kind, args: data.Args})
+	}
+	return ctx
+}
+
+func (f *figureTransactions) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// transactions is every transaction recorded, in the order they began.
+func (f *figureTransactions) transactions() []figureTransaction {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.sent)
+}
+
 // expectStampReads checks that reads, a write's reads of the stamps of its eval's day rows
 // (movedFigureDays), were sent in its transaction, name exactly the spans want, in any order, and
 // read exactly the rows of eval_days those spans hold, as analyzed (stampRowsRead); and logs how

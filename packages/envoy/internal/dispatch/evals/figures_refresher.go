@@ -93,21 +93,28 @@ var everyDay = daySpan{first: time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC), last: ti
 
 // figureChanges is the figures' read of the change log, page after page until one comes back
 // short: every eval_days change after the figures' cursor, whichever build's write logged it, and
-// every eval_versions change, each by project and eval. For each project it folds again the
-// figures of every day the eval_days changes span whose rows moved since they were folded
-// (refoldChanged), each change's span apart and those that overlap or touch joined (daySpans.add):
-// none where a build's write folded them in its own transaction, which costs the read of the
-// moved-day test over the change's span, outside any transaction; and the days of a build that
-// writes no figures. Of the evals of the eval_versions changes, each a new version a register write
-// or the seed wrote, it then marks stale each cut whose stored rows a moved fold key left folded
-// under another (markMovedKeys), which the refold folds again in batches (refoldStaleCuts), where a
-// fold of every day of such an eval in one transaction would hold its lock for its whole history.
-// It then moves the cursor, so a pass that fails reads the same changes again. The cursor is the
-// change log's as the refresher's own is (delivery.ChangeCursor): it starts at the log's head, the
-// walks folding every figure before it; and one that may have passed over changes it never read
-// (delivery.CursorLost) moves to the log's head and begins a rebuild of the built projects' figures
-// (rebuild.go), which folds every one again aside and flips those that moved: the day rows' own
-// cursor lost nothing.
+// every eval_versions change, each by project and eval. Of the evals of a page's eval_versions
+// changes, each a new version a register write, a readings write or the seed wrote, it first marks
+// stale each cut whose stored rows a moved fold key left folded under another (markMovedKeys),
+// which the refold folds again in batches (refoldStaleCuts), where a fold of every day of such an
+// eval in one transaction would hold its lock for its whole history. For each project it then folds
+// again the figures of every day the page's eval_days changes span whose rows moved since they were
+// folded (refoldChanged), each change's span apart and those that overlap or touch joined
+// (daySpans.add): none where a build's write folded them in its own transaction, which costs the
+// read of the moved-day test over the change's span, outside any transaction; none a mark's refold
+// folds first (leaveToRefolds); and the days of a build that writes no figures. The marks come
+// first because a write that moves an eval's fold key can log an eval_days change of the eval in
+// the same page, as a readings write that registers a series of it does over the days it wrote
+// (registerMissing): every stored day row of the eval in that span that the write did not fold
+// again holds the fold key before the version, and in a cut the write did not mark, the fold of the
+// span would fold every one of them in one transaction under the eval's lock. A write logs its
+// version before its day rows, so a page that holds such an eval_days change holds the version's
+// change too, or follows the page that marked its cuts. It then moves the cursor, so a pass that
+// fails reads the same changes again. The cursor is the change log's as the refresher's own is
+// (delivery.ChangeCursor): it starts at the log's head, the walks folding every figure before it;
+// and one that may have passed over changes it never read (delivery.CursorLost) moves to the log's
+// head and begins a rebuild of the built projects' figures (rebuild.go), which folds every one
+// again aside and flips those that moved: the day rows' own cursor lost nothing.
 func (r *refresh) figureChanges(ctx context.Context, limit int) error {
 	pool := r.store.database.Pool
 	for {
@@ -163,13 +170,13 @@ func (r *refresh) figureChanges(ctx context.Context, limit int) error {
 				versioned[change.Repo] = append(versioned[change.Repo], change.Ref)
 			}
 		}
-		for _, project := range slices.Sorted(maps.Keys(spans)) {
-			if err := r.refoldChanged(ctx, project, spans[project].sets()...); err != nil {
+		for _, project := range slices.Sorted(maps.Keys(versioned)) {
+			if err := r.markMovedKeys(ctx, project, versioned[project]); err != nil {
 				return err
 			}
 		}
-		for _, project := range slices.Sorted(maps.Keys(versioned)) {
-			if err := r.markMovedKeys(ctx, project, versioned[project]); err != nil {
+		for _, project := range slices.Sorted(maps.Keys(spans)) {
+			if err := r.refoldChanged(ctx, project, spans[project].sets()...); err != nil {
 				return err
 			}
 		}
@@ -226,10 +233,11 @@ func (r *refresh) moveFigureCursor(ctx context.Context, cursor delivery.ChangeCu
 // 20261117100014), under no lock a writer of day rows or readings waits on. Of those it leaves each
 // day the refold of a stale mark of its cut folds again before any read of the cut reads a stored
 // row that holds it (leaveToRefolds): every day of an eval whose mark owes its first paint, as a
-// register write that moves the eval's fold key leaves its cuts (markMovedKey), and each day
-// before the reach of a first paint a readings write past its bound or a rewrite of a settings
-// change folded (foldWrittenPaints, markMovedCuts), so a change whose days the refold folds in
-// budgeted batches (refoldStaleCuts) is not folded
+// register write that moves the eval's fold key leaves its cuts (markMovedKey), as the marks of the
+// page's moved fold keys, which figureChanges makes before it, leave theirs (markMovedKeys), and
+// each day before the reach of a first paint a readings write past its bound or a rewrite of a
+// settings change folded (foldWrittenPaints, markMovedCuts), so a change whose days the refold
+// folds in budgeted batches (refoldStaleCuts) is not folded
 // again here in one transaction under the eval's lock. Where none is left, as where the write
 // folded its days in its own transaction, it is done. Otherwise it folds those days alone, in one
 // transaction, under the locks of its logged evals among them (lockLogged), which every readings
@@ -296,7 +304,9 @@ func (r *refresh) refoldChanged(ctx context.Context, project string, spans ...ma
 // pool, before any transaction: the evals (readEntries), then the repository of each such stored
 // day row of each eval, one range of eval_day_figures_eval_day for each, the evals in statements of
 // at most statementBytes. A stored range row is folded with the day rows of its end day's batch, so
-// a cut that holds a range row of another key holds a day row of it too.
+// a cut that holds a range row of another key holds a day row of it too. figureChanges makes a
+// page's marks before it folds again the days of the page's eval_days changes (refoldChanged),
+// which then leaves every day of such an eval in a marked cut to the refold (leaveToRefolds).
 func (r *refresh) markMovedKeys(ctx context.Context, project string, evalIDs []string) error {
 	pool := r.store.database.Pool
 	slices.Sort(evalIDs)
