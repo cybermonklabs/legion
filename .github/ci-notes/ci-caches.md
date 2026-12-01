@@ -112,8 +112,8 @@ and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 
 envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
 runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg
 runs typecheck's vet and leaves the test and race builds to the x86_64 leg; go-envoy-test's
-x86_64 leg leaves agent-secrets' builds to the arm64 leg, where envoy-go, the one reader that makes
-them, runs (#why-the-go-envoy-test-fill-builds-agent-secrets).
+x86_64 leg leaves agent-secrets' builds to the arm64 leg, where the envoy-go jobs that make them
+run (#why-the-go-envoy-test-fill-builds-agent-secrets).
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
 other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
@@ -422,8 +422,8 @@ TestEachRegistryFileIsBehindItsStoresTag holds every registry file but backends.
 so a store added later gets its build with no edit of the workflow. `-o /dev/null` writes no binary
 (cmd/go/internal/work/build.go drops a null output) and compiles what a named output does, since
 no compile's action ID holds the output's path. Only the arm64 leg builds them: every job of
-ci-job-envoy-go.yaml runs on ubuntu-24.04-arm, and no reader of the x86_64 entry builds
-agent-secrets (#the-go-families-their-readers-and-their-runners).
+ci-job-envoy-go.yaml that restores go-envoy-test runs on ubuntu-24.04-arm, and no reader of the
+x86_64 entry builds agent-secrets (#the-go-families-their-readers-and-their-runners).
 
 Measured at main 3f98b94d7360, linux/amd64, in a 2-CPU pod, from an empty build cache: the
 fill's untagged and three tagged linux builds took 74 s. After them, each of the test's four

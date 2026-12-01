@@ -311,8 +311,8 @@ jobs:
       # TestTheAgentSecretsBinaryBuildsWithoutThePrompt's three targets, and
       # TestABuildWithoutAStoreLinksNoneOfItsSDK's linux builds, untagged and with the tag of each
       # store, read off the `//go:build !cipher_no_<id>` line of each registry file. The arm64 leg
-      # alone builds them, since envoy-go, the one job that runs those tests, runs there. The
-      # assignment is a line of its own, so that under bash -e a failed read fails the step.
+      # alone builds them, since the envoy-go jobs that run those tests run there. The assignment
+      # is a line of its own, so that under bash -e a failed read fails the step.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-agent-secrets
       - name: Build agent-secrets as cmd/cipher's tests build it
         if: runner.arch == 'ARM64'
