@@ -424,6 +424,24 @@ func templateRoles(s *sandbox) []claim.Role {
 	return builtRoles(s.Spec.PodTemplate.Spec)
 }
 
+// lackedRoles are the roles of roles that a pod built with the roles built lacks, each once, in
+// the order roles gives them. built is what templateRoles reads off a Sandbox's stored template,
+// or what builtRoles reads off a live pod's spec. A template no launcher of this layout wrote
+// names no role, and a pod built from it is judged by no role: it lacks none. rolesDrift,
+// PodLacksRole, relaunch's lacksRole and drift's read of each role's own facets read this.
+func lackedRoles(built, roles []claim.Role) []claim.Role {
+	if len(built) == 0 {
+		return nil
+	}
+	var lacking []claim.Role
+	for _, role := range roles {
+		if !slices.Contains(built, role) && !slices.Contains(lacking, role) {
+			lacking = append(lacking, role)
+		}
+	}
+	return lacking
+}
+
 // builtRoles are the roles a pod of spec runs: the roleFlag values its launcher container's
 // command names, read off a running pod's spec or off a stored template's alike.
 func builtRoles(spec corev1.PodSpec) []claim.Role {

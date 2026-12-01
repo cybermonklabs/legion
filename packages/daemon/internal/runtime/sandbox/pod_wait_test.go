@@ -1,14 +1,19 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // checkerToken is the claim of a role the deployment defines, checker, on the rig's issue.
@@ -19,17 +24,43 @@ func withChecker(o *Options) {
 	o.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Review}
 }
 
+// brokered is a deployment whose roles enroll with the secrets broker (enrolledWith): a pod built
+// under it holds an enrollment volume for each role it was built with, and none for a role it
+// lacks.
+var brokered = enrolledWith("https://secrets.internal.example")
+
+// refusalBound is how long a launch or a resume that a test here expects the runtime to refuse
+// may run. The refusal reads the informers' stores and writes nothing. A launch that is not
+// refused goes on to wait for a launcher of the role, which the pod has none of.
+const refusalBound = 15 * time.Second
+
+// refusalContext is g's context, ended after refusalBound or after what is left of the test
+// binary's deadline less a second, whichever is sooner (testwait.Bounded). A launch that waits for
+// the role's launcher instead of refusing ends there, and the test fails at its own check of the
+// refusal rather than at the rig's deadline.
+func refusalContext(t *testing.T, g *rig) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(g.ctx, testwait.Bounded(t, refusalBound, time.Second))
+	t.Cleanup(cancel)
+	return ctx
+}
+
 // podBuiltBeforeChecker is the rig's issue pod built by a runtime whose deployment defines no
 // role, with the implementer launched in it and then suspended, so no claim records a process
-// in the pod; then the daemon restarts with the role checker defined (secondRuntime, which makes
-// the restarted runtime the rig's). It answers the implementer's locator.
+// in the pod; then the daemon restarts with the role checker defined and with the rig's secrets
+// broker, where the rig has one (secondRuntime, which makes the restarted runtime the rig's). It
+// answers the implementer's locator.
 func podBuiltBeforeChecker(t *testing.T, g *rig) runtime.Locator {
 	t.Helper()
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	if err := g.r.Suspend(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
-	secondRuntime(t, g, withChecker)()
+	broker := g.opts.AgentSecrets
+	secondRuntime(t, g, func(o *Options) {
+		o.AgentSecrets = broker
+		withChecker(o)
+	})()
 	return loc
 }
 
@@ -39,14 +70,17 @@ func podBuiltBeforeChecker(t *testing.T, g *rig) runtime.Locator {
 // replaces it. The runtime answers which issue's pod lacks which role. The refusal is a wait that
 // names its pod (runtime.AwaitingPodRound), by the locator the launch's process in it would have
 // had, so the supervisor charges nothing and keeps that pod on the claim; that pod read for the
-// launch's own role drifts on its roles (runtime.DriftRoles), which opens the daemon's round.
+// launch's own role drifts on its roles alone (runtime.DriftRoles), which opens the daemon's
+// round. The deployment enrolls its roles with the secrets broker, so the pod holds no enrollment
+// of the role it lacks; that missing enrollment is no drift of its own, whose kind would break the
+// pod. The launch runs under refusalBound.
 func TestALaunchOfARoleItsPodWasBuiltWithoutWritesNothingAndWaits(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil)
+	g := newRig(t, nil, withOptions(brokered))
 	loc := podBuiltBeforeChecker(t, g)
 	g.clearActions()
 
-	_, err := g.r.Spawn(g.ctx, testSpec(t, checkerToken, "checker", testTree))
+	_, err := g.r.Spawn(refusalContext(t, g), testSpec(t, checkerToken, "checker", testTree))
 	if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 		t.Errorf("the checker's launch = %v, want an error that is runtime.ErrAwaitsPodUpdate", err)
 	}
@@ -112,16 +146,20 @@ func TestABuiltinRoleLaunchesIntoAPodBuiltBeforeADeploymentRole(t *testing.T) {
 // implementer's claim alone, a role it was built with, it drifts on no kind at all, so nothing
 // opens a round over it for the role the deployment added. Read for the implementer and a checker
 // by the issue (IssuePodDrift, as the daemon reads it for the roles of the issue's claims), it
-// drifts on its roles, of the kind a start waits on, which drains and opens a round at once, and
-// the phrase names the roles it was built with and the role it lacks. A pod built with that role
-// names no such reason.
+// drifts on its roles alone, of the kind a start waits on, which drains and opens a round at once,
+// and the phrase names the roles it was built with and the role it lacks. The deployment enrolls
+// its roles with the secrets broker, and the checker's missing enrollment is no reason of its own.
+// A pod built with that role names no such reason.
 func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 	t.Parallel()
 	want := []string{"roles architect, planner, implementer, tester, reviewer, merger, without checker"}
 	readFor := []claim.Role{claim.RoleImplementer, "checker"}
-	g := newRig(t, nil)
+	g := newRig(t, nil, withOptions(brokered))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	restarted := secondRuntime(t, g, withChecker)()
+	restarted := secondRuntime(t, g, func(o *Options) {
+		brokered(o)
+		withChecker(o)
+	})()
 	for _, pod := range []string{"a pod", "a pod written before the shape record"} {
 		if pod != "a pod" {
 			forgetPodShape(t, g, restarted, loc.Sandbox.Name)
@@ -155,7 +193,7 @@ func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 // A launch the supervisor makes itself — an operator's resume of a deployment role's claim, which
 // reaches the runtime with no outbox row to wait on — meets the same refusal through
 // Resume, and its text names the pod and the role, so the operator who reads the claim's last
-// start failure can tell which pod holds the role back.
+// start failure can tell which pod holds the role back. The resume runs under refusalBound.
 func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingThePodAndTheRole(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -164,7 +202,7 @@ func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingTheP
 
 	spec := testSpec(t, checkerToken, "checker", testTree)
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-checker-g2", resumeSession
-	_, err := g.r.Resume(g.ctx, nil, spec)
+	_, err := g.r.Resume(refusalContext(t, g), nil, spec)
 	if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 		t.Errorf("the checker's resume = %v, want an error that is runtime.ErrAwaitsPodUpdate", err)
 	}
@@ -178,6 +216,109 @@ func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingTheP
 	if pod := g.pod(loc.Sandbox.Name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
 		t.Errorf("the issue's pod is %v, want the pod %s kept", pod, loc.Sandbox.PodUID)
 	}
+}
+
+// A pod whose stored template names no role, as a template no launcher of this layout wrote, is
+// judged by no role (lackedRoles): read by the issue for Legion's roles and a role the deployment
+// defined since, it drifts on no kind, and it lacks none of those roles. Before its template's
+// roles are dropped, the same pod lacks the checker. The control is rolesDrift as it stood, which
+// read every role as one such a template lacks and named `roles , without …`.
+func TestAPodWhoseTemplateNamesNoRoleLacksNone(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := podBuiltBeforeChecker(t, g)
+	storesHold(t, g, loc)
+	if uid, lacks := g.r.PodLacksRole(testTree, "checker"); !lacks || uid != loc.Sandbox.PodUID {
+		t.Fatalf("PodLacksRole(checker) of the pod as it was built = %q, %v; want %q, true", uid, lacks, loc.Sandbox.PodUID)
+	}
+	forgetTemplateRoles(t, g, g.r, loc.Sandbox.Name)
+
+	readFor := append(slices.Clone(claim.Roles), "checker")
+	drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, readFor)
+	if err != nil {
+		t.Fatalf("IssuePodDrift: %v", err)
+	}
+	if len(drifted) > 0 {
+		t.Errorf("IssuePodDrift of a pod whose template names no role, read for %v = %+v, want no reason", readFor, drifted)
+	}
+	for _, role := range readFor {
+		if uid, lacks := g.r.PodLacksRole(testTree, role); lacks {
+			t.Errorf("PodLacksRole(%s) of a pod whose template names no role = %q, true; want false: it lacks none", role, uid)
+		}
+	}
+}
+
+// A pod its node never started, past its start bound (neverStarted, startBound), is not live
+// (Runtime.livePod): a launch of a role would replace it rather than keep it, so PodLacksRole
+// answers false for it and no start of a role it was built without waits on it. Within its start
+// bound the same pod is live, and it lacks the checker. The control is livePod as it stood, which
+// read no start bound and answered that such a pod lacks the checker.
+func TestAPodItsNodeNeverStartedPastItsBoundLacksNoRole(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := podBuiltBeforeChecker(t, g)
+	name := loc.Sandbox.Name
+	unstarted := g.pod(name)
+	g.update(unstarted, notReadyToStart(unstarted.CreationTimestamp.Time))
+	g.eventually("the pod store to see the pod on its node", func() bool {
+		pod := g.r.storedPod(name)
+		return pod != nil && pod.Spec.NodeName == unstartedNode
+	})
+	storesHold(t, g, loc)
+	if uid, lacks := g.r.PodLacksRole(testTree, "checker"); !lacks || uid != loc.Sandbox.PodUID {
+		t.Fatalf("PodLacksRole(checker) within the start bound = %q, %v; want %q, true", uid, lacks, loc.Sandbox.PodUID)
+	}
+
+	g.advance(g.r.startBound(g.sandbox(name)) + time.Minute)
+	if uid, lacks := g.r.PodLacksRole(testTree, "checker"); lacks {
+		t.Errorf("PodLacksRole(checker) of a pod its node never started, past its start bound = %q, true; want false: a launch replaces that pod", uid)
+	}
+}
+
+// storesHold waits for the stores of the rig's runtime to hold the Sandbox and the pod of loc.
+func storesHold(t *testing.T, g *rig, loc runtime.Locator) {
+	t.Helper()
+	g.eventually("the stores to hold the Sandbox and the pod of "+loc.Sandbox.Name, func() bool {
+		s, err := g.r.storedSandbox(loc.Sandbox.Name)
+		pod := g.r.storedPod(loc.Sandbox.Name)
+		return err == nil && s != nil && pod != nil && string(pod.UID) == loc.Sandbox.PodUID
+	})
+}
+
+// forgetTemplateRoles drops each role flag from the commands of the stored Sandbox's pod template,
+// leaving a template no launcher of this layout wrote (templateRoles names none), and waits for
+// the store r reads to hold it. The live pod keeps its own commands.
+func forgetTemplateRoles(t *testing.T, g *rig, r *Runtime, name string) {
+	t.Helper()
+	s := g.sandbox(name)
+	if s == nil {
+		t.Fatalf("sandbox %s is absent", name)
+	}
+	containers := make([]corev1.Container, 0, len(s.Spec.PodTemplate.Spec.Containers))
+	for _, c := range s.Spec.PodTemplate.Spec.Containers {
+		var command []string
+		for i := 0; i < len(c.Command); i++ {
+			if c.Command[i] == roleFlag && i+1 < len(c.Command) {
+				i++
+				continue
+			}
+			command = append(command, c.Command[i])
+		}
+		c.Command = command
+		containers = append(containers, c)
+	}
+	s.Spec.PodTemplate.Spec.Containers = containers
+	u, err := encodeSandbox(*s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.dyn.Tracker().Update(sandboxGVR, u, testNamespace); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("the sandbox store to see "+name+" with a template that names no role", func() bool {
+		stored, err := r.storedSandbox(name)
+		return err == nil && stored != nil && len(templateRoles(stored)) == 0
+	})
 }
 
 // The gh refresh of a pod built before a role of the deployment reads the Secrets of the roles the

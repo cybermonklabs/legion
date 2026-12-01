@@ -152,17 +152,17 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 
 // waitsForPodRound is whether err, what m answered the operator's spawn of its claim, is the
 // launch's wait for its pod's update round: the runtime refused the launch because the live pod
-// cannot run the claim's role until its round replaces it — a pod built before the deployment
-// defined the role (runtime.AwaitsPodUpdate), or one that carries no exchange identity
-// (runtime.ErrAwaitingPodRound) — and the claim, as m published it at the end of that decision,
-// waits on that pod (supervise.Claim.AwaitsPod). That is the pod's state, not a failure of the
-// launch: the machine charged nothing, keeps the claim launching, tries the launch again every
-// minute until the pod can run it, and the daemon's update round opens over the pod the claim
-// waits on (supervise's startWaitsForPodRound). So the spawn is answered as a start under way, as
-// the resume of such a claim is (startUnderWay), never with the 500 of a launch that failed, and
-// its task goes to the claim that waits. A claim that records no such pod does not wait — the
-// store refused the claim's write and the machine was built again over its row — and the error is
-// the answer.
+// carries no exchange identity, so it cannot run the claim's role until its round replaces it
+// (runtime.ErrAwaitingPodRound), and the claim, as m published it at the end of that decision,
+// waits on that pod (supervise.Claim.AwaitsPod). The route takes Legion's six roles alone
+// (claim.IsBuiltin), and every issue pod is built with those, so a pod built before a role is no
+// wait it meets. The wait is the pod's state, not a failure of the launch: the machine charged
+// nothing, keeps the claim launching, tries the launch again every minute until the pod can run
+// it, and the daemon's update round opens over the pod the claim waits on (supervise's
+// startWaitsForPodRound). So the spawn is answered as a start under way, as the resume of such a
+// claim is (startUnderWay), never with the 500 of a launch that failed, and its task goes to the
+// claim that waits. A claim that records no such pod does not wait — the store refused the
+// claim's write and the machine was built again over its row — and the error is the answer.
 func waitsForPodRound(m *supervise.Machine, err error) bool {
 	pod, _ := m.AwaitsPod()
 	return pod != nil && errors.Is(err, runtime.ErrAwaitingPodRound)

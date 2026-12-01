@@ -5587,12 +5587,14 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // roleWaitsForItsPod is the fence a start of role carries where the issue's live pod was built
 // before the deployment defined role (runtime.IssuePodRoles): the pod has no launcher, Secret or
 // volume of the role, and a launch into it would replace it, ending every role in it and taking
-// the issue's disk with everything they did not push. It answers a wait, whose text begins with
-// pods.StartWaitsForPodPrefix and which is runtime.ErrAwaitsPodUpdate too, and the row tries
-// again on its own backoff; once the pod is gone — released, or replaced by its update round —
-// the start creates the claim, whose launch builds the new pod with every role. A runtime with no
-// pods answers nothing, and the start goes on as before. The pod's other roles keep working in
-// it: the role the deployment added is drift of the kind runtime.DriftRoles, which drains.
+// the issue's disk with everything they did not push. It answers a wait, which is
+// runtime.ErrAwaitsPodUpdate too. Its text begins with pods.StartWaitsForPodPrefix, names the
+// role, the issue and the pod, and ends with runtime.ErrAwaitsPodUpdate's sentence, which says
+// why once. The row tries again on its own backoff; once the pod is gone — released, or replaced
+// by its update round — the start creates the claim, whose launch builds the new pod with every
+// role. A runtime with no pods answers nothing, and the start goes on as before. The pod's other
+// roles keep working in it: the role the deployment added is drift of the kind
+// runtime.DriftRoles, which drains.
 func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {
@@ -5602,8 +5604,7 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if !lacks {
 		return nil
 	}
-	return wait.Errorf("%s%s of %s: the pod %s was built before the deployment defined %s; its update round or its release replaces it: %w",
-		pods.StartWaitsForPodPrefix, role, issue.Key, pod, role, runtime.ErrAwaitsPodUpdate)
+	return wait.Errorf("%s%s of %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, role, issue.Key, pod, runtime.ErrAwaitsPodUpdate)
 }
 
 // checkLookHolds is the production check a check start row still has a look to start in, nil for

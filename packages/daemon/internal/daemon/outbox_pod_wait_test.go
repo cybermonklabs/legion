@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -84,8 +83,8 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 			if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 				t.Errorf("the start = %v, want a wait that is runtime.ErrAwaitsPodUpdate", err)
 			}
-			if err == nil || !strings.HasPrefix(err.Error(), pods.StartWaitsForPodPrefix) {
-				t.Errorf("the start's text = %v, want it to begin %q", err, pods.StartWaitsForPodPrefix)
+			if want := pods.StartWaitsForPodPrefix + "checker of LEGION-208, in the pod pod-1: " + runtime.ErrAwaitsPodUpdate.Error(); err == nil || err.Error() != want {
+				t.Errorf("the start's text = %v, want %q: the role, the issue and the pod, then the wait's sentence once", err, want)
 			}
 			if found {
 				t.Errorf("the start made the checker's claim, want none while it waits")

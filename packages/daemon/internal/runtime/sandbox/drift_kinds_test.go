@@ -114,7 +114,7 @@ func facetCases() map[string]facetCase {
 		// A pod built before a role the deployment defines since, read for a claim of that role
 		// beside the tester's: that role cannot start in it, so the drift is of the kind a start
 		// waits on (rolesDrift). Read for the tester's claim alone, the same pod drifts on no kind
-		// (TestAPodBuiltBeforeARoleDriftsOnItsRoles).
+		// (TestAPodBuiltBeforeARoleReadForLegionsRolesDriftsOnNoKind).
 		"a role the deployment defined since": {now: withChecker, roles: []claim.Role{claim.RoleTester, "checker"}, kind: runtime.DriftRoles},
 	}
 }

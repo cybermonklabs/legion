@@ -110,9 +110,9 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // its release (runtime.AwaitsPodUpdate). Such drift drains (runtime.DriftRoles): every role the pod
 // was built with keeps working in it. A start waits on it all the same. A start with a row waits
 // on its row (internal/daemon's roleWaitsForItsPod) and never reaches this launch; a launch with
-// no row — an operator's spawn, a resume, a retry, the boot's launch of an unfinished claim — is
-// refused here with a wait that names the pod (runtime.AwaitingPodRound), which the supervisor
-// keeps on the claim and charges nothing for. Either way the wait ends with the daemon's update
+// no row — a resume, a retry, the boot's launch of an unfinished claim — is refused here with a
+// wait that names the pod (runtime.AwaitingPodRound), which the supervisor keeps on the claim and
+// charges nothing for. Either way the wait ends with the daemon's update
 // round over the pod, which replaces it: the round asks each role to push first, and its read of
 // the workspace keeps a pod that holds work that origin lacks until that work is pushed.
 //
@@ -274,21 +274,17 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return fail("ensure its sandbox", err)
 	}
 	pod := r.storedPod(s.Name)
-	_, initExit := failedInit(pod)
-	live := s.mode() != modeSuspended && ownedBy(pod, s.UID) && !terminal(pod) && initExit == nil
-	// A pod its node never started (neverStarted) is not live either: no launcher connects from it,
-	// so a launch that kept it would wait out its start bound on it, be charged a launch failure,
-	// and leave it for the next try to find again. It is replaced as a pod whose init failed is,
-	// and names nothing displaced, since no role ever ran in it. The warning gives the pod's age,
-	// how long its node has had it and the bound it was judged by, which is what says whether that
-	// node is the one to look at. A pod with a kept volume gets the longer bound a move of its
-	// volume needs (startBound).
-	bound := r.startBound(s)
-	if unstarted, scheduledFor, stuck := neverStarted(pod, r.now(), bound); live && stuck {
+	// A pod that is not live (Runtime.livePod) is replaced. A pod its node never started is one:
+	// no launcher connects from it, so a launch that kept it would wait out its start bound on it,
+	// be charged a launch failure, and leave it for the next try to find again. It is replaced as
+	// a pod whose init failed is, and names nothing displaced, since no role ever ran in it. The
+	// warning gives the pod's age, how long its node has had it and the bound it was judged by,
+	// which is what says whether that node is the one to look at.
+	live, stuck := r.livePod(s, pod)
+	if stuck != nil {
 		r.log.Warn("sandbox runtime: replacing a pod older than its start bound that its node has not made ready to start its containers",
-			"pod", pod.Name, "uid", pod.UID, "node", pod.Spec.NodeName, "notStartedFor", unstarted.Round(time.Second),
-			"scheduledFor", scheduledFor.Round(time.Second), "startBound", bound, "claim", spec.Claim)
-		live = false
+			"pod", pod.Name, "uid", pod.UID, "node", pod.Spec.NodeName, "notStartedFor", stuck.unstarted.Round(time.Second),
+			"scheduledFor", stuck.scheduledFor.Round(time.Second), "startBound", stuck.bound, "claim", spec.Claim)
 	}
 	_, accountDrifted := accountDrift(pod, l.kind.serviceAccount(r))
 	installing := l.spec.Plugins != nil
@@ -363,8 +359,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// a replacement: replacing it would end every role in it and delete the issue's disk with
 	// whatever they did not push. An update round that is over still replaces it below, and
 	// otherwise the launch waits for the pod's round or its release (runtime.AwaitsPodUpdate).
-	held := templateRoles(s)
-	lacksRole := !replace && len(held) > 0 && !slices.Contains(held, spec.Role)
+	lacksRole := !replace && len(lackedRoles(templateRoles(s), []claim.Role{spec.Role})) > 0
 	if !replace && !lacksRole {
 		unbound, err := r.launcherBound(bounded, s, pod, &l)
 		if err != nil {
@@ -644,11 +639,29 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 }
 
 // livePod is whether pod is the live pod of the Sandbox read as s: the Sandbox running, the pod
-// its own, not ended, its init containers passed. A launch replaces only such a pod by ending the
-// roles in it (suspendOver, displacing), and PodLacksRole answers only for one.
-func livePod(s *sandbox, pod *corev1.Pod) bool {
+// its own, not ended, its init containers passed, and started by its node within its start bound
+// (neverStarted on the runtime's clock, startBound: a pod with a kept volume gets the longer
+// bound a move of its volume needs). A launch keeps no other pod, and replaces only a live one by
+// ending the roles in it (suspendOver, displacing). PodLacksRole answers only for a live pod.
+// stuck is what neverStarted read of a pod that is not live for that last reason alone, for the
+// launch's warning, and nil for every other pod.
+func (r *Runtime) livePod(s *sandbox, pod *corev1.Pod) (live bool, stuck *unstartedPod) {
 	_, initExit := failedInit(pod)
-	return s.mode() != modeSuspended && ownedBy(pod, s.UID) && !terminal(pod) && initExit == nil
+	if s.mode() == modeSuspended || !ownedBy(pod, s.UID) || terminal(pod) || initExit != nil {
+		return false, nil
+	}
+	bound := r.startBound(s)
+	if unstarted, scheduledFor, never := neverStarted(pod, r.now(), bound); never {
+		return false, &unstartedPod{unstarted: unstarted, scheduledFor: scheduledFor, bound: bound}
+	}
+	return true, nil
+}
+
+// unstartedPod is what livePod read of a pod its node never started: how long ago the pod was
+// created and how long its node has had it (neverStarted), and the start bound it was judged by
+// (startBound).
+type unstartedPod struct {
+	unstarted, scheduledFor, bound time.Duration
 }
 
 // launchTaken is what a launch's own replacement of an issue pod a round covers takes (R7 of
