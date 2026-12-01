@@ -197,15 +197,15 @@ func TestTheProjectReadCountsFixes(t *testing.T) {
 				write.Type, write.Agent = nil, nil
 				put(t, pool, write, minute(35+10*index))
 			}
-			read, err := ProjectPlans(context.Background(), pool, "LEG", Window{})
+			read, err := ProjectPlans(context.Background(), pool, "LEG", Window{}, PlansFilter{})
 			if err != nil {
 				t.Fatalf("read the plans of LEG: %v", err)
 			}
-			if len(read) != 1 || read[0].Issue != "LEG-1" {
-				t.Fatalf("the read lists %v, want LEG-1 alone", read)
+			if len(read.Issues) != 1 || read.Issues[0].Issue != "LEG-1" {
+				t.Fatalf("the read lists %v, want LEG-1 alone", read.Issues)
 			}
-			if read[0].Fixes != row.fixes || read[0].FailedSteps != 1 {
-				t.Fatalf("LEG-1 reads fixes %d, failed steps %d, want fixes %d, failed steps 1", read[0].Fixes, read[0].FailedSteps, row.fixes)
+			if got := read.Issues[0]; got.Fixes != row.fixes || got.FailedSteps != 1 {
+				t.Fatalf("LEG-1 reads fixes %d, failed steps %d, want fixes %d, failed steps 1", got.Fixes, got.FailedSteps, row.fixes)
 			}
 		})
 	}
