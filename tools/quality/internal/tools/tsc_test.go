@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -314,9 +315,26 @@ func TestIntegrationTsc(t *testing.T) {
   "include": ["src"]
 }
 `
+	// b.ts's TS2322 is on both sides: the type make() returns and the type c declares print alike
+	// but for two interfaces named Seed, so tsc names lib.ts's Seed by its module's absolute path,
+	// which holds the side's root, and the base's root is longer than the head's. That path comes
+	// first, and the long names after it make the printed type longer than tsc's default cut, which
+	// ends a message at a fixed length, so at another character of each side's text after its root.
+	// So the finding is unchanged only where the report reads the whole message, with each root as
+	// tscRootToken.
+	var libProps, typeProps []string
+	for i := 1; i <= 8; i++ {
+		name := fmt.Sprintf("property%d%s", i, strings.Repeat("WithALongName", 6))
+		libProps = append(libProps, name+`: "value"`)
+		typeProps = append(typeProps, name+": string")
+	}
 	repo := prepareJSFixture(t, map[string]string{
 		"packages/app/tsconfig.json": program,
 		"packages/app/src/a.ts":      "const a: number[] = [];\nexport const b: number = a.length;\n",
+		"packages/app/src/lib.ts": "export interface Seed { readonly a: number }\nexport function make() {\n" +
+			"  return { path: (seed: Seed) => seed.a, " + strings.Join(libProps, ", ") + " };\n}\n",
+		"packages/app/src/b.ts": "import { make } from \"./lib\";\ninterface Seed { readonly a: string }\n" +
+			"export const c: { path: (seed: Seed) => number; " + strings.Join(typeProps, "; ") + " } = make();\n",
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	testgit.Commit(t, repo, map[string]string{
@@ -349,5 +367,17 @@ func TestIntegrationTsc(t *testing.T) {
 	added := prepareJSNew(before.Findings, after.Findings)
 	if len(added) != 1 || added[0].Rule != "TS2322" || added[0].Path != "packages/app/src/a.ts" || added[0].Line != 2 {
 		t.Fatalf("new findings %#v, want exactly TS2322 at packages/app/src/a.ts:2", added)
+	}
+	var long []diag.Finding
+	for _, side := range [][]diag.Finding{before.Findings, after.Findings} {
+		for _, f := range side {
+			if f.Path == "packages/app/src/b.ts" {
+				long = append(long, f)
+			}
+		}
+	}
+	if len(long) != 2 || !strings.Contains(long[1].Message, `import("`+tscRootToken+`packages/app/src/lib").Seed`) ||
+		strings.Contains(long[1].Message, "...") {
+		t.Fatalf("b.ts findings %#v, want one on each side, whose message names Seed under %s and is whole", long, tscRootToken)
 	}
 }

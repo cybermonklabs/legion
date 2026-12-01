@@ -32,9 +32,12 @@ var tscExcluded = map[string]string{
 
 // tscFlags are on the command line, so a tsconfig cannot turn them off. --strict changes no count
 // while every program is strict, and keeps a head tsconfig that sets "strict": false from turning
-// the other three flags' findings into fixed ones.
+// the other three flags' findings into fixed ones. --noErrorTruncation prints each type whole: by
+// default tsc cuts a long type at a fixed length, so where the type names a module by its path,
+// which holds the side's root, the two sides' cuts fall at other characters after the root, and
+// one finding would read as new and fixed although tscUnroot writes each root alike.
 var tscFlags = []string{
-	"--noEmit", "--pretty", "false", "--incremental", "false",
+	"--noEmit", "--pretty", "false", "--incremental", "false", "--noErrorTruncation",
 	"--strict", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "--noImplicitOverride",
 }
 
