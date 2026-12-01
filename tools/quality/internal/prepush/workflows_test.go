@@ -543,3 +543,43 @@ func TestOverlayMatchesAMovedUnnamedStepByWhatItRuns(t *testing.T) {
 		t.Fatalf("unclassified %v", unclassified)
 	}
 }
+
+// A step no marked step matches takes the class the overlay census gives it by its census key;
+// one the census does not hold stays unclassified.
+func TestOverlayTakesAnUnmatchedStepsClassFromTheCensus(t *testing.T) {
+	marked := routerWorkflow + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n"
+	bare := strings.ReplaceAll(routerWorkflow, "      # prepush: prepare\n", "") + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      - name: Gone since\n        run: echo old\n      - name: Not in the census\n        run: echo other\n"
+	_, markedPlan := fixture(t, map[string]string{".github/workflows/ci.yaml": marked})
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yaml"), []byte(bare), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gone := &run.Step{File: ".github/workflows/ci.yaml", Job: "lint", Run: "echo old"}
+	census := map[string]run.Marker{censusKey(gone): {Class: run.ClassCheck}}
+	var unclassified []string
+	plan, err := overlayLoaderWith(markedPlan, census, &unclassified)(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := findStep(plan.Steps, ".github/workflows/ci.yaml", "lint", "Gone since"); s == nil || s.Marker.Class != run.ClassCheck {
+		t.Fatalf("the census step is %+v", s)
+	}
+	if len(unclassified) != 1 || !strings.HasSuffix(unclassified[0], "#lint/#1") {
+		t.Fatalf("unclassified %v, want the step the census does not hold", unclassified)
+	}
+}
+
+// The census file parses, every row names a class the loader knows, a rule and the line it rests
+// on, and no two rows share a key.
+func TestTheOverlayCensusIsWellFormed(t *testing.T) {
+	census, err := loadCensus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(census) < 400 {
+		t.Fatalf("the census holds %d rows", len(census))
+	}
+}

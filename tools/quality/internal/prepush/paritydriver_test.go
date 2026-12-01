@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -328,6 +330,16 @@ func FlipCondition(plan *run.CIPlan, identity string) error {
 // marked holds no match for is out of scope, and unclassified names it, for the driver to count
 // as a failed comparison. A step that does carry a marker keeps its own.
 func overlayLoader(marked run.CIPlan, unclassified *[]string) func(context.Context, string) (run.CIPlan, error) {
+	census, err := loadCensus()
+	if err != nil {
+		return func(context.Context, string) (run.CIPlan, error) { return run.CIPlan{}, err }
+	}
+	return overlayLoaderWith(marked, census, unclassified)
+}
+
+// overlayLoaderWith is overlayLoader with the census given: the class of each step of a recorded
+// tree no marked step matches, by its censusKey.
+func overlayLoaderWith(marked run.CIPlan, census map[string]run.Marker, unclassified *[]string) func(context.Context, string) (run.CIPlan, error) {
 	classes := map[string]run.Marker{}
 	// moved is each marked step by its job and its name (else what it runs) alone, for a step a
 	// later change moved to another file; a key two marked steps of different classes share
@@ -351,6 +363,9 @@ func overlayLoader(marked run.CIPlan, unclassified *[]string) func(context.Conte
 				return m
 			}
 			if m, ok := moved[movedKey(s)]; ok && !shared[movedKey(s)] {
+				return m
+			}
+			if m, ok := census[censusKey(s)]; ok {
 				return m
 			}
 			// A tool setup is a preparation, and transport out of scope, whatever tree it is in.
@@ -579,4 +594,42 @@ func pullAt(ctx context.Context, gh, repo string, number int, at string) (*PullR
 		return nil, err
 	}
 	return &PullRequest{Number: number, Base: pull.Base.Ref, Labels: labels}, nil
+}
+
+// loadCensus reads testdata/overlay-census.json: each row's census key and class. A row with a
+// class the loader does not know, no rule, no line it rests on, or a key another row has is
+// refused.
+func loadCensus() (map[string]run.Marker, error) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "overlay-census.json"))
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Rows []map[string]any `json:"rows"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	out := map[string]run.Marker{}
+	for i, r := range doc.Rows {
+		key, _ := r["key"].(string)
+		class, _ := r["class"].(string)
+		reason, _ := r["reason"].(string)
+		rule, _ := r["rule"].(string)
+		rests, _ := r["rests_on"].(string)
+		m := run.Marker{Class: run.Class(class), Reason: reason}
+		switch {
+		case key == "" || rule == "" || rests == "":
+			return nil, fmt.Errorf("census row %d names no key, rule or line it rests on", i)
+		case m.Class != run.ClassCheck && m.Class != run.ClassPrepare && m.Class != run.ClassCompletion && m.Class != run.ClassOutOfScope:
+			return nil, fmt.Errorf("census row %d (%s) names the class %q", i, key, class)
+		case m.Class == run.ClassOutOfScope && reason == "":
+			return nil, fmt.Errorf("census row %d (%s) is out of scope with no reason", i, key)
+		}
+		if _, ok := out[key]; ok {
+			return nil, fmt.Errorf("census row %d repeats the key %s", i, key)
+		}
+		out[key] = m
+	}
+	return out, nil
 }

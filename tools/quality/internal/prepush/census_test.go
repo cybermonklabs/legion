@@ -42,6 +42,7 @@ func TestOverlayCensusDump(t *testing.T) {
 	}
 	type row struct {
 		Key, File, Job, Name, Uses, Run string
+		With                            map[string]string
 		Trees                           []string
 	}
 	rows := map[string]*row{}
@@ -58,7 +59,7 @@ func TestOverlayCensusDump(t *testing.T) {
 			}
 			k := censusKey(s)
 			if rows[k] == nil {
-				rows[k] = &row{Key: k, File: s.File, Job: s.Job, Name: s.Name, Uses: s.Uses, Run: s.Run}
+				rows[k] = &row{Key: k, File: s.File, Job: s.Job, Name: s.Name, Uses: s.Uses, Run: s.Run, With: s.With}
 			}
 			rows[k].Trees = append(rows[k].Trees, e.Name())
 		}
@@ -79,4 +80,16 @@ func TestOverlayCensusDump(t *testing.T) {
 		f.Write(append(line, '\n'))
 	}
 	t.Logf("%d distinct unmatched steps over %d trees", len(rows), len(entries))
+	// The marked steps, each with its class and line, which a census row rests on.
+	if path := os.Getenv("QUALITY_PARITY_CENSUS_MARKED"); path != "" {
+		g, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer g.Close()
+		for _, s := range marked.Steps {
+			line, _ := json.Marshal(map[string]any{"File": s.File, "Line": s.Line, "Job": s.Job, "Name": s.Name, "Uses": s.Uses, "Run": s.Run, "Class": string(s.Marker.Class), "Reason": s.Marker.Reason})
+			g.Write(append(line, '\n'))
+		}
+	}
 }
