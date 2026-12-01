@@ -3966,6 +3966,12 @@ So a page of production-job writes, which moves none of those inputs, walks no c
 The table is new, and the foreign key takes `SHARE ROW EXCLUSIVE` on `delivery_pull_requests` for the migration's short transaction, so a pull request write waits for it and a read does not; the release before this one neither reads nor writes the table, so both builds run together, and an image rollback leaves it in place.
 Its census answers `0`.
 
+Migration `20261201161306_eval_day_members_day_keys` builds `eval_day_members_day_keys` on `eval_day_members (project_key, day, family, deploy_repo, row_key)`, each text column `collate "C"` (dispatch://INFRA-2918, the architect's cut (i) of phase C).
+A page's write of its day members reads, once for each run of members it writes, the members of the run's days it no longer holds (`evals.goneMembersDeleteStatement` and the read of the days its items left), which read every member of every day the write names through `eval_day_members_day` and tested the run's key range on the heap; each statement now bounds the run's range as a row comparison over the new index's columns, which the planner holds in the index condition under a generic plan too.
+The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because every refresher page writes `eval_day_members`.
+A failed build leaves an INVALID index of that name, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
+Its census answers `0`: an ordinary index refuses and rewrites no row.
+
 Migration `20261128191029_pull_request_heads_merged_unread_any_issue` rebuilds `pull_request_heads_merged_unread` partial on `state = 'merged' and checked_at is null`, where `20261111060005` made it partial on `issue_key is null` as well.
 The reconcile's merged arm now takes a merged row no read has reached since its last write whatever its issue (`delivery.ListStalePullRequestHeads`), since an incomplete write keeps the row's issue and leaves the row unread (`delivery.UpsertPullRequestHead`): a merge whose envelope carried a cut body or named no head repository kept an earlier read's issue, and the time of that read, so the arm never offered it again.
 The release before this one keeps working across the drop: its unread term is `state = 'merged' and issue_key is null and checked_at is null`, which implies the new predicate, so the new index serves it with the test on `issue_key` left to the recheck, and an index decides a plan and never an answer.

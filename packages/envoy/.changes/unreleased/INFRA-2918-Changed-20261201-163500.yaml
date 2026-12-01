@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The eval day-row refresher's write of a day's members reads the members a run no longer holds
+  within the run's own range of keys, through a new index of `eval_day_members` (migration
+  `20261201161306_eval_day_members_day_keys`, built concurrently), where each run read every member
+  of every day the write names; a settings rewrite's checkpoint reads the change log again after
+  it writes what it took, until a read takes nothing; and the refresher's page line splits its
+  delivery write into its rows, members and fold, with the fold's reads, wait, range upserts and
+  counts.
+time: 2026-12-01T16:35:00.000000000Z
+custom:
+    Issue: INFRA-2918

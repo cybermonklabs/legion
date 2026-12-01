@@ -2,8 +2,10 @@ package evals
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -1183,6 +1185,12 @@ func TestAMoveAboveAnUnownedP0IssueMovesItsCount(t *testing.T) {
 // transaction prepared as its write prepares it, and then with literals for its generic plan,
 // which reads none of them.
 //
+// The three statements of the days' members are explained again with a member run's range of keys
+// as their bounds, as a write that cuts its members into several runs sends them (memberRuns): the
+// generic plan holds both bounds in the index condition of one scan of eval_day_members_day_keys
+// (requireRunRangeIndexed), so a run reads its own range of each day and not every stored member of
+// it (dispatch://INFRA-2918, phase C at ten times the rate).
+//
 // The test judges the plan and not the clock, which a loaded runner would fail; k20 measures the
 // write's time on the build farm. That measurement is what this test stands for: written as
 // `not in (…)`, the filters ran the list again for each stored row once it outgrew work_mem, so
@@ -1328,6 +1336,67 @@ func TestEachFilterOfWhatADayNoLongerHoldsReadsItsListOnce(t *testing.T) {
 				filter.parameters, filter.literals, filter.lists...)
 		})
 	}
+	// A member run's statements (memberRun) read the stored members of the days written within the
+	// run's range of keys, from its first member's key up to the next run's, the byte order of
+	// (project, family, deploy repository, row key): the range goes into the read of each day as
+	// an index condition of eval_day_members_day_keys, which keeps a run's range out of the
+	// members of the day it reads, so a write of R runs reads each stored member about once and
+	// not once for each run. The generic plan holds it too, with the bounds the statement is
+	// given where they are no constants, and each plan still reads its list once.
+	memberKey := func(member Member) []string { return []string{"EVAL", member.Family, member.DeployRepo, member.RowKey} }
+	textArray := func(values []string) string {
+		quoted := make([]string, len(values))
+		for i, value := range values {
+			quoted[i] = "'" + strings.ReplaceAll(value, "'", "''") + "'"
+		}
+		return "array[" + strings.Join(quoted, ", ") + "]"
+	}
+	from, until := memberKey(members[20000]), memberKey(members[60000])
+	for _, filter := range []struct {
+		name                 string
+		statement            string
+		lists                []string
+		arguments            []any
+		parameters, literals []string
+	}{
+		{
+			name: "leftDaysOwedStatement over a run's range", statement: leftDaysOwedStatement, lists: []string{"given"},
+			arguments: []any{[]string{"EVAL"}, []time.Time{day}, memberProjects, memberDays, families, memberDeployRepos, keys, shippedBy,
+				deliveryDayFamilies, KindDelivery, from, until},
+			parameters: []string{"text[]", "date[]", "text[]", "date[]", "text[]", "text[]", "text[]", "text[]", "text[]", "text", "text[]", "text[]"},
+			literals: []string{"array['EVAL']", "array[" + date + "]::date[]", "array['EVAL']", "array[" + date + "]::date[]", "array['delivery']",
+				"array['acme/deploy-00']", "array['pull_request:acme/web#1']", "array['']", "array['delivery', 'ci']", "'delivery'", textArray(from),
+				textArray(until)},
+		},
+		{
+			name: "leftDaysStatement over a run's range", statement: leftDaysStatement, lists: []string{"given"},
+			arguments: []any{[]string{"EVAL"}, []time.Time{day}, memberProjects, memberDays, families, memberDeployRepos, keys, shippedBy,
+				deliveryDayFamilies, KindDelivery, from, until},
+			parameters: []string{"text[]", "date[]", "text[]", "date[]", "text[]", "text[]", "text[]", "text[]", "text[]", "text", "text[]", "text[]"},
+			literals: []string{"array['EVAL']", "array[" + date + "]::date[]", "array['EVAL']", "array[" + date + "]::date[]", "array['delivery']",
+				"array['acme/deploy-00']", "array['pull_request:acme/web#1']", "array['']", "array['delivery', 'ci']", "'delivery'", textArray(from),
+				textArray(until)},
+		},
+		{
+			name: "goneMembersDeleteStatement over a run's range", statement: goneMembersDeleteStatement,
+			arguments: []any{[]string{"EVAL"}, []time.Time{day}, deliveryDayFamilies, memberProjects, families, memberDeployRepos, keys, memberDays,
+				from, until},
+			parameters: []string{"text[]", "date[]", "text[]", "text[]", "text[]", "text[]", "text[]", "date[]", "text[]", "text[]"},
+			literals: []string{"array['EVAL']", "array[" + date + "]::date[]", "array['delivery', 'ci']", "array['EVAL']", "array['delivery']",
+				"array['acme/deploy-00']", "array['pull_request:acme/web#1']", "array[" + date + "]::date[]", textArray(from), textArray(until)},
+		},
+	} {
+		t.Run(filter.name, func(t *testing.T) {
+			tx, err := r.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin %s's transaction: %v", filter.name, err)
+			}
+			defer tx.Rollback(ctx)
+			_, generic := explaintest.RequireStatementReadsListOnce(t, ctx, tx, filter.name, filter.statement, filter.arguments,
+				filter.parameters, filter.literals, filter.lists...)
+			requireRunRangeIndexed(t, generic, filter.name+" under the generic plan", "eval_day_members_day_keys")
+		})
+	}
 	// The generic plan of standingPartsQuery matches each reading to its keys by a hash join whose
 	// Hash Cond is the series and the day, (date_trunc('day', r.measured_at, 'UTC') = k.day).
 	t.Run("standingPartsQuery", func(t *testing.T) {
@@ -1354,6 +1423,35 @@ func TestEachFilterOfWhatADayNoLongerHoldsReadsItsListOnce(t *testing.T) {
 		r.count(t, `select count(*) from eval_days where project_key = 'EVAL' and writer = 'computation' and n = 0`); stored != items-1 || zero != 0 {
 		t.Errorf("eval_days holds %d rows of EVAL, %d of them zero rows, want %d and none: the row the day no longer holds deleted", stored, zero, items-1)
 	}
+}
+
+// runRangeRow matches the row of the index's five columns that an index condition compares with a
+// member run's bounds: an index-only scan prints each column plain, and a scan of the table casts
+// each text to text.
+const runRangeRow = `ROW\(\(?project_key\)?(?:::text)?, day, \(?family\)?(?:::text)?, \(?deploy_repo\)?(?:::text)?, \(?row_key\)?(?:::text)?\)`
+
+// runRangeBounds matches the two bounds of a member run's range of keys in an index condition: the
+// row at or above the run's first key and below the next run's.
+var runRangeBounds = [2]*regexp.Regexp{
+	regexp.MustCompile(runRangeRow + ` >= ROW\(`),
+	regexp.MustCompile(runRangeRow + ` < ROW\(`),
+}
+
+// requireRunRangeIndexed holds plan to reading the stored members of the days a member run writes
+// through index, with both bounds of the run's range of keys in one index scan's condition
+// (runRangeBounds): a read that tests the range as a filter reads every member of every day for each
+// run.
+func requireRunRangeIndexed(t *testing.T, plan json.RawMessage, subject, index string) {
+	t.Helper()
+	var scans []string
+	for _, scan := range explaintest.IndexScans(t, plan) {
+		if scan.Index == index && runRangeBounds[0].MatchString(scan.Cond) && runRangeBounds[1].MatchString(scan.Cond) {
+			return
+		}
+		scans = append(scans, scan.String()+" on `"+scan.Cond+"`")
+	}
+	t.Errorf("%s: no scan of %s holds the run's range of keys in its index condition; the plan's index scans are %v:\n%s",
+		subject, index, scans, explaintest.Outline(t, plan))
 }
 
 // TestADeployThatShipsNoPullRequestCountsForItsSourcesProjectAlone (dispatch://INFRA-978, R12 and

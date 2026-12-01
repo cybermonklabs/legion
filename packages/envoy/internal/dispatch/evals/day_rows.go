@@ -150,12 +150,16 @@ func (s *Store) writeProjectDays(ctx context.Context, family dayFamily, days []P
 	return s.writeDays(ctx, family, days, builtBy, figures, nil)
 }
 
-// dayWriteTimes is when one write of day rows (writeDaysAs) began, ended its fold of the stored
-// figures (the moment it wrote its rows and members, where it folds none), and committed, before
-// its drain moved its changes into the log: what a page's line states of its writes
-// (pageTimes).
+// dayWriteTimes is when one write of day rows (writeDaysAs) began, ended its rows, ended its
+// members, ended its fold of the stored figures (the moment it wrote its rows and members, where
+// it folds none), and committed, before its drain moved its changes into the log; how many
+// members it wrote in how many runs (memberRuns); and the parts of its fold (fold, figureParts),
+// which stay zero where the context of the write carries a count of its own (figureTimes): what a
+// page's line states of its writes (pageTimes).
 type dayWriteTimes struct {
-	began, folded, committed time.Time
+	began, rows, members, folded, committed time.Time
+	memberCount, memberRuns                 int
+	fold                                    figureParts
 }
 
 // writeDays is writeProjectDays with then, where it is not nil, written in the same transaction
@@ -194,8 +198,14 @@ func (s *Store) writeDaysAs(ctx context.Context, cause string, family dayFamily,
 		if err := writeDayRowsIn(ctx, tx, days, family.slugs, builtBy); err != nil {
 			return err
 		}
-		if err := writeDayMembersIn(ctx, tx, days, family.families); err != nil {
+		if times != nil {
+			times.rows = time.Now()
+		}
+		if err := writeDayMembers(ctx, tx, days, family.families, times); err != nil {
 			return err
+		}
+		if times != nil {
+			times.members = time.Now()
 		}
 		if family.owes {
 			if err := oweDays(ctx, tx, days); err != nil {
@@ -210,8 +220,17 @@ func (s *Store) writeDaysAs(ctx context.Context, cause string, family dayFamily,
 					written.add(day.Project, EvalID(day.Project, slug), date, date)
 				}
 			}
-			if err := foldFiguresInTx(ctx, tx, builtBy, written.sets()...); err != nil {
+			var counted *figureTimes
+			foldCtx := ctx
+			if times != nil && figureTimesIn(ctx) == nil {
+				counted = &figureTimes{}
+				foldCtx = withFigureTimes(ctx, counted)
+			}
+			if err := foldFiguresInTx(foldCtx, tx, builtBy, written.sets()...); err != nil {
 				return err
+			}
+			if counted != nil {
+				times.fold = counted.figureParts
 			}
 		}
 		if times != nil {
@@ -546,12 +565,18 @@ func (s *Store) leftDays(ctx context.Context, days []ProjectDay, families []stri
 // statement cannot upsert twice, the days are written one after another in tx, the later in the
 // days' order taking the item, as writes of the days in transactions of their own leave it.
 func writeDayMembersIn(ctx context.Context, tx pgx.Tx, days []ProjectDay, families []string) error {
+	return writeDayMembers(ctx, tx, days, families, nil)
+}
+
+// writeDayMembers is writeDayMembersIn, which adds to times, where it is not nil, the members it
+// writes and the runs (memberRuns) it writes them in.
+func writeDayMembers(ctx context.Context, tx pgx.Tx, days []ProjectDay, families []string, times *dayWriteTimes) error {
 	if len(days) == 0 {
 		return nil
 	}
 	if len(days) > 1 && countedTwice(days) {
 		for _, day := range days {
-			if err := writeDayMembersIn(ctx, tx, []ProjectDay{day}, families); err != nil {
+			if err := writeDayMembers(ctx, tx, []ProjectDay{day}, families, times); err != nil {
 				return err
 			}
 		}
@@ -561,6 +586,12 @@ func writeDayMembersIn(ctx context.Context, tx pgx.Tx, days []ProjectDay, famili
 	projects, dates := writtenDays(days)
 	limit := writtenReserve(projects, nil)
 	runs := memberRuns(days, families)
+	if times != nil {
+		times.memberRuns += len(runs)
+		for _, day := range days {
+			times.memberCount += len(day.Members)
+		}
+	}
 	// An item this write takes from another day leaves that day's rows counting it until the day
 	// is written again: one it moves here from the day it was counted on, and, for a pull request
 	// it moves to another deploy run or stops counting, the day of the run that shipped it, which
@@ -685,6 +716,20 @@ const upsertMembersStatement = `
 // each of the 80,000 members of TestEachFilterOfWhatADayNoLongerHoldsReadsItsListOnce's day
 // against each of the 2,700 items of a run (a minute a statement), and read eval_days whole for
 // each day written.
+//
+// The two statements that read the members stored on the days written (leftDays' and
+// goneMembersDeleteStatement's `gone`) read them within a run's range of keys as an index condition
+// of eval_day_members_day_keys (migration 20261201161306): the row of the stored member's project,
+// day, family, deploy repository and row key, each text in the collation "C" the range is cut in,
+// compared with the run's bounds, each with the written day as its second column, which is the
+// stored member's own day by the equality beside it, so the comparison is the run's range of that
+// day. Read through eval_day_members_day (project_key, family, day) they read every stored member
+// of every day written once for each run and tested the range on its rows, and the range as `$n is
+// null or (…)` could not be an index condition under the generic plan, which does not know whether
+// the bound is null. A bound that is null is no bound all the same: the lower bound then is the
+// least row, the empty texts, and the upper bound the project's name with a space after it, which
+// every key of the project is below, since a text is below itself followed by any character and
+// the comparison of rows is decided at its first column that differs.
 
 // leftDays is the days an item of a write of days leaves, each other than the day of the write
 // that leaves it (written_day), as writeProjectDay says, the common table left_days: $1 and $2 the
@@ -706,11 +751,11 @@ const leftDays = `
 		from written cross join lateral (
 			select stored.project_key, stored.family, stored.deploy_repo, stored.row_key, stored.day
 			from eval_day_members stored
-			where stored.project_key = written.project_key and stored.family = any($9) and stored.day = written.day
-				and ($11::text[] is null or (stored.project_key collate "C", stored.family collate "C", stored.deploy_repo collate "C",
-					stored.row_key collate "C") >= ($11[1], $11[2], $11[3], $11[4]))
-				and ($12::text[] is null or (stored.project_key collate "C", stored.family collate "C", stored.deploy_repo collate "C",
-					stored.row_key collate "C") < ($12[1], $12[2], $12[3], $12[4]))
+			where stored.project_key collate "C" = written.project_key and stored.family collate "C" = any($9) and stored.day = written.day
+				and (stored.project_key collate "C", stored.day, stored.family collate "C", stored.deploy_repo collate "C", stored.row_key collate "C")
+					>= (coalesce(($11::text[])[1], ''), written.day, coalesce($11[2], ''), coalesce($11[3], ''), coalesce($11[4], ''))
+				and (stored.project_key collate "C", stored.day, stored.family collate "C", stored.deploy_repo collate "C", stored.row_key collate "C")
+					< (coalesce(($12::text[])[1], written.project_key || ' '), written.day, coalesce($12[2], ''), coalesce($12[3], ''), coalesce($12[4], ''))
 			offset 0
 		) as stored
 		except
@@ -780,11 +825,11 @@ const goneMembersDeleteStatement = `
 		from written cross join lateral (
 			select stored.project_key, stored.family, stored.deploy_repo, stored.row_key, stored.day
 			from eval_day_members stored
-			where stored.project_key = written.project_key and stored.family = any($3) and stored.day = written.day
-				and ($9::text[] is null or (stored.project_key collate "C", stored.family collate "C", stored.deploy_repo collate "C",
-					stored.row_key collate "C") >= ($9[1], $9[2], $9[3], $9[4]))
-				and ($10::text[] is null or (stored.project_key collate "C", stored.family collate "C", stored.deploy_repo collate "C",
-					stored.row_key collate "C") < ($10[1], $10[2], $10[3], $10[4]))
+			where stored.project_key collate "C" = written.project_key and stored.family collate "C" = any($3) and stored.day = written.day
+				and (stored.project_key collate "C", stored.day, stored.family collate "C", stored.deploy_repo collate "C", stored.row_key collate "C")
+					>= (coalesce(($9::text[])[1], ''), written.day, coalesce($9[2], ''), coalesce($9[3], ''), coalesce($9[4], ''))
+				and (stored.project_key collate "C", stored.day, stored.family collate "C", stored.deploy_repo collate "C", stored.row_key collate "C")
+					< (coalesce(($10::text[])[1], written.project_key || ' '), written.day, coalesce($10[2], ''), coalesce($10[3], ''), coalesce($10[4], ''))
 			offset 0
 		) as stored
 		except

@@ -1,0 +1,39 @@
+-- pgmigrate:non-transactional
+-- 20261201161306_eval_day_members_day_keys.up.sql
+--
+-- The index behind the day-row write's read of the members a day no longer holds
+-- (dispatch://INFRA-2918, phase C at ten times the rate; evals.leftDaysOwedStatement and
+-- evals.goneMembersDeleteStatement, the write's, and evals.leftDaysStatement, the refresher's
+-- naming of the days an item left before the write). A write of days cuts the days' members into
+-- runs of about statementBytes each (evals.memberRuns), and each run's statements read, for each
+-- day written, the members of the write's families stored on that day within the run's own range
+-- of keys, from its first member's key up to the next run's, in the byte order of (project_key,
+-- family, deploy_repo, row_key). eval_day_members_day (project_key, family, day) bounds the
+-- project, the families and the day and holds nothing more of the key, so each run read every
+-- stored member of every day written and tested its range on the table's rows: a write of R runs
+-- read each day's members 2R times, and the naming R times more.
+--
+-- With this index the run's range is an index condition of each day's read: the index holds the
+-- project, the day and then the key's other three columns, each text column in the "C" collation
+-- the statements compare their keys in whatever the database's collation is, so the comparison of
+-- the five columns with the run's first key and its end, both with the day, bounds one scan of
+-- the index to the run's own range of that day. Its columns are every column the read returns, so
+-- the read is an index-only scan.
+--
+-- eval_day_members_day stays: the reads of a project's members of one family on a window's days
+-- (evals.CountedIn) and on every day a settings rewrite builds (evals.readMembers) read through it,
+-- with no run's range. eval_day_members_shipped and the primary key stay as they are.
+--
+-- It is built `concurrently`, outside the runner's transaction, because eval_day_members is the
+-- table every write of delivery days writes, the refresher's and a settings rewrite's: a plain
+-- build holds SHARE on it for one read of the table, which blocks every one of those writes until
+-- it ends. A concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits
+-- on, at the cost of two passes over the table and a wait for the transactions already open, each
+-- wait bounded at five seconds and tried again as the runner tries every lock wait
+-- (pgmigrate.ExecNonTransactional). A failed build leaves an INVALID index of this name on
+-- eval_day_members, which the runner drops with DROP INDEX CONCURRENTLY and builds again on its
+-- next attempt or boot; until then the statements read the members as they did before. The release
+-- before this one reads and writes eval_day_members as it did, and its statements do not name the
+-- index, so the two roll side by side; a write of that release maintains the index with the
+-- table's other two.
+create index concurrently if not exists eval_day_members_day_keys on eval_day_members (project_key collate "C", day, family collate "C", deploy_repo collate "C", row_key collate "C");

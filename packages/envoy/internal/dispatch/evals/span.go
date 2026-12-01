@@ -190,7 +190,9 @@ func (r *refresh) nameLegion(ctx context.Context, days *pageDays, project string
 // a pull request the day moves to another run or counts no more. The day it left counts the item
 // until it is written again, so it is written with the days that took the item from it. It reads
 // them as the stored members stand, before any of the days is written, of every day at once
-// (Store.leftDays), and again of the days it adds, up to owedRounds times.
+// (Store.leftDays), and again of the days it adds, up to owedRounds times. Where the page is
+// traced, it adds the time of those reads to the trace's (pageTimes.nameLeft); the reads of the
+// days it names are the page's day reads (readDays).
 func (r *refresh) nameLeft(ctx context.Context, days *pageDays) error {
 	checked := 0
 	for range owedRounds {
@@ -199,7 +201,14 @@ func (r *refresh) nameLeft(ctx context.Context, days *pageDays) error {
 			day := days.days[key]
 			named = append(named, ProjectDay{Project: day.project, Day: day.day, Members: day.raw.Members})
 		}
+		var began time.Time
+		if r.trace != nil {
+			began = time.Now()
+		}
 		left, err := r.store.leftDays(ctx, named, days.family.families)
+		if r.trace != nil {
+			r.trace.nameLeft += time.Since(began)
+		}
 		if err != nil {
 			return err
 		}

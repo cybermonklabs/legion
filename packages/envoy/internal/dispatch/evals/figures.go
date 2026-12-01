@@ -1880,12 +1880,23 @@ func rangeChunks(ranges []rangeTarget, least, limit int) []int {
 // upserted the gone ranges, the days and the gone days follow (writeAfterRanges). So the range
 // upserts take the rows writeFigures would take, in its order, cut at other boundaries. The first
 // error of a statement ends the folds, and is returned.
+// Where ctx carries a count (figureTimes), it adds the ranges and days it folds, the time of its
+// range upserts and the time of the rest of the folds and sends, and the time of the writes after
+// the ranges.
 func (p *figurePlan) foldAndWrite(ctx context.Context, tx pgx.Tx, scope figureScope, workers int) error {
+	times := figureTimesIn(ctx)
+	var began time.Time
+	var upserting time.Duration
+	if times != nil {
+		began = time.Now()
+		times.ranges += len(p.ranges)
+		times.days += len(p.days)
+	}
 	ends := rangeChunks(p.ranges, rangeChunkLeast, statementRows)
 	writes := figureWrites{goneRanges: p.goneRanges, goneDays: p.goneDays}
 	held := make([]rangeFigureRow, 0, min(len(p.ranges), statementRows))
 	from := 0
-	if err := foldInChunks(len(p.ranges)+len(p.days), workers, p.fold, ends, func(chunk int) error {
+	err := foldInChunks(len(p.ranges)+len(p.days), workers, p.fold, ends, func(chunk int) error {
 		held = held[:0]
 		for index := from; index < ends[chunk]; index++ {
 			if target := &p.ranges[index]; target.held {
@@ -1895,8 +1906,19 @@ func (p *figurePlan) foldAndWrite(ctx context.Context, tx pgx.Tx, scope figureSc
 			}
 		}
 		from = ends[chunk]
-		return upsertRangeFigures(ctx, tx, scope, held)
-	}); err != nil {
+		if times == nil {
+			return upsertRangeFigures(ctx, tx, scope, held)
+		}
+		sent := time.Now()
+		err := upsertRangeFigures(ctx, tx, scope, held)
+		upserting += time.Since(sent)
+		return err
+	})
+	if times != nil {
+		times.waited += time.Since(began) - upserting
+		times.upsertsTook += upserting
+	}
+	if err != nil {
 		return err
 	}
 	for index := range p.days {
@@ -1907,7 +1929,13 @@ func (p *figurePlan) foldAndWrite(ctx context.Context, tx pgx.Tx, scope figureSc
 		}
 	}
 	writes.sortByKey()
-	return writeAfterRanges(ctx, tx, scope, writes)
+	if times == nil {
+		return writeAfterRanges(ctx, tx, scope, writes)
+	}
+	after := time.Now()
+	err = writeAfterRanges(ctx, tx, scope, writes)
+	times.afterTook += time.Since(after)
+	return err
 }
 
 // foldInChunks runs fold of each index below n on up to workers goroutines at once, each taking the
@@ -2085,13 +2113,24 @@ func refoldFigures(ctx context.Context, tx pgx.Tx, scope figureScope, entries ma
 // refoldMoved is refoldFigures, and answers, by eval, the span of the days whose figures it folded
 // again, none where no day's rows had moved.
 func refoldMoved(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[string]Entry, spans ...map[string]daySpan) (map[string]daySpan, error) {
+	times := figureTimesIn(ctx)
+	var began time.Time
+	if times != nil {
+		began = time.Now()
+	}
 	moved, deployRepos, err := movedFigureDays(ctx, tx, scope, entries, spans...)
+	var plan figurePlan
+	if err == nil && len(moved) > 0 {
+		plan, err = readFigurePlan(ctx, tx, scope, entries, moved, deployRepos)
+	}
+	if times != nil {
+		times.readsTook += time.Since(began)
+	}
 	if err != nil || len(moved) == 0 {
 		return nil, err
 	}
-	plan, err := readFigurePlan(ctx, tx, scope, entries, moved, deployRepos)
-	if err != nil {
-		return nil, err
+	if times != nil {
+		times.projects++
 	}
 	if err := plan.foldAndWrite(ctx, tx, scope, min(runtime.GOMAXPROCS(0), figureFoldWorkers)); err != nil {
 		return nil, err
@@ -2108,11 +2147,25 @@ func refoldMoved(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[
 // figureTimes counts the statements that read day rows for a fold of stored figures and the
 // rows those reads return (readFoldGroups, readFigureGroups), the jobs' cells the folds of a
 // refold's ranges fold (figureGroup.jobEntries), and the repository of each cut a write's read of
-// the day rows to fold read a row of (readFoldGroups), when the context carries a count.
+// the day rows to fold read a row of (readFoldGroups), when the context carries a count. It also
+// holds the parts of a write's fold, timed on the goroutine that writes it (figureParts).
 type figureTimes struct {
 	reads, rows int
 	cells       atomic.Int64
 	cuts        map[string]bool
+	figureParts
+}
+
+// figureParts times the parts of a write's fold of the stored figures and counts what it folds
+// (refoldProject, refoldMoved, figurePlan.foldAndWrite): the reads that make its plan (readsTook,
+// the project's scope and evals, the moved days' stamps and the rows to fold), the time its
+// transaction's goroutine is not in a range upsert while the ranges are folded, blocked behind the
+// folds (waited), the range upserts (upsertsTook), the writes after them, the days' and the gone
+// ranges' (afterTook), and the ranges and days it folded, for how many projects. It holds no
+// atomic, so a page's trace keeps a copy of it (dayWriteTimes).
+type figureParts struct {
+	readsTook, waited, upsertsTook, afterTook time.Duration
+	ranges, days, projects                    int
 }
 
 type figureTimesKey struct{}
@@ -2209,12 +2262,20 @@ func foldFiguresInTx(ctx context.Context, tx pgx.Tx, build string, written ...ma
 // days whose figures it folded again, and ok is false where none of the project's figures are
 // folded, which it then folds none of.
 func refoldProject(ctx context.Context, tx pgx.Tx, build, project string, spans ...map[string]daySpan) (map[string]daySpan, bool, error) {
-	scope, ok, err := readFigureScope(ctx, tx, build, project)
-	if err != nil || !ok {
-		return nil, false, err
+	times := figureTimesIn(ctx)
+	var began time.Time
+	if times != nil {
+		began = time.Now()
 	}
-	entries, err := readEntries(ctx, tx, project, spannedEvals(spans))
-	if err != nil {
+	scope, ok, err := readFigureScope(ctx, tx, build, project)
+	var entries []Entry
+	if err == nil && ok {
+		entries, err = readEntries(ctx, tx, project, spannedEvals(spans))
+	}
+	if times != nil {
+		times.readsTook += time.Since(began)
+	}
+	if err != nil || !ok {
 		return nil, false, err
 	}
 	folded, err := refoldMoved(ctx, tx, scope, entriesByID(entries), spans...)

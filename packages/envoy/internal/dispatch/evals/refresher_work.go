@@ -247,7 +247,10 @@ type refresh struct {
 // request's candidates among them), the time it spent in the rest of those reads, and how many
 // pull requests it attributed, summed over the page's reads (dayReadTimes), which split the time
 // from the read of the changes to the first write of the delivery rows (dispatch://INFRA-2918,
-// the recompute at ten times the rate).
+// the recompute at ten times the rate); the time of its naming's reads of the days an item of the
+// days it names left (nameLeft, refresh.nameLeft), which the day reads leave out; and, of its first
+// write of the delivery rows, when the rows and the members ended, how many members it wrote in
+// how many runs, and what its fold of the stored figures timed and counted (dayWriteTimes).
 //
 // Of the settings rewrites the page ran (syncSettings; dispatch://INFRA-2918, phase D): how many
 // (rewrites, one of the deploy cards that left its change to the whole rewrite among them), the
@@ -267,6 +270,7 @@ type pageTimes struct {
 	committed        time.Time
 	reads            dayReadTimes
 	dayReads         time.Duration
+	nameLeft         time.Duration
 	rewrites         int
 	rewrite          rewriteTimes
 	rewriteTotal     time.Duration
@@ -299,7 +303,14 @@ func (r *refresh) dayWrite(walk string) *dayWriteTimes {
 // day rows began, folded and committed, its commit, which holds its span writes if any, ended, and
 // the page ended, each moment in Unix microseconds, 0 for none; and its delivery day reads' time
 // attributing items and the rest of their time, in milliseconds, and the pull requests they
-// attributed.
+// attributed. Of its first write of the delivery rows it states, beside the moments, when its rows
+// (`delivery_rows_unix_us`) and its members (`delivery_members_unix_us`) ended, how many members
+// it wrote in how many runs (`delivery_members`, `delivery_member_runs`), and the parts of its fold
+// of the stored figures, in milliseconds: its reads (`delivery_fold_reads_ms`), the time it waited
+// for the folds (`delivery_fold_waited_ms`), its range upserts (`delivery_range_upserts_ms`) and
+// the writes after them (`delivery_after_ranges_ms`), with the ranges, the days and the projects
+// it folded (`delivery_ranges`, `delivery_fold_days`, `delivery_fold_projects`); and, in
+// milliseconds, the time its naming spent reading the days an item left (`name_left_ms`).
 //
 // Then the settings rewrites the page ran (pageTimes), their parts summed, each in milliseconds
 // under the name the rewrite's own line gives it (rewriteTimes.log) after `rewrite_`: how many
@@ -331,12 +342,18 @@ func (r *refresh) logPage() {
 	slog.Log(ctx, level, "dispatch: the eval day-row refresher read a page of changes",
 		"after", trace.after, "through", trace.through, "changes", trace.changes,
 		"pass_began_unix_us", UnixMicros(r.report.parts.began), "read_unix_us", UnixMicros(trace.read),
-		"delivery_began_unix_us", UnixMicros(trace.delivery.began), "delivery_folded_unix_us", UnixMicros(trace.delivery.folded),
+		"delivery_began_unix_us", UnixMicros(trace.delivery.began), "delivery_rows_unix_us", UnixMicros(trace.delivery.rows),
+		"delivery_members_unix_us", UnixMicros(trace.delivery.members), "delivery_folded_unix_us", UnixMicros(trace.delivery.folded),
 		"delivery_committed_unix_us", UnixMicros(trace.delivery.committed),
+		"delivery_members", trace.delivery.memberCount, "delivery_member_runs", trace.delivery.memberRuns,
+		"delivery_fold_reads_ms", Milliseconds(trace.delivery.fold.readsTook), "delivery_fold_waited_ms", Milliseconds(trace.delivery.fold.waited),
+		"delivery_range_upserts_ms", Milliseconds(trace.delivery.fold.upsertsTook), "delivery_after_ranges_ms", Milliseconds(trace.delivery.fold.afterTook),
+		"delivery_ranges", trace.delivery.fold.ranges, "delivery_fold_days", trace.delivery.fold.days, "delivery_fold_projects", trace.delivery.fold.projects,
 		"legion_began_unix_us", UnixMicros(trace.legion.began), "legion_folded_unix_us", UnixMicros(trace.legion.folded),
 		"legion_committed_unix_us", UnixMicros(trace.legion.committed),
 		"spans", trace.spans, "page_committed_unix_us", UnixMicros(trace.committed), "ended_unix_us", ended.UnixMicro(),
 		"attribution_ms", Milliseconds(trace.reads.attribution), "day_reads_ms", Milliseconds(trace.dayReads-trace.reads.attribution),
+		"name_left_ms", Milliseconds(trace.nameLeft),
 		"attributed_prs", trace.reads.pullRequests,
 		"rewrites", trace.rewrites, "rewrite_began_unix_us", UnixMicros(rewrite.began),
 		"rewrite_reads_ms", Milliseconds(rewrite.reads), "rewrite_deploys_read_ms", Milliseconds(rewrite.deploysRead),

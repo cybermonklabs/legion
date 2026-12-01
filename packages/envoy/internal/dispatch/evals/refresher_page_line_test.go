@@ -85,6 +85,88 @@ func TestAPagesLineSplitsItsNamingIntoAttributionAndTheRestOfItsReads(t *testing
 		page["changes"].Int64(), naming, attribution, prs, reads, run.Repo)
 }
 
+// TestAPagesLineSplitsItsDeliveryWriteIntoRowsMembersAndFold (dispatch://INFRA-2918, phase C at ten
+// times the rate): with the debug line on, the page that reads a production job's failure states
+// when its delivery write ended its rows (delivery_rows_unix_us) and its members
+// (delivery_members_unix_us), between its begin and its fold's end in that order; how many members
+// it wrote in how many runs (delivery_members, delivery_member_runs); the parts of its fold of the
+// stored figures (the reads, the wait for the folds, the range upserts and the writes after
+// them), each within the span from the members' end to the fold's end, and together no more than
+// it, with how many ranges, days and projects the fold folded; and, within the span from its read
+// of the changes to its first write of the delivery rows, the time its naming spent reading the
+// days its items left (name_left_ms), every moment the line stated before still stated. Not
+// parallel: it sets the process's default logger, which a test running beside it would log
+// through.
+func TestAPagesLineSplitsItsDeliveryWriteIntoRowsMembersAndFold(t *testing.T) {
+	r := newRefresherRig(t)
+	run, jobNames := aSucceededProductionJob(t, r)
+	r.exec(t, "fail the deploy's production job", `update delivery_run_jobs set conclusion = 'failure' where repo = $1 and run_id = $2 and name = any($3)`,
+		run.Repo, run.RunID, jobNames)
+	lines := &pageLines{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(lines))
+	r.pass(t)
+	slog.SetDefault(previous)
+	var page map[string]slog.Value
+	for _, line := range lines.lines {
+		if line["changes"].Int64() > 0 && line["delivery_began_unix_us"].Int64() > 0 {
+			page = line
+		}
+	}
+	if page == nil {
+		t.Fatalf("no page that read changes wrote the delivery rows; lines: %v", lines.lines)
+	}
+	stated := []string{"delivery_rows_unix_us", "delivery_members_unix_us", "delivery_fold_reads_ms", "delivery_fold_waited_ms", "delivery_range_upserts_ms",
+		"delivery_after_ranges_ms", "delivery_ranges", "delivery_fold_days", "delivery_fold_projects", "delivery_members", "delivery_member_runs", "name_left_ms"}
+	for _, key := range stated {
+		if _, held := page[key]; !held {
+			t.Errorf("the page's line states no %s", key)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	moments := []string{"read_unix_us", "delivery_began_unix_us", "delivery_rows_unix_us", "delivery_members_unix_us", "delivery_folded_unix_us",
+		"delivery_committed_unix_us"}
+	for i := 1; i < len(moments); i++ {
+		earlier, later := page[moments[i-1]].Int64(), page[moments[i]].Int64()
+		if earlier <= 0 || later < earlier {
+			t.Errorf("the line states %s = %d and %s = %d, want both stated and in that order", moments[i-1], earlier, moments[i], later)
+		}
+	}
+	members, runs := page["delivery_members"].Int64(), page["delivery_member_runs"].Int64()
+	if members <= 0 || runs <= 0 || runs > members {
+		t.Errorf("the line states %d members written in %d runs, want members and at least one run, none holding no member", members, runs)
+	}
+	ranges, days, projects := page["delivery_ranges"].Int64(), page["delivery_fold_days"].Int64(), page["delivery_fold_projects"].Int64()
+	if ranges <= 0 || days <= 0 || projects <= 0 {
+		t.Errorf("the line states a fold of %d ranges and %d days of %d projects, want each above 0", ranges, days, projects)
+	}
+	// The line states each moment and each span to the microsecond, rounded down.
+	const rounding = 0.005
+	fold := float64(page["delivery_folded_unix_us"].Int64()-page["delivery_members_unix_us"].Int64()) / 1000
+	sum := 0.0
+	for _, key := range []string{"delivery_fold_reads_ms", "delivery_fold_waited_ms", "delivery_range_upserts_ms", "delivery_after_ranges_ms"} {
+		took := page[key].Float64()
+		if took < 0 || took > fold+rounding {
+			t.Errorf("the line states %s = %.3f ms, want a part of the fold's %.3f ms", key, took, fold)
+		}
+		sum += took
+	}
+	if sum > fold+rounding || page["delivery_fold_reads_ms"].Float64() <= 0 || page["delivery_range_upserts_ms"].Float64() <= 0 || page["delivery_after_ranges_ms"].Float64() <= 0 {
+		t.Errorf("the line states fold parts of %.3f ms together (reads %.3f, waited %.3f, range upserts %.3f, after the ranges %.3f) of a fold of %.3f ms, want the reads, the upserts and the writes after them above 0 and no more than the fold together",
+			sum, page["delivery_fold_reads_ms"].Float64(), page["delivery_fold_waited_ms"].Float64(), page["delivery_range_upserts_ms"].Float64(),
+			page["delivery_after_ranges_ms"].Float64(), fold)
+	}
+	naming := float64(page["delivery_began_unix_us"].Int64()-page["read_unix_us"].Int64()) / 1000
+	if left := page["name_left_ms"].Float64(); left <= 0 || left > naming+rounding {
+		t.Errorf("the page read the days its items left in %.3f ms, of a naming of %.3f ms; want above 0 and within it", left, naming)
+	}
+	t.Logf("the page's delivery write wrote %d members in %d runs, then folded %d ranges and %d days of %d projects in %.3f ms (%.3f ms of reads, %.3f waited, %.3f upserting, %.3f after); its naming read the days its items left in %.3f ms",
+		members, runs, ranges, days, projects, fold, page["delivery_fold_reads_ms"].Float64(), page["delivery_fold_waited_ms"].Float64(),
+		page["delivery_range_upserts_ms"].Float64(), page["delivery_after_ranges_ms"].Float64(), page["name_left_ms"].Float64())
+}
+
 // aSucceededProductionJob seeds five days of deliveries, settles the refresher over them and
 // answers the first deploy run whose production job succeeded, with the production job names.
 func aSucceededProductionJob(t *testing.T, r *refresherRig) (delivery.DeliveryRun, []string) {
@@ -216,7 +298,10 @@ func TestAPagesLineStatesItsRewritesStepsAndItsCheckpointsWrites(t *testing.T) {
 	stated := slices.Concat(reads, parts, moments, []string{
 		"after", "through", "changes", "pass_began_unix_us", "delivery_began_unix_us", "delivery_folded_unix_us", "delivery_committed_unix_us",
 		"legion_began_unix_us", "legion_folded_unix_us", "legion_committed_unix_us", "spans", "attribution_ms", "day_reads_ms", "attributed_prs",
-		"rewrites", "rewrite_staged_rows_ms", "rewrite_publication_ms", "rewrite_total_ms", "checkpoint_changes"})
+		"rewrites", "rewrite_staged_rows_ms", "rewrite_publication_ms", "rewrite_total_ms", "checkpoint_changes",
+		"delivery_rows_unix_us", "delivery_members_unix_us", "delivery_fold_reads_ms", "delivery_fold_waited_ms", "delivery_range_upserts_ms",
+		"delivery_after_ranges_ms", "delivery_ranges", "delivery_fold_days", "delivery_fold_projects", "delivery_members", "delivery_member_runs",
+		"name_left_ms"})
 	for _, key := range stated {
 		if _, held := page[key]; !held {
 			t.Errorf("the page's line states no %s", key)
