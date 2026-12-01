@@ -98,17 +98,20 @@ func typeAtPrompt(t *testing.T, typed string) (*os.File, int, promptRead) {
 	return controller, terminal, got
 }
 
-// promptWriteReads reports how many bytes the prompt read and which waits took the input.
+// promptWriteReads reports what was written, how many bytes the prompt read and which waits took
+// the input.
 type promptWriteReads struct {
+	input             []string
 	waits             []int
 	returned, written int
 }
 
-// requireAllReturned checks that the prompt read every byte written to the controller.
+// requireAllReturned checks that the prompt read every byte written to the controller. Its failure
+// names the input, so a loop over rows says which row failed.
 func (r promptWriteReads) requireAllReturned(t *testing.T) {
 	t.Helper()
 	if r.returned != r.written {
-		t.Fatalf("the prompt's reads returned %d of %d bytes written", r.returned, r.written)
+		t.Fatalf("input %q: the prompt's reads returned %d of %d bytes written", r.input, r.returned, r.written)
 	}
 }
 
@@ -169,7 +172,7 @@ func typeAtPromptInWrites(t *testing.T, writes ...string) (controller *os.File, 
 		reads.written += n
 	}
 	testwait.Receive(t, "the prompt's answer after the last input write", ended)
-	reads.returned = returned
+	reads.input, reads.returned = writes, returned
 	before, readThrough, call := 0, 0, 0
 	for i, part := range writes {
 		count := len(part)
@@ -780,9 +783,7 @@ func TestPromptAcceptsABracketedPasteOfOneLine(t *testing.T) {
 		if n := unread(t, terminal); n != 0 {
 			t.Fatalf("paste %q: the terminal holds %d bytes unread, want none", writes, n)
 		}
-		if reads.returned != reads.written {
-			t.Fatalf("paste %q: the prompt's reads returned %d of %d bytes written", writes, reads.returned, reads.written)
-		}
+		reads.requireAllReturned(t)
 	}
 }
 
