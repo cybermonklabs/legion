@@ -79,7 +79,7 @@ func TestOutboxRetryBacksOffFailedEffect(t *testing.T) {
 	var attempts int
 	var nextAt time.Time
 	var lastError string
-	if err := pool.QueryRow(context.Background(), "select attempts, next_at, last_error from outbox").Scan(&attempts, &nextAt, &lastError); err != nil {
+	if err := pool.QueryRow(context.Background(), "select attempts, next_at, last_error from outbox where "+notStateRows).Scan(&attempts, &nextAt, &lastError); err != nil {
 		t.Fatalf("read retried row: %v", err)
 	}
 	delay := nextAt.Sub(now)
@@ -207,10 +207,16 @@ func enqueueOutbox(t *testing.T, pool *store.Pool, records record.Store, row rec
 	}
 }
 
+// notStateRows is the predicate that leaves the state lane's rows (record.LaneState) out of a read
+// of the whole outbox: a write of an issue, a slot, a claim or the admission block queues one when
+// the store's state events are on, and a test that counts or lists the outbox asserts the rows of
+// the other lanes.
+var notStateRows = "kind not in ('" + strings.Join(stateKindNames(), "', '") + "')"
+
 func outboxRows(t *testing.T, pool *store.Pool) int {
 	t.Helper()
 	var rows int
-	if err := pool.QueryRow(context.Background(), "select count(*) from outbox").Scan(&rows); err != nil {
+	if err := pool.QueryRow(context.Background(), "select count(*) from outbox where "+notStateRows).Scan(&rows); err != nil {
 		t.Fatalf("count outbox rows: %v", err)
 	}
 	return rows
@@ -300,6 +306,9 @@ func (d *blockingDispatch) PutStep(context.Context, string, string, dispatch.Ste
 	return nil
 }
 func (d *blockingDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+	return nil
+}
+func (d *blockingDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
 	return nil
 }
 func (d *blockingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
@@ -504,6 +513,9 @@ func (d *refusingDispatch) PutStep(context.Context, string, string, dispatch.Ste
 func (d *refusingDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
 	return nil
 }
+func (d *refusingDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
+	return nil
+}
 func (d *refusingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
@@ -511,11 +523,13 @@ func (d *refusingDispatch) PutDesignGates(context.Context, string, []dispatch.De
 	return nil
 }
 
-// boardDispatch is one issue's Dispatch board: it fails the first failures writes, then applies.
+// boardDispatch is one issue's Dispatch board: it fails the first failures writes, then applies,
+// and keeps each message posted to it, in order.
 type boardDispatch struct {
 	noArtifacts
 	status   string
 	failures int
+	posted   []string
 }
 
 func (d *boardDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -541,7 +555,10 @@ func (d *boardDispatch) HandOver(context.Context, dispatch.Issue, string) error 
 func (d *boardDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("boardDispatch releases no claim")
 }
-func (d *boardDispatch) PostMessage(context.Context, string, string) error { return nil }
+func (d *boardDispatch) PostMessage(_ context.Context, _ string, body string) error {
+	d.posted = append(d.posted, body)
+	return nil
+}
 func (d *boardDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
@@ -566,6 +583,9 @@ func (d *boardDispatch) PutStep(context.Context, string, string, dispatch.StepWr
 	return nil
 }
 func (d *boardDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+	return nil
+}
+func (d *boardDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
 	return nil
 }
 func (d *boardDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {

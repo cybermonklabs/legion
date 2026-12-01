@@ -89,6 +89,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // Runner runs a program with args and returns its standard output; an error carries what it wrote
@@ -369,9 +370,8 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, run R
 	f.run, f.http, f.pid = run, client, os.Getpid()
 	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
 
-	nc, err := bus.Connect([]string{natsURL}, append([]bus.ConnectOption{bus.WithName("envoy-infra-buckets"), bus.WithEnvironment(operatorEnvironment)}, inbox...)...)
-	if err != nil {
-		fmt.Fprintf(stderr, "envoy-infra buckets: connect to %s: %v\n", bus.NATSURLWithoutUserinfo(natsURL), err)
+	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName("envoy-infra-buckets"), bus.WithEnvironment(operatorEnvironment)}, inbox...)...)
+	if nc == nil {
 		return 1
 	}
 	defer nc.Close()
@@ -472,9 +472,8 @@ func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string
 		name = "envoy-infra-buckets-break-glass"
 	}
 	hub := bus.NATSURLWithoutUserinfo(natsURL)
-	nc, err := bus.Connect([]string{natsURL}, append([]bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(operatorEnvironment), bus.WithPublishRefusalsUnlogged()}, inbox...)...)
-	if err != nil {
-		fmt.Fprintf(stderr, "envoy-infra buckets: connect to %s: %v\n", hub, err)
+	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(operatorEnvironment), bus.WithPublishRefusalsUnlogged()}, inbox...)...)
+	if nc == nil {
 		return 1
 	}
 	defer nc.Close()
@@ -762,6 +761,43 @@ func republished(republish *nats.RePublish) string {
 		return republish.Source + " to " + republish.Destination + " (headers only)"
 	}
 	return republish.Source + " to " + republish.Destination
+}
+
+// The fixed lines connect prints for a --nats URL it cannot use, which name no part of the URL, not
+// even the host: such a URL can hold credential text there.
+const (
+	unreadableURL = "envoy-infra buckets: connect: the --nats URL does not parse as user info and a server, so no part of it is printed: percent-encode every character of its user and its password but letters, digits and `-._~` (`/`, `?`, `#`, `@` and `:` among them)"
+	paddedURL     = "envoy-infra buckets: connect: the --nats URL starts or ends with white space (a space, a tab or a line break), so it is not dialed and no part of it is printed: give it with none"
+)
+
+// connect is both paths' connect to natsURL, or nil once it has written why there is none. The
+// command hands nats.go any URL, since it sets bus.AllowRemoteEnvVar, so before any dial it refuses
+// a URL with white space at either end (paddedURL): bus reads the URL trimmed, and nats.go as given,
+// so the two would read different URLs, and nats.go's parse would fail only after the connect's ten
+// tries a second apart.
+//
+// A connect that fails prints one line. bus.Connect refuses, before any dial, a URL nats.go would
+// not read as written (natsurl.Refusal): one that does not parse, such as a port that is no number,
+// and one whose user info a parse does not read where it is written - a `/`, `?` or `#` in its user
+// or password ends the authority there, and nats.go would dial the credential's head as the host.
+// That prints unreadableURL, since the server line below would name what the parse read as the
+// host. Any other failure names the server without the URL's user info
+// (bus.NATSURLWithoutUserinfo) and the error, which then quotes no URL.
+func connect(stderr io.Writer, natsURL string, options ...bus.ConnectOption) *bus.Client {
+	if natsURL != strings.TrimSpace(natsURL) {
+		fmt.Fprintln(stderr, paddedURL)
+		return nil
+	}
+	nc, err := bus.Connect([]string{natsURL}, options...)
+	switch {
+	case err != nil && natsurl.Refusal(natsURL) != "":
+		fmt.Fprintln(stderr, unreadableURL)
+		return nil
+	case err != nil:
+		fmt.Fprintf(stderr, "envoy-infra buckets: connect to %s: %v\n", bus.NATSURLWithoutUserinfo(natsURL), err)
+		return nil
+	}
+	return nc
 }
 
 // fence is the proof that no writer of the buckets runs.
