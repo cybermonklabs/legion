@@ -79,10 +79,10 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 					local.results = report.Run{}
 					var output bytes.Buffer
 					local.Stdout = &output
+					// A check the interrupt cut short returns the interrupt; one
+					// whose processes ran to their end keeps its row, though the
+					// interrupt lands before it returns.
 					row, err := local.checkGo(ctx, m, m.GoTests[i], exe, depth, fuzz)
-					if interrupted := interruptErr(ctx); interrupted != nil && (err != nil || row.Verdict.Status == verdict.NoResult) {
-						err = interrupted // The interrupt cut this check short; a decided one keeps its row.
-					}
 					results[i] = result{row, local.results.GoEvents, output.String(), err}
 				}
 			}
@@ -208,6 +208,9 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		return out
 	}
 	noresult := func(out checker.Output, detail string, testStarted bool) (report.Row, error) {
+		if out.Problem == checker.Interrupted {
+			return report.Row{}, context.Canceled
+		}
 		row.Verdict, row.Elapsed = verdict.Unavailable(out, detail), checker.Elapsed(outputs...)
 		if !testStarted && out.Problem != "" && out.Problem == limitDetail(ctx, "") {
 			row.Seed = ""
@@ -267,8 +270,10 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	out := capture(append(argv, pkg), timeout, true)
-	if err := interruptErr(ctx); err != nil {
-		return report.Row{}, err
+	// The process's own outcome says whether the interrupt stopped it: a test
+	// that exited on its own keeps its outcome, though the interrupt lands now.
+	if out.Problem == checker.Interrupted {
+		return report.Row{}, context.Canceled
 	}
 	if out.Incomplete() && limitDetail(ctx, "") != "" {
 		return noresult(out, "", out.Elapsed != nil)

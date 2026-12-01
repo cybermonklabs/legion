@@ -64,7 +64,7 @@ func (s *session) runModelChecks(ctx context.Context, model selection.Model, dep
 // capture also checks the deadline before calling an injected checker.
 func (s *session) capture(ctx context.Context, command checker.Command) checker.Output {
 	if ctx.Err() != nil {
-		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
+		return checker.Output{Code: -1, Problem: limitDetail(ctx, checker.Interrupted)}
 	}
 	out := s.Capture(ctx, command)
 	if out.Incomplete() {

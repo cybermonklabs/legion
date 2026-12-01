@@ -71,11 +71,17 @@ func (env Env) LookPath(name string) (string, error) {
 	return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
 }
 
+// Interrupted is the Problem of a command the interrupt stopped or kept from
+// starting. A command whose exit Capture collected before the interrupt came
+// reports its own outcome, so a caller reads from the outcome, not from the
+// context, whether the interrupt cut the command short.
+const Interrupted = "interrupted"
+
 func stopReason(ctx context.Context) string {
 	if ctx.Err() == context.DeadlineExceeded {
 		return context.Cause(ctx).Error()
 	}
-	return "interrupted"
+	return Interrupted
 }
 
 func Capture(ctx context.Context, command Command) Output {

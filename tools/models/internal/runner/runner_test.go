@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -206,26 +207,65 @@ func TestInterruptKeepsRowsOfFinishedGoTests(t *testing.T) {
 	second.Name, second.Run, second.Package = "second", "^TestSecond$", "./library"
 	m.GoTests = append(m.GoTests, second)
 	m.Properties = []manifest.Property{{Name: "firstAgrees", Kind: "hold", GoTest: "first"}, {Name: "secondAgrees", Kind: "hold", GoTest: "second"}}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	finished := make(chan struct{})
-	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
-		if c.Args[1] == "list" {
-			return checker.Output{Text: goPackage + "\n"}
+	// The bubble makes the order exact: the first test is interrupted only
+	// after the second test's worker has returned its row.
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		finished := make(chan struct{})
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			if c.Args[1] == "list" {
+				return checker.Output{Text: goPackage + "\n"}
+			}
+			if name := strings.Trim(c.Args[slices.Index(c.Args, "-run")+1], "^$"); name == "TestSecond" {
+				defer close(finished)
+				return checker.Output{Text: goEvents(name, "pass")}
+			}
+			<-finished // The second test, later in manifest order, finishes first.
+			synctest.Wait()
+			cancel()
+			return checker.Output{Code: -1, Problem: "interrupted"}
 		}
-		if name := strings.Trim(c.Args[slices.Index(c.Args, "-run")+1], "^$"); name == "TestSecond" {
-			defer close(finished)
-			return checker.Output{Text: goEvents(name, "pass")}
-		}
-		<-finished // The second test, later in manifest order, finishes first.
-		cancel()
-		return checker.Output{Code: -1, Problem: "interrupted"}
-	}
-	s.model(ctx, selected(m, "go-tests"), nil)
+		s.model(ctx, selected(m, "go-tests"), nil)
+	})
 	rows := s.results.Rows
 	if len(rows) != 2 || rows[0].Property != "secondAgrees" || rows[0].Stage != "go-tests" || rows[0].Verdict.Status != verdict.Pass ||
 		rows[1].Stage != "selection" || rows[1].Verdict.Detail != "interrupted" {
 		t.Fatalf("rows %+v, want the finished second test's row and then the interrupted selection row", rows)
+	}
+}
+
+// A go test that exited on its own keeps its outcome when the interrupt lands
+// after its exit and before the runner reads the outcome: the run decides from
+// the process, which the interrupt did not stop, not from the context.
+func TestInterruptAfterAGoTestExitsKeepsItsRow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		out    checker.Output
+		status string
+	}{
+		{"passed", checker.Output{Text: goEvents("TestComparison", "pass")}, verdict.Pass},
+		{"build failed", checker.Output{Code: 1, Stderr: "undefined: x\n"}, verdict.NoResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := fixture(t)
+			m.GoTests[0].Run = "^TestComparison$"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if c.Args[1] == "list" {
+					return checker.Output{Text: goPackage + "\n"}
+				}
+				cancel() // The process has exited; the interrupt lands now.
+				return tc.out
+			}
+			s.model(ctx, selected(m, "go-tests"), nil)
+			rows := s.results.Rows
+			if len(rows) != 2 || rows[0].Property != "agrees" || rows[0].Stage != "go-tests" || rows[0].Verdict.Status != tc.status ||
+				rows[1].Stage != "selection" || rows[1].Verdict.Detail != "interrupted" {
+				t.Fatalf("rows %+v, want the exited test's %s row and then the interrupted selection row", rows, tc.status)
+			}
+		})
 	}
 }
 
