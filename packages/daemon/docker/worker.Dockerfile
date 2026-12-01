@@ -137,7 +137,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that pull request's own worker-image build.
-# Oh My Pi's was read on 2026-11-27 at its 18.18.6-sami.20261127-055727 pin, jj's on 2026-11-28 at
+# Oh My Pi's was read on 2026-11-28 at its 18.18.6-sami.20261128-225428 pin, jj's on 2026-11-28 at
 # its 0.46.0-sami.20261128-120945 pin and gh's on 2026-11-22 at 2.98.0, each as the `digest`
 # GitHub's API gives the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq
 # '.assets[]'`), and each equals the sha256 of the archive downloaded from the address the tools
@@ -147,7 +147,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
 # cybermonklabs/oh-my-pi`); the jj release carries no attestation (the command answers 404). A
 # bump repeats those reads.
-ARG OMP_SHA256=e17f13c83beb6ccc86820fb9517e4be2011d045739900fa23830aef1b466c830
+ARG OMP_SHA256=cddc5893c06c7e4cd5e9ac80e073d1e828fa9f2d2f88c225257ea9536422518f
 ARG JJ_SHA256=7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -1658,14 +1658,18 @@ COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 # packages/daemon/docker/gh, the same script a tmux pane's launcher directory holds
 # (packages/daemon/internal/runtime/workerbin).
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
-# git in a pod is Legion's wrapper, first on the image PATH. It changes a commit and a push and runs
-# every other command unchanged with the real git at /usr/bin/git. A commit goes to `legion git`,
-# which adds the commit's Omp-Session and Legion-Role trailers and then runs the real git. A push
-# runs with `-c core.hooksPath=/opt/legion/githooks` in front and the push's `--no-verify` taken
-# out, so git's own pre-push hook runs the leak guard over the update lines git computed and a
-# role can neither edit that hook nor skip it. The `-c` outranks the runtime's
-# core.hooksPath=/dev/null pin, which still holds for every other command (mainEnvironment,
-# packages/daemon/internal/runtime/sandbox/manifest.go): packages/daemon/docker/git.
+# git in a pod is Legion's wrapper, first on the image PATH. It changes a commit, a push and every
+# command of the reviewer's, and runs every other command unchanged with the real git at
+# /usr/bin/git. A commit goes to `legion git`, which adds the commit's Omp-Session and Legion-Role
+# trailers and then runs the real git. A push runs with `-c core.hooksPath=/opt/legion/githooks`
+# in front and the push's `--no-verify` taken out, so git's own pre-push hook runs the leak guard
+# over the update lines git computed and a role can neither edit that hook nor skip it. The `-c`
+# outranks the runtime's core.hooksPath=/dev/null pin, which still holds for every other command
+# (mainEnvironment, packages/daemon/internal/runtime/sandbox/manifest.go). A reviewer's command
+# (LEGION_ROLE=reviewer) runs with `-c core.fsmonitor=false -c core.hooksPath=/dev/null` in front
+# of its subcommand, and a diff, log, show, format-patch, whatchanged, blame or annotate also with
+# `--no-ext-diff --no-textconv`, so no diff driver, text conversion, hook or fsmonitor command a
+# configuration names runs under the reviewer's claim: packages/daemon/docker/git.
 COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 # jj in a pod is Legion's wrapper too, which runs the real jj at /usr/local/bin/jj with the wrapper
 # above as jj's git.executable-path on every command line, and again as the line's last layer
@@ -1885,8 +1889,9 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     agent-secrets --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go
 # The Kubernetes runtime sets every container's command explicitly
-# (packages/daemon/internal/runtime/sandbox/manifest.go): the init container runs `legion
-# workspace-init provision …`, and the main container runs `legion
+# (packages/daemon/internal/runtime/sandbox/manifest.go, podkind.go): the init container runs
+# `legion workspace-init provision …`, and the main container (`roles` in an issue pod,
+# `controller` in the controller's) runs `legion launcher …`, which starts each role's `legion
 # worker-shim --connect tcp://<daemon>:<worker_stream_port> --boot-token-file … -- omp --mode rpc …`.
 # This ENTRYPOINT therefore only makes `docker run <image> version` and `docker run <image>
 # probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy

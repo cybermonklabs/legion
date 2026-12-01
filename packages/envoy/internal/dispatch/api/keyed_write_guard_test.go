@@ -73,6 +73,12 @@ var keyedWriteGuardAllowed = map[string]string{
 	// The suggestions a write offered, recorded after that write's own transaction committed and
 	// marked the key; a failure is only logged, and the write is never undone for it.
 	"api.server.persistSuggestions": "records what a committed write offered, after that write marked its key",
+	// The head rows of the pull requests whose links a committed issue write changed, left unread
+	// after that write's transaction committed and marked the key (api's leaveRelinkedHeadsUnread).
+	// It is idempotent, a failure is only logged, and a repeat after a crash between the commit and
+	// it answers KEY_COMMITTED without the mark, which is the stated process-death limit: the link
+	// then reaches the row at the pull request's next event.
+	"delivery.Attributor.LeaveLinkedHeadsUnread": "leaves the changed links' head rows unread after the issue write committed and marked its key; idempotent, and a failure is only logged",
 	// The display tree of a text a committed write stored, written after that write's transaction
 	// marked the key (api's storeDisplayTrees, docs' storeVersionTrees), and the trees a read
 	// made for itself, written after its answer (api's displayTreeReader). Both end in the one

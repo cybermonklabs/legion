@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -1103,6 +1104,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// rooms of the issue's documents so their browsers reconnect with the scope the issue now
 	// allows.
 	s.publish(ctx, appendedEvents(appended...)...)
+	if input.ExternalLinks != nil {
+		// After the commit, never inside it (delivery.Attributor.LeaveLinkedHeadsUnread), and on
+		// the context that outlives the client, so a client that goes away does not cost the mark.
+		s.leaveRelinkedHeadsUnread(call.outliving, before.ExternalLinks, after.ExternalLinks)
+	}
 	if call.comment != nil {
 		// The call's comment is a comment like any other, whose body is read in the body mode.
 		s.storeBodyDisplayTrees(ctx, key, commentBody)
@@ -1391,6 +1397,42 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
 	}
 	return err
+}
+
+// leaveRelinkedHeadsUnread leaves unread the head row of each pull request whose URL a committed
+// write added to an issue's links or removed from them (delivery.Attributor.LeaveLinkedHeadsUnread):
+// a link is the first source of a pull request's attribution, no GitHub event reports one, and the
+// delivery reconcile reads no row a read has stamped, so its next pass reads each such row once and
+// judges it with the links as they now stand. A failure is logged rather than answered, since the
+// write has committed; the link then reaches the row at the pull request's next event.
+func (s *server) leaveRelinkedHeadsUnread(ctx context.Context, before, after []model.ExternalLink) {
+	changed := changedLinkURLs(before, after)
+	if len(changed) == 0 {
+		return
+	}
+	if err := s.deps.Attributor.LeaveLinkedHeadsUnread(ctx, s.deps.Store.Pool, changed); err != nil {
+		slog.Warn("dispatch: leave the pull request heads of changed links unread", "links", len(changed), "error", err)
+	}
+}
+
+// changedLinkURLs is each URL that one of before and after holds and the other does not.
+func changedLinkURLs(before, after []model.ExternalLink) []string {
+	held := make(map[string]bool, len(before))
+	for _, link := range before {
+		held[link.URL] = true
+	}
+	var changed []string
+	for _, link := range after {
+		if held[link.URL] {
+			delete(held, link.URL)
+			continue
+		}
+		changed = append(changed, link.URL)
+	}
+	for url := range held {
+		changed = append(changed, url)
+	}
+	return changed
 }
 
 // takenExternalLink is the URL whose insert err, a unique violation of issue_external_links_url,

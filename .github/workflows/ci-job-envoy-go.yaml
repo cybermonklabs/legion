@@ -131,6 +131,12 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
+      # why: .github/ci-notes/ci.md#why-envoy-go-leg-5-installs-quint
+      - name: Install pinned Quint for model replay
+        if: matrix.leg == 5
+        uses: ./.github/actions/install-model-tools
+        with:
+          java: 'false'
       # go_legs.py checks the leg and `elsewhere` lists against `go list ./...`. `unlisted` puts a
       # new package in leg 5 with a warning. pipefail makes a refused list fail the step.
       # ci_job_reads.py's hold_envoy_legs keeps `elsewhere` in sync with the jobs that run those
@@ -690,10 +696,11 @@ jobs:
       # and receipts, refuse other sessions' subjects, and close the socket at a token's expiry,
       # a revoke, a Reset, a person's removal, a changed answer and an unreachable broker. Each
       # package runs only the tests its tag adds: `-tags natslive ./pkg` would re-run
-      # the package's untagged tests, which already run elsewhere - internal/testnats and natsgrant
-      # in a unit leg, internal/bus and cmd/listener in envoy-go-race, and
-      # internal/cipher/natscallout in both - so the -run comes from .github/scripts/go-tagged-tests.sh,
-      # which reads the names off the source at run time, and no test name is spelled here. Each
+      # the package's untagged tests, which already run elsewhere - natsgrant in a unit leg,
+      # internal/bus and cmd/listener in envoy-go-race, and internal/cipher/natscallout and
+      # internal/testnats in both (ci_job_reads.py's ENVOY_RACE_AND_PLAIN names the second) -
+      # so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the
+      # source at run time, and no test name is spelled here. Each
       # assignment is a line of its own: under bash -e it carries the script's exit status, so an
       # empty or refused list fails the step instead of running -run "", which matches every test.
       - name: Test the container-backed NATS matrix (natslive)

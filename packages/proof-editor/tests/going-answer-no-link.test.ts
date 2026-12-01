@@ -42,7 +42,6 @@ import { remarkKeepAddressesWhole } from "../src/whole-addresses.js";
 interface FilteredAnswer {
   /** The name the Go suite knows the probe by, which a failure here names back. */
   probe: string;
-  /** The answer the model wrote. */
   answer: string;
   /** The whole text of every frame the filter emitted for it: what a reader is given. */
   filtered: string;
@@ -53,7 +52,6 @@ interface FilteredAnswers {
   answers: FilteredAnswer[];
 }
 
-/** As much of an mdast node as this walk reads. */
 interface TreeNode {
   type: string;
   url?: string;
