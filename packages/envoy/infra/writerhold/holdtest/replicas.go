@@ -80,7 +80,7 @@ func (s *Stack) StartReplica(t testing.TB, cfg ReplicaConfig) *Replica {
 		if err != nil {
 			t.Fatalf("holdtest: read the Postgres relay's address: %v", err)
 		}
-		port, err := strconv.Atoi(relay.Port())
+		port, err := strconv.ParseUint(relay.Port(), 10, 16)
 		if err != nil {
 			t.Fatalf("holdtest: read the Postgres relay's port: %v", err)
 		}

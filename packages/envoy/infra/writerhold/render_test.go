@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// renderImage is the nats image the deployment's envoy-cluster program pins (Pulumi.prod.yaml
-// natsImage, at 32d9f0fa6a), by its upstream's name, the one .github/ci-images.yaml's row of it
-// gives: the tag and digest the deployment pins, and no registry CI fetches from.
+// renderImage is the 2.15.1 compatibility nats image matching the nats-server version
+// packages/envoy/infra/go.mod names, by its upstream's name (the tag and digest .github/ci-images.yaml
+// records, and no registry CI fetches from). It makes no claim about production.
 const renderImage = "docker.io/library/nats:2.15.1-alpine@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
 
 // renderRevision is the fixture StatefulSet's status.updateRevision.

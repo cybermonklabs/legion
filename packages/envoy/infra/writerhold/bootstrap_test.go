@@ -58,7 +58,7 @@ func TestHoldABootstrapAfterALossMidHoldIsRefused(t *testing.T) {
 // `hold restore --hold` as it stood (f0017ccb76 to b57d84c147), which sent held for the ended hold
 // and was refused (RestoreRow's ErrAlreadyDone), leaving no row, so every client but the operator
 // was refused hold_unknown.
-func TestHoldARowLostOutsideAHoldIsRestoredReleased(t *testing.T) {
+func TestHoldRestoreARowLostOutsideAHold(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
 	gone := func() {
