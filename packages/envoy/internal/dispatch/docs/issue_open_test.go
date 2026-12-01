@@ -444,6 +444,7 @@ func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *http
 	t.Helper()
 	service := New(Deps{
 		Store:     database,
+		Request:   storetest.Request(t, database),
 		Events:    events.NewBroker(),
 		Identity:  headerIdentity(database),
 		Origins:   testOrigins,

@@ -360,6 +360,7 @@ func TestLoadFailureMakesDocumentServiceUnavailable(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:       database,
+		Request:     storetest.Request(t, database),
 		Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), loadErr: errors.New("load failed")},
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
@@ -390,6 +391,7 @@ func TestCorruptLoadRefusesTheSocketAndReadsAsUnloadable(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:       database,
+		Request:     storetest.Request(t, database),
 		Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), loadUpdate: []byte{0xff}},
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
@@ -744,6 +746,7 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 	service := New(Deps{
 		Store: database, Events: events.NewBroker(),
 		Identity: headerIdentity(database),
+		Request:  storetest.Request(t, database),
 	})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	seedServiceText(t, service, artifactID, "before")
@@ -786,6 +789,7 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 	service := New(Deps{
 		Store: database, Events: events.NewBroker(),
 		Identity: headerIdentity(database),
+		Request:  storetest.Request(t, database),
 		Settle:   time.Hour,
 	})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
@@ -842,6 +846,7 @@ func TestAppendFailureClosesDocumentConnectionAndReloadsRoom(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:       database,
+		Request:     storetest.Request(t, database),
 		Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), appendErr: errors.New("append failed")},
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
@@ -874,6 +879,7 @@ func TestFailedRoomEvictsAndReloadsOnNextAccess(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:       database,
+		Request:     storetest.Request(t, database),
 		Persistence: &failingOnceVersionedStore{VersionedStore: NewPgVersioned(database)},
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),

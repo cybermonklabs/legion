@@ -775,7 +775,7 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// The second process: a document service of its own on a second pool, as cmd/dispatch runs
 	// one, hearing the first's announcements over the database alone.
 	secondStore := storetest.SecondProcess(t, database)
-	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Settle: time.Hour})
+	holding := docs.New(docs.Deps{Store: secondStore, Request: storetest.Request(t, secondStore), Identity: headerIdentity(secondStore), Settle: time.Hour})
 	t.Cleanup(func() { _ = holding.Shutdown(context.Background()) })
 	runDocumentRoomSync(t, secondStore, holding)
 
@@ -865,7 +865,7 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// room goes when that hub connects again.
 	untouched := emptyDocument(t, handler, issue.Key, "Notes a third process holds")
 	thirdStore := storetest.SecondProcess(t, database)
-	third := docs.New(docs.Deps{Store: thirdStore, Identity: headerIdentity(thirdStore), Settle: time.Hour})
+	third := docs.New(docs.Deps{Store: thirdStore, Request: storetest.Request(t, thirdStore), Identity: headerIdentity(thirdStore), Settle: time.Hour})
 	t.Cleanup(func() { _ = third.Shutdown(context.Background()) })
 	// The hub's first dial fails and every later one waits on through, so this process hears
 	// nothing until the test lets it dial: the shape

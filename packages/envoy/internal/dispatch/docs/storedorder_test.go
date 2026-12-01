@@ -874,6 +874,7 @@ func TestStoredOrderSoak(t *testing.T) {
 	watched := &soakStore{VersionedStore: NewPgVersioned(database)}
 	service := New(Deps{
 		Store:       database,
+		Request:     storetest.Request(t, database),
 		Persistence: watched,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),

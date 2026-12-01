@@ -12,6 +12,7 @@ import {
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
   SPEC_CHECK_OBSERVED_MAX,
+  SPEC_CHECK_RESULT_BOUND_MS,
 } from "./dispatch-api-limits";
 import { SEARCH_RESULT_KINDS } from "./dispatch-api-search";
 import { goBlankPattern, goTrimSpace } from "./go-blank";
@@ -1374,6 +1375,12 @@ export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
  *  it, the tool's and the server's alike: generated into Go as `contracts.ProjectKeyRule`. */
 export const PROJECT_KEY_RULE =
   "an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE";
+
+/** How many finished issues `dispatch plans` lists when it is given no `since`: the newest of
+ *  those with a plan or a rating. An owner reads the earlier plans to learn from plans, and a busy
+ *  project closes hundreds of issues a day that Legion never ran, so the read with no window lists
+ *  only these; an explicit `since` lists every finished issue of its window. */
+export const DISPATCH_PLANS_DEFAULT_COUNT = 20;
 
 /** The refusal of a `project` argument that is not a project key, for the tools that hold their
  *  key to the rule before it is sent: `dispatch_related`, `dispatch_project_update` and
@@ -2763,17 +2770,20 @@ export const dispatchToolSpecs = [
       "not finish. The command prints the stored result as JSON, an in-toto statement of the " +
       "run. A write that reached Dispatch with no answer that says whether it stored the result " +
       'prints {"write_outcome_unknown":"<code>"} and exits 1: the result may be stored, and a ' +
-      "second run is safe, because Dispatch keeps each result. A tunnel the airlock proxy refuses " +
-      "prints AIRLOCK_TUNNEL_REFUSED with its status, and an answer the proxy gives itself before " +
-      "the write left it (Cipher-Proxy-Forwarded: false) prints its code and its words; each " +
-      "says nothing reached Dispatch and exits 1, and a 5xx of either is asked again. An answer the " +
+      "second run is safe, because Dispatch keeps each result. A refusal of the airlock proxy " +
+      "before the write left it, a tunnel it refuses or an answer it gives itself " +
+      '(Cipher-Proxy-Forwarded: false), prints {"airlock_refused":{"status":<status>,' +
+      '"code":<its Cipher-Proxy-Code; where it names none, null at the CONNECT and ' +
+      'HTTP_<status> inside the tunnel>,"said":"<its words>"}}, says nothing reached ' +
+      "Dispatch and exits 1, and a 5xx of it is asked again. An answer the " +
       "proxy gives itself after the write may have left it (Cipher-Proxy-Forwarded: unknown) is " +
       "asked again under the same key and, if no answer settles it, prints " +
       '{"write_outcome_unknown":"<code>"} and exits 1. A call that Dispatch\'s check of the ' +
       "run's token (429 " +
       "BROKER_TOKEN_RATE_LIMITED, 503 BROKER_UNAVAILABLE) turns away before anything " +
       "is stored is asked again after the answer's Retry-After, or a second. The whole call has " +
-      "one bound, 60 s from its start, which every write runs under, and no round starts in its " +
+      `one bound, ${SPEC_CHECK_RESULT_BOUND_MS / 1000} s from its start, which every write runs ` +
+      "under, and no round starts in its " +
       "last 7 s; a call turned away until then ends with the last answer, its code named, and " +
       "exits 1. It reads DISPATCH_URL and DISPATCH_RESULTS_TOKEN, and no broker variable. " +
       ISSUE_REFERENCE,
@@ -3635,11 +3645,15 @@ export const dispatchToolSpecs = [
     name: "dispatch_plans",
     example: { project: "INFRA" },
     description:
-      "Print each finished issue of a project, newest close first, with the plan Legion ran it " +
+      "Print finished issues of a project, newest close first, with the plan Legion ran each " +
       "from, the rating each retro gave that plan with its reason, its time, its count of " +
       "failed steps, and the experiment and the variant it was drawn into, where its records " +
-      "name one. An issue is finished when its status is done and Dispatch closed it. The " +
-      "first line is `<PROJECT>: <n> finished issues`. Then each issue prints one line: `<KEY> " +
+      "name one. An issue is finished when its status is done and Dispatch closed it. With " +
+      `no since, it prints the ${DISPATCH_PLANS_DEFAULT_COUNT} newest finished issues that have a plan or a rating, under the ` +
+      "first line `<PROJECT>: <n> of <m> finished issues with a plan or a rating; <total> finished " +
+      "in all; --since <RFC 3339 time> prints every finished issue closed since then`. With since, " +
+      "it prints every finished issue closed in the window, under the first line `<PROJECT>: <n> " +
+      "finished issues`. Then each issue prints one line: `<KEY> " +
       "closed <closed_at> plan <source> (<n> tasks: <steps of the first task>) ratings " +
       `<rating>/${LEGION_PLAN_RATING_MOST} "<reason>"[, <rating>/${LEGION_PLAN_RATING_MOST} "<reason>" ...] time <h>h<m>m failed steps <n> on set model <n> off <n> unknown <n>[ variant <experiment>/<variant>]\`. ` +
       "The line ends with variant <experiment>/<variant> where the records of the issue's " +
@@ -3661,7 +3675,9 @@ export const dispatchToolSpecs = [
       project: z.string().describe("Project key whose finished issues to list, such as INFRA."),
       since: z
         .string()
-        .describe("Optional RFC 3339 time; only issues closed at or after it.")
+        .describe(
+          `Optional RFC 3339 time; every finished issue closed at or after it. Without it, the ${DISPATCH_PLANS_DEFAULT_COUNT} newest with a plan or a rating.`
+        )
         .optional(),
       until: z
         .string()

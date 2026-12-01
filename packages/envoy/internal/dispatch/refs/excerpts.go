@@ -509,11 +509,15 @@ func NextExcerptRetryAt(ctx context.Context, q Queryer, at *time.Time) (wait tim
 // document's name until the reconciliation stores the latest excerpt: what a version write that
 // cannot cut its excerpts leaves. Each row it marks announces itself on dispatch_excerpts_owed at
 // commit (refs_excerpts_owed_notify, migration 0153), which wakes the reconciliation in every
-// process.
+// process. It runs as the owner (store.QueueAsOwner), as QueueRecordExcerpts does: a row whose far
+// end the writer does not see is the document's too, and would otherwise keep its older excerpt.
+// It returns no row.
 func ClearExcerpts(b *store.WriteBatch, fromID string) {
-	b.Queue("mark the reference excerpts of "+fromID+" owed", `
-		update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1
-	`, fromID)
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue("mark the reference excerpts of "+fromID+" owed", `
+			update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1
+		`, fromID)
+	})
 }
 
 // MarkStaleExcerpts marks owed every mention whose excerpt is older than its document's latest

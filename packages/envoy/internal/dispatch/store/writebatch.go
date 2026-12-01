@@ -51,9 +51,9 @@ type ownerSection struct{ to, back int }
 //
 // It is for the rows a request's own write derives from what the caller wrote, whose far end the
 // request role may not see or no row holds: the reference rows of a source the caller writes and
-// the tuples of its blocks' links (the architect's ruling 1 on review 6109973196). No statement of
-// a section returns a row the request reads: what it writes is the hidden end's record of the
-// caller's own write, and nothing of that end comes back.
+// the tuples of its blocks' links. No statement of a section returns a row the request reads: what
+// it writes is the hidden end's record of the caller's own write, and nothing of that end comes
+// back.
 //
 // A statement that fails aborts the transaction, so nothing after it runs, as the owner or
 // otherwise. A switch back that does not leave the transaction as RequestRole fails Send, and so

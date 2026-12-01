@@ -2493,7 +2493,7 @@ So a statement sent past the settings, on a bare connection of the request pool,
 The two builds of a release share these names ("Two builds at once", above).
 
 **The role, `dispatch_app`.**
-Migration `20261130162127_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
+Migration `20261130181128_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
 So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
 The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
 It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence: they count every project, and only the release before this one uses them (`20261128230939`, below).
@@ -2535,7 +2535,7 @@ So a policy's condition, outside a `security definer` function, names no withhel
 `store.AsOwner(ctx, tx, fn)` runs `fn` as the table owner inside a request's own transaction, so it sees the transaction's own writes and takes no second connection.
 It sets the role to `none`, which falls back to the login, runs `fn`, sets `dispatch_app` back whatever `fn` answered, and rolls the transaction back unless it runs as `dispatch_app` again.
 It switches nothing on a transaction that does not run as `dispatch_app`, or whose viewer is open while no project is private, where the owner reads what the request role reads.
-Its callers are the rules that decide on rows of every project: the walks over parents, blockers and descendants, the refusals over open children and a parent's status, the project check of a write and its priority rules, the session ties and reached projects a request records, the events a permitted write appends on an issue its caller does not see, the citations that refuse a document's removal, and the delete of a removed document's references.
+Its callers are the rules that decide on rows of every project: the walks over parents, blockers and descendants, the refusals over open children and a parent's status, the project check of a write and its priority rules, the session ties and reached projects a request records, the events a permitted write appends on an issue its caller does not see, the citations that refuse a document's removal, the delete of a removed document's references, and the existence read of bare issue keys (`refs.Reader.Issues`).
 Each answers from such a read only what the viewer sees: a hidden target answers as a missing one, and a refusal lists only the keys the viewer sees.
 
 **A write's citations are written as the owner, inside its own write phase.**
@@ -2543,7 +2543,7 @@ Each answers from such a read only what the viewer sees: a hidden target answers
 `store.QueueAsOwner(b, queue)` queues `queue`'s statements on a write phase's batch between a switch to the owner, `set_config('role', 'none', true)`, and a switch back to `dispatch_app` that reads `current_user`, in the same pipelined batch.
 `Send` decides as `AsOwner` does whether the transaction needs the switch (`switchesToOwner`), and sends neither switch where it does not.
 A failure between a switch to the owner it sent and the switch back it read rolls the transaction back, so no later statement of the caller's runs as the owner.
-Its callers write only the rows a write derives from its own text: a source's references, their stamp and their excerpts (`refs.Replacement.Queue`, `queueStamp`, `QueueRecordExcerpts`), and a block's mention and pointer tuples (`graphstore.UncausedTuple.Cited`), in a statement of their own while the write's other facts stay under the request role.
+Its callers write only the rows a write derives from its own text: a source's references, their stamp and their excerpts (`refs.Replacement.Queue`, `queueStamp`, `QueueRecordExcerpts`, `ClearExcerpts`), and a block's mention and pointer tuples (`graphstore.UncausedTuple.Cited`), in a statement of their own while the write's other facts stay under the request role.
 A stale document's links that its version no longer holds are retracted by one statement that reads them itself (`graphstore.UnheldLinks`).
 None of those statements returns a row, and the writer reads its references through the policies, which name nothing it does not see.
 `TestOwnerReadsAreTheListedRules` fails on a caller of `AsOwner`, `AsOwnerIn` or `QueueAsOwner` that its list does not name.
@@ -2581,7 +2581,8 @@ A migration that states the view again replaces its options, so it states `secur
 `graph_edge_links`, which that migration makes `security_invoker` too, holds the six arms of `graph_edges` whose edge kind is a column (`refs`, the four tables of block links, and the tuples), word for word, so a keyed read of an edge's end compares text columns of their own tables.
 
 **The migrations of row security.**
-Each changes no value a reader had, and its census answers `0`, with its reason in a comment:
+Each changes no value a reader had, and its census gives its reason in a comment;
+each census answers `0` but the two of `issues_repo_lower`, which count the issues whose repository is not lower case:
 
 - `20261128155912_limited_members_through_groups` replaces `session_content_visible`: a group admits a limited member as a direct listing does.
 
@@ -2599,7 +2600,18 @@ Each changes no value a reader had, and its census answers `0`, with its reason 
 - `20261129162727`, `20261129162728` and `20261129162729` index `components (project_key, parent)`, `component_depends (project_key, to_id)` and `issue_component_members (project_key, component_id)`, and `20261129165555`, `20261129165556` and `20261129165557` index `ask_block_refs`, `comment_block_refs` and `message_block_refs` on `(to_kind, to_id, <item>_id)`.
   Each is `-- pgmigrate:non-transactional` with one `create index concurrently if not exists` alone, so no build holds `SHARE` on a component or block-link table against the writes of the release before this one.
 
-- `20261130162127_dispatch_app_role`, the role above, last.
+- `20261130181114_issues_repo_lower` adds `issues_repo_lower`, `check (repo = lower(repo))` on `issues`, `not valid`.
+  The repository rule (`dispatch_repo_visible`, `20261128165628`) compares a repository by the lower case form of the name it is given, and relies on both columns it reads holding that form: `projects.default_repo` by its own check, and `issues.repo` by `issues_repo_lower`.
+  The add is catalog-only and reads no row, so the census admits the migration at any table size, and it takes `ACCESS EXCLUSIVE` on `issues` for the moment it runs, under the runner's `lock_timeout`.
+  From then on Postgres tests the check on every row an insert or an update of `issues` writes, so a later write of an issue whose repository is not lower case would fail, and the census counts those issues.
+
+- `20261130181127_issues_repo_lower_validated` validates `issues_repo_lower` in a transaction of its own.
+  There `validate constraint` reads every row of `issues` under `SHARE UPDATE EXCLUSIVE`, which no read or write of an issue waits for; in `20261130181114`'s transaction it would read them under the add's `ACCESS EXCLUSIVE`, which a check is added `not valid` to avoid (below).
+  The read is not catalog-only, so the census holds `issues` to its size limit, and its census counts the issues whose repository is not lower case, each of which fails the validation.
+  Every writer of the release before this one already stores the lower case form (the API's `parseIssueRepo` through `refs.ExternalRepo`, then `renamedRepo`, and the boot's rename pass, whose rename targets `store.ReadRepoRenames` lowers), so that release runs beside the check unchanged.
+  Should either census count an issue, a migration that lowers those rows ships first.
+
+- `20261130181128_dispatch_app_role`, the role above, last.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;
@@ -3715,9 +3727,10 @@ Stored merges sort by `merged_at`, newest first, then number (`delivery.Attribut
 The results reader fills missing times before choosing a merge.
 If a needed time remains unknown, the merged set stays unordered.
 `event_at` records an attribution update, not a merge time.
-`delivery.AttributionRuleVersion` is 10, so reconciliation offers each stored merged row once more.
+`delivery.AttributionRuleVersion` is 12, so reconciliation offers each stored merged row once more.
 Rule 8 breaks a tie between candidates by issue key in byte order.
 Rule 10 stops the attribution at the first source that names an issue, so a merged row a later source credited before rule 10 is judged once more.
+Rule 12 makes a cited GitHub issue whose linking issue resolves to another repository, or to none, no candidate, so a merged row that rule 10 credited to nobody for such a citation is judged once more, from its branch and its trailers.
 Each pass offers at most `delivery.RejudgedHeadsPerPass` rows, whose refresh reads both columns from GitHub.
 `pull_request_heads_merged_head_ref` indexes `(lower(repo), head_ref)` for merged rows.
 It finds merged pull requests whose head was an integration branch, so the reader can follow its recorded landing.
@@ -3881,6 +3894,7 @@ Within the title and body, and within the commit messages, a key on a `Dispatch:
 A commit message's trailer lines are read below its subject line alone (`commitTrailerKeys`): a subject is the commit's title, so a commit titled `dispatch: keep the rows` declares no issue, and the keys its subject names are mentions.
 A pull request with no trailer, titled after another repository's issue and then its own, therefore keeps its own, since both keys are in one source.
 A pull request whose first naming source names no issue of its repository is attributed to nobody, with the source `none`, rather than to an issue a later source mentions, and the commit messages are read only where no earlier source names an issue.
+A GitHub issue the body cites is no naming source where the issue that links it resolves to another repository or to none (`attributionCitedHeld`): a bare `#N` names whatever issue links that number, so the walk goes on to the branch and the trailers, and an edit that adds such a `#N` to a body moves no pull request to nobody (`delivery.TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk`).
 A pull request whose head branch is in another repository is attributed to nobody as well (`headInOwnRepository`).
 The hold is the server's own repository-resolution rule spliced into the statement that reads the candidates (`refs.IssueRepoTerms`, `attributionCandidatesQuery`), so the attribution and the issue page cannot disagree, and of a pull request's first naming source the best 25 candidates are the ones read (`attributionCandidateBound`).
 One rule picks both attributions: this row's `issue_key` (`headAttribution`) and the issue of a `delivery_pull_requests` row, which the reconcile resolves again from the database alone (`AttributePullRequests`).

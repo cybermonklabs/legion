@@ -92,6 +92,7 @@ func TestClosingAnIssueClosesItsRoomsFromItsCommit(t *testing.T) {
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
 			Store:    database,
+			Request:  storetest.Request(t, database),
 			Identity: headerIdentity(database),
 			Settle:   time.Hour,
 		})
@@ -162,7 +163,7 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 
 	// The browser's room is on another process, which hears the close from its commit.
 	second := storetest.SecondProcess(t, database)
-	other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: time.Hour})
+	other := docs.New(docs.Deps{Store: second, Request: storetest.Request(t, second), Identity: headerIdentity(second), Settle: time.Hour})
 	t.Cleanup(func() { _ = other.Shutdown(context.Background()) })
 	runDocumentRoomSync(t, second, other)
 	peer := connectBrowserPeer(t, other, issue.PrimaryArtifactID)
