@@ -40,7 +40,7 @@ type askChangedAfterTheCut struct {
 //     holds one of the three words;
 //   - a meaning-only query finds ask C, whose text the resolution left alone, and neither A nor
 //     B: their answers changed their text after the cut, so the meaning arm keeps no window of
-//     theirs (D1 of INFRA-4620's plan);
+//     theirs;
 //   - every ask hit stands as it stood at the cut: open, with no answer and no resolution;
 //   - each ask read route with as_of lists each ask open, with no answer, no answer list and no
 //     resolution, and its whole body holds none of the three words. /api/v2 takes no as_of (it
