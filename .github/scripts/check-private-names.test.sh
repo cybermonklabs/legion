@@ -458,17 +458,20 @@ echo "case: a local run before the push reads what exists before it: the title, 
 local_run() {
   local repo=$work/local-workspace
   rm -rf "$repo" && mkdir -p "$repo"
-  git -C "$repo" init -q -b main
+  # git with none of the caller's configuration: a hook or template there (a Legion pod's git adds
+  # trailers) would change the commits this case reads.
+  local_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$repo" "$@"; }
+  local_git init -q -b main
   printf 'a\n' > "$repo/a.txt"
-  git -C "$repo" add a.txt
-  git -C "$repo" -c user.name=Dev -c user.email=dev@example.com -c commit.gpgsign=false commit -q -m "base"
+  local_git add a.txt
+  local_git -c user.name=Dev -c user.email=dev@example.com -c commit.gpgsign=false commit -q -m "base"
   local target head
-  target=$(git -C "$repo" rev-parse HEAD)
+  target=$(local_git rev-parse HEAD)
   printf 'b\n' > "$repo/b.txt"
-  git -C "$repo" add b.txt
+  local_git add b.txt
   GIT_AUTHOR_NAME=Dev GIT_AUTHOR_EMAIL=${4:-dev@example.com} GIT_COMMITTER_NAME=Dev \
-    GIT_COMMITTER_EMAIL=${5:-dev@example.com} git -C "$repo" -c commit.gpgsign=false commit -q -m "$3"
-  head=$(git -C "$repo" rev-parse HEAD)
+    GIT_COMMITTER_EMAIL=${5:-dev@example.com} local_git -c commit.gpgsign=false commit -q -m "$3"
+  head=$(local_git rev-parse HEAD)
   jq -n --arg title "$1" --arg branch "$2" --arg head "$head" --arg target "$target" \
     --argjson number "${6:-0}" '{number: $number, pull_request: {number: $number, title: $title,
       head: {ref: $branch, sha: $head}, base: {ref: "main", sha: $target}},
