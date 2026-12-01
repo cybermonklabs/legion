@@ -1963,6 +1963,7 @@ test("outside NoTooltips an explicit component set makes no architecture read", 
 // layout fixes changed a control (each such entry says so), the class that fix draws. Each string
 // below is that class, its theme's constants written out from `theme/classes.ts`, for every class
 // a shared control builds from a template of its own, and `null` where the element has no class.
+// `layout-sm` and `layout-md` keep the respective viewport breakpoints outside an issue frame.
 // The reason box of Request changes and the answer box of an ask grow with their text
 // (`growingField`) on both sides of `NoTooltips`, so that a reason Dispatch wrote after it refused
 // an approval for the form of The Spec shows whole.
@@ -1979,7 +1980,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "approvalPillClassName stale":
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
     badgeSelectWrapper:
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400",
+      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm layout-md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400",
 
     "ApprovalSteps list's host": "flex w-full min-w-0 flex-col gap-2",
     "ApprovalSteps list": "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2",
@@ -1991,9 +1992,9 @@ test("the default shapes keep their recorded class strings", async () => {
     "ApprovalSteps Not requested":
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300",
     "ApprovalSteps Approve":
-      "min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
+      "min-h-11 rounded-lg px-3 py-2 text-sm font-medium layout-md:min-h-8 layout-md:py-1 bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
     "ApprovalSteps Request changes":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400",
+      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium layout-md:min-h-8 layout-md:py-1 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400",
     "ApprovalSteps reason":
       "min-w-0 text-xs [overflow-wrap:anywhere] text-slate-700 dark:text-slate-300",
 
@@ -2028,13 +2029,13 @@ test("the default shapes keep their recorded class strings", async () => {
       "rounded-lg px-3 py-1.5 text-sm font-medium bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
 
     "AssigneeControl wrapper":
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
+      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm layout-md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
     "AssigneeControl badge, assigned":
       "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
     "AssigneeControl badge, unassigned":
       "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
     "PriorityControl wrapper":
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
+      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm layout-md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
     "PriorityControl badge, P0":
       "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300",
     "PriorityControl badge, P1":
@@ -2169,9 +2170,9 @@ test("the default shapes keep their recorded class strings", async () => {
     "StatusPill dot": "size-1.5 rounded-full bg-slate-500 dark:bg-slate-400",
 
     "CopyButton, icon":
-      "inline-flex min-h-11 shrink-0 items-center rounded-lg md:min-h-8 min-w-11 justify-center md:min-w-8 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
+      "inline-flex min-h-11 shrink-0 items-center rounded-lg layout-md:min-h-8 min-w-11 justify-center layout-md:min-w-8 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
     "CopyButton, labelled":
-      "inline-flex min-h-11 shrink-0 items-center rounded-lg md:min-h-8 max-w-full gap-1 px-1 font-mono text-xs font-medium select-text text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
+      "inline-flex min-h-11 shrink-0 items-center rounded-lg layout-md:min-h-8 max-w-full gap-1 px-1 font-mono text-xs font-medium select-text text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
     "CopyButton copied": "ml-1 text-xs font-medium text-emerald-700 dark:text-emerald-400",
     "CopyButton failed": "ml-1 text-xs font-medium text-rose-700 dark:text-rose-400",
     // `main`'s components/CopyButton.tsx: the `<code>` a failed copy prints the value in.
@@ -2187,7 +2188,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "RefusableButton primary":
       "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 ",
     "RefusableButton secondary-compact":
-      "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 ",
+      "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap layout-sm:min-h-7 layout-sm:px-2 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 ",
 
     "ConnectionDot connected": "h-2.5 w-2.5 rounded-full bg-emerald-500 dark:bg-emerald-400",
     "ConnectionDot connecting": "h-2.5 w-2.5 rounded-full bg-amber-500 dark:bg-amber-400",
@@ -2220,13 +2221,14 @@ test("the default shapes keep their recorded class strings", async () => {
       "min-h-11 w-full rounded-lg px-3 py-2 text-sm font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
 
     // `main`'s features/doc/ProofDocument.tsx: the open-decisions `<nav>`.
-    "ProofDocument open decisions navigator": "flex min-h-11 items-center gap-2 md:h-7 md:min-h-0",
+    "ProofDocument open decisions navigator":
+      "flex min-h-11 items-center gap-2 layout-md:h-7 layout-md:min-h-0",
     "ProofDocument open decisions":
       "inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
     "ProofDocument open decision link":
       "block min-w-0 max-w-[90ch] truncate text-sm font-medium underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
     "ProofDocument Next open decision":
-      "ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 border-slate-300 dark:border-slate-700 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 text-slate-700 dark:text-slate-300",
+      "ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full layout-md:min-h-7 layout-md:min-w-7 border-slate-300 dark:border-slate-700 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 text-slate-700 dark:text-slate-300",
     "ProofDocument block references":
       "pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
     // `main`'s features/doc/ProofDocument.tsx: the line naming what changed since the reader's

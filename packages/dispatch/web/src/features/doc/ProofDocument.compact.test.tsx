@@ -11,6 +11,7 @@ import {
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
+import { frameAt } from "../issue-page/frame-width-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ProofDocument } from "./ProofDocument";
@@ -26,11 +27,16 @@ beforeEach(() => {
   answerRequests(...documentSurfaceHandlers());
 });
 
-test("ProofDocument keeps transport active without cursor decorations in the compact layout", async () => {
+test.each([
+  { compact: true, frame: undefined, windowWidth: 390 },
+  { compact: true, frame: 1279, windowWidth: 1440 },
+  { compact: false, frame: 1280, windowWidth: 390 },
+])("ProofDocument chooses cursor decorations by layout width: %o", async (row) => {
+  const { compact, frame, windowWidth } = row;
   const clientWidth = Object.getOwnPropertyDescriptor(document.documentElement, "clientWidth");
   Object.defineProperty(document.documentElement, "clientWidth", {
     configurable: true,
-    value: 390,
+    value: windowWidth,
   });
   const runtime = fakeDocumentRuntime();
   const queryClient = createQueryClient();
@@ -57,14 +63,17 @@ test("ProofDocument keeps transport active without cursor decorations in the com
           </MarginProvider>
         </DocumentRuntime.Provider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    frame === undefined ? undefined : frameAt(frame)
   );
 
   try {
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     runtime.sync();
     await waitFor(() => expect(runtime.editors).toHaveLength(1));
-    expect(runtime.editors[0]?.options.awareness).toBeNull();
+    expect(runtime.editors[0]?.options.awareness).toBe(
+      compact ? null : runtime.connections[0]?.awareness
+    );
   } finally {
     view.unmount();
     getArtifactText.mockRestore();

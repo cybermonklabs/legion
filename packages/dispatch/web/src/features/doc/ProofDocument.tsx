@@ -47,6 +47,7 @@ import {
   CLOSED_ISSUE_UPLOAD_REFUSAL,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
+import { FrameSizeContext } from "../issue-page/page-frame";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
@@ -335,6 +336,7 @@ export function ProofDocument({
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
   const [openDecisionIndex, setOpenDecisionIndex] = useState(0);
   const { createEditor, loadTransport } = useContext(DocumentRuntime);
+  const frameSize = useContext(FrameSizeContext);
   const margin = useMargin();
   const { blockPlacements } = margin;
   // The editor effect and its callbacks reach the margin's latest functions through this ref
@@ -984,18 +986,16 @@ export function ProofDocument({
             },
             onSynced: () => {
               refusals = 0;
+              const width =
+                frameSize?.read().width ?? globalThis.document.documentElement.clientWidth;
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
                 // yCursor's edge widget disrupts the mobile browser's post-update text selection.
                 // A pane publishes no presence at all: the reader is skimming a document from a
-                // list, not working in it, and the width rule would read the window rather than
-                // the column and send it.
-                awareness:
-                  !page ||
-                  (globalThis.document.documentElement.clientWidth > 0 &&
-                    globalThis.document.documentElement.clientWidth < 1280)
-                    ? null
-                    : connection.awareness,
+                // list, not working in it. The width is the frame's, or the window's outside a
+                // frame, read at sync, so narrowing the frame does not restart the editor or its
+                // transport.
+                awareness: !page || (width > 0 && width < 1280) ? null : connection.awareness,
                 askStateOf: (blockId) => askStates.current.get(blockId),
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
@@ -1101,6 +1101,7 @@ export function ProofDocument({
     documentRef,
     focusInEditor,
     followBlockHash,
+    frameSize,
     loadTransport,
     page,
     pendingWaiter,
@@ -1235,7 +1236,7 @@ export function ProofDocument({
       {page && version === undefined && openDecision !== undefined ? (
         <nav
           aria-label="Open decisions"
-          className={`flex min-h-11 items-center gap-2 ${tooltips ? "md:h-7 md:min-h-0" : "md:min-h-7"}`}
+          className={`flex min-h-11 items-center gap-2 ${tooltips ? "layout-md:h-7 layout-md:min-h-0" : "layout-md:min-h-7"}`}
         >
           <span
             className={`inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${countChip}`}
@@ -1286,7 +1287,7 @@ export function ProofDocument({
           {openBlockAsks.length > 1 ? (
             <button
               aria-label="Next open decision"
-              className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
+              className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full layout-md:min-h-7 layout-md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
               onClick={() =>
                 setOpenDecisionIndex((current) => (current + 1) % openBlockAsks.length)
               }

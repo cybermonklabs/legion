@@ -711,7 +711,7 @@ export const growingField = "field-sizing-content max-h-[50vh]";
 
 /** The compact secondary button the Architecture lists, the component picker and the broadcast
  *  Sends strip share: a 44 px tap target through phone widths, 28 px from `sm`. */
-export const secondaryButtonCompact = `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
+export const secondaryButtonCompact = `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap layout-sm:min-h-7 layout-sm:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
 
 // ---------------------------------------------------------------------------------------------
 // The navigation rail: a deliberately constant-dark surface (unlike everything else in this
@@ -848,16 +848,15 @@ export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
 /** Compact approval and header controls follow the frame when it contains them. */
-export const pageCompactControlSize =
-  "@min-[48rem]/frame:min-h-0 @min-[48rem]/frame:py-px md:[&:not(:where([data-page-frame]_*))]:min-h-0 md:[&:not(:where([data-page-frame]_*))]:py-px";
+export const pageCompactControlSize = "layout-md:min-h-0 layout-md:py-px";
 
 /** The header's small bordered control (the prototype's `.hbtn`): Details, the overflow menu and
- *  the phone's `☰`. In the issue frame, `@min-[48rem]/frame:` uses 1 px vertical padding
- *  at 48 rem (768 px at the default font size) or wider. Outside the frame, `md:` does the
- *  same at the corresponding viewport width. Below these widths, `min-h-6` keeps the control
- *  at least 24 px tall. The new header overrides the viewport-based 44 px floor in `styles.css`
+ *  the phone's `☰`. `layout-md:` draws 1 px vertical padding from 48 rem (768 px at the default
+ *  font size), measured on the frame when present and on the window otherwise. Below that width,
+ *  `min-h-6` keeps the control at least 24 px tall. The new header overrides the viewport-based
+ *  44 px floor in `styles.css`
  *  so its controls fit the height limit (dispatch://INFRA-1196 R13, rulings 3 and 8). */
-export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium ${pageCompactControlSize} @min-[48rem]/frame:min-w-0 md:[&:not(:where([data-page-frame]_*))]:min-w-0 border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
+export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium ${pageCompactControlSize} layout-md:min-w-0 border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
 /** The filter row's box for words, opened from its control (`IssuePresets.tsx`): the page's
  *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret. */
 export const pageField =
@@ -1044,7 +1043,7 @@ export const pageRowOption =
 export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_rgba(28,25,23,0.18)] ${pageHairBorder} ${pagePaperBg}`;
 /** One item of those menus, the prototype's `.mi`: 14 px in the ink, the mark grey under the
  *  pointer. */
-export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
+export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium layout-md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 
 for (const ground of ["page-paper", "page-pane"] as const) {
   for (const ink of ["page-ink", "page-words", "page-muted", "page-quiet"] as const) {

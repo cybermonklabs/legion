@@ -68,7 +68,7 @@ export function CopyButton({
   const name = label ?? (typeof value === "string" ? `Copy ${what} ${value}` : `Copy ${what}`);
   const shape =
     children === undefined
-      ? "min-w-11 justify-center md:min-w-8"
+      ? "min-w-11 justify-center layout-md:min-w-8"
       : "max-w-full gap-1 px-1 font-mono text-xs font-medium select-text";
   // Inside `NoTooltips` what the button draws can be a value (an ask card's tmux target), and so
   // is what a failed copy prints: each breaks anywhere, and a button that draws one narrows to
@@ -81,7 +81,7 @@ export function CopyButton({
       <button
         aria-disabled={copyOut || undefined}
         aria-label={name}
-        className={`inline-flex min-h-11 ${width} items-center rounded-lg md:min-h-8 ${shape} ${look} ${className ?? ""}`}
+        className={`inline-flex min-h-11 ${width} items-center rounded-lg layout-md:min-h-8 ${shape} ${look} ${className ?? ""}`}
         onClick={(event) => {
           if (!tooltips && trail.current !== null) return;
           const text = typeof value === "string" ? value : value(event);

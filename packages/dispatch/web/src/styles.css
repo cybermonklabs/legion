@@ -1,6 +1,30 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
+/* Shared controls use the issue frame when drawn in it, and Tailwind's window breakpoints
+   elsewhere, including panels portaled out of the frame. */
+@custom-variant layout-sm {
+  @container frame (width >= 40rem) {
+    @slot;
+  }
+  @media (width >= 40rem) {
+    &:not(:where([data-page-frame] *)) {
+      @slot;
+    }
+  }
+}
+
+@custom-variant layout-md {
+  @container frame (width >= 48rem) {
+    @slot;
+  }
+  @media (width >= 48rem) {
+    &:not(:where([data-page-frame] *)) {
+      @slot;
+    }
+  }
+}
+
 /* INFRA-6938, “No cap for text, either”: prose uses the width its container gives it. */
 .prose {
   max-width: none;
