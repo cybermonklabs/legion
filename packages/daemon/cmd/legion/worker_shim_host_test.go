@@ -501,12 +501,9 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	}
 	// Under the Job's sudo the rows leave clones, workspaces and indexes of the pane user's own
 	// in this test's directory, which t.TempDir's removal, run as this test's user, cannot take
-	// apart. This runs after every row and before that removal (cleanups run last first), and
-	// opens each file the pane user owns to every user; a file it does not own it leaves alone.
+	// apart. This runs after every row and before that removal (cleanups run last first).
 	if sudo != "" {
-		t.Cleanup(func() {
-			asThePaneUser(t, context.Background(), host, "sh", "-c", `chmod -R a+rwX "$1" 2>/dev/null; exit 0`, "sh", under)
-		})
+		t.Cleanup(func() { openThePaneUsersTrees(t, host, account, under) })
 	}
 
 	// lines is every answer line of one op, read as the switch hands them over.
@@ -1225,6 +1222,38 @@ func thePaneUserFinds(t *testing.T, host paneuser.Switch, path string) bool {
 	}
 	t.Fatalf("`test -e %s` as the pane user exited %d: %s%s", path, answer.Exit, answer.Error, answer.Stderr)
 	return false
+}
+
+// openThePaneUsersTrees gives every user every file the pane user made under root, so that
+// t.TempDir's removal, which runs as this test's user, takes root apart. It walks root as this
+// test's user, which owns root and the state directories the rows make, and hands the pane user
+// each directory of its own that it meets, which that user opens whole whatever modes it made its
+// files with. The pane user cannot walk root itself: a state directory is 0710 to its group
+// (paneuser.Modes.Root), which passes through it and does not list it.
+func openThePaneUsersTrees(t *testing.T, host paneuser.Switch, account paneuser.Account, root string) {
+	t.Helper()
+	var trees []string
+	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil
+		}
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && int(stat.Uid) == account.UID {
+			trees = append(trees, path)
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	if len(trees) == 0 {
+		return
+	}
+	opened := asThePaneUser(t, context.Background(), host, append([]string{"chmod", "-R", "a+rwX", "--"}, trees...)...)
+	if opened.Exit != 0 {
+		t.Errorf("the pane user's chmod of its own trees %q exited %d: %s%s", trees, opened.Exit, opened.Error, opened.Stderr)
+	}
 }
 
 // countingLock is the daemon's store lock as a row hands it over: it counts what the helper took
