@@ -297,17 +297,17 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		if servedBootCall(t, w, r, "CAPTURE") {
 			return
 		}
-		key, row := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-		if !row {
+		key, v2 := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		if !v2 {
 			key = strings.TrimPrefix(r.URL.Path, "/api/v1/issues/")
 		}
 		var body any
 		switch issue := b.issues[key]; {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			body = b.listing
-		case r.Method == http.MethodGet && row && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
+		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
-		case r.Method == http.MethodPatch && !row && issue != nil:
+		case r.Method == http.MethodPatch && !v2 && issue != nil:
 			var write struct {
 				Status string `json:"status"`
 			}

@@ -160,11 +160,11 @@ func resolvedName(resolved record.Resolved) string {
 // on, and the record stores the own priority, the resolved one and the issue it comes from
 // (`priority_from`) as the bytes give them: an issue event through intake.DecodeDispatchEvent and
 // the fact path; a boot-listing row through the real client's ListIssues, intake.ListedIssue and
-// the boot's reconcile; a detail read through IssueRow and intake.ObservedIssue, which records an
+// the boot's reconcile; a row read through IssueRow and intake.ObservedIssue, which records an
 // unrecorded child of a live tree (a view of a recorded issue applies nothing, intake's
 // settleObserved); and the issue a status write's PATCH answers through SetStatusAt and
 // intake.OwnStatusWrite. The issue is a child of a running tree's root. On every path but the
-// detail read, which records the child from nothing, its record held another own priority and a
+// row read, which records the child from nothing, its record held another own priority and a
 // known resolved P0 (P2 where the row's is P0), so a path that kept either reads it: the answer's
 // present null replaces a P0, and so does the older capture's missing field. The capture's issue
 // is closed, so the listing, the detail and the PATCH answer read it at the status each path
@@ -233,7 +233,7 @@ func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 				reconcileWithPosition(t, pool, admission, listed, listed[0].LastSeq, listed[0].LastSeq, true)
 				check(t, pool, "the listing")
 			})
-			t.Run("a detail read", func(t *testing.T) {
+			t.Run("a row read", func(t *testing.T) {
 				pool := migratedPool(t)
 				admission := shapeAdmission(t, 1)
 				shapeRoot(t, pool, tc.root, record.P1)

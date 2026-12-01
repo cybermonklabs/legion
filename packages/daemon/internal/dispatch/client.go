@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/httpoutage"
+
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
@@ -218,18 +220,16 @@ func (c *HTTPClient) readIssue(ctx context.Context, path string) (Issue, error) 
 // 4xx other than a 404 IssueNotFound, a 408 and a 429: a 400 QUERY_KEY_UNKNOWN from a Dispatch
 // older than the row read, a router's 404 for a path it does not serve, a codeless 4xx from a
 // proxy, and a 401 or a 403 the row read gives a credential. A 404 IssueNotFound is the issue
-// missing, and a 408 and a 429 say to come back later, as a 5xx, a transport failure and a
-// deadline do: another read does not answer any of them.
+// missing, and a 5xx, a 408 and a 429 (httpoutage.Is) say to come back later, as a transport
+// failure and a deadline do: another read does not answer any of them.
 func issueReadNotServed(err error) (*Error, bool) {
 	var refusal *Error
 	if !errors.As(err, &refusal) {
 		return nil, false
 	}
 	switch {
-	case refusal.Status < http.StatusBadRequest, refusal.Status >= http.StatusInternalServerError,
-		refusal.Status == http.StatusNotFound && refusal.Code == IssueNotFound,
-		refusal.Status == http.StatusRequestTimeout,
-		refusal.Status == http.StatusTooManyRequests:
+	case refusal.Status < http.StatusBadRequest, httpoutage.Is(refusal.Status),
+		refusal.Status == http.StatusNotFound && refusal.Code == IssueNotFound:
 		return nil, false
 	}
 	return refusal, true

@@ -1202,10 +1202,11 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, r
 // which the client logs to (dispatch.Logs): the line of each read of an issue's detail that a
 // Dispatch not serving the issue's row read makes it read.
 func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string, log *slog.Logger) *dispatch.HTTPClient {
-	if !cfg.DispatchTokenBroker {
-		return dispatch.New(cfg.DispatchURL, transport, dispatch.Release(release), dispatch.Logs(log))
+	options := []dispatch.Option{dispatch.Release(release), dispatch.Logs(log)}
+	if cfg.DispatchTokenBroker {
+		options = append(options, dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
 	}
-	return dispatch.New(cfg.DispatchURL, transport, dispatch.Release(release), dispatch.Logs(log), dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
+	return dispatch.New(cfg.DispatchURL, transport, options...)
 }
 
 // renewDispatchCredential renews the daemon's Dispatch token off the request path until ctx ends,

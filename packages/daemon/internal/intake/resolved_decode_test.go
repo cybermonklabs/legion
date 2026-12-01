@@ -257,11 +257,11 @@ func detailFact(t *testing.T, body []byte) DispatchIssue {
 }
 
 // Each read Dispatch serves decodes each priority field: an issue event (DecodeDispatchEvent), a
-// boot-listing row (the real client's ListIssues through ListedIssue) and a detail read (IssueRow
+// boot-listing row (the real client's ListIssues through ListedIssue) and a row read (IssueRow
 // through ObservedIssue), each with every own priority of 0 to 3 and null and every resolved
 // priority of 0 to 3, null and missing. A missing `resolved_priority` is unknown and a present null
 // a known none, never the other way round, and a present `priority_from` is kept. A resolved level
-// Dispatch never writes, 9, on the listing and the detail read is a known none. Each row is a
+// Dispatch never writes, 9, on the listing and the row read is a known none. Each row is a
 // captured file of the resolved shape with its priority fields written as the row says. The
 // older capture, whose own priority is unset, makes from each read a fact whose record would not
 // start outside the cap.

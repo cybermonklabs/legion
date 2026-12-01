@@ -1055,26 +1055,26 @@ func TestReadsCarryTheClaimHolder(t *testing.T) {
 		listed[2].ClaimedBy != "" || !listed[2].ClaimUnread {
 		t.Fatalf("listed claims = %#v, want user:alice, then nobody, then an unread claim", listed)
 	}
-	detail, err := client.IssueRow(context.Background(), "LEGION-1")
+	held, err := client.IssueRow(context.Background(), "LEGION-1")
 	if err != nil {
 		t.Fatalf("read issue: %v", err)
 	}
-	if got := detail.Claim.Holder(); got != "user:alice" || detail.ClaimUnread {
-		t.Fatalf("detail claim = %q (unread %t), want user:alice", got, detail.ClaimUnread)
+	if got := held.Claim.Holder(); got != "user:alice" || held.ClaimUnread {
+		t.Fatalf("claim = %q (unread %t), want user:alice", got, held.ClaimUnread)
 	}
 	unclaimed, err := client.IssueRow(context.Background(), "LEGION-2")
 	if err != nil {
 		t.Fatalf("read issue: %v", err)
 	}
 	if unclaimed.Claim != nil || unclaimed.ClaimUnread {
-		t.Fatalf("detail claim = %#v (unread %t), want nobody", unclaimed.Claim, unclaimed.ClaimUnread)
+		t.Fatalf("claim = %#v (unread %t), want nobody", unclaimed.Claim, unclaimed.ClaimUnread)
 	}
 	unread, err := client.IssueRow(context.Background(), "LEGION-3")
 	if err != nil {
 		t.Fatalf("read issue: %v", err)
 	}
 	if unread.Claim != nil || !unread.ClaimUnread {
-		t.Fatalf("detail claim = %#v (unread %t), want an unread claim", unread.Claim, unread.ClaimUnread)
+		t.Fatalf("claim = %#v (unread %t), want an unread claim", unread.Claim, unread.ClaimUnread)
 	}
 }
 

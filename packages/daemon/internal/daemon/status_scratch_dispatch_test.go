@@ -90,19 +90,12 @@ type detailRefusing struct {
 }
 
 func (d *detailRefusing) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Method == http.MethodGet {
-		switch r.URL.Path {
-		case "/api/v2/issues/" + d.issue:
-			if r.URL.RawQuery == "exclude=artifacts" {
-				d.rows.Add(1)
-				return d.base.RoundTrip(r)
-			}
-			d.details.Add(1)
-			return nil, fmt.Errorf("the test refuses a read of the detail of %s: GET %s", d.issue, r.URL.RequestURI())
-		case "/api/v1/issues/" + d.issue:
+	if key, row := oneIssueRead(r); key == d.issue {
+		if !row {
 			d.details.Add(1)
 			return nil, fmt.Errorf("the test refuses a read of the detail of %s: GET %s", d.issue, r.URL.RequestURI())
 		}
+		d.rows.Add(1)
 	}
 	return d.base.RoundTrip(r)
 }
