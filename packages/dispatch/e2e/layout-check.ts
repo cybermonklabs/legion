@@ -513,7 +513,7 @@ async function settleForComparison(page: Page, inFlight: InFlightRequests): Prom
               requestAnimationFrame(() => requestAnimationFrame(() => resolve(boxes() === before)));
             })
         ),
-      { message: "the issue page stopped moving", timeout: expectTimeout }
+      { intervals: [50], message: "the issue page stopped moving", timeout: expectTimeout }
     )
     .toBe(true);
 }
@@ -618,17 +618,20 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   const minElements = route.minElements?.count;
   const failures: LayoutFailure[] = [];
   const overlaysAt1440 = new Map<LayoutState | undefined, WidthReading["overlays"]>();
+  let viewportWidth: number | undefined;
   for (const { width, state, reference } of layoutReadsOf(route)) {
     const place = { route: route.name, state: state?.name, width };
     const detailsOpen = state?.details !== undefined;
     const pinnedFoot = state?.details === "pinned-foot-pair";
     let stage = "the page";
     try {
-      await page.setViewportSize({ height: HEIGHT, width });
-      // A resize can start reads of the document it resizes, which the load below would cut: the
-      // row of today's Verification tab kept `GET /api/v1/references` with no body in three of
-      // four recording runs. A recording waits for those reads as well.
-      await drainLayoutRequests(inFlight);
+      if (viewportWidth !== width) {
+        await page.setViewportSize({ height: HEIGHT, width });
+        // A resize can start requests from the current document. In a recording, let those
+        // requests finish before the next load. The first resize has no route document yet.
+        if (viewportWidth !== undefined) await drainLayoutRequests(inFlight);
+        viewportWidth = width;
+      }
       await loadSettled(page, route, address, inFlight);
       if (detailsOpen) {
         // The outline lands on its row a frame after it draws it, and a press in between ends
@@ -667,6 +670,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
 
       stage = `the Details-closed reference at ${reference.width} px`;
       await page.setViewportSize({ height: HEIGHT, width: reference.width });
+      viewportWidth = reference.width;
       await drainLayoutRequests(inFlight);
       await loadSettled(page, route, address, inFlight);
       if (reference.style !== "") await page.addStyleTag({ content: reference.style });
