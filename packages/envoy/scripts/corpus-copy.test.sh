@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Exercise source selection, migration input and COPY filtering without starting PostgreSQL
-# or contacting the network. The seeded round trip exercises the catalog SQL on PostgreSQL.
+# or contacting the network. The fake psql keeps what reaches it: each load in "loads", every
+# other script in "sql", and the database of each statement on pg_textsearch in "probes". The
+# seeded round trip exercises the catalog SQL on PostgreSQL.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -42,10 +44,26 @@ case $name in
     cat "$4" ;;
   psql)
     [[ ${*: -2:1} != -c ]] || exit 0
+    url=
+    for arg in "$@"; do
+      if [[ $arg == postgresql://* ]]; then url=$arg; fi
+    done
     sql=$(cat)
     if [[ $sql == 'BEGIN; SET LOCAL session_replication_role = replica;'* ]]; then
       printf '%s\n' "$sql" >> "$work/loads"
-    elif [[ $sql == 'SELECT name FROM unnest('* && -n ${COPY_TEST_MISSING:-} ]]; then
+    else
+      printf -- '-- psql %s\n%s\n' "$*" "$sql" >> "$work/sql"
+    fi
+    if [[ $sql == *'EXTENSION pg_textsearch'* ]]; then
+      printf '%s\n' "$url" >> "$work/probes"
+      # A restored schema that already holds the extension, with bm25 indexes that depend on
+      # it, refuses to create it again and to drop it, as PostgreSQL does.
+      if [[ -n ${COPY_TEST_EXTENSION:-} && $url == */dispatch_corpus\?* ]]; then
+        printf 'ERROR:  extension "pg_textsearch" already exists\n' >&2
+        exit 3
+      fi
+    fi
+    if [[ $sql == 'SELECT name FROM unnest('* && -n ${COPY_TEST_MISSING:-} ]]; then
       printf '%s\n' "$COPY_TEST_MISSING"
     fi ;;
   curl)
@@ -128,11 +146,17 @@ printf 'COPY public.projects (key) FROM stdin;\nACME\n' | gzip -n > "$incomplete
 bad_version="$work/bad_version"
 cp -R -- "$whole" "$bad_version"
 make_versions "$bad_version" 1 not-a-version
+# The fixture night holds INFRA-7142's search table and its fill record; this one holds neither.
+neither="$work/neither"
+cp -R -- "$whole" "$neither"
+rm -- "$neither/search_items.sql.gz" "$neither/search_items_fill.sql.gz"
 
 status=0
 run_copy() {
   : > "$work/calls"
   : > "$work/loads"
+  : > "$work/sql"
+  : > "$work/probes"
   rm -f -- "$work/requested"
   status=0
   COPY_TEST_EMAIL=${COPY_TEST_EMAIL:-eval@example.invalid} PATH="$work/bin:$PATH" \
@@ -147,6 +171,11 @@ fail() {
 }
 pass() { printf 'PASS: %s\n' "$case_name"; }
 report_has() { jq -es "any(.[]; $1)" "$work/report" > /dev/null; }
+# The data rows of one table's COPY block, in what reached psql or in a dump.
+copy_rows() {
+  awk -v header="COPY public.$1 (" 'index($0, header) == 1 { copying = 1; next }
+    copying && $0 == "\\." { copying = 0 } copying { rows++ } END { print rows + 0 }'
+}
 
 case_name='the newest whole night is chosen and a newer partial one is named'
 run_copy --source "$work/nights" --no-textsearch
@@ -275,4 +304,37 @@ run_copy --source gs://example-bucket/dump --account eval@example.invalid --nigh
   ! grep -Fq 'prefix=dump/ ' "$work/calls" &&
   report_has '.kind == "night" and .night == "2026-01-01" and .status == "selected"' &&
   [[ $(jq -s '[.[] | select(.kind == "file")] | length' "$work/report") == 27 ]] || fail
+pass
+
+case_name='a night that holds neither restores as before and sets the fill record not complete'
+run_copy --source "$neither" --no-textsearch
+[[ $status == 0 ]] && ! grep -q 'public\.search_items' "$work/loads" &&
+  [[ $(jq -s '[.[] | select(.kind == "file")] | length' "$work/report") == 27 ]] &&
+  grep -Fq -- '--set=from=reset' "$work/calls" || fail
+pass
+
+case_name='a night that holds the search table and its fill record restores both with its row counts'
+run_copy --source "$whole" --no-textsearch
+night_rows=$("$real_gunzip" -c "$whole/search_items.sql.gz" | copy_rows search_items)
+[[ $status == 0 ]] && ((night_rows > 0)) &&
+  [[ $(copy_rows search_items < "$work/loads") == "$night_rows" && $(copy_rows search_items_fill < "$work/loads") == 1 ]] &&
+  report_has '.kind == "file" and .name == "2026-01-01/search_items.sql.gz"' &&
+  report_has '.kind == "file" and .name == "2026-01-01/search_items_fill.sql.gz"' &&
+  grep -Fq -- '--set=from=night' "$work/calls" || fail
+pass
+
+case_name='the prune deletes each search row whose item it deleted or the night lacks'
+run_copy --source "$whole" --no-textsearch
+prune=$(awk '/^-- psql /{ keep = 0 } /^CREATE TABLE corpus_restore\.deleted /{ keep = 1 } keep' "$work/sql")
+[[ $status == 0 && $prune == *'END LOOP;'*'DELETE FROM public.search_items s WHERE NOT CASE s.kind'*"INSERT INTO corpus_restore.deleted SELECT 'public.search_items'::regclass"*"'kind','deleted'"* ]] || fail
+pass
+
+case_name='a restored schema that already holds pg_textsearch passes the probe, made in a scratch database'
+mkdir -p -- "$work/lib"
+touch -- "$work/lib/pg_textsearch.so"
+COPY_TEST_EXTENSION=1 run_copy --source "$whole"
+rm -- "$work/lib/pg_textsearch.so"
+[[ $status == 0 ]] && report_has '.kind == "timing" and .part == "textsearch" and .status == 0' &&
+  [[ $(<"$work/probes") == 'postgresql://postgres@127.0.0.1:55483/corpus_textsearch_probe?sslmode=disable' ]] &&
+  grep -Fq -- '-c DROP DATABASE corpus_textsearch_probe' "$work/calls" || fail
 pass

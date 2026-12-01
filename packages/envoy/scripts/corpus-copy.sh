@@ -13,7 +13,7 @@
 # --pg-bin DIR: PostgreSQL 18 binaries (otherwise use PG_BIN, or find pg_config on PATH).
 # --migrations-dir DIR: internal/dispatch/store/migrations from the run's main tree.
 # --rewrite-identity ID: rename the active embedder's vectors before rebuilding indexes.
-# --omit-table TABLE: test only; hide TABLE from the chosen night's listing and refuse it.
+# --omit-table TABLE: test only; hide TABLE of corpus-copy-tables.txt from the chosen night's listing and refuse it.
 # --no-textsearch: test only; skip preload so the final extension probe fails without the library.
 # The report is replaced on each run. COPY and unknown migration version refusals name the
 # file and the reason. The last stdout line on success is DATABASE_URL=… .
@@ -31,16 +31,25 @@ fail() {
 }
 usage_error() { printf 'corpus-copy: %s\nSee the usage in corpus-copy.sh.\n' "$*" >&2; exit 2; }
 
-# schema_migrations supplies versions, not data. Both callers read the same inventory.
+# schema_migrations supplies versions, not data. Both callers read the same inventory: a night that
+# lacks a table of corpus-copy-tables.txt is partial, and a night may lack a table of
+# corpus-copy-optional-tables.txt (INFRA-7142's search table and its fill record) and still be whole.
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 table_list="$here/corpus-copy-tables.txt"
+optional_list="$here/corpus-copy-optional-tables.txt"
 [[ -f $table_list && -r $table_list ]] && mapfile -t tables < "$table_list" &&
   ((${#tables[@]})) || fail 'cannot read a nonempty corpus-copy-tables.txt'
+[[ -f $optional_list && -r $optional_list ]] && mapfile -t optional_tables < "$optional_list" ||
+  fail 'cannot read corpus-copy-optional-tables.txt'
 data_tables=("${tables[@]:1}")
-declare -A listed=()
+declare -A listed=() optional=()
 for table in "${tables[@]}"; do
   [[ $table =~ ^[a-z_]+$ ]] || fail 'invalid table name in corpus-copy-tables.txt'
   listed["$table"]=1
+done
+for table in "${optional_tables[@]}"; do
+  [[ $table =~ ^[a-z_]+$ && ! ${listed[$table]+yes} ]] || fail 'invalid table name in corpus-copy-optional-tables.txt'
+  optional["$table"]=1
 done
 
 source_path= account= night= pg_data= port= migrate= migrations_dir= rewrite= report= omit=
@@ -96,11 +105,14 @@ for tool in initdb pg_ctl psql createdb pg_config; do
 done
 [[ $("$pg_bin/pg_config" --version) =~ ^PostgreSQL\ 18([.[:space:]]|$) ]] || fail 'PostgreSQL 18 is required'
 
-# Neither URL has a password: this disposable cluster listens only on the Job's loopback.
+# No URL has a password: this disposable cluster listens only on the Job's loopback.
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
 admin_url="postgresql://postgres@127.0.0.1:$port/postgres?sslmode=disable"
 database_url="postgresql://postgres@127.0.0.1:$port/dispatch_corpus?sslmode=disable"
-psql_copy() { "$pg_bin/psql" -XqAt --no-password --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse "$database_url" "$@"; }
+probe_database=corpus_textsearch_probe
+probe_url="postgresql://postgres@127.0.0.1:$port/$probe_database?sslmode=disable"
+psql_at() { local url=$1; shift; "$pg_bin/psql" -XqAt --no-password --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse "$url" "$@"; }
+psql_copy() { psql_at "$database_url" "$@"; }
 json() { jq -cn "$@" >> "$report"; }
 : > "$report"
 reporting=true
@@ -219,7 +231,7 @@ missing_files() {
 }
 choose_files() {
   local day chosen= entry table item object generation created
-  local -a missing order
+  local -a missing order held=()
   local -A days=() objects=()
   if [[ $source_path == gs://* ]]; then
     list_bucket
@@ -256,13 +268,19 @@ choose_files() {
   for entry in "${!objects[@]}"; do
     [[ $entry == "$chosen/"* ]] || continue
     table=${entry#*/}
-    if [[ ! ${listed[$table]+yes} ]]; then
+    if [[ ! ${listed[$table]+yes} && ! ${optional[$table]+yes} ]]; then
       object=${prefix:-}$entry.sql.gz
       json --arg name "$object" '{kind:"ignored",$name}'
       printf 'Ignoring file outside the export inventory: %s\n' "$object" >&2
     fi
   done
-  for table in "${tables[@]}"; do
+  # An optional table the night holds loads as a listed one does; one it lacks stays as the
+  # migrations left it (set_search_fill).
+  for table in "${optional_tables[@]}"; do
+    if [[ ${objects[$chosen/$table]+yes} ]]; then held+=("$table"); fi
+  done
+  data_tables+=("${held[@]}")
+  for table in "${tables[@]}" "${held[@]}"; do
     item=${objects[$chosen/$table]}
     if [[ $source_path == gs://* ]]; then
       object=$prefix$chosen/$table.sql.gz
@@ -491,6 +509,22 @@ BEGIN
     END LOOP;
     EXIT WHEN pass_deleted = 0;
   END LOOP;
+  -- search_items (INFRA-7142) has no foreign key, so the loop above never reaches it. Each of its
+  -- rows is one item's, by kind and id: a row whose item the loop deleted, or the night lacks, is
+  -- a match no restored row answers for, so it goes as an orphan of a key goes.
+  IF EXISTS (SELECT FROM corpus_restore.tables WHERE name = 'search_items') THEN
+    WITH gone AS (
+      DELETE FROM public.search_items s WHERE NOT CASE s.kind
+        WHEN 'issue' THEN EXISTS (SELECT FROM public.issues i WHERE i.key = s.id)
+        WHEN 'document' THEN EXISTS (SELECT FROM public.artifacts a
+          JOIN public.document_search d ON d.artifact_id = a.id WHERE a.id = s.id::uuid)
+        WHEN 'comment' THEN EXISTS (SELECT FROM public.comments c WHERE c.id = s.id::uuid)
+        WHEN 'ask' THEN EXISTS (SELECT FROM public.asks q WHERE q.id = s.id::uuid)
+        WHEN 'message' THEN EXISTS (SELECT FROM public.messages m WHERE m.id = s.id::uuid)
+      END
+      RETURNING jsonb_build_object('kind', s.kind, 'id', s.id) AS row_key)
+    INSERT INTO corpus_restore.deleted SELECT 'public.search_items'::regclass, 'item', row_key FROM gone;
+  END IF;
 END $$;
 SELECT jsonb_build_object('kind','deleted','table',t.name,'rows',t.loaded,'deleted',count(d.child))
 FROM corpus_restore.tables t LEFT JOIN corpus_restore.deleted d ON d.child = t.rel
@@ -541,6 +575,28 @@ COMMIT;
 SQL
 }
 
+# INFRA-7142's fill record (search_items_fill) says whether every item has its row of search_items.
+# The night's record is true of the night's rows only when the night holds both tables. Otherwise
+# the record is the one 20261201082431 wrote when the night's versions ran on the empty database,
+# which reads complete before any item loaded. So it is set not complete: a build of the merge base
+# then fills the table from the restored items (api.RunSearchItemsFill), and a build that reads
+# the table stops at its guard rather than serve it empty. A schema older than 20261201082431 has
+# no record, and nothing changes.
+set_search_fill() {
+  local from=reset
+  if [[ ${dumps[search_items]+yes} && ${dumps[search_items_fill]+yes} ]]; then from=night; fi
+  psql_copy --set=from="$from" >> "$report" <<'SQL'
+SELECT to_regclass('public.search_items_fill') IS NOT NULL AS has_fill, :'from' = 'reset' AS reset \gset
+\if :has_fill
+\if :reset
+INSERT INTO public.search_items_fill (singleton, kind, id, done, completed_at) VALUES (true, '', '', false, NULL)
+ON CONFLICT (singleton) DO UPDATE SET kind = '', id = '', done = false, completed_at = NULL;
+\endif
+SELECT jsonb_build_object('kind', 'search_fill', 'from', :'from', 'done', done) FROM public.search_items_fill;
+\endif
+SQL
+}
+
 rewrite_vectors() {
   [[ -n $rewrite ]] || return 0
   psql_copy --set=identity="$rewrite" >/dev/null <<'SQL'
@@ -581,17 +637,20 @@ restart_postgres() {
   started=true
 }
 
+# The probe runs in a database of its own. The restored schema may already hold pg_textsearch
+# (INFRA-7157's migration) with bm25 indexes that depend on it, and there the probe could neither
+# create the extension nor drop it again.
 probe_textsearch() {
-  psql_copy >> "$report" <<'SQL'
-BEGIN;
+  psql_at "$admin_url" -c "CREATE DATABASE $probe_database" >/dev/null
+  psql_at "$probe_url" >> "$report" <<'SQL'
 CREATE EXTENSION pg_textsearch;
-CREATE INDEX copy_run_probe_bm25 ON public.issues USING bm25 (title) WITH (text_config = 'english');
+CREATE TABLE probe (title text);
+INSERT INTO probe VALUES ('copy run probe');
+CREATE INDEX copy_run_probe_bm25 ON probe USING bm25 (title) WITH (text_config = 'english');
 SELECT jsonb_build_object('kind','textsearch','extension',extname,'version',extversion,
   'index','copy_run_probe_bm25') FROM pg_extension WHERE extname = 'pg_textsearch';
-DROP INDEX public.copy_run_probe_bm25;
-DROP EXTENSION pg_textsearch;
-COMMIT;
 SQL
+  psql_at "$admin_url" -c "DROP DATABASE $probe_database" >/dev/null
 }
 
 declare -A dumps=()
@@ -604,6 +663,7 @@ run_stage load load_rows
 run_stage sequences reset_sequences
 run_stage keys prune_and_validate
 run_stage state reset_backfill
+run_stage search_fill set_search_fill
 run_stage rewrite rewrite_vectors
 run_stage indexes rebuild_indexes
 run_stage analyze psql_copy -c 'VACUUM ANALYZE'

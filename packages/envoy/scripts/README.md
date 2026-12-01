@@ -1682,6 +1682,15 @@ The copy stays in the Job.
 For its own tests, it can also restore a local directory that holds a dump of a seeded database.
 It prints the restored database's `DATABASE_URL`.
 
+It restores the tables that `corpus-copy-tables.txt` lists, and a night that lacks one of them is partial.
+A night may lack the tables of `corpus-copy-optional-tables.txt`: INFRA-7142's search table `search_items` and its fill record `search_items_fill`.
+A night that holds both restores them as they are.
+Otherwise the restore sets the fill record not complete, because the migrations recorded it complete on the empty database before any item loaded.
+A build of the merge base then fills the table from the restored items, and a build that reads the table stops at its guard rather than serve it empty.
+The report's `search_fill` row says which of the two it was.
+The prune that deletes a row whose key's parent is missing also deletes each `search_items` row whose item the night lacks or the prune deleted.
+The last step checks `pg_textsearch` in a scratch database and drops it, so a restored schema that already holds the extension passes.
+
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
 The flag omits snippets and delete marks, so the Job's output carries no item text.

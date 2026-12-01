@@ -63,7 +63,12 @@ PLACEHOLDER = re.compile(
 RUN_REFUSAL = re.compile(
     rb"query [A-Za-z0-9._-]{1,64}: last try "
     rb"(?:[A-Za-z_][A-Za-z0-9_]*(?: [0-9]{3})?|HTTP status [0-9]{3})")
-TABLES = tuple((TOOL_TREE / "packages/envoy/scripts/corpus-copy-tables.txt").read_text(encoding="ascii").split())
+TABLE_LISTS = TOOL_TREE / "packages/envoy/scripts"
+# Every table a night can hold, as corpus-copy.sh reads the two lists: a night that lacks one of
+# corpus-copy-tables.txt is partial, and a night may lack one of the optional list (INFRA-7142's
+# search table and its fill record) and still be whole.
+OPTIONAL_TABLES = tuple((TABLE_LISTS / "corpus-copy-optional-tables.txt").read_text(encoding="ascii").split())
+TABLES = tuple((TABLE_LISTS / "corpus-copy-tables.txt").read_text(encoding="ascii").split()) + OPTIONAL_TABLES
 REWRITE_SQL = r"""
 BEGIN;
 SET LOCAL session_replication_role = replica;
@@ -111,6 +116,30 @@ FROM information_schema.tables
 WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
 ORDER BY table_name;
 """
+# The optional tables a database holds: a seed at a commit before a table's migration has none.
+PRESENT_TABLES_SQL = """
+SELECT name FROM unnest(string_to_array(:'tables', ',')) AS name
+WHERE to_regclass(format('public.%I', name)) IS NOT NULL;
+"""
+# INFRA-7142's fill record, as a JSON list of its rows, or nothing on a schema older than
+# 20261201082431, which has no search table to fill.
+FILL_SQL = r"""
+SELECT to_regclass('public.search_items_fill') IS NOT NULL AS present \gset
+\if :present
+SELECT coalesce(json_agg(json_build_object('done', done, 'kind', kind, 'id', id)), '[]') FROM public.search_items_fill;
+\endif
+"""
+FILL_POLL_SECONDS = 5
+# How long the fill record's cursor may stand before the wait fails. The fill moves the cursor at
+# each batch's commit, and sizes each batch to hold the search items lock about 250 ms
+# (store.SearchItemsFillBatchTarget); a process whose try failed, or found the lease held, tries
+# again after 5 to 5.5 minutes (api.searchItemsFillRetry, jittered). A cursor that stood for 15
+# minutes, more than two such tries, belongs to no running fill. The bound is on the cursor and
+# not on the whole wait, because a fill takes as long as the copy's items take: on the copy of
+# production, filling a table of its 304,226 items in five statements took 209 s (INFRA-6526's
+# proto-keyword.md), and this fill reads them in batches of at most 200. The run's deadline
+# bounds the whole wait.
+FILL_STALL_SECONDS = 900
 
 
 class JobError(RuntimeError):
@@ -542,6 +571,30 @@ class RunClock:
             time.sleep(min(left, 1))
 
 
+def wait_for_fill(read, clock):
+    """Return INFRA-7142's fill record once it reads complete, or None on a schema without one."""
+    position = moved_at = None
+    while True:
+        answer = read()
+        if not answer:
+            return None
+        rows = json.loads(answer)
+        if not rows:
+            # The fill stops for good on a record it cannot read (store.ErrSearchItemsFillGone).
+            raise JobError("search_items_fill holds no row, so no fill will run")
+        [row] = rows
+        if row["done"]:
+            return row
+        now = clock.monotonic()
+        if (row["kind"], row["id"]) != position:
+            position, moved_at = (row["kind"], row["id"]), now
+        elif now - moved_at >= FILL_STALL_SECONDS:
+            # The kind alone: the cursor's id is an item's key.
+            raise JobError(f"search_items_fill does not read done, and its cursor (kind "
+                           f"{row['kind'] or 'none'}) has not moved for {FILL_STALL_SECONDS} s")
+        clock.sleep(FILL_POLL_SECONDS)
+
+
 class CopyJob:
     def __init__(self, plan, writer, scratch, *, tool_tree=TOOL_TREE):
         self.plan, self.writer = plan, writer
@@ -774,7 +827,12 @@ class CopyJob:
                 self.emit("planted_orphan", table=table, id=deleted)
             dump = self.work / "dump"
             dump.mkdir()
+            # A seed at a commit before an optional table's migration has none to dump, and the
+            # restore then reads a night that lacks it.
+            present = set(self.psql(PRESENT_TABLES_SQL, tables=",".join(OPTIONAL_TABLES)).split())
             for table in TABLES:
+                if table in OPTIONAL_TABLES and table not in present:
+                    continue
                 self.command([PG_BIN / "pg_dump", "--dbname", self.database, f"--table=public.{table}",
                               "--no-owner", "--no-privileges", "--compress=gzip", "--file", dump / f"{table}.sql.gz"])
             if "omit_version" in options:
@@ -899,6 +957,18 @@ class CopyJob:
             self.check()
             return answer
 
+    def search_fill(self, build):
+        # The builds boot one after another on one copy, and a build that reads INFRA-7142's search
+        # table answers from it only once the fill has written every item's row: a restore whose
+        # night lacked the table sets its record not complete, and the first build that holds the
+        # fill (the merge base's) fills it here. A build that finds it complete waits for nothing.
+        # serve() waits once /healthz has named the build's commit, so a wrong build waits for no
+        # fill, and before the build answers the set or runs a script, so no search or script runs
+        # while the fill writes.
+        with self.stage("search-items-fill", build=build["name"]):
+            wait_for_fill(lambda: self.psql(FILL_SQL), RunClock(self))
+            self.check()
+
     def run_mode(self, build, url, directory, set_path, mode):
         path = directory / f"{mode}.jsonl.gz"
         error_log = directory / f"{mode}.stderr.log"
@@ -989,6 +1059,7 @@ class CopyJob:
             seconds = time.monotonic() - boot_at
             # Boot returns when the port file exists. Coverage waits until Dispatch serves.
             self.healthz(build, url)
+            self.search_fill(build)
             with self.stage("embedding-timestamp", build=name):
                 newest = self.psql("SELECT max(embedded_at) FROM public.embeddings;") or None
             self.emit("coverage_ready", build=name, seconds=seconds, newest_embedded_at=newest)

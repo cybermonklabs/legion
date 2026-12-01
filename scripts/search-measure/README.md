@@ -330,6 +330,9 @@ Set `production_model` for builds with production's model.
 These builds run first, with the `main` commit first among them.
 Other builds run in groups by embedder identity and embedded text version, in order of first appearance.
 A marked build embeds the whole database again.
+After each build's `/healthz` check, and before the build answers the set or runs a script, the Job waits until INFRA-7142's fill record `search_items_fill` reads complete.
+A build that finds it complete waits for nothing, and a schema without the record has nothing to wait for.
+The wait fails, naming the record, when the record's cursor has not moved for 900 seconds.
 Each `scripts` entry requires a repository-relative `path`.
 Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
 The command checks the script in the commit of its own build.
@@ -368,7 +371,7 @@ A seeded source can select its seed binary with `seed_commit` (`main`, `head`, o
 Omit it to seed with the tool commit.
 `"plan_check": true` migrates the empty database first, counts the rows of every table, runs the seed binary's `--plan` with no database, and counts again, then seeds; the Job frames the plan and both counts (`cp-seed-plan`).
 It needs a seed binary that has `--plan`, which the tool commit has.
-Add `"round_trip": {}` to dump the seed's 27 tables and restore them before serving the builds.
+Add `"round_trip": {}` to dump the seed's 27 tables, and the search table and its fill record where the seed has them, and restore them before serving the builds.
 The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
 The following options apply only inside a seeded source's `round_trip` object:
 

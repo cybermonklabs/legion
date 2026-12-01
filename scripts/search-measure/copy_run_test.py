@@ -1326,6 +1326,21 @@ class ScoringJoinTest(CommandTest):
         self.assertEqual(record["resources"][0]["memory_peak_bytes"], 10)
 
 
+class BucketReportTest(unittest.TestCase):
+    def test_the_search_table_and_its_fill_record_are_scheduled_export_files(self):
+        def obj(table):
+            return {"name": f"dump/2026-01-01/{table}.sql.gz", "generation": "1",
+                    "timeCreated": "2026-01-01T02:05:00Z"}
+
+        # The search table's queue is no export file: only the table and its fill record are.
+        queue = obj("search_items_queue")
+        records = [{"kind": "bucket_objects", "phase": "start", "objects": []},
+                   {"kind": "bucket_objects", "phase": "end", "objects": [
+                       obj("issues"), obj("search_items"), obj("search_items_fill"), queue]}]
+        self.assertEqual(copy_run.bucket_report(records, "dump")["unexpected"], [queue])
+
+
+
 class KeywordAgreementTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))

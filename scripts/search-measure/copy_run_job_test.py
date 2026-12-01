@@ -831,6 +831,127 @@ class RoundTripRewriteTest(JobFixture):
         self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
 
 
+class RoundTripDumpTest(JobFixture):
+    def dumped_tables(self, present):
+        self.plan["source"]["round_trip"] = {}
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        dumped = []
+
+        def command(args, **_):
+            if args[0] == "bash":
+                return 0, f"DATABASE_URL={job.local_database(job.PG_PORT + 1, 'dispatch_corpus')}\n"
+            self.assertEqual(Path(args[0]).name, "pg_dump")
+            dumped.append(next(arg for arg in args if str(arg).startswith("--table=public.")).split(".", 1)[1])
+            return 0, ""
+
+        def psql(sql, **variables):
+            if sql == job.PRESENT_TABLES_SQL:
+                self.assertEqual(variables, {"tables": "search_items,search_items_fill"})
+                return "\n".join(present)
+            return ""
+
+        with patch.object(run, "command", side_effect=command), patch.object(run, "psql", side_effect=psql):
+            run.round_trip({}, [], self.tool / "dispatch-migrate", None)
+        return dumped
+
+    def test_a_seed_that_holds_the_search_table_dumps_it_and_its_fill_record(self):
+        dumped = self.dumped_tables(["search_items", "search_items_fill"])
+        self.assertEqual(dumped[-2:], ["search_items", "search_items_fill"])
+        self.assertEqual(dumped, list(job.TABLES))
+
+    def test_a_seed_that_lacks_an_optional_table_skips_it(self):
+        dumped = self.dumped_tables(["search_items_fill"])
+        self.assertEqual(dumped, [table for table in job.TABLES if table != "search_items"])
+
+
+class FakeClock:
+    def __init__(self):
+        self.now, self.sleeps = 0.0, []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        if len(self.sleeps) > 10_000:
+            raise AssertionError("the fill wait never ended")
+        self.now += seconds
+
+
+def fill_record(done, kind="", id=""):
+    return json.dumps([{"done": done, "kind": kind, "id": id}])
+
+
+class FillWaitTest(unittest.TestCase):
+    def test_a_record_that_reads_complete_waits_for_nothing(self):
+        clock = FakeClock()
+        self.assertTrue(job.wait_for_fill(lambda: fill_record(True, "message", "m1"), clock)["done"])
+        self.assertEqual(clock.sleeps, [])
+
+    def test_a_schema_without_the_record_waits_for_nothing(self):
+        clock = FakeClock()
+        self.assertIsNone(job.wait_for_fill(lambda: "", clock))
+        self.assertEqual(clock.sleeps, [])
+
+    def test_a_fill_whose_cursor_moves_is_waited_for_past_the_bound(self):
+        clock = FakeClock()
+        reads = 0
+
+        def read():
+            nonlocal reads
+            reads += 1
+            if clock.now > 2 * job.FILL_STALL_SECONDS:
+                return fill_record(True, "message", "m1")
+            return fill_record(False, "comment", f"c{reads}")
+
+        self.assertTrue(job.wait_for_fill(read, clock)["done"])
+        self.assertGreater(clock.now, 2 * job.FILL_STALL_SECONDS)
+
+    def test_a_cursor_that_stands_past_the_bound_fails_naming_the_record(self):
+        clock = FakeClock()
+        with self.assertRaisesRegex(job.JobError, r"^search_items_fill does not read done, and its cursor "
+                                                  r"\(kind comment\) has not moved for 900 s$"):
+            job.wait_for_fill(lambda: fill_record(False, "comment", "c1"), clock)
+        self.assertGreaterEqual(clock.now, job.FILL_STALL_SECONDS)
+        self.assertLess(clock.now, job.FILL_STALL_SECONDS + job.FILL_POLL_SECONDS)
+
+    def test_a_record_with_no_row_fails_at_once(self):
+        clock = FakeClock()
+        with self.assertRaisesRegex(job.JobError, "search_items_fill holds no row"):
+            job.wait_for_fill(lambda: "[]", clock)
+        self.assertEqual(clock.sleeps, [])
+
+
+class FillBootTest(JobFixture):
+    def test_a_boot_whose_fill_is_not_complete_waits_for_it_before_the_build_answers(self):
+        run = self.job()
+        run.binaries[self.commit, "dispatch"] = self.server
+        run.database = job.local_database(job.PG_PORT, "dispatch_corpus")
+        build = self.build("main")
+        script = self.tool / "measure.sh"
+        script.write_text('echo "main:script" >> "$1"\n', encoding="utf-8")
+        build["scripts"] = [{"path": script.name, "args": [str(self.events)]}]
+        answers = iter([fill_record(False, "issue", "ACME-1"), fill_record(False, "comment", "c1"),
+                        fill_record(True, "message", "m1")])
+
+        def psql(sql, **_):
+            if sql != job.FILL_SQL:
+                return ""
+            answer = next(answers)
+            with self.events.open("a") as stream:
+                stream.write(f"fill done={json.loads(answer)[0]['done']}\n")
+            return answer
+
+        with patch.object(run, "psql", side_effect=psql), patch.object(job, "FILL_POLL_SECONDS", 0):
+            run.serve(1, build, None, last=True)
+        self.assertEqual(self.events.read_text().splitlines(), [
+            "main:boot", "main:coverage", "main:healthz", "fill done=False", "fill done=False", "fill done=True",
+            "main:script", "main:coverage", "main:stop"])
+        [timing] = [r for r in self.records() if r["kind"] == "timing" and r["step"] == "search-items-fill"]
+        self.assertEqual((timing["build"], timing["status"]), ("main", "ok"))
+
+
 class BuildTest(JobFixture):
     def test_only_the_dispatch_server_is_stamped_with_the_commit_it_serves(self):
         run = self.job()
