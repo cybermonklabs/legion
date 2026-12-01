@@ -63,13 +63,10 @@ func newRenewalRig(t *testing.T) *renewalRig {
 	machine := newChainRig(t, chainBinary(t), nil)
 	machine.env["AGENT_SECRETS_URL"] = broker.URL
 	enrollmentID, key := broker.NewSession(t, broker.Operator)
+	rig := &renewalRig{t: t, broker: broker, machine: machine, enrollmentID: enrollmentID}
 	// The session's lease is the rig's, as the broker's own registration gives one: InsertSession
 	// writes an hour.
-	if _, err := broker.Store.Pool.Exec(context.Background(),
-		`update enrollments set lease_expires_at = now() + make_interval(secs => $2) where id = $1`,
-		enrollmentID, renewalLease.Seconds()); err != nil {
-		t.Fatal(err)
-	}
+	rig.setEnrollmentLease(enrollmentID, renewalLease)
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)
 	if err != nil {
 		t.Fatal(err)
@@ -80,9 +77,18 @@ func newRenewalRig(t *testing.T) *renewalRig {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	rig := &renewalRig{t: t, broker: broker, machine: machine, enrollmentID: enrollmentID}
 	t.Cleanup(rig.stopRenewers)
 	return rig
+}
+
+// setEnrollmentLease sets the expiry of a fixture enrollment from the database's clock.
+func (r *renewalRig) setEnrollmentLease(enrollmentID string, lease time.Duration) {
+	r.t.Helper()
+	if _, err := r.broker.Store.Pool.Exec(testwait.Context(r.t),
+		`update enrollments set lease_expires_at = now() + make_interval(secs => $2) where id = $1`,
+		enrollmentID, lease.Seconds()); err != nil {
+		r.t.Fatalf("set enrollment %s lease: %v", enrollmentID, err)
+	}
 }
 
 // sweep runs the broker's sweep once, as BROKER_SWEEP_SECONDS runs it: it ends every enrollment
@@ -120,10 +126,15 @@ func (r *renewalRig) enrollmentLive() bool {
 // leaseExpiry is when the sign-in's enrollment's lease lapses, as the broker holds it.
 func (r *renewalRig) leaseExpiry() time.Time {
 	r.t.Helper()
+	return r.enrollmentLeaseExpiry(r.enrollmentID)
+}
+
+func (r *renewalRig) enrollmentLeaseExpiry(enrollmentID string) time.Time {
+	r.t.Helper()
 	var expires time.Time
-	if err := r.broker.Store.Pool.QueryRow(context.Background(),
-		`select lease_expires_at from enrollments where id = $1`, r.enrollmentID).Scan(&expires); err != nil {
-		r.t.Fatal(err)
+	if err := r.broker.Store.Pool.QueryRow(testwait.Context(r.t),
+		`select lease_expires_at from enrollments where id = $1`, enrollmentID).Scan(&expires); err != nil {
+		r.t.Fatalf("read enrollment %s lease: %v", enrollmentID, err)
 	}
 	return expires
 }
@@ -289,6 +300,89 @@ func (r *renewalRig) killRenewer() int {
 	}
 	r.waitFor("the killed renewer to be gone", func() bool { return !slices.Contains(r.renewerPIDs(), pids[0]) })
 	return pids[0]
+}
+
+// TestAPlainRenewRefusesASignInAndStillRenewsABox: a plain `renew` whose chain's first source is a
+// person's live sign-in sends no renewal, exits 1 and names `renew --sign-in`, since only the
+// sign-in's renewer trades the person's identity; with a box's key directory first in the chain,
+// it still renews the box's own enrollment.
+func TestAPlainRenewRefusesASignInAndStillRenewsABox(t *testing.T) {
+	rig := newRenewalRig(t)
+	startRenew := func() (*exec.Cmd, *strings.Builder, <-chan struct{}) {
+		t.Helper()
+		cmd := rig.machine.command("renew")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		cmd.WaitDelay = time.Second
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start agent-secrets renew: %v", err)
+		}
+		exited := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(exited)
+		}()
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			<-exited
+		})
+		return cmd, &stderr, exited
+	}
+
+	// Keep the initial sign-in lease live even if the command starts slowly. A renewal would
+	// replace it with the broker's five-second lease, which still changes the expiry.
+	rig.setEnrollmentLease(rig.enrollmentID, time.Minute)
+	signInLease := rig.leaseExpiry()
+	assertSignInLease := func() {
+		t.Helper()
+		if got := rig.leaseExpiry(); !got.Equal(signInLease) {
+			t.Fatalf("plain renew sent a renewal of sign-in enrollment %s: lease expiry changed from %s to %s", rig.enrollmentID, signInLease, got)
+		}
+	}
+	signIn, signInStderr, signInExited := startRenew()
+	rig.waitFor("plain renew to exit for the sign-in", func() bool {
+		select {
+		case <-signInExited:
+			return true
+		default:
+			assertSignInLease()
+			return false
+		}
+	})
+	assertSignInLease()
+	want := "agent-secrets renew: this is " + rig.broker.Operator + "'s sign-in. Their own agent-secrets commands keep it renewed by starting agent-secrets renew --sign-in. agent-secrets renew is for agent boxes and pods.\n"
+	if code, stderr := signIn.ProcessState.ExitCode(), signInStderr.String(); code != 1 || stderr != want {
+		t.Fatalf("plain renew: exit %d, stderr %q; want exit 1 and %q", code, stderr, want)
+	}
+	if pids := rig.renewerPIDs(); len(pids) != 0 {
+		t.Fatalf("plain renew started sign-in renewers with pids %v; want none", pids)
+	}
+
+	boxEnrollment, boxKey := rig.broker.NewSession(t, rig.broker.Operator)
+	keyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(keyDir, keyFile), keyPEM(boxKey), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keyDir, enrollmentFile), []byte(boxEnrollment+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rig.machine.env["AGENT_SECRETS_KEY_DIR"] = keyDir
+	rig.setEnrollmentLease(boxEnrollment, renewalLease)
+	boxLease := rig.enrollmentLeaseExpiry(boxEnrollment)
+	box, boxStderr, boxExited := startRenew()
+	rig.waitFor("plain renew to extend the box's lease", func() bool {
+		select {
+		case <-boxExited:
+			t.Fatalf("box renew exited %d before extending its lease: %s", box.ProcessState.ExitCode(), boxStderr)
+		default:
+		}
+		return rig.enrollmentLeaseExpiry(boxEnrollment).After(boxLease)
+	})
+	if err := box.Process.Kill(); err != nil {
+		t.Fatalf("stop box renew: %v", err)
+	}
+	testwait.Receive(t, "box renew to exit", boxExited)
+	assertSignInLease()
 }
 
 // TestAPersonApprovedGrantOutlivesTheSignInsLease: a person approves a sign-in's request for a

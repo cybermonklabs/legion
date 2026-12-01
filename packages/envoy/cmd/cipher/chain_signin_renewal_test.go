@@ -8,9 +8,12 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/helper"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // helperEnrollment is the enrollment the fake helper's proofs name, so a broker records which
@@ -250,11 +254,66 @@ func TestASignInIsPassedOverOnlyWhenItsEnrollmentIsNotLive(t *testing.T) {
 	}
 }
 
-// TestRenewReportsASignInThisMachineCannotRenewAndActsAsNoOtherSession: `renew`'s contract is to
-// report the enrollment the broker no longer holds (exit 76), so its chain never passes over the
-// sign-in: beside a live helper session it renews the sign-in's own enrollment, is refused for
-// good, and registers nothing.
-func TestRenewReportsASignInThisMachineCannotRenewAndActsAsNoOtherSession(t *testing.T) {
+const plainRenewSignInRefusal = "agent-secrets renew: this is ada@example.com's sign-in. Their own agent-secrets commands keep it renewed by starting agent-secrets renew --sign-in. agent-secrets renew is for agent boxes and pods.\n"
+
+type plainRenewal struct{ target, signer string }
+
+// runPlainRenew records the renew request at the broker and stops the command when it sees one,
+// since a successful renew keeps running. The timeout kills the command if it stalls elsewhere.
+func runPlainRenew(t *testing.T, r *chainRig, broker *chainBroker) (int, string, plainRenewal) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	renewals := make(chan plainRenewal, 1)
+	mux := http.NewServeMux()
+	handler := broker.server.Config.Handler
+	mux.Handle("/", handler)
+	mux.HandleFunc("POST /v1/enrollments/{id}/renew", func(w http.ResponseWriter, req *http.Request) {
+		call := plainRenewal{target: req.PathValue("id"), signer: proofEID(req)}
+		handler.ServeHTTP(w, req)
+		select {
+		case renewals <- call:
+		default:
+			t.Errorf("unexpected additional renewal: %+v", call)
+		}
+		cancel()
+	})
+	server := httptest.NewUnstartedServer(mux)
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		server.Close()
+		t.Fatalf("listen for plain renew: %v", err)
+	}
+	_ = server.Listener.Close()
+	server.Listener = listener
+	server.Start()
+	defer server.Close()
+
+	cmd := r.command("renew")
+	cmd.Env = append(cmd.Env, "AGENT_SECRETS_URL="+server.URL)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start agent-secrets renew: %v", err)
+	}
+	stop := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
+	defer stop()
+	_ = cmd.Wait()
+	if ctx.Err() == context.DeadlineExceeded {
+		t.Fatalf("agent-secrets renew timed out: stderr %q", stderr.String())
+	}
+	var renewal plainRenewal
+	select {
+	case renewal = <-renewals:
+	default:
+	}
+	return cmd.ProcessState.ExitCode(), stderr.String(), renewal
+}
+
+// TestRenewRefusesAnEndedSignInAndActsAsNoOtherSession checks that plain renew refuses an ended
+// sign-in locally, without passing it over for a live helper session or contacting the broker.
+func TestRenewRefusesAnEndedSignInAndActsAsNoOtherSession(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv at google.go:141).
 	binary := chainBinary(t)
 	r, broker := signInRig(t, binary)
@@ -262,22 +321,13 @@ func TestRenewReportsASignInThisMachineCannotRenewAndActsAsNoOtherSession(t *tes
 	r.withMetadata()
 	r.env["AGENT_SECRETS_HELPER_SOCK"] = liveHelperSession(t)
 
-	cmd := r.command("renew")
-	var out, errOut strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &errOut
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	code, stderr, renewal := runPlainRenew(t, r, broker)
+	if code != 1 || stderr != plainRenewSignInRefusal {
+		t.Fatalf("renew: exit %d, stderr %q; want exit 1 and %q", code, stderr, plainRenewSignInRefusal)
 	}
-	stop := time.AfterFunc(time.Minute, func() { _ = cmd.Process.Kill() })
-	defer stop.Stop()
-	_ = cmd.Wait()
-	code, stderr := cmd.ProcessState.ExitCode(), errOut.String()
-	if code != exitRenewRefused || !strings.Contains(stderr, "enrollment signin-enrollment permanently refused") {
-		t.Fatalf("renew: exit %d, stdout %q, stderr %q; want exit %d and the sign-in's enrollment refused for good", code, out.String(), stderr, exitRenewRefused)
-	}
-	assertPassedOver(t, stderr, "")
-	if broker.enrolled() != 0 || len(broker.exchanged()) != 0 || broker.selfReadCount() != 0 {
-		t.Fatalf("renew made %d enrollments, %d exchanges and %d enrollment reads; it renews the sign-in's own and nothing else", broker.enrolled(), len(broker.exchanged()), broker.selfReadCount())
+	if renewal != (plainRenewal{}) || broker.callCount() != 0 {
+		t.Fatalf("renew made %d broker calls, including %d enrollments, %d exchanges, %d enrollment reads and renewal %+v; want none",
+			broker.callCount(), broker.enrolled(), len(broker.exchanged()), broker.selfReadCount(), renewal)
 	}
 }
 

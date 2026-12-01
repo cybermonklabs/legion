@@ -763,7 +763,8 @@ func sessionContext(stderr io.Writer) (base cipheraddr.Address, enrollmentID str
 }
 
 // renewContext is sessionContext for renew, whose chain never passes over a person's sign-in
-// (signerChain): renew reports an enrollment the broker no longer holds rather than renew another.
+// (signerChain): renew reports an enrollment the broker no longer holds rather than renew another,
+// and refuses a sign-in it meets (cmdRenew).
 func renewContext(stderr io.Writer) (base cipheraddr.Address, enrollmentID string, signer Signer, err error) {
 	return chainSessionContext(stderr, false)
 }
@@ -875,9 +876,10 @@ func cmdKeygen(args []string, stdout, stderr io.Writer) int {
 // (POD_TOKEN_REQUIRED, ENROLLMENT_NOT_LIVE, or an older broker's PROOF_INVALID saying "not
 // live") exits exitRenewRefused (76), so the worker shim stops rather than restarting a renewer
 // that cannot succeed; every other refusal, POD_IDENTITY_MISMATCH and POD_TOKEN_EXPIRED among
-// them, retries. With --sign-in it is the renewer of this machine's sign-in instead, which the
-// commands of the person who signed in start themselves and which stops once nothing needs the
-// enrollment (cmdRenewSignIn, signin_renewer.go).
+// them, retries. Without --sign-in or --pod-token-file, it refuses a person's sign-in without
+// sending a renewal. With --sign-in it is the renewer of this machine's sign-in instead,
+// which the commands of the person who signed in start themselves and which stops once nothing
+// needs the enrollment (cmdRenewSignIn, signin_renewer.go).
 func cmdRenew(args []string, stdout, stderr io.Writer) int {
 	flagArgs, positional := splitArgs(args, map[string]bool{"pod-token-file": true})
 	flags := newFlagSet("renew", stderr)
@@ -904,6 +906,12 @@ func cmdRenew(args []string, stdout, stderr io.Writer) int {
 	if enrollmentID == "" {
 		fmt.Fprintln(stderr, "agent-secrets renew: a machine session's lease is renewed by agent-secrets-helper; agent-secrets renew is for agent boxes and pods")
 		return 1
+	}
+	if *podTokenFile == "" {
+		if person, ok := signInPerson(signer); ok {
+			fmt.Fprintf(stderr, "agent-secrets renew: this is %s's sign-in. Their own agent-secrets commands keep it renewed by starting agent-secrets renew --sign-in. agent-secrets renew is for agent boxes and pods.\n", redact.OneLine(person))
+			return 1
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
