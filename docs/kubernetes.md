@@ -7288,7 +7288,7 @@ reviewer, merger):
 
 4. In the same pass of the sweep (item 3), the launcher packs the loose refs under `refs/jj/` of the clone into `packed-refs` (`internal/launcher/gitpack.go`).
    jj writes one loose ref under `refs/jj/keep` for each commit it writes, and the clone's own configuration turns off git's own maintenance (`gc.auto=0`, `maintenance.auto=false`), so nothing else packs these refs.
-   On the issue's 9p volume each read of all refs reads one small file for each loose ref, and a push reads all refs three times: on 2026-11-15, 4,625 loose keep refs made a push take 14.5 to 20 s (dispatch://INFRA-3873).
+   On the issue's 9p volume each read of all refs reads one small file for each loose ref, and `git push` and `git send-pack` each read all refs: on 2026-11-15, 4,625 loose keep refs made a push take 14.5 to 20 s (dispatch://INFRA-3873).
 
    - When it packs.
      The pack runs after the pass has decided the locks, under the sweep's own lock, and only when the pass could list the clone's locks.
@@ -7326,8 +7326,9 @@ reviewer, merger):
 
    - A left `packed-refs.new`.
      The sweep treats a `packed-refs.new` at the top of the clone's git directory as a lock (`workspace.GitLocksOf`).
-     git writes the new `packed-refs` to that file, and a git killed with SIGKILL during that write leaves it there; after that, each later pack and each delete of a packed ref fails with `File exists`.
+     git writes the new `packed-refs` to that file, and a git that a signal it runs no handler for (SIGKILL, or a crash) ends during that write leaves it there; after that, each later pack, each delete of a packed ref and each `git fetch --prune` that deletes one fails with `File exists`.
      The first pass removes such a file that no process holds at any age, and a clock pass removes it after 15 minutes.
+     The daemon's other removals of stale git locks remove it at any age, as they remove their `.lock` files, with no read of `/proc`: `workspace-init`'s (`workspace.RemoveStaleGitLocks`), the review clone's refresh and the repository cache's (`workspace.RemoveStaleCacheLocks`).
 
 The pod's disk is declared in the pod template itself, as a generic ephemeral volume (`issuePod.disk`, `podkind.go`):
 `ReadWriteOnce`, of `runtime.kubernetes.issue_volume` (50Gi by default) and `storage_class`.

@@ -4,10 +4,13 @@ body: |-
     `packed-refs`: at its first pass, before it serves a role, and at a clock pass once 64 or more
     are loose or the pack before failed. jj writes one loose ref for each commit, and nothing
     packed them: on 2026-11-15, 4,625 loose keep refs on the issue's 9p volume made a push take
-    14.5 to 20 s, since a push reads all refs three times. A pack that outlasts its bound of 30 s
-    gets SIGTERM, then SIGKILL 1 s later, and the launcher removes the files that pack left in the
-    same pass. The git lock sweep and `workspace-init` also remove a `packed-refs.new` that a
-    killed git left, which made every later pack and every delete of a packed ref fail.
+    14.5 to 20 s. The pack starts no program the clone's configuration names: it runs with no hook,
+    no fsmonitor and no lazy fetch (`GIT_NO_LAZY_FETCH=1`), since every role can write the clone's
+    configuration. A pack that outlasts its bound of 30 s gets SIGTERM, then SIGKILL 1 s later,
+    and the launcher removes the files that pack left in the same pass. The git lock sweep,
+    `workspace-init`, the review clone's refresh and the repository cache's lock removal also
+    remove a `packed-refs.new` that a killed git left, which made every later pack, every delete
+    of a packed ref and every `git fetch --prune` that deletes one fail.
 time: 2026-11-30T13:13:36Z
 custom:
     Issue: INFRA-3873
