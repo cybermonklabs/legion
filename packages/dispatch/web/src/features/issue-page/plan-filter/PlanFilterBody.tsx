@@ -56,6 +56,7 @@ import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import { useOpeningFocus } from "../tree-focus";
 import { moveToRow, treeEnterKey } from "../useTreeKeymap";
 import { ViewLoadingLine } from "../view-loading-line";
+import { ViewSignalHead } from "../view-signal-head";
 import {
   needsChip,
   type PlanBar,
@@ -289,6 +290,7 @@ export function PlanFilterBody({
       className="mt-3 mb-[120px] flex w-full min-w-0 flex-col max-[761px]:mt-0"
       data-plan-body=""
     >
+      <ViewSignalHead preset="plan" />
       {/* Each line, one in the page's words with a Retry that asks its read alone again, over
           the tree (`FailedReadLine`), each in an element that names its read. The stage the view
           is drawn in keeps the focus in the view when a line leaves with the focus in it, and

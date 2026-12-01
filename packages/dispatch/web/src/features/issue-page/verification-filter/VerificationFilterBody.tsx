@@ -76,6 +76,7 @@ import { useAddressActed, useAddressLanding } from "../spec-filter/address-landi
 import { nodesInOrder } from "../tree-keys";
 import { moveToRow } from "../useTreeKeymap";
 import { ViewLoadingLine } from "../view-loading-line";
+import { ViewSignalHead } from "../view-signal-head";
 import {
   type CheckReading,
   STATEMENT_STATES,
@@ -517,6 +518,7 @@ export function VerificationFilterBody({
   };
   const drawnBody = (
     <div className={BODY} data-verification-body="" {...contentColumn("verification")}>
+      <ViewSignalHead preset="verification" />
       {reads.state === "waiting" ? (
         <ViewLoadingLine
           names={(reads.out ?? VERIFICATION_READS).map(

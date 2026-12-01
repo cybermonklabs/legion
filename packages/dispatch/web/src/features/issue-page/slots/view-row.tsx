@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
@@ -8,13 +8,11 @@ import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
-import { useOutlineReads } from "../outline-reads";
-import { filterSignals, isFilter, type PresetSignal } from "../presets";
+import { isFilter } from "../presets";
 import type { SlotProps } from "../slot-props";
-import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
-import { useWhoIsReading } from "../useIssueTree";
 import { useViewRowTools } from "../view-row-tools";
+import { usePublishViewSignals, useViewSignals } from "../view-signal-head";
 
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
@@ -51,20 +49,9 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
-  // Decisions' flag counts the decisions marked `waiting` for the reader.
-  const viewer = useWhoIsReading().data?.login;
-  // The four filter signals follow `?q=` and stay hidden until their reads are ready.
-  const signals = useMemo(
-    () =>
-      readsHeld && viewer !== undefined && (namesHeld || address.filter === "")
-        ? filterSignals(root, address.filter)
-        : undefined,
-    [address.filter, namesHeld, readsHeld, root, viewer]
-  );
-  // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
-  const waiting = useWaitingCount(issue.key, issue.project);
-  const threads = threadsSignal(waiting);
+  const viewSignals = useViewSignals(issue, route);
+  usePublishViewSignals(viewSignals);
+  const { signals, threads } = viewSignals;
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
@@ -98,12 +85,6 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
       />
     </div>
   );
-}
-
-/** The Threads control's signal (R1): its count, then `FILTER_SIGNAL_WORDS.new_replies`. None
- *  where the count is 0 or its read has not answered, so the control then draws its name alone. */
-function threadsSignal(count: number | undefined): PresetSignal | undefined {
-  return count === undefined || count === 0 ? undefined : { count, unit: "new_replies" };
 }
 
 /**

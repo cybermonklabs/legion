@@ -55,6 +55,7 @@ import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { useTreeKeymap } from "../useTreeKeymap";
 import { ViewLoadingLine } from "../view-loading-line";
+import { ViewSignalHead } from "../view-signal-head";
 import { DecisionsRow } from "./DecisionsRow";
 import { useDecisionsEntries } from "./decisions-entries";
 import {
@@ -783,6 +784,7 @@ export function DecisionsFilterBody({
       ref={body}
       {...contentColumn("decisions")}
     >
+      <ViewSignalHead preset="decisions" />
       {/* Each line, as the page's one line for a failed read draws it, in the order above. The
           lines stand over the tree and never in it: a tree holds rows and groups of rows alone.
           A refused read's line stands in place of the entries the read would give: the tree is

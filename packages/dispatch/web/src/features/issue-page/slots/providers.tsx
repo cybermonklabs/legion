@@ -8,6 +8,7 @@ import { OutlineRequestProvider } from "../outline-request";
 import { OutlineWriterProvider } from "../outline-writer";
 import type { SlotProps } from "../slot-props";
 import { DocumentToolbarsProvider } from "../useDocumentToolbars";
+import { ViewSignalsProvider } from "../view-signal-head";
 
 /** Filled by INFRA-1196 part G, "A node's row". */
 export function ProvidersSlot({
@@ -40,7 +41,9 @@ export function ProvidersSlot({
             <DocumentToolbarsProvider>
               <DocumentAdmissionProvider>
                 {/* Each slot the root draws. */}
-                <FollowRecordProvider issueKey={issue.key}>{children}</FollowRecordProvider>
+                <ViewSignalsProvider>
+                  <FollowRecordProvider issueKey={issue.key}>{children}</FollowRecordProvider>
+                </ViewSignalsProvider>
               </DocumentAdmissionProvider>
             </DocumentToolbarsProvider>
           </OutlineRequestProvider>

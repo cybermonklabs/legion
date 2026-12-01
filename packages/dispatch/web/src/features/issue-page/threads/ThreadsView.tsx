@@ -22,6 +22,7 @@ import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
+import { ViewSignalHead } from "../view-signal-head";
 import { NewThread } from "./NewThread";
 import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
@@ -157,6 +158,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
 
   const main = (
     <div className="flex min-w-0 flex-1 flex-col gap-3" data-thread-main="">
+      {wide ? null : <ViewSignalHead preset="threads" />}
       {wide ? null : (
         <button
           className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
@@ -215,6 +217,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
     >
       {wide || !open ? (
         <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}>
+          <ViewSignalHead preset="threads" />
           <ThreadList
             issue={issue}
             lists={lists}
