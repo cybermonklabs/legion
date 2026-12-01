@@ -52,6 +52,9 @@ type messageRead struct {
 	// unreadDirectRepliesCTE: the one definition the count reads too, so a client never
 	// re-derives it from timestamps. Only the agent-conversation list sets it.
 	Unread bool `json:"unread,omitempty"`
+	// ReplacedSession is set only when the listener confirmed this reader replaced the root
+	// message's original recipient. Its deliveries still name that original session.
+	ReplacedSession string `json:"replaced_session,omitempty"`
 }
 
 func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
@@ -1016,12 +1019,42 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			return messageRead{}, false
 		}
 		if !read.hasSession(session) {
-			writeError(w, r, apicode.ThreadForbidden,
-				"session "+session+" is not in this direct conversation: its root targets another session and it has not replied in it")
-			return messageRead{}, false
+			replaced, err := s.threadReplacedSession(r, read, session)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return messageRead{}, false
+			}
+			if replaced == "" {
+				writeError(w, r, apicode.ThreadForbidden,
+					"session "+session+" is not in this direct conversation and did not replace its original recipient")
+				return messageRead{}, false
+			}
+			read.ReplacedSession = replaced
 		}
 	}
 	return read, true
+}
+
+// threadReplacedSession applies the same listener and principal check as a reply.
+func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string) (string, error) {
+	route := messageTarget(read.Message.Target)
+	target, err := model.ParseRoute(route)
+	if err != nil || target.Kind != "session" {
+		return "", nil
+	}
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		return "", err
+	}
+	if actor.Proven && (actor.Kind != "session" || actor.ID != session) {
+		return "", nil
+	}
+	actor.Kind, actor.ID = "session", session
+	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &target.ID, actor, s.callerPrincipal(r))
+	if err != nil || !resolution.allows(route) {
+		return "", err
+	}
+	return target.ID, nil
 }
 
 // hasSession reports whether session is in this conversation: the root targets it, or it

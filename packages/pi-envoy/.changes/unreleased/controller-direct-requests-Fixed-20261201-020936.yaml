@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
-  The controller reads targeted messages and comments from Dispatch before delivery. It checks the stored author and the delivery attempt addressed to its session.
+  The controller checks the stored author and delivery attempt before it saves a targeted Dispatch request.
+  It keeps the delivery pending during a read or write outage.
 time: 2026-12-01T02:09:36Z
 custom:
     Issue: controller-direct-requests

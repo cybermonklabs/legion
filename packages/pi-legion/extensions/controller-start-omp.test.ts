@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { createServer, request as httpRequest } from "node:http";
+import type { Socket } from "node:net";
 import * as path from "node:path";
 import {
   controllerToken,
@@ -33,6 +35,7 @@ import {
   serveStandin,
   spawnInteractive,
   spawnRpc,
+  STANDIN_STREAM_ID,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -53,6 +56,8 @@ import {
 } from "nats";
 import { z } from "zod";
 import {
+  type DispatchCliDirectories,
+  type DispatchCliLive,
   dispatchCliLive,
   useDispatchCliDirectories,
 } from "@legion/envoy-client/test/dispatch-cli-live";
@@ -2286,6 +2291,12 @@ export default function unrestored(pi) {
 
 /** The directories the case's Dispatch works in: the stack's own and the CLI's state. */
 const requestDirectories = useDispatchCliDirectories();
+/** The directories of the hand-over case's Dispatch, and of each arm of the outage case's. */
+const handoverDirectories = useDispatchCliDirectories();
+const outageDirectories = {
+  read: useDispatchCliDirectories(),
+  write: useDispatchCliDirectories(),
+} as const;
 
 /** The project's key in Dispatch: the daemon's project, as pi-legion names the list's project. */
 const DISPATCH_PROJECT = PROJECT.toUpperCase();
@@ -2304,14 +2315,66 @@ interface DispatchListener {
    * it with.
    */
   relay(sid: string, envelope: Record<string, unknown>, storedAt?: string): Promise<unknown>;
-  /** Every send Dispatch made, in order: its target and the envelope relayed for it. */
+  /** Every send Dispatch made, in order: its target and the envelope relayed or kept for it. */
   readonly sends: readonly {
     readonly target: string;
     readonly envelope: Record<string, unknown>;
   }[];
   /** The first frame the session did not take, for the stand-in's `fault` hook. */
   fault(): Error | undefined;
+  /**
+   * From now on keeps each message Dispatch sends to `sid` and relays none of them, as the stream
+   * keeps a message for a session whose process died before its consumer relayed it.
+   */
+  hold(sid: string): void;
+  /** The frames kept for `sid`, in the order Dispatch sent them, less those a hand-over copied. */
+  held(sid: string): readonly StoredFrame[];
+  /**
+   * Delivers `frame` to `sid`'s own consumer as the listener's relay does, and again, as the next
+   * delivery of the same stream sequence, each time the session answers `nak`, for at most
+   * `deliveries` deliveries: the listener's redelivery (`relayNakDelayFor` in
+   * packages/envoy/cmd/listener/session_relay.go) without its waits. `before` runs ahead of each
+   * delivery, given its number from 1.
+   */
+  deliverUntilSettled(
+    sid: string,
+    frame: StoredFrame,
+    options: { readonly deliveries: number; readonly before?: (delivery: number) => void }
+  ): SettlingFrame;
+  /** Each copy a role claim's hand-over made, in the order the claims arrived. */
+  readonly handovers: readonly Handover[];
 }
+
+/** A message the stream stored: its envelope, its sequence and when it stored it. */
+interface StoredFrame {
+  readonly envelope: Record<string, unknown>;
+  readonly seq: number;
+  readonly storedAt: string;
+}
+
+/** A frame `DispatchListener.deliverUntilSettled` delivers, as its deliveries go. */
+interface SettlingFrame {
+  /** The session's last word to each delivery so far, in order: `nak` or `done`. */
+  readonly answers: readonly string[];
+  /** Whether the session answered `done`, or the deliveries the case allowed ran out. */
+  readonly settled: boolean;
+}
+
+/** The copy of one frame a role claim's hand-over made (`DispatchListener.handovers`). */
+interface Handover {
+  /** The session the claim names as the one it replaces. */
+  readonly from: string;
+  /** The claiming session, whose consumer the copy is delivered to. */
+  readonly to: string;
+  readonly copy: SettlingFrame;
+}
+
+/**
+ * How many failed deliveries of one frame a session's relay takes before it shows the frame's
+ * failure notice in place of the frame and settles it: `RELAY_ATTEMPTS_BEFORE_FAILED` in
+ * packages/envoy-client/src/consumer-delivery.ts, which that module does not export.
+ */
+const RELAY_FAILURES_BEFORE_NOTICE = 3;
 
 /** Envoy's one-line summary of a message (contracts.OneLineSummary in packages/envoy). */
 function oneLineSummary(text: string): string {
@@ -2325,14 +2388,20 @@ function oneLineSummary(text: string): string {
 }
 
 /**
- * The two routes a real Dispatch calls to deliver a person's message to one session, served as
- * the Envoy listener serves them (packages/envoy/cmd/listener): `GET /v1/registry/<session>`
- * answers the session's last registration (`POST /v1/interests/subscribe`, whose capabilities say
- * which delivery modes it takes), and `POST /v1/messages/send` builds the envelope the listener
- * stores (contracts.AgentSendEnvelope: the sender's source, the session's agent subject, the key
+ * The routes a real Dispatch calls to deliver a person's message to one session, served as the
+ * Envoy listener serves them (packages/envoy/cmd/listener): `GET /v1/registry/<session>` answers
+ * the session's last registration (`POST /v1/interests/subscribe`, whose capabilities say which
+ * delivery modes it takes), and `POST /v1/messages/send` builds the envelope the listener stores
+ * (contracts.AgentSendEnvelope: the sender's source, the session's agent subject, the key
  * `agent.<session>.<idempotency key>`, Dispatch's frame as its payload whole), answers it, and
  * relays it to the session's own consumer over the real NATS server after the answer, as the
- * listener's relay hands a stored message on. Every other route is the stand-in's.
+ * listener's relay hands a stored message on, or keeps it for a session a case holds (`hold`).
+ *
+ * A role claim that names the session it replaces (`previous_session_id` on `POST /v1/roles/set`)
+ * has each frame kept for that session copied to the claimant and delivered there, as the
+ * listener's hand-over copies a replaced session's unread direct messages (`handedOver`), and
+ * `GET /v1/sessions/<session>/successors` names the claimant from then on, as the listener
+ * answers Dispatch (listenerwire.SessionSuccessors). Every other route is the stand-in's.
  */
 async function dispatchListener(nats: string): Promise<DispatchListener> {
   const connection = await connect({ servers: nats });
@@ -2341,6 +2410,10 @@ async function dispatchListener(nats: string): Promise<DispatchListener> {
   const codec = StringCodec();
   const registrations = new Map<string, Record<string, unknown>>();
   const sends: { readonly target: string; readonly envelope: Record<string, unknown> }[] = [];
+  const holding = new Set<string>();
+  const kept = new Map<string, StoredFrame[]>();
+  const successors = new Map<string, string[]>();
+  const handovers: Handover[] = [];
   let sequence = 0;
   let behind: Promise<unknown> = Promise.resolve();
   let relayFault: Error | undefined;
@@ -2373,11 +2446,138 @@ async function dispatchListener(nats: string): Promise<DispatchListener> {
     });
     return sent;
   };
+  // The listener's connection probe, which a session answers without reading it as a frame.
+  const probe = natsHeaders();
+  probe.set(RelayHeader.probe, "1");
+  const deliverUntilSettled: DispatchListener["deliverUntilSettled"] = (
+    sid,
+    frame,
+    { deliveries, before }
+  ) => {
+    const settling: { answers: string[]; settled: boolean } = { answers: [], settled: false };
+    const deliverOnce = async (delivered: number): Promise<string> => {
+      // A frame published on a deliver subject nobody subscribes is lost without a word, so the
+      // relay first asks whether the session holds it, as the listener's probe does.
+      await until(`${sid} to hold its deliver subject`, async () => {
+        try {
+          await connection.request(deliverSubject(sid), new Uint8Array(), {
+            timeout: 1_000,
+            headers: probe,
+          });
+          return true;
+        } catch {
+          return undefined;
+        }
+      });
+      const inbox = `_INBOX.${randomUUID()}`;
+      const last = Promise.withResolvers<string>();
+      const replies = connection.subscribe(inbox, {
+        callback: (error, message) => {
+          if (error !== null) {
+            last.reject(error);
+            return;
+          }
+          const word = codec.decode(message.data);
+          if (word === "done" || word === "nak") last.resolve(word);
+        },
+      });
+      try {
+        const headers = natsHeaders();
+        headers.set(RelayHeader.subject, `notifications.agent.${sid}`);
+        headers.set(RelayHeader.streamSeq, String(frame.seq));
+        headers.set(RelayHeader.streamID, STANDIN_STREAM_ID);
+        headers.set(RelayHeader.delivered, String(delivered));
+        headers.set(RelayHeader.storedAt, frame.storedAt);
+        connection.publish(deliverSubject(sid), codec.encode(JSON.stringify(frame.envelope)), {
+          reply: inbox,
+          headers,
+        });
+        return await settled(
+          `${sid}'s last word to delivery ${delivered} of ${String(frame.envelope.event_id)}`,
+          last.promise
+        );
+      } finally {
+        replies.unsubscribe();
+      }
+    };
+    void (async () => {
+      for (let delivered = 1; delivered <= deliveries; delivered += 1) {
+        before?.(delivered);
+        const word = await deliverOnce(delivered);
+        settling.answers.push(word);
+        if (word === "done") break;
+      }
+      settling.settled = true;
+    })().catch((error: unknown) => {
+      relayFault ??= new Error(
+        `the frame ${String(frame.envelope.event_id)} never settled at ${sid}: ${String(error)}`
+      );
+    });
+    return settling;
+  };
   const text = (value: unknown): string => (typeof value === "string" ? value : "");
+  // The copy the listener's hand-over stores on the successor's agent subject
+  // (handOverDirectFrame in packages/envoy/cmd/listener/role_handover.go): the envelope with the
+  // successor's subject as its topic and a dedupe key of its own (takenFrameDedupeKey in
+  // role_takeover.go), and its event id, sender and payload, Dispatch's delivery among them, as
+  // they were.
+  const handedOver = (frame: StoredFrame, successor: string): StoredFrame => {
+    sequence += 1;
+    const copied = createHash("sha256")
+      .update(`${text(frame.envelope.dedupe_key)}:frame:${frame.seq}`)
+      .digest("hex")
+      .slice(0, 32);
+    return {
+      envelope: {
+        ...frame.envelope,
+        topic: `notifications.agent.${successor}`,
+        dedupe_key: `agent.takeover.${copied}`,
+      },
+      seq: sequence,
+      storedAt: new Date().toISOString(),
+    };
+  };
   const route = (url: URL, body: Record<string, unknown>): Response | undefined => {
     if (url.pathname === "/v1/interests/subscribe" && text(body.session_id) !== "") {
       registrations.set(text(body.session_id), body);
       return undefined;
+    }
+    if (url.pathname === "/v1/roles/set") {
+      const replaced = text(body.previous_session_id);
+      const claimant = text(body.session_id);
+      if (replaced !== "" && claimant !== "" && replaced !== claimant) {
+        successors.set(
+          replaced,
+          [...new Set([...(successors.get(replaced) ?? []), claimant])].sort()
+        );
+        const unread = kept.get(replaced) ?? [];
+        kept.set(replaced, []);
+        // Copied once the claim is answered, as the listener hands over once the claim lands.
+        setTimeout(() => {
+          for (const frame of unread) {
+            handovers.push({
+              from: replaced,
+              to: claimant,
+              copy: deliverUntilSettled(claimant, handedOver(frame, claimant), {
+                deliveries: RELAY_FAILURES_BEFORE_NOTICE + 1,
+              }),
+            });
+          }
+        }, 0);
+      }
+      return undefined;
+    }
+    const replacedBy = /^\/v1\/sessions\/([^/]+)\/successors$/.exec(url.pathname);
+    if (replacedBy !== null) {
+      const sid = decodeURIComponent(replacedBy[1] ?? "");
+      // The listener names the principal to Dispatch's own identity alone. The stack's agent
+      // token proves no session, so Dispatch asks nothing of the principal for a reply made on it
+      // (actsForSuccessorPrincipal in packages/envoy/internal/dispatch/api/role_route_reply.go).
+      return Response.json({
+        session_id: sid,
+        principal: "",
+        successors: successors.get(sid) ?? [],
+      });
     }
     const registry = /^\/v1\/registry\/([^/]+)$/.exec(url.pathname);
     if (registry !== null) {
@@ -2424,10 +2624,15 @@ async function dispatchListener(nats: string): Promise<DispatchListener> {
     };
     sends.push({ target, envelope });
     const storedAt = new Date().toISOString();
-    // Relayed once this answer is out, on the event loop's next turn and not on a clock: the
-    // listener answers a send once the stream stored it, and its relay hands the stored copy on
-    // after, so the session's accept of the message never reaches Dispatch ahead of this answer.
-    setTimeout(() => void relay(target, envelope, storedAt).catch(() => undefined), 0);
+    if (holding.has(target)) {
+      sequence += 1;
+      kept.set(target, [...(kept.get(target) ?? []), { envelope, seq: sequence, storedAt }]);
+    } else {
+      // Relayed once this answer is out, on the event loop's next turn and not on a clock: the
+      // listener answers a send once the stream stored it, and its relay hands the stored copy on
+      // after, so the session's accept of the message never reaches Dispatch ahead of this answer.
+      setTimeout(() => void relay(target, envelope, storedAt).catch(() => undefined), 0);
+    }
     return Response.json({
       ...envelope,
       recipient: target,
@@ -2435,7 +2640,18 @@ async function dispatchListener(nats: string): Promise<DispatchListener> {
       state: "connected",
     });
   };
-  return { route, relay, sends, fault: () => relayFault };
+  return {
+    route,
+    relay,
+    sends,
+    fault: () => relayFault,
+    hold: (sid) => {
+      holding.add(sid);
+    },
+    held: (sid) => kept.get(sid) ?? [],
+    deliverUntilSettled,
+    handovers,
+  };
 }
 
 /** Each text a Messages request's conversation carries, a block at a time; any other block whole. */
@@ -2532,6 +2748,31 @@ async function expectTheOpenRequest(
   return elsewhere.length;
 }
 
+/** The request list as the real CLI reads it: each item's name, open or closed, and the text. */
+interface RequestList {
+  readonly open: readonly string[];
+  readonly closed: readonly string[];
+  readonly text: string;
+}
+
+/** The project's request list (`REQUEST_LIST_SLUG`) as the real CLI reads it as `reader`. */
+async function readRequestList(live: DispatchCliLive, reader: string): Promise<RequestList> {
+  const read = await live.runAs(reader, "doc-read", [
+    "--project",
+    DISPATCH_PROJECT,
+    "--artifact",
+    REQUEST_LIST_SLUG,
+  ]);
+  if (read.code !== 0)
+    throw new Error(`dispatch doc-read exited ${read.code}: ${read.stdout}${read.stderr}`);
+  // Dispatch writes adjacent lists with alternating markers, so an item opens with `-` or `*`.
+  const named = (box: string): string[] =>
+    [...read.stdout.matchAll(new RegExp(`^[-*] \\[${box}\\] (R-[0-9a-f]{8})`, "gm"))].map(
+      (match) => match[1] ?? ""
+    );
+  return { open: named(" "), closed: named("x"), text: read.stdout };
+}
+
 test.skipIf(skip || !dispatchStackEnabled)(
   "a person's requests are open items of the request list on a real Dispatch, and the first model request after a compaction, a resume and a new session holds the open one and no closed one",
   async () => {
@@ -2587,24 +2828,8 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const settles = async (what: string): Promise<void> => {
       await session.until(what, async () => ((await session.state()).isSettled ? true : undefined));
     };
-    // The list as the real CLI reads it as the controller's session: each item's name, open or
-    // closed, and the whole text.
-    const list = async (controller: string) => {
-      const read = await live.runAs(controller, "doc-read", [
-        "--project",
-        DISPATCH_PROJECT,
-        "--artifact",
-        REQUEST_LIST_SLUG,
-      ]);
-      if (read.code !== 0)
-        throw new Error(`dispatch doc-read exited ${read.code}: ${read.stdout}${read.stderr}`);
-      // Dispatch writes adjacent lists with alternating markers, so an item opens with `-` or `*`.
-      const named = (box: string): string[] =>
-        [...read.stdout.matchAll(new RegExp(`^[-*] \\[${box}\\] (R-[0-9a-f]{8})`, "gm"))].map(
-          (match) => match[1] ?? ""
-        );
-      return { open: named(" "), closed: named("x"), text: read.stdout };
-    };
+    // The list as the real CLI reads it as the controller's session.
+    const list = (controller: string) => readRequestList(live, controller);
 
     await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
     const controller = await session.until("the controller role's claim", () => sid);
@@ -2864,6 +3089,284 @@ test.skipIf(skip || !dispatchStackEnabled)(
     });
     const commentId = `R-${createHash("sha256").update(`dispatch:comment:${comment.id}`).digest("hex").slice(0, 8)}`;
     expect((await list(fresh)).open).toContain(commentId);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+/** A daemon-launched controller on a real Dispatch, past its start turn. */
+interface RequestListController {
+  readonly session: DaemonController;
+  readonly live: DispatchCliLive;
+  readonly listener: DispatchListener;
+  /** The session that claimed the controller role first. */
+  readonly controller: string;
+  /** The model requests answered so far: the next one is `session.turns[taken]`. */
+  readonly taken: number;
+  /** The request list as the real CLI reads it as `reader`. */
+  list(reader: string): Promise<RequestList>;
+}
+
+/**
+ * Starts the controller the daemon launches, as the request-list case above does, on a real
+ * Dispatch (`startDispatchStack`, in `directories`, on a database of its own, the stand-in its
+ * Envoy listener) whose project holds no request list yet, and answers its start turn. `register`
+ * answers the controller's registrations in place of the fixture. `dispatchURL` makes the URL the
+ * controller is given as DISPATCH_URL from the stack's own, which it is given otherwise.
+ */
+async function startRequestListController(
+  directories: DispatchCliDirectories,
+  options: {
+    readonly register?: NonNullable<StandinHooks["register"]>;
+    readonly dispatchURL?: (stack: string) => Promise<string>;
+  } = {}
+): Promise<RequestListController> {
+  let stack: DispatchStack | undefined;
+  const running = (): DispatchStack => {
+    if (stack === undefined) throw new Error("the Dispatch stack did not start");
+    return stack;
+  };
+  const live = dispatchCliLive({
+    stack: () => stack,
+    session: PEER_SESSION,
+    person: REQUEST_PERSON,
+    spec: "",
+    directories,
+  });
+  const listener = await dispatchListener(setup().nats);
+  const ready = newHold();
+  let sid: string | undefined;
+  const session = await startDaemonController(
+    {
+      ready,
+      onRoleClaim: (claimed) => {
+        sid = claimed;
+      },
+      listener: listener.route,
+      fault: listener.fault,
+      ...(options.register === undefined ? {} : { register: options.register }),
+    },
+    {
+      environment: async (base) => {
+        stack = await startDispatchStack({ work: directories.stack, env: { ENVOY_URL: base } });
+        cleanup.push(() => running().stop());
+        await live.asPerson("POST", "/api/v1/projects", {
+          key: DISPATCH_PROJECT,
+          name: "Legion request list",
+        });
+        return {
+          DISPATCH_URL:
+            options.dispatchURL === undefined
+              ? running().url
+              : await options.dispatchURL(running().url),
+          DISPATCH_TOKEN: running().token,
+        };
+      },
+    }
+  );
+  await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
+  const controller = await session.until("the controller role's claim", () => sid);
+  ready.release();
+  await session.state();
+  session.deliver(START_MESSAGE);
+  const start = await session.nextTurn("the start turn's model request");
+  start.reply("Start procedure done.");
+  await session.until("the start turn to settle", async () =>
+    (await session.state()).isSettled ? true : undefined
+  );
+  return {
+    session,
+    live,
+    listener,
+    controller,
+    taken: session.turns.length,
+    list: (reader) => readRequestList(live, reader),
+  };
+}
+
+/**
+ * Answers each model request `session` makes from the one at `from` on with "Turn answered." (a
+ * new session's start turn, the turn a message or a card starts), until `done` answers a value.
+ * Resolves with that value and the index of the first request it did not answer.
+ */
+async function answerTurnsUntil<T>(
+  session: DaemonController,
+  from: number,
+  what: string,
+  done: () => T | undefined | Promise<T | undefined>
+): Promise<{ readonly value: T; readonly next: number }> {
+  let next = from;
+  for (;;) {
+    const step = await session.until(
+      what,
+      async (): Promise<{ readonly value: T } | { readonly turn: Turn } | undefined> => {
+        const value = await done();
+        if (value !== undefined) return { value };
+        const turn = session.turns[next];
+        return turn === undefined ? undefined : { turn };
+      }
+    );
+    if ("value" in step) return { value: step.value, next };
+    next += 1;
+    step.turn.reply("Turn answered.");
+  }
+}
+
+/** The request list's name for the item of Dispatch `resource` `id`, as the cases above name it. */
+function requestItem(resource: "message" | "comment", id: string): string {
+  return `R-${createHash("sha256").update(`dispatch:${resource}:${id}`).digest("hex").slice(0, 8)}`;
+}
+
+// A person writes to the controller just before its process dies, and the daemon starts a new
+// session in its place. The new session's registration names the session it replaces
+// (`replaces`, as the daemon names the session its controller abandoned: replacedSession in
+// packages/daemon/internal/api/claims.go), so its role claim names it as `previous_session_id`.
+// The listener copies the message the dead session never read to the new session's agent
+// subject, its Dispatch delivery unchanged (handOverDirectFrame in
+// packages/envoy/cmd/listener/role_handover.go), and names the new session as that session's
+// successor (GET /v1/sessions/<session>/successors), which Dispatch reads to let the new session
+// answer the delivery (lookUpRoleHolderReply in
+// packages/envoy/internal/dispatch/api/role_route_reply.go). The request is the person's, so the
+// new session settles the copy only once it is an open item of the project's request list, read
+// by the real CLI as the new session, and the list holds it once when the session settles.
+//
+// Dispatch, the list on it and the person's message are the real server's, sent as a person
+// sends it. What stands in is the listener (`dispatchListener`): its store of the message while no
+// consumer reads it, its copy at the claim, its successor answer, and its relay's redelivery of a
+// copy the session sends back, which follows each `nak` at once rather than after the listener's
+// wait.
+test.skipIf(skip || !dispatchStackEnabled)(
+  "a person's message that the listener hands from the controller's dead session to the session replacing it is one open item of the request list",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const registered = z
+      .record(z.string(), z.unknown())
+      .parse(
+        JSON.parse(
+          await readFile(
+            path.resolve(
+              import.meta.dir,
+              "../../contracts/fixtures/daemon-api/register-controller.json"
+            ),
+            "utf8"
+          )
+        )
+      );
+    let first: string | undefined;
+    const { session, live, listener, controller, taken, list } =
+      await startRequestListController(handoverDirectories, {
+        register: (body) => {
+          const registering = typeof body.sessionId === "string" ? body.sessionId : "";
+          first ??= registering;
+          return Response.json(
+            registering === first ? registered : { ...registered, replaces: first }
+          );
+        },
+      });
+
+    listener.hold(controller);
+    const words = `REQUEST-HANDED-${randomUUID().slice(0, 8)}: please look at the board.`;
+    const sent = await live.asPerson<{ readonly id: string }>(
+      "POST",
+      `/api/v1/agents/${controller}/messages`,
+      { body: words, delivery: "steer" }
+    );
+    const item = requestItem("message", sent.id);
+    await session.until("Dispatch's send of the person's message to the controller", () =>
+      listener.held(controller).length > 0 ? true : undefined
+    );
+
+    // The process dies, and the daemon starts a new session, then gives it its start prompt.
+    await session.restart();
+    const fresh = (await session.state()).sessionId;
+    if (typeof fresh !== "string" || fresh === controller) {
+      throw new Error(`the restart started no new session: ${String(fresh)}`);
+    }
+    session.deliver(START_MESSAGE);
+    const handed = await session.until("the listener's hand-over of the person's message", () =>
+      listener.handovers.find((each) => each.from === controller)
+    );
+    expect(handed.to).toBe(fresh);
+    const answered = await answerTurnsUntil(
+      session,
+      taken,
+      "the new session to settle the copy of the person's message",
+      () => (handed.copy.settled ? handed.copy.answers : undefined)
+    );
+    const stored = await list(fresh);
+    expect(
+      stored.open.filter((id) => id === item),
+      `the new session answered the copy's deliveries ${answered.value.join(", ")}`
+    ).toEqual([item]);
+    expect(stored.text).toContain(words);
+    expect(answered.value.at(-1)).toBe("done");
+    await answerTurnsUntil(session, answered.next, "the new session to settle", async () =>
+      (await session.state()).isSettled ? true : undefined
+    );
+    expect((await list(fresh)).open.filter((id) => id === item)).toEqual([item]);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip || !dispatchStackEnabled).each(["read", "write"] as const)(
+  "a person's request stays pending during a Dispatch %s outage and is saved after recovery",
+  async (failure) => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    let unavailable = true;
+    let threadPath: string | undefined;
+    let refusedCalls = 0;
+    const { session, live, listener, controller, taken, list } =
+      await startRequestListController(outageDirectories[failure], {
+        dispatchURL: async (upstream) => {
+          const proxy = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch(request) {
+              const url = new URL(request.url);
+              const matches =
+                failure === "read"
+                  ? request.method === "GET" && url.pathname === threadPath
+                  : request.method === "POST" &&
+                    url.pathname.endsWith("/edits") &&
+                    request.headers.get("idempotency-key")?.startsWith("ctlreq.");
+              if (unavailable && matches) {
+                refusedCalls += 1;
+                return Response.json(
+                  { code: "UNAVAILABLE", message: "Dispatch restarting" },
+                  { status: 503 }
+                );
+              }
+              return fetch(new Request(new URL(url.pathname + url.search, upstream), request));
+            },
+          });
+          cleanup.push(() => proxy.stop(true));
+          return proxy.url.href;
+        },
+      });
+    listener.hold(controller);
+    const words = "Please read the issue board after Dispatch comes back.";
+    const sent = await live.asPerson<{ readonly id: string }>(
+      "POST",
+      `/api/v1/agents/${controller}/messages`,
+      { body: words, delivery: "steer" }
+    );
+    threadPath = `/api/v1/messages/${sent.id}`;
+    const frame = await session.until("Dispatch's stored delivery", () =>
+      listener.held(controller)[0]
+    );
+    const delivery = listener.deliverUntilSettled(controller, frame, {
+      deliveries: RELAY_FAILURES_BEFORE_NOTICE + 1,
+      before: (attempt) => {
+        unavailable = attempt <= RELAY_FAILURES_BEFORE_NOTICE;
+      },
+    });
+    const answered = await answerTurnsUntil(session, taken, "the request delivery to settle", () =>
+      delivery.settled ? delivery.answers : undefined
+    );
+    expect(refusedCalls).toBeGreaterThanOrEqual(RELAY_FAILURES_BEFORE_NOTICE);
+    expect(answered.value).toEqual(["nak", "nak", "nak", "done"]);
+    const stored = await list(controller);
+    expect(stored.open.filter((id) => id === requestItem("message", sent.id))).toHaveLength(1);
+    expect(stored.text).toContain(words);
   },
   COLD_PANE_GUARD_MS
 );

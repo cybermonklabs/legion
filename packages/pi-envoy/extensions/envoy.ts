@@ -2397,7 +2397,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // after the receipt and after every drop above, so no acknowledgement waits on it and no
     // frame nobody sees costs a read. A switch landing in that read must not have this session
     // read one person's message as another conversation, with that conversation's credential.
-    if (rendered.cutItem !== undefined) {
+    if (targeted === undefined && rendered.cutItem !== undefined) {
       const dispatch = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
       const body =
         dispatch === undefined
@@ -2489,20 +2489,50 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           goBack();
           return;
         }
-        const client = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
-        if (client === undefined) throw new Error("the controller cannot read the Dispatch request");
-        const stored = await (async () => {
+        // A read or unconfirmed write must not spend one of the relay's render failures.
+        // Until the request is saved, let the listener retain it and retry at its own pace.
+        const retryCapture = (error: unknown): void => {
+          handing = false;
+          claim.release();
+          logger.warn("envoy: the controller request is still pending in the relay", {
+            request: delivery.id,
+            error: messageFor(error),
+          });
+        };
+        const readStored = async () => {
+          const client = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
+          if (client === undefined) throw new Error("the controller cannot read the Dispatch request");
           if (delivery.resource === "message") {
             const thread = await client.getMessageThread(delivery.id, session);
-            return [thread.message, ...(thread.replies ?? [])].find(
-              (message) => message.id === delivery.id
-            );
+            const stored =
+              thread.message.id === delivery.id
+                ? thread.message
+                : thread.replies?.find((message) => message.id === delivery.id);
+            return { stored, replacedSession: thread.replaced_session };
           }
           const thread = await client.getComment(delivery.id);
-          return [thread.comment, ...(thread.replies ?? [])].find(
-            (comment) => comment.id === delivery.id
-          );
-        })();
+          const stored =
+            thread.comment.id === delivery.id
+              ? thread.comment
+              : thread.replies?.find((comment) => comment.id === delivery.id);
+          return { stored, replacedSession: undefined };
+        };
+        let read;
+        try {
+          read = await readStored();
+        } catch (error) {
+          if (
+            error instanceof DispatchServiceError &&
+            error.fromDispatch &&
+            (error.status === 403 || error.status === 404)
+          ) {
+            offWorker(() => refuse(delivery, CONTROLLER_REFUSAL));
+          } else {
+            retryCapture(error);
+          }
+          return;
+        }
+        const { stored, replacedSession } = read;
         if (
           stored === undefined ||
           stored.deleted_at != null ||
@@ -2511,7 +2541,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           `user:${stored.author.id}` !== request.person ||
           !stored.deliveries?.some(
             (item) =>
-              item.session_id === session &&
+              (item.session_id === session ||
+                (replacedSession !== undefined && item.session_id === replacedSession)) &&
               item.attempt === delivery.attempt &&
               item.delivery === delivery.mode &&
               (delivery.resource === "message" ||
@@ -2537,8 +2568,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           at: request.at,
           text: stored.body,
         });
-        if (write === undefined || !(await write(session, verified))) {
-          throw new Error("the controller could not store the Dispatch request");
+        try {
+          if (write === undefined || !(await write(session, verified))) {
+            throw new Error("the controller could not store the Dispatch request");
+          }
+        } catch (error) {
+          retryCapture(error);
+          return;
         }
         if (!addressedSessionOpen()) {
           handing = false;
