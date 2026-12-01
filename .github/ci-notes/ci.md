@@ -775,8 +775,8 @@ envoy's Go build, vet, format, generated-code and migration checks (envoy-go-bui
 format, generated-contract and pmdoc checks, the vet of the module as darwin compiles it,
 the edited-migrations check, and the build and pack of the envoy commands,
 with the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check and cmd/spec-check, whose one
-run this is (envoy-go's unit step leaves them out), the architecture-note check over
+internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report,
+whose one run this is (envoy-go's unit step leaves them out), the architecture-note check over
 this repository's own notes through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec
 through the composite action .github/actions/spec-check. gofmt -l . walks every .go
@@ -826,13 +826,20 @@ credential_argument_test.go's credentialTextFiles lists every file git tracks or
 track, but docs/plans and docs/superpowers, which are dated history, and its
 TestNoTextGivesACredentialAsACommandArgument reads each of them.
 
-## text_checks: The seven copies of shipped texts that readExtract reads
+## text_checks: The ten copies of shipped texts that readExtract reads
 
-The seven copies of shipped texts that readExtract (waiting_line_texts_test.go)
-reads to hold them to the texts themselves: the waiting line's four, the two way
-backs' (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`) and the troubleshooting page's refusal table's
-(`packages/daemon/internal/textcheck/troubleshooting_refusals_doc_test.go#TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable`), each committed beside the package whose
-own check reads it. They are .txt files, which the module's `'packages/daemon/**/*.go'` in the `text_checks` filter does
+The ten copies of shipped texts that readExtract (waiting_line_texts_test.go)
+reads to hold them to the texts themselves: the waiting line's four; the two upgrade
+way backs' (`packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheWayBackExtractIsTheGuidesWayBackBlock` and
+`packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock`, through
+`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`); the two way backs of the store,
+the plan-needs way back's (`packages/daemon/internal/textcheck/plan_needs_way_back_doc_test.go#TestThePlanNeedsWayBackExtractIsTheGuidesWayBackBlock`,
+through the same assertTheExtractIsTheGuidesBlock) and the step-variant way back's
+(`packages/daemon/internal/textcheck/step_variant_way_back_doc_test.go#TestTheStepVariantWayBackExtractIsTheGuidesBlock`, through
+`packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`); the troubleshooting page's refusal table's
+(`packages/daemon/internal/textcheck/troubleshooting_refusals_doc_test.go#TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable`); and the one of docs/kubernetes.md's regions
+(`packages/daemon/internal/textcheck/kubernetes_doc_extracts_test.go#TestTheKubernetesDocExtractsAreTheGuidesOwnLines`), each committed beside
+the package whose own check reads it. They are .txt files, which the module's `'packages/daemon/**/*.go'` in the `text_checks` filter does
 not match.
 
 ## dispatch_memory: `go test -tags memory ./cmd/dispatch`. memory_profile_test.go
@@ -3298,10 +3305,11 @@ envoy's Go build, vet, format, generated-code and migration checks: the Go forma
 two generated-code checks, the vet of the module as darwin compiles it, the check that no
 migration a database may have run is edited, and the build and pack of the envoy commands. It
 also runs the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check and cmd/spec-check, whose one run this is
-(envoy-go's unit step leaves them out), the architecture-note check over this repository's own
-.dispatch/architecture through the composite action .github/actions/architecture-check, and the
-spec-file check over its .dispatch/spec through the composite action .github/actions/spec-check,
+internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report, whose
+one run this is (envoy-go's unit step leaves them out), the architecture-note check over this
+repository's own .dispatch/architecture through the composite action
+.github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
+composite action .github/actions/spec-check,
 both of which other repositories can call. These come back on every push; the slow half, the
 envoy-go job (the module's unit tests, the container-backed NATS matrix and the integration
 suite), and the script tests, envoy-go-checks, are slow suites
