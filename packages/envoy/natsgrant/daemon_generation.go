@@ -2,7 +2,10 @@ package natsgrant
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/consumernames"
 )
 
 // A Legion daemon on fresh consumer names gives each creation of each of its durable consumers a
@@ -15,28 +18,30 @@ import (
 // names a generation may belong to is the held scope's own table of the daemon's consumers
 // (newHeldScope), so this file reads no project or kind.
 
-// daemonGeneration is a generation as a connection's name carries it: the NUID form, the 22
-// letters and digits nuid.Next writes, and nothing else.
-var daemonGeneration = regexp.MustCompile(`^[A-Za-z0-9]{22}$`)
+// daemonGeneration is a generation as a connection's name carries it: a consumernames.FreshName
+// suffix, consumernames.FreshSuffixLength letters and digits, and nothing else.
+var daemonGeneration = regexp.MustCompile("^[0-9A-Za-z]{" + strconv.Itoa(consumernames.FreshSuffixLength) + "}$")
 
 // DaemonGenerationConnection is the name of the connection a daemon makes every call on physical
-// on: for a fresh name <name>~<generation>, cut at its last '~', <name>/<generation>. A fixed
-// name holds no '~' and is no generation, so the connection of a fixed name is the name itself.
+// on: for a fresh name <name>~<generation>, cut at its last '~' (consumernames.LogicalOf),
+// <name>/<generation>. A fixed name holds no '~' and is no generation, so the connection of a
+// fixed name is the name itself.
 func DaemonGenerationConnection(physical string) string {
-	i := strings.LastIndex(physical, "~")
-	if i < 0 {
+	name := consumernames.LogicalOf(physical)
+	if name == physical {
 		return physical
 	}
-	return physical[:i] + "/" + physical[i+1:]
+	return name + "/" + physical[len(name)+1:]
 }
 
-// generationOf is the fresh name of name that connection is named for, name~<generation>, and
-// false for a connection that is no generation of name: it must be exactly name, '/', and a
-// generation in NUID form.
-func generationOf(name, connection string) (string, bool) {
-	generation, ok := strings.CutPrefix(connection, name+"/")
-	if !ok || !daemonGeneration.MatchString(generation) {
-		return "", false
+// generationOf cuts connection at its last '/' into the name before it and the generation after
+// it, and is false for a connection that holds no '/' or whose part after the last one is no
+// consumernames.FreshName suffix. A generation holds no '/', so a connection is a generation of a
+// name exactly when it is that name, '/', and a generation.
+func generationOf(connection string) (name, generation string, ok bool) {
+	i := strings.LastIndexByte(connection, '/')
+	if i < 0 || !daemonGeneration.MatchString(connection[i+1:]) {
+		return "", "", false
 	}
-	return name + "~" + generation, true
+	return connection[:i], connection[i+1:], true
 }

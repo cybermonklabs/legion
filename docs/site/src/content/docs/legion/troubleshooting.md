@@ -2767,7 +2767,7 @@ notice comes once per handoff commit, from whichever read finds it first.
   the check: upgrade it. None of these leaves the repository out or stops the daemon.
 - **`intake: a missing durable consumer is created at the last message it applied`** (an info line
   with `consumer` and `start`), on the fixed names, the default. One of the daemon's durable
-  consumers was gone when the daemon opened it, at boot or when the project's repositories changed
+  consumers was gone when the daemon opened it, at boot or at Run's retry of a private consumer
   (deleted by hand, or its stream recreated), and the daemon created it again starting at the
   stream time of the last message it applied, so the messages published while it was missing are
   delivered; the one at `start`, applied already, is dropped as a duplicate. Nothing to do. A

@@ -657,8 +657,9 @@ func TestEachFreshProbeDialsAConnectionOfItsOwnAndClosesIt(t *testing.T) {
 		}
 	}
 	probeDials := func(dials []dialled, project string) []dialled {
+		probes := fixedProbeNames(project)
 		return slices.DeleteFunc(dials, func(d dialled) bool {
-			return !slices.ContainsFunc(fixedProbeNames(project), func(probe string) bool { return strings.HasPrefix(d.name, probe+"/") })
+			return !slices.ContainsFunc(probes, func(probe string) bool { return strings.HasPrefix(d.name, probe+"/") })
 		})
 	}
 	t.Run("control: fixed probes dial nothing", func(t *testing.T) {
@@ -675,9 +676,10 @@ func TestEachFreshProbeDialsAConnectionOfItsOwnAndClosesIt(t *testing.T) {
 		if got := dials(); len(got) != 0 {
 			t.Fatalf("the fixed names dialled %v, want nothing", got)
 		}
+		created := calls.created(t)
 		for _, probe := range fixedProbeNames(spec.Project) {
-			if !slices.Contains(calls.created(t), probe) {
-				t.Fatalf("the fixed names' reading created %v, want the probe %s among them", calls.created(t), probe)
+			if !slices.Contains(created, probe) {
+				t.Fatalf("the fixed names' reading created %v, want the probe %s among them", created, probe)
 			}
 		}
 	})

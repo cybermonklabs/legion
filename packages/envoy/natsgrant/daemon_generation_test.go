@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Generations in NUID form, 22 letters and digits, as a daemon's fresh names carry: the one the
-// connection is named for, and another.
+// Generations that are consumernames.FreshName suffixes, 22 letters and digits, as a daemon's
+// fresh names carry: the one the connection is named for, and another.
 const (
 	ownGeneration   = "RFuDfoOI3HLgXUdIZvZnZx"
 	otherGeneration = "RFuDfoOI3HLgXUdIZvZsCP"
@@ -107,10 +107,10 @@ func TestTheGenerationsCreateIsGrantedOnItsOwnFilterAlone(t *testing.T) {
 }
 
 // A connection name that is no generation of a daemon consumer the scope holds adds nothing: one
-// of a project the scope does not hold, an unknown kind, a generation that is no NUID (a character
-// no consumer name token takes, fewer or more than 22 letters and digits), a fixed name alone, a
-// fresh name, a probe's fixed and fresh names, the probe of a consumer that has none, and another
-// family's connection names.
+// of a project the scope does not hold, an unknown kind, a generation that is no
+// consumernames.FreshName suffix (a character no consumer name token takes, fewer or more than 22
+// letters and digits), a fixed name alone, a fresh name, a probe's fixed and fresh names, the
+// probe of a consumer that has none, and another family's connection names.
 func TestAConnectionNamingNoGenerationOfTheScopeAddsNothing(t *testing.T) {
 	without := heldGrant(t, "PRIV")
 	for _, name := range []string{

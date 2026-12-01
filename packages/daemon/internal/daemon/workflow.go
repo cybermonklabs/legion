@@ -1541,13 +1541,12 @@ func engineHooks(hooks []config.Hook, prompts map[string]string) []workflow.Hook
 // natsauth.WithLastError on both failure paths, never after: WithLastError only looks once the
 // connection reports itself closed, and Close does not clear what the connection last recorded.
 func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc natsConnection) error {
-	serviceToken := nc.credential.Source() == natsauth.SourceServiceToken
 	conn, err := w.dial(cfg, nc, natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision))
 	if err != nil {
 		return fmt.Errorf("connect Envoy NATS: %w", err)
 	}
 	w.conn.Store(conn)
-	w.serviceToken = serviceToken
+	w.serviceToken = nc.credential.Source() == natsauth.SourceServiceToken
 	js, err := jetstream.New(conn)
 	if err != nil {
 		conn.Close()

@@ -545,13 +545,6 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool Pool, spec 
 	if err != nil {
 		return nil, fmt.Errorf("open the intake consumers: %w", err)
 	}
-	// The fixed names open nothing over a converted store, so their boot reads the cutover marker
-	// before any consumer call (refuseConvertedStore).
-	if spec.Names == consumernames.ModeFixed {
-		if err := refuseConvertedStore(ctx, pool, spec.Project); err != nil {
-			return nil, err
-		}
-	}
 	consumers := &Consumers{spec: spec, pool: pool, remade: &remadeFailures{}, sweepEvery: failureSweepEvery,
 		repos: slices.Clone(spec.Repositories)}
 	if spec.Names == consumernames.ModeFresh {
@@ -564,6 +557,11 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool Pool, spec 
 		}
 		consumers.names, consumers.probes = names, &probes{dial: names.dial}
 	} else {
+		// The fixed names open nothing over a converted store, so their boot reads the cutover
+		// marker before any consumer call (refuseConvertedStore).
+		if err := refuseConvertedStore(ctx, pool, spec.Project); err != nil {
+			return nil, err
+		}
 		var probeConn ProbeConn = js.Conn()
 		if spec.ProbeConn != nil {
 			probeConn = spec.ProbeConn

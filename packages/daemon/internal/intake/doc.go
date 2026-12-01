@@ -23,15 +23,16 @@
 //     (fixedNaming.rereadMarker, fixedNaming.watch), and stops once the marker reads `done`: a
 //     converted store must not run the fixed names.
 //   - `fresh`: the table's names are logical names. Each creation of a durable is a physical name
-//     of its own, <logical>~<nuid>, never made twice, carrying the metadata envoy.logical=<logical>,
+//     of its own, <logical>~<id>, never made twice, carrying the metadata envoy.logical=<logical>,
 //     and the logical name's record (pgstore.Store) selects the one the daemon reads
 //     (durable_names.go). Every consumer call is refused until the operator's convert has marked
 //     the family's sentinel `done` and recorded the stream's identity in it. Every call on a
-//     physical name goes on a NATS connection of its own, named <logical>/<nuid>
+//     physical name goes on a NATS connection of its own, named <logical>/<id>
 //     (natsgrant.DaemonGenerationConnection), which the auth service may grant that one consumer;
-//     each probe's create is a name of its own too, <probe>~<nuid>, sent on a connection of its
-//     own, <probe>/<nuid>, closed once the create is answered. A daemon NATS connection keeps no
-//     reconnect buffer (natsauth.Connect), so nothing sent while it is cut is sent after the
+//     each probe's create is a name of its own too, <probe>~<id>, sent on a connection of its
+//     own, <probe>/<id>, closed once the create is answered; each <id> is a fresh suffix
+//     (consumernames.FreshName). A daemon NATS connection keeps no reconnect buffer
+//     (natsauth.Connect), so nothing sent while it is cut is sent after the
 //     reconnect. The daemon reads nothing of the stream for these names and deletes no consumer: a
 //     name it retires is the operator's `envoy-infra consumer-names cleanup` to delete.
 //

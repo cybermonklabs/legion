@@ -216,7 +216,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				t.Logf("observed server refusal: %s", serverLine)
 			})
 
-			t.Run("on fresh names the same grant creates, makes again, reads and acknowledges the daemon's fresh consumers, and the daemon sends no delete", func(t *testing.T) {
+			t.Run("on fresh names the same grant creates, makes again, reads and acknowledges the daemon's fresh consumers, and the daemon deletes none of its own consumers", func(t *testing.T) {
 				grant := natsgrant.Daemon()
 				daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, image.Ref, grant)
 				defer admin.Close()
@@ -271,8 +271,9 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				var published, currents []string
 				for _, row := range table {
 					if row.Holds(issueSubject) || row.Holds(githubSubject) || row.Holds(wakeSubject) {
-						published, currents = append(published, row.Name), append(currents, current(row.Name))
-						awaitWaiting(t, stream, current(row.Name), 1)
+						physical := current(row.Name)
+						published, currents = append(published, row.Name), append(currents, physical)
+						awaitWaiting(t, stream, physical, 1)
 					}
 				}
 				requireDaemonGrantLag(t, restarted.consumers.Lag(t.Context()), table, published)

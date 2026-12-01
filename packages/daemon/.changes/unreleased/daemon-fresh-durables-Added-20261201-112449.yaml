@@ -14,7 +14,7 @@ body: |-
     marked the project's store `done`, and it deletes none of its durables. In fixed mode the daemon
     stops at its boot, and at any later NATS reconnect, once the operator's convert has marked the
     project's store `done`. The boot logs the mode before any NATS connect, and `legion state`
-    reports it as `settings.consumer_names`. `legion start --check-config` refuses any other value.
+    reports it as `settings.consumer_names`. `legion config check` refuses any other value.
     A failed step on a fresh name writes one ERROR line,
     `intake: a durable consumer's physical name could not be settled`. The daemon's NATS
     connections keep no reconnect buffer, the service token's included: a publish made while a

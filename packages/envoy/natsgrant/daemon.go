@@ -183,14 +183,15 @@ const (
 //
 // connection is the name a Legion daemon on fresh consumer names gives the connection it makes
 // every call on one generation on (daemon_generation.go). When it is exactly <name>/<generation>
-// for the name of a consumer of one of the projects' tables and a generation in NUID form, 22
-// letters and digits (DaemonGenerationConnection), the grant holds that one fresh name,
-// <name>~<generation>, as it holds the table's consumers: its create on its consumer's filter, its
-// info, its pull and its acknowledgements, and no probe. When it is exactly <probe>/<generation>
-// for the probe of a Dispatch consumer of those tables, the grant holds the create of
-// <probe>~<generation> on that consumer's filter, and no other call on it. Any other name adds
-// nothing: "", a fixed name alone, a fresh name, a generation that is no NUID, a name of another
-// project's consumer or of no consumer of the table, and every other client's name.
+// for the name of a consumer of one of the projects' tables and a generation that is a
+// consumernames.FreshName suffix, 22 letters and digits (DaemonGenerationConnection), the grant
+// holds that one fresh name, <name>~<generation>, as it holds the table's consumers: its create on
+// its consumer's filter, its info, its pull and its acknowledgements, and no probe. When it is
+// exactly <probe>/<generation> for the probe of a Dispatch consumer of those tables, the grant
+// holds the create of <probe>~<generation> on that consumer's filter, and no other call on it. Any
+// other name adds nothing: "", a fixed name alone, a fresh name, a generation that is no
+// consumernames.FreshName suffix, a name of another project's consumer or of no consumer of the
+// table, and every other client's name.
 //
 // So every entry that can reach a subject in the private form, and every filter a create names
 // there, begins private.<P>. of one of projects. Refused, naming the entry: a KV bucket's call; a
@@ -271,17 +272,18 @@ func newHeldScope(projects []string, account, connection string) (heldScope, err
 // its consumer's filter, with no probe; a probe's becomes freshProbe. A connection that names no
 // generation of either adds nothing.
 func (h *heldScope) addGeneration(connection string) {
+	name, generation, ok := generationOf(connection)
+	if !ok {
+		return
+	}
 	for _, consumer := range h.consumers {
-		if fresh, ok := generationOf(consumer.Name, connection); ok {
-			h.consumers = append(h.consumers, DaemonConsumer{Name: fresh, Filter: consumer.Filter})
+		if consumer.Name == name {
+			h.consumers = append(h.consumers, DaemonConsumer{Name: name + "~" + generation, Filter: consumer.Filter})
 			return
 		}
-		if consumer.Probe == "" {
-			continue
-		}
-		if fresh, ok := generationOf(consumer.Probe, connection); ok {
+		if consumer.Probe != "" && consumer.Probe == name {
 			h.freshProbe = consumer
-			h.freshProbe.Probe = fresh
+			h.freshProbe.Probe = name + "~" + generation
 			return
 		}
 	}

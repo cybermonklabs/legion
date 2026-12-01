@@ -958,10 +958,10 @@ What each part is for:
   new name at each creation too, `<name>-probe~<id>`. Any other value is refused. Set `fresh` once
   the operator's consumer-names cutover is done: a daemon on `fixed` stops at its start, and at its
   next NATS reconnect, once the cutover has marked its project's store done, and one on `fresh`
-  refuses to open its consumers until then. On `fresh`, each consumer's calls, and each probe's
-  create, go on a NATS connection of its own, `<logical>/<id>`, which presents the daemon's own
-  credential. The boot logs the mode before any NATS connect, and `legion state` reports it as
-  `settings.consumer_names`.
+  refuses to open its consumers until then. On `fresh`, each consumer's calls go on a NATS
+  connection of its own, `<logical>/<id>`, and each probe's create on one named `<name>-probe/<id>`,
+  each presenting the daemon's own credential. The boot logs the mode before any NATS connect, and
+  `legion state` reports it as `settings.consumer_names`.
 
 - **`nats_daemon_service_token_file`** (optional) names the daemon's projected ServiceAccount token.
   The daemon presents the token as user `service` to the [Secrets Broker](/legion/broker/)'s NATS auth service.
