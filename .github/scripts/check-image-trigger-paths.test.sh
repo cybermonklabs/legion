@@ -84,11 +84,12 @@ run_check() {
   set -e
 }
 
-# drop_path <root> <pattern>: removes one path filter line from the workflow.
+# drop_path <root> <pattern> [<workflow>]: removes one path filter line from the workflow, a file of
+# .github/workflows, image.yaml when none is given.
 drop_path() {
-  local root=$1 pattern=$2
-  grep -vF -- "- \"$pattern\"" "$root/.github/workflows/image.yaml" > "$root/tmp.yaml"
-  mv "$root/tmp.yaml" "$root/.github/workflows/image.yaml"
+  local root=$1 pattern=$2 file="$1/.github/workflows/${3:-image.yaml}"
+  grep -vF -- "- \"$pattern\"" "$file" > "$root/tmp.yaml"
+  mv "$root/tmp.yaml" "$file"
 }
 
 echo "case: every input is covered"
@@ -2519,8 +2520,7 @@ check "checks the called build against the caller's push" \
 echo "case: through that call, a caller's push that leaves an input out is refused"
 root=$(fixture results-call-main-uncovered)
 results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
-grep -vF -- '- "docker/**"' "$root/.github/workflows/ci-results-push.yaml" > "$root/tmp.yaml"
-mv "$root/tmp.yaml" "$root/.github/workflows/ci-results-push.yaml"
+drop_path "$root" "docker/**" ci-results-push.yaml
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "  naming the caller's push paths and the input" \

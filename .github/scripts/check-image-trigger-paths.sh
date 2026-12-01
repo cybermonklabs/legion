@@ -29,15 +29,19 @@
 #     of the job creates, and one whose `<rest>` names no action of this tree. That typo is
 #     what the refusal exists to catch. A job-level `uses:` must be a `./.github/workflows/`
 #     call, which triggers_for traces. One call by this repository's own name is read as the
-#     local call it stands for (called_workflow): .github/workflows/ci-results-push.yaml's job
-#     calling exactly cybermonklabs/legion/.github/workflows/ci-results.yaml@main is read as a
-#     call of ./.github/workflows/ci-results.yaml, whose jobs this check reads as those of any
-#     workflow here, and whose triggers it traces through that caller. The secrets broker
-#     takes a result only from a run whose job_workflow_ref names that file at the default
-#     branch, so the call names main and not the local path, and rule 27 (p) of
-#     check-ci-filters.sh holds it exactly; this tree's copy of the file stands in for main's,
-#     which this check reads on main. The same text in another file, and another file or
-#     another ref in that one, is refused as any call outside this repository is.
+#     local call it stands for by the two readers that ask called_workflow: the scan of every
+#     job, which refuses a call outside this repository, and calling_jobs, through which
+#     triggers_for and unready_triggers trace a called file's triggers to its callers. To them
+#     .github/workflows/ci-results-push.yaml's job calling exactly
+#     cybermonklabs/legion/.github/workflows/ci-results.yaml@main is a call of
+#     ./.github/workflows/ci-results.yaml: the scan does not refuse it, and that file's
+#     triggers are traced through that caller. local_call, builds_only's reader of a call,
+#     reads the `uses:` text itself, so builds_only does not follow this one. Dispatch takes a
+#     push run only where its referenced workflows name that file at `refs/heads/main`, so the
+#     call names main and not the local path, and rule 27 (p) of check-ci-filters.sh holds it
+#     exactly; this tree's copy of the file stands in for main's, which this check reads on
+#     main. The same text in another file, and another file or another ref in that one, is
+#     refused as any call outside this repository is.
 #   * The build action's `with:` keys are an ALLOWLIST (BUILD_ACTION_INPUTS). A key this check
 #     has not read may name another tree the build receives — `build-contexts`, `secret-files`
 #     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
@@ -762,7 +766,6 @@ NON_BUILDING_ACTIONS = {
     "github/codeql-action/init",
     "github/codeql-action/upload-sarif",
     "oven-sh/setup-bun",
-    "tailscale/github-action",
 }
 # `docker/build-push-action` inputs this check has read and found to add no build input, so a
 # build using only these is fully described by its `context` and `file`. `build-contexts` is
@@ -1345,7 +1348,6 @@ def called_workflow(caller: Path, job: dict) -> str:
     call of MAIN_CALL from MAIN_CALL_FILE, compared exactly, and the `uses:` text otherwise."""
     called = str(job.get("uses", ""))
     return MAIN_CALLED if caller == MAIN_CALL_FILE and called == MAIN_CALL else called
-
 
 
 def calling_jobs(workflow: Path):
