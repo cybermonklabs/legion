@@ -1,0 +1,1457 @@
+/*
+ * How the rows of `e2e/issue-page-views.e2e.ts` open the new issue page on the views seed and
+ * read it: the sizes and pointers the design's part 8 names, the context each row makes, the
+ * controls the rows find by role and name, and the measures they take. The hooks these read
+ * that the page does not draw yet are listed, with the design part that draws each, at the top
+ * of the rows file ("What these rows read").
+ *
+ * It runs at this part's base on `main` and, carried by a patch, at part N's head, so it imports
+ * only what both trees hold. What it needs of part N's inventory helpers (`e2e/page-inventory.ts`,
+ * on N's branch alone) is copied into the inventory section at its end, as N's recorder
+ * (`e2e/record-page-inventory.e2e.ts`) reads a page: Playwright's accessibility snapshot, its
+ * landmarks and controls, each as a role and the name a screen reader announces.
+ */
+
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+} from "@playwright/test";
+
+import { presetPath } from "../web/src/features/issue-page/issue-address";
+import {
+  CONTROL_LABELS,
+  DECISIONS_WORDS,
+  EMPTY_STATE_LINES,
+  NODE_STATE_WORDS,
+  PLAN_WORDS,
+  SPEC_WORDS,
+  VERIFICATION_WORDS,
+} from "../web/src/features/issue-page/page-words";
+import { gotoIssue } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
+import { VIEWS_READER, type ViewsSeed } from "./issue-page-views-seed";
+import { settledState, settledValue } from "./settled";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { asUser } from "./users";
+
+// ---------------------------------------------------------------------------------------------
+// Sizes and pointers.
+
+/** One size of the design's part 8, with the pointer it is read with. */
+export interface ViewSize {
+  readonly height: number;
+  readonly touch: boolean;
+  readonly width: number;
+}
+
+/** A1's four sizes, by touch. */
+export const TOUCH_SIZES: readonly ViewSize[] = [
+  { height: 844, touch: true, width: 390 },
+  { height: 1000, touch: true, width: 900 },
+  { height: 768, touch: true, width: 1024 },
+  { height: 800, touch: true, width: 1280 },
+];
+
+/** A2's three sizes, with a mouse. */
+export const MOUSE_SIZES: readonly ViewSize[] = [
+  { height: 768, touch: false, width: 1024 },
+  { height: 900, touch: false, width: 1440 },
+  { height: 2160, touch: false, width: 3840 },
+];
+
+/** Every size of A1 and A2. */
+export const EVERY_SIZE: readonly ViewSize[] = [...TOUCH_SIZES, ...MOUSE_SIZES];
+
+export const PHONE: ViewSize = { height: 844, touch: true, width: 390 };
+export const DESKTOP: ViewSize = { height: 900, touch: false, width: 1440 };
+export const LANDSCAPE_TABLET: ViewSize = { height: 768, touch: false, width: 1024 };
+
+/** A size as a failure names it: `390×844 by touch`. */
+export function sizeName(size: ViewSize): string {
+  return `${size.width}×${size.height} ${size.touch ? "by touch" : "with a mouse"}`;
+}
+
+/** The views the design's part 5 draws, by the view row's token for each. */
+export const VIEWS = ["conversation", "spec", "verification", "plan", "decisions"] as const;
+export type View = (typeof VIEWS)[number];
+
+// ---------------------------------------------------------------------------------------------
+// The context every row makes.
+
+/** The results read the seventh state is made in (the seed's head says why). */
+const RESULTS_ROUTE = "**/api/v1/issues/*/results";
+
+/**
+ * A context of the reader's at `size`, with the new page turned on (`withIssuePage`), a touch
+ * screen where the size is read by touch (`hasTouch`, `isMobile`), and the seed's seventh check
+ * state: its results answer with no `pass_stands` for the seed's unreadable check, which is how
+ * a page meets a server that does not send it. The row's first assertion is the pointer the
+ * page sees, `(any-pointer: coarse)` true by touch and false with a mouse, so a size read with
+ * the wrong pointer fails there and not at a height. The context is closed when `body` returns.
+ */
+export async function withViews(
+  browser: Browser,
+  seed: ViewsSeed,
+  size: ViewSize,
+  body: (page: Page, context: BrowserContext) => Promise<void>,
+  reader: string = VIEWS_READER
+): Promise<void> {
+  const viewport = { height: size.height, width: size.width };
+  const context = await asUser(
+    browser,
+    reader,
+    size.touch ? { hasTouch: true, isMobile: true, viewport } : { viewport }
+  );
+  try {
+    await withIssuePage(context, reader);
+    const own = `/api/v1/issues/${seed.key}/results`;
+    await context.route(RESULTS_ROUTE, async (route) => {
+      if (new URL(route.request().url()).pathname !== own) {
+        await route.fallback();
+        return;
+      }
+      const answer = await route.fetch();
+      // The results answer as the server sends it, of which this handler reads two fields.
+      const read: { checks?: { block_id: string; pass_stands?: unknown }[] } = await answer.json();
+      for (const check of read.checks ?? []) {
+        if (check.block_id === seed.unreadable.block) delete check.pass_stands;
+      }
+      await route.fulfill({ json: read, response: answer });
+    });
+    const page = await context.newPage();
+    expect(
+      await page.evaluate(() => window.matchMedia("(any-pointer: coarse)").matches),
+      `the page at ${sizeName(size)} reads (any-pointer: coarse) ${size.touch ? "false" : "true"}`
+    ).toBe(size.touch);
+    await body(page, context);
+  } finally {
+    await context.close();
+  }
+}
+
+/** Opens `view` of issue `key` (the seed's parent where none is named) and waits until the
+ *  page's reads have gone quiet, so what the row reads next is the whole seed drawn. `search` is
+ *  the address's query, `?state=unreadable` or `?comment=<id>`. */
+export async function openView(
+  page: Page,
+  seed: ViewsSeed,
+  view: View,
+  options: { readonly key?: string; readonly search?: string } = {}
+): Promise<void> {
+  const traffic = watchApiRequests(page);
+  await gotoIssue(page, `${presetPath(options.key ?? seed.key, view)}${options.search ?? ""}`);
+  await expectLoadSettled(traffic);
+}
+
+/** Waits until the page's reads have gone quiet after an act. */
+export async function settleAfter(page: Page, act: () => Promise<void>): Promise<void> {
+  const traffic = watchApiRequests(page);
+  await act();
+  await expectLoadSettled(traffic);
+}
+
+/** Scrolls the document so `top` of it stands at the top of the screen, as a reader's scroll
+ *  does, and waits two frames for what sticks to follow. */
+export async function scrollDocumentTo(page: Page, top: number): Promise<void> {
+  await page.evaluate(async (y) => {
+    window.scrollTo(0, y);
+    for (let frame = 0; frame < 2; frame += 1) {
+      const drawn = Promise.withResolvers<void>();
+      requestAnimationFrame(() => drawn.resolve());
+      await drawn.promise;
+    }
+  }, top);
+}
+
+/** The document's height less the screen's: how far down it scrolls. */
+export function scrollRoom(page: Page): Promise<number> {
+  return settledValue("how far the document scrolls", () =>
+    page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)
+  );
+}
+
+/** Scrolls the document so row `id` stands just under what sticks at the top of the screen. */
+export async function scrollRowToTop(page: Page, id: string): Promise<void> {
+  await expect(rowOf(page, id), `the page draws no row of ${id}`).toHaveCount(1);
+  await page.evaluate(
+    async ({ id, sticky }) => {
+      const row = document.querySelector(`[data-node-row][data-node-id="${CSS.escape(id)}"]`);
+      if (row === null) return;
+      const band = [...document.querySelectorAll(sticky)].reduce(
+        (bottom, element) => Math.max(bottom, element.getBoundingClientRect().bottom),
+        0
+      );
+      window.scrollBy(0, row.getBoundingClientRect().top - band);
+      for (let frame = 0; frame < 2; frame += 1) {
+        const drawn = Promise.withResolvers<void>();
+        requestAnimationFrame(() => drawn.resolve());
+        await drawn.promise;
+      }
+    },
+    { id, sticky: "[data-filter-row]" }
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the rows find by role and name, and the hooks they read.
+
+/** The view row, at the top of the screen at every width. */
+export function viewRow(page: Page): Locator {
+  return page.locator("[data-issue-page] [data-filter-row]");
+}
+
+/** The Outline control: a button named "Outline", the view row's first control (part 3.1). */
+export function outlineControl(page: Page): Locator {
+  return viewRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.outline });
+}
+
+/** The view row's one Filter control (part 5): "Filter", "Filter · Failed", or in its icon form
+ *  "Filter: Could not read". */
+export function filterControl(page: Page): Locator {
+  return viewRow(page).getByRole("button", { name: /^Filter(?: · .+|: .+)?$/ });
+}
+
+/** Every Filter control the page draws, the view row's and any other. */
+export function everyFilterControl(page: Page): Locator {
+  return page
+    .locator("[data-issue-page]")
+    .getByRole("button", { name: /^Filter(?: · .+|: .+)?$/ })
+    .or(page.locator("[data-issue-page]").getByRole("searchbox", { exact: true, name: "Filter" }));
+}
+
+/** The Filter control's menu: a dialog named "Filter" (part 5). */
+export function filterMenu(page: Page): Locator {
+  return page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.filter });
+}
+
+/** The menu's words box, today's `?q=` filter (b.1 #8). */
+export function wordsBox(page: Page): Locator {
+  return filterMenu(page).getByRole("searchbox", { exact: true, name: CONTROL_LABELS.filter });
+}
+
+/** One state of the Filter menu, a radio named by the state's word and then its count. */
+export function stateChoice(page: Page, word: string): Locator {
+  return filterMenu(page).getByRole("radio", { name: new RegExp(`^${escaped(word)}(?: |$)`) });
+}
+
+/** The Contents pane, from 1024 px beside every view where it stands (part 3). */
+export function pane(page: Page): Locator {
+  return page.getByTestId("issue-contents");
+}
+
+/** The Outline sheet, below 1024 px and wherever the pane gave way or is hidden (part 3). */
+export function sheet(page: Page): Locator {
+  return page.getByTestId("issue-outline-sheet");
+}
+
+/** A section's heading line in the pane or the sheet, which folds and opens it (part 3.2). */
+export function sectionHeading(scope: Locator, name: string): Locator {
+  return scope.getByRole("button", { exact: true, name });
+}
+
+/** The words of the section headings the design names (part 3.2): In short, the index of each
+ *  view that has one, and Contents. */
+export const SECTIONS = {
+  contents: CONTROL_LABELS.contents,
+  in_short: CONTROL_LABELS.in_short,
+  index: { decisions: "Parts", spec: "Statements", verification: "Checks" },
+} as const;
+
+/** Hide, in the pane's head (part 3). */
+export function hideControl(page: Page): Locator {
+  return pane(page).getByRole("button", { exact: true, name: "Hide" });
+}
+
+/** The three sentences and two rows of root R8, wherever the page draws them. */
+export function inShort(page: Page): Locator {
+  return page.getByTestId("issue-three-things");
+}
+
+/** The row of node `id`, in the outline or a view. */
+export function rowOf(page: Page, id: string): Locator {
+  return page.locator(`[data-issue-page] [data-node-row][data-node-id="${cssValue(id)}"]`);
+}
+
+/** The Contents entry of node `id`, and the index entry of group `id`. */
+export function contentsEntry(scope: Locator, id: string): Locator {
+  return scope.locator(`[data-contents-entry="${cssValue(id)}"]`);
+}
+
+export function indexEntry(scope: Locator, id: string): Locator {
+  return scope.locator(`[data-index-entry="${cssValue(id)}"]`);
+}
+
+/** The heading line of group `id` (part 5), and the group itself. */
+export function headingLine(page: Page, id: string): Locator {
+  return page.locator(`[data-issue-page] [data-heading-line="${cssValue(id)}"]`);
+}
+
+export function group(page: Page, id: string): Locator {
+  return page.locator(`[data-issue-page] [data-group="${cssValue(id)}"]`);
+}
+
+/** Each view's header (part 5). */
+export function viewHeader(page: Page): Locator {
+  return page.locator("[data-issue-page] [data-view-header]");
+}
+
+/** The group id of the checks that serve no statement (part 5.3). */
+export const NO_STATEMENT_GROUP = "no-statement";
+
+/** `value` as a CSS attribute value inside double quotes. */
+export function cssValue(value: string): string {
+  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+}
+
+/** `words` as a regular expression matching them literally. */
+export function escaped(words: string): string {
+  return words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** The words the design's states are named by in the Filter menu (parts 5.2, 5.3). */
+export const STATE_WORDS = {
+  spec: [
+    VERIFICATION_WORDS.states.met,
+    VERIFICATION_WORDS.states.not_met,
+    VERIFICATION_WORDS.states.unknown,
+    "No check",
+  ],
+  verification: [
+    ...Object.values(NODE_STATE_WORDS.check),
+    VERIFICATION_WORDS.states.met,
+    VERIFICATION_WORDS.states.not_met,
+    VERIFICATION_WORDS.states.unknown,
+  ],
+} as const;
+
+// ---------------------------------------------------------------------------------------------
+// Measures.
+
+/** The parts of the page a row of A1 and A2 reads the controls of: the views' own page, less
+ *  the header and Details, and every menu and dialog these open, which the page draws over it. */
+export const CONTROL_REGIONS = [
+  "[data-issue-page]",
+  '[role="menu"]',
+  '[role="dialog"]',
+  '[role="listbox"]',
+] as const;
+
+/** A line of a list that is its own target (part 4's fourth row): a Contents or index entry, a
+ *  menu item, a state of the Filter menu, and a row of Plan's chart. */
+const LIST_LINES =
+  '[data-contents-entry], [data-index-entry], [role="menuitem"], [role="menuitemradio"], ' +
+  '[role="menuitemcheckbox"], [role="option"], [role="dialog"] [role="radio"], ' +
+  "[data-plan-chart] [data-node-row]";
+
+/** Part 4's first row, found by role: a button, a chip, a toggle and a menu's control, and the
+ *  Outline control, Hide, Close and a section's heading, which are buttons. */
+const FIRST_ROW_CONTROLS =
+  'button, [role="button"], [role="switch"], [role="checkbox"], [role="combobox"], ' +
+  '[role="tab"], [data-node-chip]';
+
+/** What is no part of the views: the header, which INFRA-6758 draws, and Details. */
+const OUTSIDE_THE_VIEWS =
+  '[data-issue-header], [data-testid="desktop-margin-shell"], [data-details]';
+
+/** One control of part 4's first row, as A1 and A2 read it. */
+export interface ControlTarget {
+  /** The control as a failure names it: its role, its name and the part of the page it is in. */
+  readonly control: string;
+  /** Its drawn box's height, by `getBoundingClientRect`. */
+  readonly height: number;
+  /** Each corner of the 44 px square centred on it, 1 px inside, at which `elementFromPoint`
+   *  answered neither the control nor a node inside it. */
+  readonly missed: readonly string[];
+}
+
+/**
+ * Every control of part 4's first row the page draws now, in the parts `CONTROL_REGIONS` names,
+ * each brought to the middle of the screen and measured there: its drawn box, and
+ * `elementFromPoint` at the four corners of the 44 px square centred on it, 1 px inside. A line
+ * of a list, and a control inside one, is read by `listLines` instead.
+ */
+export function controlTargets(page: Page): Promise<ControlTarget[]> {
+  return page.evaluate(
+    ({ controls, lists, outside, regions }) => {
+      const seen = new Set<Element>();
+      const found: { control: string; height: number; missed: string[] }[] = [];
+      const words = (element: Element) =>
+        (element.getAttribute("aria-label") ?? element.textContent ?? "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 60);
+      for (const region of regions) {
+        for (const scope of document.querySelectorAll(region)) {
+          for (const control of scope.querySelectorAll<HTMLElement>(controls)) {
+            if (seen.has(control)) continue;
+            seen.add(control);
+            if (control.closest(outside) !== null || control.closest(lists) !== null) continue;
+            if (!control.checkVisibility({ visibilityProperty: true })) continue;
+            control.scrollIntoView({ block: "center", inline: "center" });
+            const box = control.getBoundingClientRect();
+            if (box.width === 0 || box.height === 0) continue;
+            const x = box.left + box.width / 2;
+            const y = box.top + box.height / 2;
+            const corners: [string, number, number][] = [
+              ["top left", x - 21, y - 21],
+              ["top right", x + 21, y - 21],
+              ["bottom left", x - 21, y + 21],
+              ["bottom right", x + 21, y + 21],
+            ];
+            const missed = corners
+              .filter(([, cx, cy]) => {
+                const hit = document.elementFromPoint(cx, cy);
+                return hit === null || !(hit === control || control.contains(hit));
+              })
+              .map(([corner]) => corner);
+            const role = control.getAttribute("role") ?? control.tagName.toLowerCase();
+            found.push({
+              control: `${role} "${words(control)}" in ${region}`,
+              height: Math.round(box.height * 10) / 10,
+              missed,
+            });
+          }
+        }
+      }
+      return found;
+    },
+    {
+      controls: FIRST_ROW_CONTROLS,
+      lists: LIST_LINES,
+      outside: OUTSIDE_THE_VIEWS,
+      regions: [...CONTROL_REGIONS],
+    }
+  );
+}
+
+/** One line of a list that is its own target, by its drawn height. */
+export interface ListLine {
+  readonly height: number;
+  readonly line: string;
+}
+
+/** Every line of a list the page draws now (`LIST_LINES`), each brought on screen and measured. */
+export function listLines(page: Page): Promise<ListLine[]> {
+  return page.evaluate(
+    ({ lists, outside }) =>
+      [...document.querySelectorAll<HTMLElement>(lists)]
+        .filter(
+          (line) =>
+            line.closest(outside) === null && line.checkVisibility({ visibilityProperty: true })
+        )
+        .map((line) => {
+          line.scrollIntoView({ block: "center" });
+          const box = line.getBoundingClientRect();
+          const words = (line.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+          return { height: Math.round(box.height * 10) / 10, line: `"${words}"` };
+        }),
+    { lists: LIST_LINES, outside: OUTSIDE_THE_VIEWS }
+  );
+}
+
+/** What one scroller of the pane or the sheet is, for A3: every element of `scope`, `scope`
+ *  itself included, that scrolls on its own, and whether it holds the head's control
+ *  (`headName`, Close or Hide). */
+export function scrollersOf(
+  scope: Locator,
+  headName: string
+): Promise<{ readonly holdsHead: boolean; readonly scroller: string }[]> {
+  return settledValue("the scrollers of the pane or the sheet", () =>
+    scope.evaluate((root, head) => {
+      const all = [root, ...root.querySelectorAll<HTMLElement>("*")];
+      return all
+        .filter((element) => {
+          const overflow = getComputedStyle(element).overflowY;
+          return (
+            (overflow === "auto" || overflow === "scroll") &&
+            element.scrollHeight > element.clientHeight + 1
+          );
+        })
+        .map((element) => ({
+          holdsHead: [...element.querySelectorAll("button")].some(
+            (button) =>
+              (button.getAttribute("aria-label") ?? button.textContent ?? "").trim() === head
+          ),
+          scroller: `${element.tagName.toLowerCase()}${element.getAttribute("data-testid") === null ? "" : `[data-testid="${element.getAttribute("data-testid")}"]`} of ${element.scrollHeight} px in ${element.clientHeight} px`,
+        }));
+    }, headName)
+  );
+}
+
+/** The entries of `scope` a reader sees whole now: a Contents entry or an index entry whose top,
+ *  middle and bottom `elementFromPoint` answers inside it, so nothing stuck over it and no edge
+ *  of a scroller cuts it; and the entry the current mark stands on (`aria-selected`). */
+export interface ShownEntries {
+  readonly current: string | null;
+  readonly shown: readonly string[];
+}
+
+export function shownEntries(scope: Locator): Promise<ShownEntries> {
+  return settledValue("the entries the pane or the sheet shows", () =>
+    scope.evaluate((root) => {
+      const entries = [
+        ...root.querySelectorAll<HTMLElement>("[data-contents-entry], [data-index-entry]"),
+      ];
+      const idOf = (entry: Element) =>
+        entry.getAttribute("data-contents-entry") ?? entry.getAttribute("data-index-entry") ?? "";
+      const whole = (entry: HTMLElement) => {
+        const box = entry.getBoundingClientRect();
+        if (box.height === 0 || box.top < 0 || box.bottom > window.innerHeight) return false;
+        const x = box.left + Math.min(box.width / 2, 24);
+        return [box.top + 1, box.top + box.height / 2, box.bottom - 1].every((y) => {
+          const hit = document.elementFromPoint(x, y);
+          return hit !== null && entry.contains(hit);
+        });
+      };
+      const current = entries.find((entry) => entry.getAttribute("aria-selected") === "true");
+      return {
+        current: current === undefined ? null : idOf(current),
+        shown: entries.filter(whole).map(idOf),
+      };
+    })
+  );
+}
+
+/** What stays at the top of the screen and the box at its foot, in px, where the page stands now:
+ *  every element stuck at its `top` (or fixed in the screen's upper half) at least 40 % of the
+ *  screen wide, and the element stuck at the screen's foot that holds the box to write in. */
+export interface StuckBands {
+  readonly foot: number;
+  readonly height: number;
+  readonly top: number;
+}
+
+export function stuckBands(page: Page): Promise<StuckBands> {
+  return settledValue("what stays at the top and the foot of the screen", () =>
+    page.evaluate(() => {
+      const height = window.innerHeight;
+      let top = 0;
+      let footTop = height;
+      for (const element of document.querySelectorAll<HTMLElement>("body *")) {
+        const style = getComputedStyle(element);
+        if (style.position !== "sticky" && style.position !== "fixed") continue;
+        if (!element.checkVisibility({ visibilityProperty: true })) continue;
+        const box = element.getBoundingClientRect();
+        if (box.width < window.innerWidth * 0.4 || box.height === 0 || box.height >= height)
+          continue;
+        const offsetTop = Number.parseFloat(style.top);
+        const offsetBottom = Number.parseFloat(style.bottom);
+        const atTop =
+          box.top < height / 2 &&
+          (style.position === "fixed" ||
+            (!Number.isNaN(offsetTop) && Math.abs(box.top - offsetTop) <= 1));
+        const atFoot =
+          box.top >= height / 2 &&
+          (style.position === "fixed" ||
+            (!Number.isNaN(offsetBottom) && Math.abs(height - box.bottom - offsetBottom) <= 1)) &&
+          element.querySelector('textarea, input, [contenteditable="true"]') !== null;
+        if (atTop) top = Math.max(top, box.bottom);
+        if (atFoot) footTop = Math.min(footTop, box.top);
+      }
+      return { foot: Math.round(height - footTop), height, top: Math.round(top) };
+    })
+  );
+}
+
+/** The view row as it is drawn (root R2, R18): its controls' names left to right, how many lines
+ *  they stand on, how far they run past its right edge, and each control whose words are cut.
+ *  A control in a menu, a dialog or a part kept shut is no control of the row's. */
+export interface ViewRowReading {
+  readonly controls: readonly string[];
+  readonly cut: readonly string[];
+  readonly lines: number;
+  readonly overflow: number;
+}
+
+export function viewRowReading(page: Page): Promise<ViewRowReading> {
+  return settledValue("the view row", () =>
+    viewRow(page).evaluate((row) => {
+      const controls = [...row.querySelectorAll<HTMLElement>("button, input, select, a")]
+        .filter(
+          (control) =>
+            control.checkVisibility({ visibilityProperty: true }) &&
+            control.closest('[role="menu"], [role="dialog"], [hidden]') === null &&
+            control.getAttribute("type") !== "file"
+        )
+        .map((control) => {
+          const heard = control.cloneNode(true) as HTMLElement;
+          for (const hidden of heard.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
+          const name = (control.getAttribute("aria-label") ?? heard.textContent ?? "")
+            .replace(/\s+/g, " ")
+            .trim();
+          const cut = [control, ...control.querySelectorAll<HTMLElement>("*")].some(
+            (part) =>
+              getComputedStyle(part).overflowX !== "visible" &&
+              part.scrollWidth > part.clientWidth + 1
+          );
+          return { box: control.getBoundingClientRect(), cut, name };
+        })
+        .sort((a, b) => a.box.left - b.box.left);
+      let lines = 0;
+      let lineBottom = Number.NEGATIVE_INFINITY;
+      for (const { box } of [...controls].sort((a, b) => a.box.top - b.box.top)) {
+        if (box.top >= lineBottom - 1) lines += 1;
+        lineBottom = Math.max(lineBottom, box.bottom);
+      }
+      const edge = row.getBoundingClientRect();
+      return {
+        controls: controls.map((control) => control.name),
+        cut: controls.filter((control) => control.cut).map((control) => control.name),
+        lines,
+        overflow: Math.max(0, ...controls.map((control) => control.box.right - edge.right)),
+      };
+    })
+  );
+}
+
+/** How far the page scrolls sideways: its scroll width less the window's width (root R18). */
+export function sidewaysRoom(page: Page): Promise<number> {
+  return settledValue("how far the page scrolls sideways", () =>
+    page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+  );
+}
+
+/** The ids of the statements and checks a view draws, in the order it draws them (A10). */
+export function drawnStatementsAndChecks(page: Page): Promise<string[]> {
+  return settledValue("the statements and checks the view draws", () =>
+    page.evaluate(() =>
+      [
+        ...document.querySelectorAll(
+          '[data-issue-page] [data-node-row][data-node-type="requirement"], [data-issue-page] [data-node-row][data-node-type="check"]'
+        ),
+      ]
+        .filter((row) => row.closest('[data-testid="issue-contents"]') === null)
+        .map((row) => row.getAttribute("data-node-id") ?? "")
+    )
+  );
+}
+
+/** The heading line under the view row now (part 5), and the group whose rows are at the top of
+ *  the column: the group around the first row below what sticks at the top, or for Conversation
+ *  the first-level row it stands under, or the row itself for a statement or a step. */
+export interface HeadingReading {
+  readonly expected: string | null;
+  readonly stuck: readonly { readonly id: string; readonly text: string }[];
+}
+
+export function headingReading(page: Page, view: View): Promise<HeadingReading> {
+  return settledValue(`the heading line of ${view}`, () =>
+    page.evaluate((view) => {
+      const row = document.querySelector("[data-issue-page] [data-filter-row]");
+      const rowBottom = row?.getBoundingClientRect().bottom ?? 0;
+      const lines = [
+        ...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-heading-line]"),
+      ];
+      const stuck = lines
+        .filter((line) => {
+          const box = line.getBoundingClientRect();
+          return line.checkVisibility() && box.height > 0 && Math.abs(box.top - rowBottom) <= 1;
+        })
+        .map((line) => ({
+          bottom: line.getBoundingClientRect().bottom,
+          id: line.getAttribute("data-heading-line") ?? "",
+          text: (line.textContent ?? "").replace(/\s+/g, " ").trim(),
+        }));
+      const band = Math.max(rowBottom, ...stuck.map((line) => line.bottom));
+      const rows = [
+        ...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-node-row]"),
+      ].filter(
+        (one) => one.closest('[data-testid="issue-contents"], [data-heading-line]') === null
+      );
+      const at = rows.findIndex((one) => one.getBoundingClientRect().bottom > band + 1);
+      const top = rows[at];
+      let expected: string | null = null;
+      if (top !== undefined) {
+        const grouped = top.closest("[data-group]")?.getAttribute("data-group") ?? null;
+        if (grouped !== null) expected = grouped;
+        else if (view === "conversation") {
+          for (let index = at; index >= 0; index -= 1) {
+            if (rows[index]?.getAttribute("aria-level") === "1") {
+              expected = rows[index]?.getAttribute("data-node-id") ?? null;
+              break;
+            }
+          }
+        } else expected = top.getAttribute("data-node-id");
+      }
+      return { expected, stuck: stuck.map(({ id, text }) => ({ id, text })) };
+    }, view)
+  );
+}
+
+/** Each row of a view's body against the body's column (A8): its left and right edges, its level
+ *  and its top and bottom, in the order the view draws them. */
+export interface RowEdges {
+  readonly bottom: number;
+  readonly column: { readonly left: number; readonly right: number };
+  readonly id: string;
+  /** Each row this one is drawn inside, by its id: a row and a row inside it never stand side
+   *  by side, whatever their boxes. */
+  readonly inside: readonly string[];
+  readonly left: number;
+  readonly level: number;
+  readonly right: number;
+  readonly top: number;
+}
+
+/** The body each view draws its rows in, which the base and the build both mark. */
+export const VIEW_BODIES: Readonly<Record<Exclude<View, "conversation">, string>> = {
+  decisions: "[data-decisions-body]",
+  plan: "[data-plan-body]",
+  spec: "[data-spec-body]",
+  verification: "[data-verification-body]",
+};
+
+export function rowEdges(page: Page, body: string): Promise<RowEdges[]> {
+  return settledValue(`the rows of ${body}`, () =>
+    page.evaluate((body) => {
+      const column = document.querySelector(`[data-issue-page] ${body}`);
+      if (column === null) return [];
+      const edge = column.getBoundingClientRect();
+      return [...column.querySelectorAll<HTMLElement>("[data-node-row]")]
+        .filter((row) => row.checkVisibility())
+        .map((row) => {
+          const box = row.getBoundingClientRect();
+          const inside: string[] = [];
+          for (
+            let outer = row.parentElement?.closest("[data-node-row]") ?? null;
+            outer !== null;
+            outer = outer.parentElement?.closest("[data-node-row]") ?? null
+          ) {
+            inside.push(outer.getAttribute("data-node-id") ?? "");
+          }
+          return {
+            bottom: box.bottom,
+            column: { left: edge.left, right: edge.right },
+            id: row.getAttribute("data-node-id") ?? "",
+            inside,
+            left: box.left,
+            level: Number(row.getAttribute("aria-level") ?? "1"),
+            right: box.right,
+            top: box.top,
+          };
+        });
+    }, body)
+  );
+}
+
+/** Each pair of a row and the row under it one level deeper, by the left of each one's text: the
+ *  outline's rows (`[data-node-words]`) or the Contents entries (`[data-contents-line]`). */
+export interface IndentPair {
+  readonly child: string;
+  readonly childLeft: number;
+  readonly column: number;
+  readonly parent: string;
+  readonly parentLeft: number;
+}
+
+export function indentPairs(scope: Locator, rows: string, words: string): Promise<IndentPair[]> {
+  return settledValue(`the indent of ${rows}`, () =>
+    scope.evaluate(
+      (root, { rows, words }) => {
+        const drawn = [...root.querySelectorAll<HTMLElement>(rows)].filter((row) =>
+          row.checkVisibility()
+        );
+        const pairs: IndentPair[] = [];
+        const idOf = (row: Element) =>
+          row.getAttribute("data-node-id") ?? row.getAttribute("data-contents-entry") ?? "";
+        for (const [at, row] of drawn.entries()) {
+          const next = drawn[at + 1];
+          if (next === undefined) continue;
+          const level = Number(row.getAttribute("aria-level") ?? "0");
+          if (Number(next.getAttribute("aria-level") ?? "0") !== level + 1) continue;
+          const left = (element: Element) =>
+            (element.querySelector(words) ?? element).getBoundingClientRect().left;
+          pairs.push({
+            child: idOf(next),
+            childLeft: left(next),
+            column: root.getBoundingClientRect().width,
+            parent: idOf(row),
+            parentLeft: left(row),
+          });
+        }
+        return pairs;
+      },
+      { rows, words }
+    )
+  );
+}
+
+/** The ids of the rows that hold rows and draw no fold control of their own ("Fold" or "Unfold"). */
+export function rowsWithoutFold(scope: Locator, rows: string): Promise<string[]> {
+  return settledValue(`the fold controls of ${rows}`, () =>
+    scope.evaluate(
+      (root, { names, rows }) => {
+        const drawn = [...root.querySelectorAll<HTMLElement>(rows)].filter((row) =>
+          row.checkVisibility()
+        );
+        return drawn
+          .filter((row, at) => {
+            const level = Number(row.getAttribute("aria-level") ?? "0");
+            const next = drawn[at + 1];
+            const holds =
+              row.getAttribute("aria-expanded") !== null ||
+              (next !== undefined && Number(next.getAttribute("aria-level") ?? "0") > level);
+            if (!holds) return false;
+            return ![...row.querySelectorAll("button")].some((button) =>
+              names.includes((button.getAttribute("aria-label") ?? button.textContent ?? "").trim())
+            );
+          })
+          .map(
+            (row) =>
+              row.getAttribute("data-node-id") ?? row.getAttribute("data-contents-entry") ?? ""
+          );
+      },
+      { names: [CONTROL_LABELS.fold, CONTROL_LABELS.unfold] as readonly string[], rows }
+    )
+  );
+}
+
+/** Plan's chart as A6 reads it: each row's height, its label's lines, its track cell's words, and
+ *  each element of the chart drawn with a dashed border. */
+export interface ChartReading {
+  readonly dashed: number;
+  readonly rows: readonly {
+    readonly bottom: number;
+    readonly height: number;
+    readonly id: string;
+    readonly labelLines: number | null;
+    readonly top: number;
+    readonly track: string | null;
+  }[];
+}
+
+export function settledChart(page: Page): Promise<ChartReading> {
+  return settledValue("Plan's chart", () =>
+    page.evaluate(() => {
+      const chart = document.querySelector("[data-issue-page] [data-plan-chart]");
+      if (chart === null) return { dashed: 0, rows: [] };
+      const dashed = [chart, ...chart.querySelectorAll("*")].filter((element) => {
+        const style = getComputedStyle(element);
+        return [
+          style.borderTopStyle,
+          style.borderRightStyle,
+          style.borderBottomStyle,
+          style.borderLeftStyle,
+        ].includes("dashed");
+      }).length;
+      const rows = [...chart.querySelectorAll<HTMLElement>("[data-node-row]")].map((row) => {
+        const box = row.getBoundingClientRect();
+        const label = row.querySelector<HTMLElement>("[data-plan-label]");
+        const lineHeight =
+          label === null ? 0 : Number.parseFloat(getComputedStyle(label).lineHeight);
+        const track = row.querySelector("[data-plan-track]");
+        return {
+          bottom: box.bottom,
+          height: Math.round(box.height * 10) / 10,
+          id: row.getAttribute("data-node-id") ?? "",
+          labelLines:
+            label === null || !(lineHeight > 0)
+              ? null
+              : Math.round(label.getBoundingClientRect().height / lineHeight),
+          top: box.top,
+          track: track === null ? null : (track.textContent ?? "").replace(/\s+/g, " ").trim(),
+        };
+      });
+      return { dashed, rows };
+    })
+  );
+}
+
+/** The lines Plan's chart draws for what steps need, each by the two steps it joins
+ *  (`data-plan-link`), that are drawn on the screen now. */
+export function drawnNeedLines(page: Page): Promise<string[]> {
+  return settledValue("the lines of what steps need", () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll<SVGElement>("[data-issue-page] [data-plan-link]")]
+        .filter((line) => {
+          const box = line.getBoundingClientRect();
+          return line.checkVisibility() && (box.width > 0 || box.height > 0);
+        })
+        .map((line) => line.getAttribute("data-plan-link") ?? "")
+    )
+  );
+}
+
+/** Between each two entries of a part of Decisions (A7): the space, and whether a 1 px line - an
+ *  element 1 px tall, or a 1 px border - stands in it, read at the column's middle. */
+export interface EntryGap {
+  readonly between: string;
+  readonly line: boolean;
+  readonly space: number;
+}
+
+export function decisionGaps(page: Page): Promise<EntryGap[]> {
+  return settledValue("the space between Decisions' entries", () =>
+    page.evaluate(() => {
+      const gaps: { between: string; line: boolean; space: number }[] = [];
+      for (const part of document.querySelectorAll(
+        "[data-issue-page] [data-decisions-body] [data-group]"
+      )) {
+        const entries = [...part.querySelectorAll<HTMLElement>("[data-node-row]")].filter(
+          (row) => row.checkVisibility() && row.parentElement?.closest("[data-node-row]") === null
+        );
+        for (const [at, entry] of entries.entries()) {
+          const next = entries[at + 1];
+          if (next === undefined) continue;
+          next.scrollIntoView({ block: "center" });
+          const above = entry.getBoundingClientRect();
+          const below = next.getBoundingClientRect();
+          const x = above.left + above.width / 2;
+          let line = false;
+          for (let y = above.bottom; y <= below.top && !line; y += 0.5) {
+            for (const element of document.elementsFromPoint(x, y)) {
+              const box = element.getBoundingClientRect();
+              const style = getComputedStyle(element);
+              const thin =
+                box.height > 0 && box.height <= 1.5 && style.backgroundColor !== "rgba(0, 0, 0, 0)";
+              const edge =
+                (Math.abs(box.top - y) <= 0.75 &&
+                  Number.parseFloat(style.borderTopWidth) >= 1 &&
+                  style.borderTopStyle !== "none") ||
+                (Math.abs(box.bottom - y) <= 0.75 &&
+                  Number.parseFloat(style.borderBottomWidth) >= 1 &&
+                  style.borderBottomStyle !== "none");
+              if (
+                (thin || edge) &&
+                box.top >= above.bottom - 0.75 &&
+                box.bottom <= below.top + 0.75
+              ) {
+                line = true;
+                break;
+              }
+            }
+          }
+          gaps.push({
+            between: `${entry.getAttribute("data-node-id")} and ${next.getAttribute("data-node-id")}`,
+            line,
+            space: Math.round((below.top - above.bottom) * 10) / 10,
+          });
+        }
+      }
+      return gaps;
+    })
+  );
+}
+
+/** Where the command of a check's facts breaks its lines (A22's V5): each break whose character on
+ *  either side is not a space, and each fact's width. */
+export interface FactsReading {
+  readonly breaksInWords: readonly string[];
+  readonly factWidths: readonly number[];
+  readonly factsBeside: number;
+}
+
+export function factsReading(row: Locator): Promise<FactsReading> {
+  return settledValue("a check's facts", () =>
+    row.evaluate((check) => {
+      const command = check.querySelector("[data-node-command]");
+      const breaksInWords: string[] = [];
+      if (command !== null) {
+        const text = command.textContent ?? "";
+        const walker = document.createTreeWalker(command, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        let lastTop: number | null = null;
+        let offsetInCommand = 0;
+        for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+          const length = node.textContent?.length ?? 0;
+          for (let at = 0; at < length; at += 1) {
+            range.setStart(node, at);
+            range.setEnd(node, at + 1);
+            const top = range.getBoundingClientRect().top;
+            const index = offsetInCommand + at;
+            if (lastTop !== null && top > lastTop + 1) {
+              const before = text[index - 1] ?? " ";
+              const here = text[index] ?? " ";
+              if (!/\s/.test(before) && !/\s/.test(here)) {
+                breaksInWords.push(text.slice(Math.max(0, index - 12), index + 12));
+              }
+            }
+            lastTop = top;
+          }
+          offsetInCommand += length;
+        }
+      }
+      const facts = [...check.querySelectorAll<HTMLElement>("dl dd")].filter((fact) =>
+        fact.checkVisibility()
+      );
+      const factsBeside = facts.filter((fact) => {
+        const term = fact.previousElementSibling;
+        if (term === null) return false;
+        const a = term.getBoundingClientRect();
+        const b = fact.getBoundingClientRect();
+        return a.bottom > b.top + 1 && b.bottom > a.top + 1;
+      }).length;
+      return {
+        breaksInWords,
+        factWidths: facts.map((fact) => Math.round(fact.getBoundingClientRect().width)),
+        factsBeside,
+      };
+    })
+  );
+}
+
+/** The lines a row draws its other parents on (A22's C6): the line of links `data-other-parents`
+ *  holds, by its height over its line height, and the links it holds. */
+export function otherParentsLines(row: Locator): Promise<{ links: number; lines: number } | null> {
+  return settledValue("a row's other parents", () =>
+    row.evaluate((element) => {
+      const line = element.querySelector<HTMLElement>("[data-other-parents]");
+      if (line === null) return null;
+      const lineHeight = Number.parseFloat(getComputedStyle(line).lineHeight);
+      return {
+        links: line.querySelectorAll("a").length,
+        lines: lineHeight > 0 ? Math.round(line.getBoundingClientRect().height / lineHeight) : 0,
+      };
+    })
+  );
+}
+
+/** The top of an element on the screen, or null where the page draws none. */
+export function settledTop(locator: Locator): Promise<number | null> {
+  return settledValue("where an element stands", () =>
+    locator.evaluateAll((elements) => {
+      const first = elements.find((element) => element.checkVisibility());
+      return first === undefined ? null : first.getBoundingClientRect().top;
+    })
+  );
+}
+
+/** The whole visible words of `locator`'s first element. */
+export function wordsOf(locator: Locator): Promise<string> {
+  return settledValue("the words an element draws", () =>
+    locator.evaluateAll((elements) =>
+      elements
+        .filter((element) => element.checkVisibility())
+        .map((element) => ((element as HTMLElement).innerText ?? "").replace(/\s+/g, " ").trim())
+        .join(" ")
+    )
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The inventory (A16): part N's recorder's reading, copied from `e2e/page-inventory.ts` on N's
+// branch, with each link's address and each line of the page's own words beside it.
+
+/** One landmark or control, as its role and the name a screen reader announces (N's
+ *  `InventoryEntry`). A link is recorded as an `InventoryLink` instead. */
+export interface InventoryEntry {
+  readonly name: string;
+  readonly role: string;
+}
+
+/** One link, by its name and its address with what belongs to the run written as placeholders. */
+export interface InventoryLink {
+  readonly address: string;
+  readonly name: string;
+}
+
+/** One line of the page's own words (`[data-page-chrome]`), and the ids of the page-words table
+ *  entries that read it, where one does. */
+export interface InventoryWords {
+  readonly ids: readonly string[];
+  readonly text: string;
+}
+
+/** What one state of one view offers at one size. */
+export interface StateInventory {
+  readonly controls: readonly InventoryEntry[];
+  readonly links: readonly InventoryLink[];
+  readonly words: readonly InventoryWords[];
+}
+
+/** One reading of the page as the check reads it: what it offers, and whether the view draws its
+ *  header, where part 6 moves the legends and the columns' heads. */
+export interface PageReading extends StateInventory {
+  readonly header: boolean;
+}
+
+/** The fixture the recorder prints: the commit it read, and each state's inventory by its key. */
+export interface ViewsInventory {
+  readonly commit: string;
+  readonly recordedAt: string;
+  readonly states: Readonly<Record<string, StateInventory>>;
+}
+
+/** The landmarks and the controls an inventory records (N's `INVENTORY_CONTROLS` and its
+ *  landmarks), a link aside, which is recorded with its address. */
+const INVENTORY_ROLES: readonly string[] = [
+  "banner",
+  "complementary",
+  "contentinfo",
+  "form",
+  "main",
+  "navigation",
+  "region",
+  "search",
+  "button",
+  "checkbox",
+  "combobox",
+  "menuitem",
+  "menuitemradio",
+  "option",
+  "radio",
+  "searchbox",
+  "slider",
+  "spinbutton",
+  "switch",
+  "tab",
+  "textbox",
+];
+
+/** What a name carries that belongs to the run rather than to the page (N's `runSpecific`), with
+ *  the repository's suffix the views seed draws for each run. */
+const RUN_SPECIFIC: readonly (readonly [RegExp, string])[] = [
+  [/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<id>"],
+  [/\b(acme\/issue-views)-[0-9a-f]{8}\b/g, "$1-<run>"],
+  [
+    /just now|yesterday|tomorrow|(?:last|next) (?:week|month|year)|(?:in )?\d+ (?:second|minute|hour|day|week|month|year)s?(?: ago)?/g,
+    "<time>",
+  ],
+  [/\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?: \d{4})?\b/g, "<day>"],
+  [/^(Spec|Verification|Plan|Decisions) \d+(?: [a-z]+)?(?: · .*)?$/, "$1"],
+];
+
+function runFree(text: string): string {
+  return RUN_SPECIFIC.reduce(
+    (written, [carried, placeholder]) => written.replace(carried, placeholder),
+    text
+  );
+}
+
+/** Every string of the page-words tables a view draws its own words from, by its id
+ *  (`VERIFICATION_WORDS.earlier_many`). */
+const WORD_IDS: ReadonlyMap<string, readonly string[]> = (() => {
+  const ids = new Map<string, string[]>();
+  const walk = (value: unknown, path: string): void => {
+    if (typeof value === "string") {
+      ids.set(value, [...(ids.get(value) ?? []), path]);
+    } else if (typeof value === "object" && value !== null) {
+      for (const [key, held] of Object.entries(value)) walk(held, `${path}.${key}`);
+    }
+  };
+  const tables = {
+    CONTROL_LABELS,
+    DECISIONS_WORDS,
+    EMPTY_STATE_LINES,
+    NODE_STATE_WORDS,
+    PLAN_WORDS,
+    SPEC_WORDS,
+    VERIFICATION_WORDS,
+  };
+  for (const [name, table] of Object.entries(tables)) walk(table, name);
+  return ids;
+})();
+
+/** `page.ariaSnapshotJSON` answers a free-form value, so every field is read defensively. */
+interface SnapshotNode {
+  readonly children?: unknown;
+  readonly name?: unknown;
+  readonly role?: unknown;
+  readonly url?: unknown;
+}
+
+function collect(node: unknown, controls: InventoryEntry[], links: InventoryLink[]): void {
+  if (Array.isArray(node)) {
+    for (const child of node) collect(child, controls, links);
+    return;
+  }
+  if (typeof node !== "object" || node === null) return;
+  const { children, name, role, url } = node as SnapshotNode;
+  const announced = typeof name === "string" ? runFree(name) : "";
+  if (role === "link" && typeof url === "string") {
+    const address = new URL(url, "http://views.invalid");
+    links.push({
+      address: runFree(`${address.pathname}${address.search}${address.hash}`),
+      name: announced,
+    });
+  } else if (typeof role === "string" && INVENTORY_ROLES.includes(role)) {
+    controls.push({ name: announced, role });
+  }
+  collect(children, controls, links);
+}
+
+export function controlKey(entry: InventoryEntry): string {
+  return `${entry.role} "${entry.name}"`;
+}
+
+export function linkKey(link: InventoryLink): string {
+  return `link "${link.name}" to ${link.address}`;
+}
+
+/** One list out of several readings: every entry once, in one order, so two runs of one page
+ *  give the same list (N's `mergeInventory`). */
+export function mergeInventories(readings: readonly StateInventory[]): StateInventory {
+  const controls = new Map<string, InventoryEntry>();
+  const links = new Map<string, InventoryLink>();
+  const words = new Map<string, InventoryWords>();
+  for (const reading of readings) {
+    for (const entry of reading.controls) controls.set(controlKey(entry), entry);
+    for (const link of reading.links) links.set(linkKey(link), link);
+    for (const line of reading.words) words.set(line.text, line);
+  }
+  const sorted = <T>(held: Map<string, T>): T[] =>
+    [...held.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, value]) => value);
+  return { controls: sorted(controls), links: sorted(links), words: sorted(words) };
+}
+
+/** One reading of the page as it stands: its controls and links from the accessibility
+ *  snapshot, each line of its own words, and whether the view draws its header. */
+async function readOnce(page: Page): Promise<PageReading> {
+  const controls: InventoryEntry[] = [];
+  const links: InventoryLink[] = [];
+  collect(await page.ariaSnapshotJSON(), controls, links);
+  const drawn = await page.evaluate(() => ({
+    header: document.querySelector("[data-issue-page] [data-view-header]") !== null,
+    texts: [...document.querySelectorAll<HTMLElement>("[data-page-chrome]")]
+      .filter(
+        (element) =>
+          element.parentElement?.closest("[data-page-chrome]") === null &&
+          element.checkVisibility({ visibilityProperty: true })
+      )
+      .map((element) => (element.innerText ?? "").replace(/\s+/g, " ").trim())
+      .filter((text) => text !== ""),
+  }));
+  const words = [...new Set(drawn.texts.map(runFree))].map((text) => ({
+    ids: WORD_IDS.get(text) ?? [],
+    text,
+  }));
+  return { ...mergeInventories([{ controls, links, words }]), header: drawn.header };
+}
+
+/** The page's reading once two readings 400 ms apart agree (N's `settled`): a page still filling
+ *  - a chip that arrives with its own read, a row the list mounts late - is read once it has
+ *  stopped, and one that never stops fails here rather than being read mid-render. */
+export async function readInventory(page: Page): Promise<PageReading> {
+  const deadline = Date.now() + 20_000;
+  let before = JSON.stringify(await readOnce(page));
+  for (;;) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 400);
+    await promise;
+    const reading = await readOnce(page);
+    const after = JSON.stringify(reading);
+    if (after === before) return reading;
+    expect(Date.now() <= deadline, "what the page offers kept changing for 20 s").toBe(true);
+    before = after;
+  }
+}
+
+/** One state of one view the inventory records (the design's part 5), and the act that puts a
+ *  freshly opened view in it; `false` where the page draws nothing of the state at this size. */
+export interface InventoryState {
+  readonly name: string;
+  readonly open: (page: Page, seed: ViewsSeed) => Promise<boolean>;
+  readonly view: View;
+}
+
+/** The key a state's inventory is written under: `verification with a check's facts open at
+ *  390×844`. */
+export function stateKey(state: InventoryState, size: ViewSize): string {
+  return `${state.view} ${state.name} at ${size.width}×${size.height}`;
+}
+
+/** Presses `control` where the page draws it, read through `settledState` against the view row it
+ *  stands in, and answers whether it was there to press. */
+async function pressWhereDrawn(page: Page, control: Locator, what: string): Promise<boolean> {
+  const shown = await settledState(what, [
+    ["drawn", control],
+    ["none", viewRow(page)],
+  ]);
+  if (shown === "none") return false;
+  await settleAfter(page, () => control.click());
+  return true;
+}
+
+/** The states the recorder reads and the check reads again: each view at its cold load, the
+ *  Outline sheet open where the view row draws its control, a check's facts open, Plan's Steps
+ *  and a chart row pressed. */
+export const INVENTORY_STATES: readonly InventoryState[] = [
+  { name: "loaded", open: async () => true, view: "conversation" },
+  {
+    name: "with the Outline sheet open",
+    open: (page) => pressWhereDrawn(page, outlineControl(page), "the Outline control"),
+    view: "conversation",
+  },
+  { name: "loaded", open: async () => true, view: "spec" },
+  { name: "loaded", open: async () => true, view: "verification" },
+  {
+    name: "with a check's facts open",
+    open: async (page, seed) => {
+      const words = rowOf(page, seed.command).locator("[data-verification-check-words]").first();
+      await expect(words, "the long command's check draws no words to press").toHaveCount(1);
+      await settleAfter(page, () => words.click());
+      return true;
+    },
+    view: "verification",
+  },
+  { name: "loaded", open: async () => true, view: "plan" },
+  {
+    name: "as Steps",
+    open: async (page) => {
+      const steps = page
+        .locator("[data-issue-page]")
+        .getByRole("button", { exact: true, name: PLAN_WORDS.steps });
+      await expect(steps, "Plan draws no Steps control").toHaveCount(1);
+      await settleAfter(page, () => steps.click());
+      return true;
+    },
+    view: "plan",
+  },
+  {
+    name: "with a chart row pressed",
+    open: async (page, seed) => {
+      const row = page.locator(
+        `[data-issue-page] [data-plan-chart] [data-node-row][data-node-id="${cssValue(seed.sevenParents)}"]`
+      );
+      await expect(row, "Plan's chart draws no row of the seven-parents step").toHaveCount(1);
+      await settleAfter(page, () => row.click());
+      return true;
+    },
+    view: "plan",
+  },
+  { name: "loaded", open: async () => true, view: "decisions" },
+];
+
+/**
+ * The presses part 6 names for what moves, which the check reads beside each state: the Filter
+ * menu, for the words box and the chips of the states; and a decision line's focus, for a
+ * person's whole answer or an agent's whole text. A check's facts and a chart row's press are
+ * states of their own above. Each answers `false` where the page draws no such control, so the
+ * check reads it only where it is drawn.
+ */
+export const PART_SIX_PRESSES: readonly {
+  readonly name: string;
+  readonly press: (page: Page) => Promise<boolean>;
+}[] = [
+  {
+    name: "the Filter menu",
+    press: (page) => pressWhereDrawn(page, filterControl(page), "the Filter control"),
+  },
+  {
+    name: "a decision line's focus",
+    press: async (page) => {
+      const line = page.locator("[data-issue-page] [data-decision-line]").first();
+      const shown = await settledState("a decision line", [
+        ["drawn", line],
+        ["none", viewRow(page)],
+      ]);
+      if (shown === "none") return false;
+      await line.focus();
+      return true;
+    },
+  },
+];
+
+/** One recorded control or line of words, as a move of part 6 reads it. */
+export type Recorded =
+  | { readonly control: InventoryEntry; readonly kind: "control" }
+  | { readonly kind: "words"; readonly line: InventoryWords };
+
+/** The moves of the design's part 6 that change an entry's role, name or words: each names what
+ *  it moves, the place that carries it, and whether a reading of the page holds that place. A
+ *  recorded entry a move names is carried where the page holds it as it was or where the move's
+ *  place is drawn. */
+export const PART_SIX_MOVES: readonly {
+  readonly carried: (reading: PageReading, recorded: Recorded) => boolean;
+  readonly moves: (recorded: Recorded) => boolean;
+  readonly to: string;
+}[] = [
+  {
+    // e.1 #6 to #11: the chips All, Met, Not met and Unknown are the Filter menu's states.
+    carried: (reading, recorded) =>
+      recorded.kind === "control" &&
+      reading.controls.some(
+        (entry) =>
+          entry.role === "radio" && entry.name.split(" ")[0] === recorded.control.name.split(" ")[0]
+      ),
+    moves: (recorded) =>
+      recorded.kind === "control" &&
+      recorded.control.role === "button" &&
+      [VERIFICATION_WORDS.all, ...Object.values(VERIFICATION_WORDS.states)].some((word) =>
+        new RegExp(`^${escaped(word)}(?: \\d+)?$`).test(recorded.control.name)
+      ),
+    to: "a state of the Filter menu (part 6, e.1 #6 to #11)",
+  },
+  {
+    // e.1 #20: "N more checks elsewhere" is "N checks of child issues, not drawn here".
+    carried: (reading) =>
+      reading.words.some((line) => /checks? of child issues, not drawn here$/.test(line.text)),
+    moves: (recorded) =>
+      recorded.kind === "words" &&
+      recorded.line.ids.some((id) => id.startsWith("VERIFICATION_WORDS.elsewhere")),
+    to: "the group's last line (part 6, e.1 #20)",
+  },
+  {
+    // f.1 E3: "No size" on every row is "No estimate" in the track.
+    carried: (reading) => reading.words.some((line) => line.text === "No estimate"),
+    moves: (recorded) =>
+      recorded.kind === "words" && recorded.line.ids.includes("PLAN_WORDS.no_size"),
+    to: "the track cell's words (part 6, f.1 E3)",
+  },
+  {
+    // d.1 #16: "No decision shaped these statements" is "No decision" at a statement's end, or
+    // once in the header where no statement has a decision.
+    carried: (reading) =>
+      reading.words.some((line) => line.text.startsWith("No decision")) || reading.header,
+    moves: (recorded) =>
+      recorded.kind === "words" &&
+      recorded.line.ids.some((id) => id.startsWith("EMPTY_STATE_LINES.spec_no_decision")),
+    to: "a statement's end or the header (part 6, d.1 #16)",
+  },
+  {
+    // d.1 #7, #8, e.1 #6 to #12, f.1 D2, D5: the legends, the covered count, the commit and the
+    // columns' heads go to the view's header, whose counts say what the rows are.
+    carried: (reading) => reading.header,
+    moves: (recorded) =>
+      recorded.kind === "words" &&
+      recorded.line.ids.some((id) =>
+        [
+          "SPEC_WORDS.decided_by",
+          "SPEC_WORDS.no_check",
+          "VERIFICATION_WORDS.checks",
+          "VERIFICATION_WORDS.commit",
+          "VERIFICATION_WORDS.covered",
+          "VERIFICATION_WORDS.latest_result",
+          "PLAN_WORDS.serves",
+        ].includes(id)
+      ),
+    to: "the view's header (part 6, d.1 #7, #8, e.1 #6 to #12, f.1 D2, D5)",
+  },
+];
+
+/**
+ * Every entry of `recorded` the page does not carry, each named with where it was recorded: a
+ * control is carried where `reading` holds its role and name, a link where it holds a link to
+ * the same address, whatever its name now says, and a line of words where it holds the same
+ * words; and each of them where a move of part 6 that names it finds its place drawn.
+ */
+export function notCarried(
+  recorded: StateInventory,
+  reading: PageReading,
+  where: string
+): string[] {
+  const controls = new Set(reading.controls.map(controlKey));
+  const addresses = new Set(reading.links.map((link) => link.address));
+  const words = new Set(reading.words.map((line) => line.text));
+  const moved = (entry: Recorded) =>
+    PART_SIX_MOVES.some((move) => move.moves(entry) && move.carried(reading, entry));
+  return [
+    ...recorded.controls
+      .filter(
+        (control) => !controls.has(controlKey(control)) && !moved({ control, kind: "control" })
+      )
+      .map((control) => `${where}: ${controlKey(control)}`),
+    ...recorded.links
+      .filter((link) => !addresses.has(link.address))
+      .map((link) => `${where}: ${linkKey(link)}`),
+    ...recorded.words
+      .filter((line) => !words.has(line.text) && !moved({ kind: "words", line }))
+      .map(
+        (line) =>
+          `${where}: the words "${line.text}"${line.ids.length === 0 ? "" : ` (${line.ids.join(", ")})`}`
+      ),
+  ];
+}
