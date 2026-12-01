@@ -142,14 +142,13 @@ const MaxGrantLogPage = 1000
 
 // readGrantLog is the one SQL read behind the grant log. It is ordered by id and filtered on at
 // because the audit table's only index besides its primary key is audit_request (request_id):
-// there is no index on at, and this change may not add one. Ordered by id with `id > after`
-// paging, Postgres reads the primary-key index forward from the cursor and stops at the page's
-// limit, so reading a closed period costs one forward pass over the table in total rather than
-// one per page: only the first page walks the rows older than Since, and only the last page
-// walks past Until to the end. Ordering by at instead would sort the whole period for every
-// page, and paging on at would still have to find the period's start each time. Audit ids are
-// handed out by a bigserial, so id order is write order and the review reads the events in the
-// order they happened.
+// there is no index on at. Ordered by id with `id > after` paging, Postgres reads the primary-key
+// index forward from the cursor and stops at the page's limit, so reading a closed period costs
+// one forward pass over the table in total rather than one per page: only the first page walks
+// the rows older than Since, and only the last page walks past Until to the end. Ordering by at
+// instead would sort the whole period for every page, and paging on at would still have to find
+// the period's start each time. Audit ids are handed out by a bigserial, so id order is write
+// order and the review reads the events in the order they happened.
 //
 // Every join is a left join of the row's own keys: the row's enrollment for the person and the
 // session, that enrollment's launcher credential for the claimed service, the row's request for
@@ -230,10 +229,10 @@ const GrantLogMessage = "broker: grant log"
 
 // LogGrantEvent writes ev on log as the broker's one grant-log line: the event's own fields, each
 // as its own attribute of its own, and a field the event does not hold left out, so the line names
-// what the writer had in hand and claims nothing else. log is the writer's own logger (the request
-// machine's, Machine.Log in internal/cipher/requests), and the line goes there and nowhere else. It
-// is the only writer of that line, as ReadGrantLog is the only reader of the rows behind it, which
-// is what lets one test pin the two constructions against each other.
+// what the writer had in hand and claims nothing else. log is the logger the line is written to,
+// and the line goes there and nowhere else. It is the only writer of that line, as ReadGrantLog is
+// the only reader of the rows behind it, which is what lets one test pin the two constructions
+// against each other.
 //
 // The line holds no secret value and no token: a GrantLogEvent holds none, because every field it
 // carries is a name, a login, an id, a state or a decision, and Raw is the detail of a decision,

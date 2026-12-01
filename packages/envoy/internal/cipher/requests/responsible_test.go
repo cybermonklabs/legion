@@ -27,7 +27,7 @@ const (
 	alice = "alice@example.com"
 	dave  = "dave@example.com"
 	// legionPlanner is the role claim token the Legion daemon's launcher states for the planner of
-	// issue ACME-1 (packages/daemon/internal/claim.NewToken), which B4's enrollments.claim keeps.
+	// issue ACME-1 (packages/daemon/internal/claim.NewToken), which enrollments.claim keeps.
 	legionPlanner = "legion-acme-acme-1-planner"
 )
 
@@ -65,7 +65,7 @@ func (s *standInAssignees) keys() []string {
 	return slices.Clone(s.asked)
 }
 
-// newClaimPod inserts a live pod enrollment with no operator whose launcher stated claim, as B4's
+// newClaimPod inserts a live pod enrollment with no operator whose launcher stated claim, as
 // enroll.Service.Create keeps it in enrollments.claim; "" states none.
 func newClaimPod(t *testing.T, m *Machine, claim string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
@@ -218,14 +218,14 @@ func TestASharedRequestIsListedForTheClaimIssuesAssignee(t *testing.T) {
 }
 
 // TestASharedRequestWithNoResponsiblePersonIsListedForEveryone is case 4: wherever no step names
-// a person, the request is everyone's to see, as it was before, so no request waits where nobody
-// sees it. A Dispatch that does not answer in time names nobody too, and Create waits for it no
-// longer than its bound, which runs on the machine's clock, a clocktest.Fake here: the row moves
-// the fake past the bound once the read has been asked, and Create then answers. A read that
-// failed, ran out of its bound or panicked logs one AssigneeUnreadMessage WARN naming the issue,
-// the enrollment, the error and whether the bound was reached, so an operator sees that the step
-// is off, and the line holds nothing of what the read held; a row that read nothing, or read an
-// issue nobody is assigned to, logs none.
+// a person, the request is everyone's to see, so no request waits where nobody sees it. A
+// Dispatch that does not answer in time names nobody too, and Create waits for it no longer than
+// its bound, which runs on the machine's clock, a clocktest.Fake here: the row moves the fake past
+// the bound once the read has been asked, and Create then answers. A read that failed, ran out of
+// its bound or panicked logs one AssigneeUnreadMessage WARN naming the issue, the enrollment, the
+// error and whether the bound was reached, so an operator sees that the step is off, and the line
+// holds nothing of what the read held; a row that read nothing, or read an issue nobody is
+// assigned to, logs none.
 func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -350,8 +350,8 @@ func TestIssueKeyOfClaim(t *testing.T) {
 }
 
 // TestAPersonsOwnSecretIsListedForItsOwnerAlone: a request the policy sends to a person, the
-// secret's owner, is that owner's alone whoever asks, as before. A Legion pod's request for it
-// reads no assignee, since its approver is no sentinel.
+// secret's owner, is that owner's alone whoever asks. A Legion pod's request for it reads no
+// assignee, since its approver is no sentinel.
 func TestAPersonsOwnSecretIsListedForItsOwnerAlone(t *testing.T) {
 	t.Parallel()
 	m, _, _, owner := newFixture(t)

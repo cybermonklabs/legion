@@ -450,7 +450,7 @@ func mayRevoke(login string, approver, operator *string, groups record.Groups, a
 // asks nothing: the operator's revoke stands on the operator's arm alone, and a login no arm admits
 // is refused whatever it is, so a group read that comes to admit login between this read and the
 // transaction's admits nothing unasked. A machine with no client of Dispatch asks nothing, and
-// every approver stands as before.
+// every approver stands as the grant names it.
 //
 // It fails open only while Dispatch does not answer (projectaccess.Unanswered: the read's bound or
 // deadline passing, a transport failure, a 408 or a 429, a gateway's 502, 503 or 504, one of

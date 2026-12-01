@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -541,22 +540,10 @@ func TestAFailedMintsLineNamesItsAttempts(t *testing.T) {
 	if !errors.Is(err, ErrMintFailed) || secrets.MintAttempts(err) != 3 || release.Values != nil {
 		t.Fatalf("Values = %v, %v (%d attempts); want ErrMintFailed after 3 attempts", release.Values, err, secrets.MintAttempts(err))
 	}
-	// Each MintFailedMessage record's attributes, as key=value in the order it was written with,
-	// which is the order the operator's guide gives the line's fields in.
-	var lines []string
-	for _, r := range capture.Records() {
-		if r.Message != MintFailedMessage {
-			continue
-		}
-		var line strings.Builder
-		r.Attrs(func(a slog.Attr) bool {
-			fmt.Fprintf(&line, " %s=%s", a.Key, a.Value.String())
-			return true
-		})
-		lines = append(lines, line.String())
-	}
-	if want := " name=FLAKY_LOGIN type=google-login class=upstream attempts=3 error="; !slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, want) }) {
-		t.Fatalf("the %q records carry %q; want one whose attributes open %q", MintFailedMessage, lines, want)
+	// The MintFailedMessage line with its attributes in the order it was written with, which is
+	// the order the operator's guide gives the line's fields in.
+	if want := MintFailedMessage + " name=FLAKY_LOGIN type=google-login class=upstream attempts=3 error="; !strings.Contains(loggedText(capture), want) {
+		t.Fatalf("the log holds\n%s\nwant a line that opens %q", loggedText(capture), want)
 	}
 	recorder := httptest.NewRecorder()
 	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))

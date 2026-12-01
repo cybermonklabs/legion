@@ -7,8 +7,7 @@
 // grants the caller at once whose scope holds the narrowing (gitHubAppProfile), narrowed to the
 // account and repositories the body names, and its release is minted in the installations form
 // that client reads and handed over outside the airlock, as v33.7.0 handed it over
-// (narrowedServed). BROKER_GITHUB_APP_FIELD=off (Machine.GitHubAppFieldOff) refuses the field as
-// before.
+// (narrowedServed). BROKER_GITHUB_APP_FIELD=off (Machine.GitHubAppFieldOff) refuses the field.
 package requests
 
 import (

@@ -26,11 +26,6 @@ import (
 // load refuses (judge-out-of-range), so the key is served nowhere. The release is refused as a key
 // no longer served, with no broken-chain line and no end, and once the key is served again with a
 // tag that admits the grant, the same grant releases.
-//
-// At 3b501fde both changes only pause the grant: the release is refused as a broken chain
-// (record.MayJudge, ahead of judgeStillDecides), nothing ends it, and once the tag is back at 900
-// the same grant releases again. At ab4e4ca the paused row ends the grant for good instead, with
-// the reason that the key carries no judge tag.
 func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) {
 	t.Parallel()
 	deel := func(judge int) memory.Secret {

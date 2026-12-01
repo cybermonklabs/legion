@@ -198,10 +198,10 @@ func TestPendingForApproverAvoidsSequentialScans(t *testing.T) {
 	}
 }
 
-// TestReadRecordAndPendingNameBothSessionIDsWhenTheyDiffer pins LEGION-587: an agent_secret
-// record's session names the enrollment's own session_id (stated at enroll time) and the
-// request's own override (stated in its body at Create) independently, through both reads that
-// answer one (ReadRecord and PendingForApprover).
+// TestReadRecordAndPendingNameBothSessionIDsWhenTheyDiffer pins that an agent_secret record's
+// session names the enrollment's own session_id (stated at enroll time) and the request's own
+// override (stated in its body at Create) independently, through both reads that answer one
+// (ReadRecord and PendingForApprover).
 func TestReadRecordAndPendingNameBothSessionIDsWhenTheyDiffer(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -226,12 +226,12 @@ func TestReadRecordAndPendingNameBothSessionIDsWhenTheyDiffer(t *testing.T) {
 	}
 }
 
-// TestPendingForApproverLeavesOutARecordThatDoesNotVerify pins INFRA-3950's first part: a
-// pending record signed for another audience — the broker's BROKER_PUBLIC_URL before it changed,
-// or a second broker's on the same database — is left out of the approver's list and logged once
-// with its id and the reason, and the other records are listed and can be decided. Before, the
-// list returned that record's "aud does not match" and the approval page and GET /v1/pending
-// answered 503 for every request of that approver until the record expired.
+// TestPendingForApproverLeavesOutARecordThatDoesNotVerify pins that a pending record signed for
+// another audience — the broker's BROKER_PUBLIC_URL before it changed, or a second broker's on
+// the same database — is left out of the approver's list and logged once with its id and the
+// reason, and that the other records are listed and can be decided. A list that returned that
+// record's "aud does not match" would have the approval page and GET /v1/pending answer 503 for
+// every request of that approver until the record expired.
 func TestPendingForApproverLeavesOutARecordThatDoesNotVerify(t *testing.T) {
 	t.Parallel()
 	m, first, firstKey, approver := newFixture(t)
@@ -294,8 +294,8 @@ func TestPendingForApproverLeavesOutARecordThatDoesNotVerify(t *testing.T) {
 
 // TestPendingForApproverWarnsOnceAboutALeftOutRecordPastItsExpiry: the list reads a pending
 // record past its expires_at until the sweeper ends it, so a left-out record in that state must
-// still be warned about once, not on every poll of every open tab. Before, leaveOut dropped its
-// entry at expires_at and logged it again on each list.
+// still be warned about once, not on every poll of every open tab. A leaveOut that dropped its
+// entry at expires_at would log it again on each list.
 func TestPendingForApproverWarnsOnceAboutALeftOutRecordPastItsExpiry(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)

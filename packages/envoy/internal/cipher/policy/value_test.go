@@ -589,18 +589,17 @@ func (s *lockedOutRead) List(ctx context.Context, prefix string, opts secretstor
 	return s.Store.List(ctx, prefix, opts)
 }
 
-// TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes (ca-parser, Verification v9): a
-// reread's value read records its outcome under the writer lock, and its wait for that lock ends
-// with the reread's own context, as the reread's first wait for it does. So a reread whose
-// deadline passes while a reload stuck on its listing holds the lock returns by that deadline and
-// records nothing: the secret's state stays as the reread left it, and the reload, once its
-// listing answers, reads that version again and records it itself. It runs in a synctest bubble,
-// whose clock moves only once every goroutine of it is blocked, so the deadline passes while the
-// reread waits for the lock and at no other step.
+// TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes: a reread's value read records its
+// outcome under the writer lock, and its wait for that lock ends with the reread's own context, as
+// the reread's first wait for it does. So a reread whose deadline passes while a reload stuck on
+// its listing holds the lock returns by that deadline and records nothing: the secret's state
+// stays as the reread left it, and the reload, once its listing answers, reads that version again
+// and records it itself. It runs in a synctest bubble, whose clock moves only once every goroutine
+// of it is blocked, so the deadline passes while the reread waits for the lock and at no other
+// step.
 //
-// The named revert: take the lock in readValues with a bare send on the writer lock, deaf to ctx
-// (fbaa5626); the reread then waits for the reload to let go, past its deadline, and this test
-// fails.
+// The named revert: take the lock in readValues with a bare send on the writer lock, deaf to ctx;
+// the reread then waits for the reload to let go, past its deadline, and this test fails.
 func TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		local := memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))

@@ -339,9 +339,9 @@ func TestARequestEndedWithNoAuditDetailLogsAnEmptyObject(t *testing.T) {
 	}
 }
 
-// TestTheEndAfterARequestThatVerifiesNamesThatRequest: R5 v9's fourth case with the stale request
-// newer than the request that verifies. The line for the ended request names the request that
-// verifies as new_request, whether the ask coalesced onto it or was refused for it.
+// TestTheEndAfterARequestThatVerifiesNamesThatRequest: the stale request is newer than the request
+// that verifies. The line for the ended request names the request that verifies as new_request,
+// whether the ask coalesced onto it or was refused for it.
 func TestTheEndAfterARequestThatVerifiesNamesThatRequest(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -375,9 +375,8 @@ func TestTheEndAfterARequestThatVerifiesNamesThatRequest(t *testing.T) {
 	}
 }
 
-// TestTheEndOnAnAskDecidedAtOnceNamesTheRequestWrittenAtOnce: R5 v9's fifth case. The line for
-// the stale request an ask decided at once ends names the request that ask wrote, granted or
-// denied, as new_request.
+// TestTheEndOnAnAskDecidedAtOnceNamesTheRequestWrittenAtOnce: the line for the stale request an
+// ask decided at once ends names the request that ask wrote, granted or denied, as new_request.
 func TestTheEndOnAnAskDecidedAtOnceNamesTheRequestWrittenAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, c := range askDecidedAtOnce {
@@ -398,8 +397,8 @@ func TestTheEndOnAnAskDecidedAtOnceNamesTheRequestWrittenAtOnce(t *testing.T) {
 	}
 }
 
-// TestTheEndOnAReusedGrantNamesItsRequest: R5 v9's sixth case. The line for the stale request an
-// ask a live grant answers ends names the reused grant's request as new_request.
+// TestTheEndOnAReusedGrantNamesItsRequest: the line for the stale request an ask a live grant
+// answers ends names the reused grant's request as new_request.
 func TestTheEndOnAReusedGrantNamesItsRequest(t *testing.T) {
 	t.Parallel()
 	capture, m, enr, key, approver := newGrantLogFixture(t, "sess-moved-reused")
@@ -415,8 +414,8 @@ func TestTheEndOnAReusedGrantNamesItsRequest(t *testing.T) {
 	requireNothingSecretLogged(t, capture, m)
 }
 
-// TestAnAskRefusedBeforeAnythingIsWrittenLogsNoEnd: R5 v9's seventh case. An ask refused before
-// Create writes a request ends nothing, so it writes no end line and no request.cancelled line.
+// TestAnAskRefusedBeforeAnythingIsWrittenLogsNoEnd: an ask refused before Create writes a request
+// ends nothing, so it writes no end line and no request.cancelled line.
 func TestAnAskRefusedBeforeAnythingIsWrittenLogsNoEnd(t *testing.T) {
 	t.Parallel()
 	for _, c := range askRefusedBeforeAnyWrite {

@@ -340,7 +340,7 @@ func (m *Machine) checkRelease(ctx context.Context, grantID, owner, at string) (
 // only that, writes GrantChainInvalidMessage naming at, the release, with the error's text as its
 // reason; any other error, a database failure inside the check among them, writes nothing, since
 // it is no failed chain. The error is returned as verifyChain answered it, beside the id of the
-// record the chain rests on, so each caller refuses or passes over exactly as before the line.
+// record the chain rests on, so each caller refuses or passes over as though no line were written.
 // ApplyDecision, which also answers ErrGrantChainInvalid, is a decision and no release, and does
 // not come through here.
 //
@@ -633,8 +633,8 @@ func (r sourceRule) counts(frozen, served string) bool {
 // source the request froze, so this refuses nothing a release could otherwise reach.
 func (m *Machine) readSource(g requestedSecret, served policy.Secret) (secretType, source string, minted bool, err error) {
 	// The frozen source is read first, so a row holding one no policy built — mint: with no type
-	// or no store source — is named as malformed, as it was before the rule, rather than as a
-	// source that moved (TestAMalformedMintedSourceIsNamedAndReleasesNothing).
+	// or no store source — is named as malformed rather than as a source that moved
+	// (TestAMalformedMintedSourceIsNamedAndReleasesNothing).
 	if _, _, _, err := policy.ParseTypeSource(g.source); err != nil {
 		return "", "", false, fmt.Errorf("secret %s: %w", g.name, err)
 	}
@@ -1749,8 +1749,8 @@ type PendingStates struct {
 // and has since the first broker, so only a request decided at once has none, and such a request
 // has no record; the rule says what a row with none would mean rather than leave it to whichever
 // reader meets it. The sweep never expires such a row (store.RequestsPastDeadline) and no decision
-// refuses it as expired, so it stays pending, as it always read. It is a constant over one alias,
-// rather than a function of the alias, so the constant statements below can be built from it.
+// refuses it as expired, so it stays pending. It is a constant over one alias, rather than a
+// function of the alias, so the constant statements below can be built from it.
 const requestBeforeDeadline = `(req.pending_expires_at is null or req.pending_expires_at > now())`
 
 // recordStateSQL is the one SQL rule for whether a credential-request record is pending, held for
@@ -2069,7 +2069,9 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	})
 	for i, p := range out {
 		if p.Kind == record.KindAgentSecret && insteadOf(i) == "" {
-			m.readOwnRow(own, &judging, &verdicts[i], "pending", p.RecordID, approver, p.Identifiers, reads[i].sessionProjects, reads[i].reason)
+			m.readOwnRow(&judging, &verdicts[i], "pending", p.RecordID, func() (bool, error) {
+				return m.maySeeRecord(own, approver, p.Identifiers, reads[i].sessionProjects, reads[i].reason)
+			})
 		}
 	}
 	_ = judging.Wait()
@@ -2114,8 +2116,8 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 // however many there are they never take the list past it. Dispatch's Inbox waits 5 seconds for
 // the whole list (cipher.Client's defaultTimeout), and each read of Dispatch may take up to
 // the project-access client's own 10, so without the clock a slow Dispatch and many other people's
-// rows could empty every Inbox. A row the clock cuts short is left off, as every such row was
-// before the fallback existed, and counted in the list's one line (logFallbackCut).
+// rows could empty every Inbox. A row the clock cuts short is left off and counted in the list's
+// one line (logFallbackCut).
 const listFallbackBound = 2 * time.Second
 
 // listOwnRowsBound is how long after a list's rows are read the reads of the reader's own rows,
@@ -2172,20 +2174,18 @@ func (m *Machine) readListRow(list, row string, verdict *rowVerdict, read func()
 	m.rowRead(list, row, verdict.listed, verdict.err)
 }
 
-// readOwnRow reads, on judging, list's row as one of its reader's own: whether login may see the
-// record naming names (maySeeRecord), asked on ctx, the list's clock for those rows, into verdict
+// readOwnRow reads, on judging, list's row as one of its reader's own: read's answer, whether the
+// reader may see the row (maySeeRecord, asked on the list's clock for those rows), into verdict
 // (readListRow). The read takes one of judging's listRowsAtOnce places, and where none is free it
 // says so (rowWaits) and waits for one.
-func (m *Machine) readOwnRow(ctx context.Context, judging *errgroup.Group, verdict *rowVerdict, list, row, login string, names, sessionProjects []string, reason string) {
-	read := func() error {
-		m.readListRow(list, row, verdict, func() (bool, error) {
-			return m.maySeeRecord(ctx, login, names, sessionProjects, reason)
-		})
+func (m *Machine) readOwnRow(judging *errgroup.Group, verdict *rowVerdict, list, row string, read func() (bool, error)) {
+	task := func() error {
+		m.readListRow(list, row, verdict, read)
 		return nil
 	}
-	if !judging.TryGo(read) {
+	if !judging.TryGo(task) {
 		m.rowWaits(list, row)
-		judging.Go(read)
+		judging.Go(task)
 	}
 }
 
@@ -2237,9 +2237,9 @@ func recoverRead(log *slog.Logger, err *error) {
 // (listFallbackBound), the reader's first, so a row the reader may not see costs no read of the
 // other person's. A row touching no project asks Dispatch nothing. Its error is the first read's
 // that failed, or the clock's when the clock ran out before the first read; either way the row
-// is left off, as it was before the fallback, failing closed. The caller tells the two apart by
-// the clock: a read that failed once the clock had run out may be one the clock cut short, and
-// is counted with the rows the clock left unread.
+// is left off, failing closed. The caller tells the two apart by the clock: a read that failed
+// once the clock had run out may be one the clock cut short, and is counted with the rows the
+// clock left unread.
 func (m *Machine) listedInStead(fallback context.Context, p PendingSummary, reader, notify string, sessionProjects []string, reason string) (bool, error) {
 	if err := fallback.Err(); err != nil {
 		return false, err
@@ -2648,7 +2648,7 @@ type ApproverGrant struct {
 // theirs alone to revoke, whatever the grant names. The sentinel record.AnyoneApprover and an
 // empty login are no signed-in person and list nothing. No row that already belongs to somebody
 // moves: a grant with a person's approver, or on a person's own session (a mapped person's pod
-// included), is listed for that person and no one else, exactly as before.
+// included), is listed for that person and no one else.
 //
 // It lists, to every signed-in person in the same way, every live grant whose approver is the
 // sentinel record.AnyoneApprover: the model judge approved it in anyone's stead, so the grant
@@ -2801,7 +2801,9 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 			verdicts[i].listed = true
 			continue
 		}
-		m.readOwnRow(own, &judging, &verdicts[i], "grants", g.GrantID, login, g.Names, reads[i].sessionProjects, reads[i].reason)
+		m.readOwnRow(&judging, &verdicts[i], "grants", g.GrantID, func() (bool, error) {
+			return m.maySeeRecord(own, login, g.Names, reads[i].sessionProjects, reads[i].reason)
+		})
 	}
 	_ = judging.Wait()
 	visible := out[:0]

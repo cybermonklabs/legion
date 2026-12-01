@@ -108,8 +108,8 @@ func objectParts(compacts ...string) []string {
 }
 
 // TestAReleaseOfAGrantWhoseChainFailsIsLogged: the session's release of a grant whose record is
-// signed for another broker address is refused GRANT_CHAIN_INVALID, as before, and writes one
-// WARN line naming the grant, its record, the enrollment, at=values and the refusal's own text.
+// signed for another broker address is refused GRANT_CHAIN_INVALID and writes one WARN line
+// naming the grant, its record, the enrollment, at=values and the refusal's own text.
 func TestAReleaseOfAGrantWhoseChainFailsIsLogged(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -128,8 +128,8 @@ func TestAReleaseOfAGrantWhoseChainFailsIsLogged(t *testing.T) {
 }
 
 // TestReusingAGrantWhoseChainFailsIsLoggedAndAsksAfresh: an ask for the very names and lifetime
-// of a live grant whose chain fails gets no such grant back, as before, and writes one WARN line
-// at=reuse naming it; the session gets a new pending request of this broker instead.
+// of a live grant whose chain fails gets no such grant back and writes one WARN line at=reuse
+// naming it; the session gets a new pending request of this broker instead.
 func TestReusingAGrantWhoseChainFailsIsLoggedAndAsksAfresh(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)

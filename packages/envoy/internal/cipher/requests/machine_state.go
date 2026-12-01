@@ -343,7 +343,7 @@ type Machine struct {
 	Log *slog.Logger
 	// NarrowingChecks bounds, per enrollment, the checks that reach GitHub; nil means
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check
-	// skipped and its request goes to its approver, as it did before the check existed.
+	// skipped and its request goes to its approver unchecked.
 	NarrowingChecks *ratelimit.Limit
 	// ServicesByAccount are the registered services' accounts (BROKER_SERVICES): for each account,
 	// the service a pod whose projected token proved it runs as that account proves, when its
@@ -403,7 +403,7 @@ type Machine struct {
 	// judge, which may approve such a request in its approver's place (cmd/cipherd wires it to
 	// judge.Runner.Consider, and nothing else ever sets it). A nil field is no judge at all,
 	// which is every test and every deployment that configures none; a human-tier request
-	// then waits for the person who decides it today, exactly as before.
+	// then waits for the person who decides it today.
 	//
 	// It is called for a request this Create wrote pending and never for one it coalesced
 	// onto a pending request already there, so one record is never judged twice. Nothing a
@@ -501,6 +501,15 @@ type Machine struct {
 	testCommitCut  func() error
 	testHoldCommit func(backend uint32) error
 	testLandedRead func(backend uint32) error
+}
+
+// logger is the logger of every line the machine writes (Machine.Log): Log, or slog.Default() when
+// nil, read at each call, so such a machine's lines follow the process's default logger.
+func (m *Machine) logger() *slog.Logger {
+	if m.Log == nil {
+		return slog.Default()
+	}
+	return m.Log
 }
 
 // missRereadLimiter is the per-enrollment buckets MissRereads names, built on the first miss.
@@ -809,8 +818,7 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 		return Request{}, fmt.Errorf("%w: this endpoint accepts only agent_secret authorization_details", record.ErrRequestInvalid)
 	}
 	// The bound on a reason's projects bounds what every reader of the request asks Dispatch, so
-	// a broker that asks Dispatch nothing (no project-access client) takes any reason, as before
-	// the bound (R9).
+	// a broker that asks Dispatch nothing (no project-access client) takes any reason.
 	if m.Projects != nil {
 		if err := record.CheckReasonProjects(obj.Reason); err != nil {
 			return Request{}, err
@@ -1248,11 +1256,10 @@ func decidedNames(decisions []SecretDecision) []string {
 // and answers the set to evaluate against. A name no secret can carry (policy.Current.CheckName:
 // a free-text identifier, or one past Secrets Manager's name limit) stays unknown before it costs
 // a token or a line. A failed reread logs LoadFailedMessage and the name stays unknown — the
-// caller sees UNKNOWN_SECRET exactly as before the miss path existed. A reread that fails once ctx
-// has ended (the caller went away, or its deadline passed) is the request's failure, not Secrets
-// Manager's: it logs nothing and answers ctx's error, so a LoadFailedMessage line always reports
-// the store's failure and never a client that left. It runs before Create's transaction, so no
-// Secrets Manager call holds a row lock.
+// caller sees UNKNOWN_SECRET. A reread that fails once ctx has ended (the caller went away, or its
+// deadline passed) is the request's failure, not Secrets Manager's: it logs nothing and answers
+// ctx's error, so a LoadFailedMessage line always reports the store's failure and never a client
+// that left. It runs before Create's transaction, so no Secrets Manager call holds a row lock.
 func (m *Machine) rereadMissing(ctx context.Context, enrollmentID string, names []string, set *policy.Set) (*policy.Set, error) {
 	for _, name := range names {
 		if _, ok := set.Secrets[name]; ok {
@@ -1477,7 +1484,7 @@ func (r newRequest) names() []string {
 // Detail: for a denied request, each denied name a reason was named for as
 // "<NAME>: <reason>", several joined with "; " in the request's own name order, and the fixed
 // text of every deny the policy cannot name whenever one occurred, last, so such a refusal reads
-// as it always has and a session told to ask again with a reason is not left to find that its
+// in that fixed text and a session told to ask again with a reason is not left to find that its
 // second ask is refused too. Every other state records none: only a denial has something to
 // explain.
 func (r newRequest) decisionDetail() string {
@@ -1713,15 +1720,15 @@ type Dismissal struct {
 // asked; ErrNotExpired for a record nobody has decided whose deadline has not passed; and
 // ErrTerminal for every other record, one approved, denied or revoked, and a secret request
 // cancelled before its deadline. A secret request cancelled after its deadline is expired, and is
-// dismissed like any other. A person's own machine login is dismissed as before, asking Dispatch
-// nothing of login.
+// dismissed like any other. A person's own machine login is dismissed asking Dispatch nothing of
+// login.
 //
 // The person rule is read on the pool before the transaction (hideUnseenRecord), since it may ask
 // Dispatch, and no call to Dispatch runs in a transaction that holds locks; so is whether a machine
 // login is a person's machine's (personalLogin), from its signed request, and login's member kind,
 // after the rule and only for a record whose list holds login as one of its approvers
 // (dismissApproves). A machine with no client of Dispatch asks neither: every approver stands as
-// before, so whose machine a login is decides nothing.
+// the record names it, so whose machine a login is decides nothing.
 // The rule reads the record's rows rather than its signed request, so a record signed for another
 // broker address is refused an outsider as an unknown id too, not with the error of a request
 // this broker cannot verify.
@@ -1832,7 +1839,7 @@ func dismissAdmits(groups record.Groups, approver, login string) bool {
 // (restricted_approver.go); and approving nothing, asking nothing, for such a record no arm admits
 // login to, which the transaction refuses whatever it is, so a group read that comes to admit login
 // between the two reads admits nothing unasked. A machine with no client of Dispatch asks nothing,
-// and every approver stands as before.
+// and every approver stands as the record names it.
 func (m *Machine) dismissApproves(ctx context.Context, login string, facts rowFacts, personal bool) (approverStanding, error) {
 	approver := deref(facts.approver)
 	switch {
@@ -2627,7 +2634,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// Ended for good is what is left: a row revoked with nothing to carry, and a lapsed row no
 	// end of its box could leave dormant — one that names no session, or names one and records
 	// no principal to enrol under it again, so nothing could ever adopt what it holds. An
-	// approval of a request on such a row is recorded and then denied below, as it always was.
+	// approval of a request on such a row is recorded and then denied below.
 	var mayGrant bool
 	var enr enrollmentRow
 	if err := tx.QueryRow(ctx, `select e.id,
@@ -2686,8 +2693,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		// detail, the lifetime and the reason are what the rules bound — and a person's decision
 		// does not verify that object until further down. So the judge, and the judge alone,
 		// verifies it here; the verification below is the same one and runs once (verifyObject).
-		// Every other check keeps the order it had, and a person's decision reads them all in
-		// the order it always did.
+		// Every other check runs where it runs for a person's decision, in the same order.
 		if err := verifyObject(); err != nil {
 			return Decision{}, false, err
 		}
@@ -2746,8 +2752,8 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// whatever its names: currentPolicyAdmits passes over a name the policy no longer serves, so a
 	// request whose every name left the policy has no name for Evaluate to deny, and would
 	// otherwise be granted. currentPolicyAdmits still runs, so its refusals (the judge's own two,
-	// a withheld name no one may approve now) leave the request pending as they always did, and a
-	// name it denies is the one the denial names.
+	// a withheld name no one may approve now) leave the request pending, and a name it denies is
+	// the one the denial names.
 	var denied *policyDenial
 	if approve {
 		if enr.Restricted {

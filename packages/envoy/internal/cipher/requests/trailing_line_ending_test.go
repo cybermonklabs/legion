@@ -5,8 +5,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"fmt"
-	"log/slog"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -48,44 +46,17 @@ func grantAndRelease(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.P
 	return value
 }
 
-// trimLines are the records capture holds of TrailingLineEndingRemovedMessage, in the order the
-// broker wrote them.
-func trimLines(capture *logtest.Recorder) []slog.Record {
-	var lines []slog.Record
-	for _, r := range capture.Records() {
-		if strings.Contains(r.Message, TrailingLineEndingRemovedMessage) {
-			lines = append(lines, r)
-		}
-	}
-	return lines
-}
-
-// trimLineText is line as its level, its message and each attribute as key=value, for a failure
-// to show.
-func trimLineText(line slog.Record) string {
-	text := line.Level.String() + " " + line.Message
-	line.Attrs(func(a slog.Attr) bool {
-		text += " " + a.Key + "=" + a.Value.String()
-		return true
-	})
-	return text
-}
-
-// names reports whether line carries a name attribute holding secret.
-func names(line slog.Record, secret string) bool {
-	named := false
-	line.Attrs(func(a slog.Attr) bool {
-		named = named || a.Key == "name" && a.Value.String() == secret
-		return true
-	})
-	return named
+// trimLines are the lines capture holds of TrailingLineEndingRemovedMessage, in the order the
+// broker wrote them, each as its level and its attributes (linesOf).
+func trimLines(capture *logtest.Recorder) []map[string]string {
+	return linesOf(capture, TrailingLineEndingRemovedMessage)
 }
 
 // trimLinesNaming counts those lines whose name attribute is secret.
 func trimLinesNaming(capture *logtest.Recorder, secret string) int {
 	count := 0
 	for _, line := range trimLines(capture) {
-		if names(line, secret) {
+		if line["name"] == secret {
 			count++
 		}
 	}
@@ -95,25 +66,21 @@ func trimLinesNaming(capture *logtest.Recorder, secret string) int {
 // wantTrimLog holds a capture to one line for each secret whose value the shape rule changed and
 // to none for each it left alone: the line is at INFO, carries TrailingLineEndingRemovedMessage
 // and the one attribute name holding the secret's name, and nothing else — no grant, no
-// enrollment and no part of any value — which the record's level, message and attribute count
-// pin.
+// enrollment and no part of any value — which the line's message (trimLines reads only that
+// message's lines), its level and its two keys, the level and name, pin.
 func wantTrimLog(t *testing.T, capture *logtest.Recorder, changed, unchanged []string) {
 	t.Helper()
 	lines := trimLines(capture)
-	text := make([]string, len(lines))
-	for i, line := range lines {
-		text[i] = trimLineText(line)
-	}
 	for _, secret := range changed {
 		got := 0
 		for _, line := range lines {
-			if line.Level == slog.LevelInfo && line.Message == TrailingLineEndingRemovedMessage && line.NumAttrs() == 1 && names(line, secret) {
+			if len(line) == 2 && line["level"] == "INFO" && line["name"] == secret {
 				got++
 			}
 		}
 		if got != 1 {
-			t.Errorf("the log holds %d INFO lines %q naming %s and nothing else, want exactly one; its lines of the shape rule are:\n%s",
-				got, TrailingLineEndingRemovedMessage, secret, strings.Join(text, "\n"))
+			t.Errorf("the log holds %d INFO lines %q naming %s and nothing else, want exactly one; its lines of the shape rule are: %s",
+				got, TrailingLineEndingRemovedMessage, secret, fmt.Sprint(lines))
 		}
 	}
 	for _, secret := range unchanged {
@@ -122,8 +89,8 @@ func wantTrimLog(t *testing.T, capture *logtest.Recorder, changed, unchanged []s
 		}
 	}
 	if len(lines) != len(changed) {
-		t.Errorf("the log holds %d lines of the shape rule, want one for each changed value (%d):\n%s",
-			len(lines), len(changed), strings.Join(text, "\n"))
+		t.Errorf("the log holds %d lines of the shape rule, want one for each changed value (%d): %s",
+			len(lines), len(changed), fmt.Sprint(lines))
 	}
 }
 

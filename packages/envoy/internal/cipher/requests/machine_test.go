@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -96,11 +95,10 @@ func replayer(st *store.Store) func(context.Context, string, time.Time) (bool, e
 
 // newEnrollment inserts a live enrollment directly, rather than through enroll.Service.Create:
 // that service still writes the enrollments.approver_kind/approver_issue columns migration 0005
-// already dropped (Task 7's own fix, tracked in this task's report, not this file's job), so it
-// cannot be used to build fixtures on this schema yet. Its launcher credential is a person's
-// (operator) or no one's, and names no service. Returns the enrollment id and the requester's own
-// signing key, whose RFC 7638 thumbprint the row carries (and Create checks a request object's iss
-// against).
+// already dropped, so it cannot be used to build fixtures on this schema yet. Its launcher
+// credential is a person's (operator) or no one's, and names no service. Returns the enrollment id
+// and the requester's own signing key, whose RFC 7638 thumbprint the row carries (and Create
+// checks a request object's iss against).
 func newEnrollment(t testing.TB, st *store.Store, kind, runtimeID string, operator, subject *string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	return insertEnrollment(t, st, kind, runtimeID, operator, nil, subject)
@@ -286,14 +284,14 @@ func TestValuesRefusesAGrantWhoseRowWasForged(t *testing.T) {
 }
 
 // TestValuesRefusesAChainTheBrokerDidNotWrite pins what "every release re-verifies the whole
-// chain" means now that no approval signature exists: a grant releases only while its record is
-// an agent_secret record, reproduces its own content-addressed id, embeds a request object its
-// requester really signed, and carries exactly one terminal decision, an approval by the record's
-// approver. Each subtest writes the kind of row only a writer other than the broker could — past
-// the append-only trigger and the one-decision unique index where it must — and the grant that
-// released before the write releases nothing after it. Nor does reuse hand it back: a new request
-// for the same name opens a fresh pending request rather than returning the grant whose chain no
-// longer verifies.
+// chain" means for a chain that holds no approval signature: a grant releases only while its
+// record is an agent_secret record, reproduces its own content-addressed id, embeds a request
+// object its requester really signed, and carries exactly one terminal decision, an approval by
+// the record's approver. Each subtest writes the kind of row only a writer other than the broker
+// could — past the append-only trigger and the one-decision unique index where it must — and the
+// grant that released before the write releases nothing after it. Nor does reuse hand it back: a
+// new request for the same name opens a fresh pending request rather than returning the grant
+// whose chain no longer verifies.
 func TestValuesRefusesAChainTheBrokerDidNotWrite(t *testing.T) {
 	t.Parallel()
 	for name, tamper := range map[string]func(t testing.TB, st *store.Store, recordID string){
@@ -379,9 +377,8 @@ func TestCreateRefusesLoginHintAndForeignThumbprint(t *testing.T) {
 	}
 }
 
-// TestCreateRefusesAnInvalidSessionID pins the bound on the request's own session_id override
-// (LEGION-587's hardening): an unsigned claim any enrolled process may send, capped and
-// shape-checked before it is ever stored.
+// TestCreateRefusesAnInvalidSessionID pins the bound on the request's own session_id override: an
+// unsigned claim any enrolled process may send, capped and shape-checked before it is ever stored.
 func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -1472,20 +1469,13 @@ func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
 	if !reflect.DeepEqual(scopes, want) {
 		t.Fatalf("the minter's scopes = %+v, want the profile's own, %+v", scopes, want)
 	}
-	var lines []slog.Record
-	for _, r := range capture.Records() {
-		if strings.Contains(r.Message, "permission was left out") {
-			lines = append(lines, r)
-		}
-	}
+	lines := linesOf(capture, leftOutLine)
 	if len(lines) != 2 {
 		t.Fatalf("logged %d %q lines, want one for each entry: %s", len(lines), leftOutLine, loggedText(capture))
 	}
 	for i, entry := range []string{"contents:write", "members"} {
-		line, attrs := lines[i], map[string]string{}
-		line.Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value.String(); return true })
-		if line.Level != slog.LevelWarn || line.Message != leftOutLine || attrs["name"] != "APP_KEY" || attrs["account"] != "ada" || attrs["permission"] != entry {
-			t.Fatalf("line %d = %s %q %v; want a WARN %q naming APP_KEY, ada and %s", i, line.Level, line.Message, attrs, leftOutLine, entry)
+		if line := lines[i]; line["level"] != "WARN" || line["name"] != "APP_KEY" || line["account"] != "ada" || line["permission"] != entry {
+			t.Fatalf("line %d = %v; want a WARN %q naming APP_KEY, ada and %s", i, line, leftOutLine, entry)
 		}
 	}
 }

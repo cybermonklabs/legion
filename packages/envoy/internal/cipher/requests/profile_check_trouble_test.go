@@ -1,7 +1,7 @@
 // packages/envoy/internal/cipher/requests/profile_check_trouble_test.go
 // Trouble that is no verdict on a profile's scope — a GitHub that cannot be reached or answers no
 // verdict, a stored value that cannot be read, the check's own bounds — ends the check mint and
-// leaves the request on the path it took before the check existed: the person is asked, and the
+// leaves the request on the path of a request no check ran for: the person is asked, and the
 // release makes the refusal the check did not. An outage at GitHub must not stop every GitHub
 // App request of the fleet, which is a larger failure than the spent approval the check saves.
 //
@@ -88,11 +88,11 @@ func answersInstallationsWith(stand *gitHubStand, status int, body string) {
 }
 
 // TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses: trouble of any kind leaves
-// Create exactly where it was before the check existed — the request is written pending and its
-// approver is asked — and the refusal the trouble earns is then read at the release, where it
-// always was. No token GitHub would not mint is handed over either way: the release is refused
-// too. The check logs one skipped line for each request, and its reason= is the one thing an
-// operator reads to tell a broken App, a slow GitHub and an outage apart
+// Create on the path of a request no check ran for — the request is written pending and its
+// approver is asked — and the refusal the trouble earns is then read at the release. No token
+// GitHub would not mint is handed over either way: the release is refused too. The check logs one
+// skipped line for each request, and its reason= is the one thing an operator reads to tell a
+// broken App, a slow GitHub and an outage apart
 // (docs/site/src/content/docs/broker/operate.md, the "narrowing check was skipped" row): each of
 // them leaves the request pending all the same, so the request's state cannot tell them apart.
 func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testing.T) {

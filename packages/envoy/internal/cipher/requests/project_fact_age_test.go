@@ -63,13 +63,13 @@ func (f *slowFront) first(key string) bool {
 	return first
 }
 
-// TestAProjectFactCannotAgePastTheBoundBeforeTheRelease is the reviewer's probe, in both of its
-// phases, through Machine.Values on a real Postgres and the real projectaccess.Client. A session
-// naming four projects but not TEAM holds a grant of TEAM_TOKEN (tagged TEAM, granted while TEAM
-// was public) and SLACK_TOKEN, whose project-channels tag makes the release read the four
-// projects' states too. TEAM's state is asked first and answers public; TEAM turns private as
-// the next slow question is sent, and four slow questions of 8 s each later the public answer
-// is 32 s old, past the 30 s bound.
+// TestAProjectFactCannotAgePastTheBoundBeforeTheRelease ages TEAM's public answer past the bound
+// within one release, in each of the two phases below, through Machine.Values on a real Postgres
+// and the real projectaccess.Client. A session naming four projects but not TEAM holds a grant of
+// TEAM_TOKEN (tagged TEAM, granted while TEAM was public) and SLACK_TOKEN, whose project-channels
+// tag makes the release read the four projects' states too. TEAM's state is asked first and
+// answers public; TEAM turns private as the next slow question is sent, and four slow questions
+// of 8 s each later the public answer is 32 s old, past the 30 s bound.
 //
 // The client reads a fake clock (clocktest.Fake, through Client.UseClock), which stamps every
 // answer's AskedAt and which Stale ages them by, and each slow question moves it 8 s rather than
@@ -79,8 +79,7 @@ func (f *slowFront) first(key string) bool {
 // (Client.States asks again for an answer that aged during the call). Phase two: the four are
 // private, their states answer at once, and the person's visibility questions are the slow ones,
 // after States has returned (projectFacts' own bound, at its end). Either way the release is
-// refused. With every question answered at once, TEAM still public, the release proceeds as
-// before (R9).
+// refused. With every question answered at once, TEAM still public, the release proceeds.
 func TestAProjectFactCannotAgePastTheBoundBeforeTheRelease(t *testing.T) {
 	t.Parallel()
 	others := []string{"ZZAA", "ZZBB", "ZZCC", "ZZDD"}

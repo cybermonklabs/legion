@@ -432,8 +432,8 @@ func TestGrantLogLogsOneLinePerAuditRowAndNotOnePerTransaction(t *testing.T) {
 // owner that made a request cancels it (OwnerAndState), and the request.cancelled audit row names the
 // enrollment the request hangs off. The grant-log line carries the ids that row names, so it names
 // that enrollment too, not the caller's, while the actor on both is the caller's session; and the
-// request's detail says another session of the owner cancelled it. The request's own session
-// cancelling still reads as before.
+// request's detail says another session of the owner cancelled it. The request's own session's
+// cancel says the requesting session cancelled it.
 func TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment(t *testing.T) {
 	t.Parallel()
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-owner-cancel")

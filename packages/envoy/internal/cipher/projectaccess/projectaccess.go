@@ -31,7 +31,7 @@
 // gave, for at most KeptAnswerTTL (one hour) after Dispatch gave it: a person last kept as a full
 // member within the hour is served as one, and every other person, one kept restricted, one of
 // whom no kind is kept, one whose kept kind cannot be read, and one whose kept kind is older than
-// the hour (counted stale), is refused as before; and the hold gate answers from the hold Dispatch
+// the hour (counted stale), is refused; and the hold gate answers from the hold Dispatch
 // last gave (KeptHold). A demotion that Dispatch answers, during an outage or before it, is written
 // and refuses from then on; one it never answered takes effect when it answers again, or once the
 // hour has passed. An answer Dispatch gives always wins. It keeps each answer of the project route
@@ -40,8 +40,7 @@
 // KeptAnswerTTL after it was asked: a project last answered private and visible to the person shows
 // it to them, and so does one last answered public until an answer that it is private is kept for
 // anyone; a key last answered no project is no project again until an answer that it exists is
-// kept for anyone; and every other read, a kept answer older than the hour among them, is refused
-// as before.
+// kept for anyone; and every other read, a kept answer older than the hour among them, is refused.
 package projectaccess
 
 import (
@@ -756,7 +755,7 @@ func (c *Client) clock() time.Time { return c.now() }
 // (exchange.Set.Machine). A non-empty list must pass Visible. An empty list is refused with
 // ErrListRequired when MemberKind answers MemberRestricted, and with ErrUnknownMemberKind when it
 // answers a kind that is none of the three (restrictedKind); MemberFull and MemberNone answer nil,
-// so an entry whose person Dispatch has never seen mints as before. A MemberKind failure that is
+// so an entry whose person Dispatch has never seen mints. A MemberKind failure that is
 // dispatchread.ErrBrokerRefused or ErrUnknownMemberKind is returned as it is, and no caller mints
 // through either. Any other MemberKind failure answers an error that is ErrUnchecked and wraps it:
 // the entry's empty list is allowed while Dispatch cannot be reached, and the caller that goes on

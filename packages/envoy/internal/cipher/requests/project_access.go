@@ -1,10 +1,9 @@
 // packages/envoy/internal/cipher/requests/project_access.go
-// project_access.go is the request machine's half of a private project's secrets
-// (dispatch://INFRA-3862, R11): what a credential names, and what Dispatch holds of each project a
-// requested secret is tagged with, resolved on the pool before any transaction begins and handed
-// to policy.Set.Evaluate as plain data. No call to Dispatch is made inside a transaction, under a
-// row lock or under an advisory lock, and none at all for a request, release or airlock
-// connection that holds no tagged secret.
+// project_access.go is the request machine's half of a private project's secrets: what a
+// credential names, and what Dispatch holds of each project a requested secret is tagged with,
+// resolved on the pool before any transaction begins and handed to policy.Set.Evaluate as plain
+// data. No call to Dispatch is made inside a transaction, under a row lock or under an advisory
+// lock, and none at all for a request, release or airlock connection that holds no tagged secret.
 package requests
 
 import (
@@ -202,8 +201,8 @@ func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, name
 	if m.Projects == nil {
 		// A broker with no project-access client loads no dispatch-project secret (the loader
 		// refuses one project-unchecked) and cannot know any project is private, so a
-		// project-channels name is unlimited here, as at the merge base (R9), whatever projects
-		// the credential names. A tagged name cannot reach this point, and fails closed if it does.
+		// project-channels name is unlimited here, whatever projects the credential names. A
+		// tagged name cannot reach this point, and fails closed if it does.
 		if len(tagged) == 0 {
 			return projectFacts{}, nil
 		}
@@ -265,9 +264,9 @@ func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, name
 }
 
 // ChannelsMissingMessage is the log line for a private project whose Dispatch answered no
-// slack_channels key at all, a Dispatch from before dispatch://INFRA-3862's #t-a-31: the broker
-// limits that project's credentials to no channel rather than read the missing key as no limit,
-// so Dispatch and the broker deploy in either order safely.
+// slack_channels key at all, a Dispatch that does not send the key: the broker limits that
+// project's credentials to no channel rather than read the missing key as no limit, so Dispatch
+// and the broker deploy in either order safely.
 const ChannelsMissingMessage = "a private project's access answer carries no slack_channels; its credentials post to no channel until Dispatch has dispatch://INFRA-3862's #t-a-31"
 
 // logThrottle is when each key's log line was last written, so a line a release or a listing
@@ -499,12 +498,12 @@ func (m *Machine) secretProjects(ctx context.Context, names []string) ([]SecretP
 // projects than record.CheckReasonProjects allows, so the judge, which runs as the request is
 // created, meets no reason past that bound.
 //
-// A broker with no project-access client answers false for an untagged secret, exactly as the
-// merge base decides (R9): such a broker loads no tagged secret (project-unchecked) and cannot know
-// any project is private, so referring a request only because its credential or its reason names
-// a project would change a deployment with nothing private and protect nothing. A request whose
-// secret carries no tag, whose credential names no project and whose reason names no issue key
-// answers false and asks Dispatch nothing (judge.Requests).
+// A broker with no project-access client answers false for an untagged secret: such a broker
+// loads no tagged secret (project-unchecked) and cannot know any project is private, so referring
+// a request only because its credential or its reason names a project would change a deployment
+// with nothing private and protect nothing. A request whose secret carries no tag, whose
+// credential names no project and whose reason names no issue key answers false and asks Dispatch
+// nothing (judge.Requests).
 func (m *Machine) JudgeProject(ctx context.Context, enrollmentID, name, reason string) (bool, error) {
 	ctx, cancel := JudgeDispatch(ctx)
 	defer cancel()

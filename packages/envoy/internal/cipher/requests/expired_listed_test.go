@@ -174,7 +174,7 @@ func linesOf(capture *logtest.Recorder, message string) []map[string]string {
 // ErrExpired and changes nothing. After the sweep both are still listed as they were, and the other
 // request is untouched. The approver's dismissal takes the moved one out, and a second dismissal
 // answers the first one's values and writes nothing; each is logged once. The list that asks for
-// no state holds the overdue request before the sweep and not after it, as it always did.
+// no state holds the overdue request before the sweep and not after it.
 func TestExpiredSecretRequestStaysListedUntilDismissed(t *testing.T) {
 	t.Parallel()
 	m, _, _, approver := newFixture(t)
@@ -259,10 +259,10 @@ func TestExpiredSecretRequestStaysListedUntilDismissed(t *testing.T) {
 	}
 }
 
-// TestExpiredMachineLoginStaysListedUntilDismissed is the same sequence for a machine login, as
-// Verification v2 asks: two machine logins wait on one approver, one written with a deadline
-// already passed. Its decisions are machine.ErrLoginExpired, the machine-login form of the refusal
-// the check calls ErrExpired, and write no event; the sweep is machine.Service.ExpirePending.
+// TestExpiredMachineLoginStaysListedUntilDismissed is the same sequence for a machine login: two
+// machine logins wait on one approver, one written with a deadline already passed. Its decisions
+// are machine.ErrLoginExpired, the machine-login form of the refusal the check calls ErrExpired,
+// and write no event; the sweep is machine.Service.ExpirePending.
 func TestExpiredMachineLoginStaysListedUntilDismissed(t *testing.T) {
 	t.Parallel()
 	m, _, _, approver := newFixture(t)

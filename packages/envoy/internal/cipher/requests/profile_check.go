@@ -13,7 +13,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -28,10 +27,10 @@ import (
 // NarrowingCheckSkippedMessage is logged, at INFO, each time trouble — never a refusal — ended
 // Create's check mint, followed by enrollment=, name=<the profile the check had reached, empty
 // where it had reached none>, reason=<why it ended> and, where something failed, error=, which
-// never holds a stored value or a token. Such a request takes the path it took before the check
-// existed: the person is asked, and the release makes the refusal the check did not. It is INFO
-// rather than WARN because nothing is wrong with the request, and it is a line of its own so that
-// an operator can read how often GitHub, the secrets store or the check's bounds leave the verdict
+// never holds a stored value or a token. Such a request takes the path of a request no check ran
+// for: the person is asked, and the release makes the refusal the check did not. It is INFO rather
+// than WARN because nothing is wrong with the request, and it is a line of its own so that an
+// operator can read how often GitHub, the secrets store or the check's bounds leave the verdict
 // unreached without reading it as a failed mint.
 const NarrowingCheckSkippedMessage = "broker: the narrowing check was skipped"
 
@@ -63,8 +62,8 @@ const (
 // could otherwise drive the App into a rate limit at GitHub, which would turn the check off for
 // everybody; a check of a github-installations profile reads the secret store alone, and is
 // counted alike so one bound holds every check. Past it the check is skipped and the request goes
-// to its approver, which is what it did before this check existed. The budget is per process, as
-// DefaultMissRereads' is, and for the same reason: it bounds load rather than authority.
+// to its approver unchecked. The budget is per process, as DefaultMissRereads' is, and for the
+// same reason: it bounds load rather than authority.
 var DefaultNarrowingChecks = ratelimit.Limit{Every: 12 * time.Second, Burst: 5}
 
 // narrowingCheckLimiter is the per-enrollment buckets NarrowingChecks names, built on the first
@@ -95,15 +94,6 @@ func (m *Machine) clock() clock.Clock {
 	return m.Clock
 }
 
-// logger is the logger of every line the machine writes (Machine.Log): Log, or slog.Default() when
-// nil, read at each call, so such a machine's lines follow the process's default logger.
-func (m *Machine) logger() *slog.Logger {
-	if m.Log == nil {
-		return slog.Default()
-	}
-	return m.Log
-}
-
 // gitHubProfile reports whether served is a profile with a github block, which the check mint
 // is made of.
 func gitHubProfile(served policy.Secret) bool {
@@ -131,9 +121,9 @@ func gitHubProfile(served policy.Secret) bool {
 // evaluates the policy once more for this one decision. That read races the transaction's own
 // read of the same rows — a name withheld, or an operator changed, in between — and the race is
 // harmless: it decides nothing but whether to check, and the transaction decides the request
-// itself as it always did. An error from either read, which includes policy.ErrUnknownSecret and
+// itself. An error from either read, which includes policy.ErrUnknownSecret and
 // ErrMixedApprovers, skips the check and changes no answer for the same reason: the transaction
-// answers those in a moment, in the order a caller reads them today. A state that is not pending
+// answers those in a moment, in the order a caller reads them. A state that is not pending
 // skips it too, so an agent-tier request and the Legion daemon's own token command reach GitHub
 // for nothing.
 func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []string, set *policy.Set, facts projectFacts, reason string, target record.Target) error {
@@ -197,7 +187,7 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 // value that could not be read or that the minter cannot mint from, an answer that is neither a
 // token nor a refusal of the scope, the check's own time gone — which this logs
 // (NarrowingCheckSkippedMessage, one reason= of its own for each) and which leaves Create on the
-// path it took before the check existed. That last rule is a requirement of its own: an outage at
+// path of a request no check ran for. That last rule is a requirement of its own: an outage at
 // GitHub must not stop every GitHub App request of the fleet, which is a larger failure than the
 // spent approval this check saves.
 //
@@ -281,8 +271,8 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 		// GitHub refused the call rather than the scope: the App's JWT was not accepted (a clock
 		// far out, a key rotated or wrong), or its answer was some other 4xx that is no rate
 		// limit, a 404 on the token route among them. The profile may be perfectly mintable once
-		// the App works again, so the request takes the path it took before the check existed
-		// and the release says the same thing again.
+		// the App works again, so the request takes the path of a request no check ran for, and
+		// the release says the same thing again.
 		m.skippedNarrowingCheck(enrollmentID, name, "GitHub refused the App rather than the narrowing", err)
 		return false, nil
 	default:

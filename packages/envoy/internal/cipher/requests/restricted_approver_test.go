@@ -373,8 +373,8 @@ func TestARestrictedMemberKeepsWhatIsTheirOwn(t *testing.T) {
 // list, their own expired machine login is dismissed, asking Dispatch nothing, since a person's
 // machine login is theirs alone to decide, their revoke of their own session's grant ends it, since
 // a revoke as the operator asks Dispatch nothing, and a person outside the group is refused
-// ErrNotApprover, as before, having asked nothing either. Their revoke of the group's grant is
-// refused *projectaccess.MemberKindUncheckable naming them, with the grant left live and no
+// ErrNotApprover, having asked nothing either. Their revoke of the group's grant is refused
+// *projectaccess.MemberKindUncheckable naming them, with the grant left live and no
 // RevokeUncheckedMessage line: the grant's session acts for groupAsker, who ends it as its
 // operator asking nothing, so a revoke through its group does not go ahead (revokeApproves). Once
 // Dispatch answers, the lists hold the group's requests again, the dismissal is written, and their
@@ -827,9 +827,9 @@ func personSessionAnyoneRows(t *testing.T) approverRows {
 // session acts for a person, who ends it as its operator asking nothing, or for nobody, a service's
 // pod: a full member's and a restricted member's alike are refused, in words that say the broker
 // could not ask Dispatch. Once Dispatch answers, a full member ends a service pod's grant through
-// its group or as anyone, as before, and its audit row marks nothing. A failure an earlier read
-// kept is no answer for the revoke either: it asks Dispatch itself, so a restricted member whose
-// grant list failed to read their kind a moment before is refused once Dispatch answers.
+// its group or as anyone, and its audit row marks nothing. A failure an earlier read kept is no
+// answer for the revoke either: it asks Dispatch itself, so a restricted member whose grant list
+// failed to read their kind a moment before is refused once Dispatch answers.
 func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	answers := func(status int, body string) func(*testing.T, approverRows) {
@@ -1249,17 +1249,41 @@ func onItsOwn[V any](call func() (V, error)) <-chan callAnswer[V] {
 }
 
 // passBound moves fake past at, where the bound what names falls, for the call whose answer comes
-// on answered (onItsOwn): once the code has armed that bound (AwaitArmedAt), it fails t if the
-// call has answered already, moves fake forward to at, which fires the bound, and answers what the
+// on answered (onItsOwn). It waits until the code has armed that bound or the call has answered,
+// whichever comes first, and fails t if the call answered: each call cancels its bound as it
+// returns, so a call that answers before its bound takes the timer off the fake, and a wait for the
+// timer alone would give up, at the test binary's deadline, blaming a bound never armed. Once the
+// bound is armed it fails t again if the call has answered since, runs each of armed, the caller's
+// own checks of that moment, moves fake forward to at, which fires the bound, and answers what the
 // call then answered. A fake already past at fails t rather than moving back. Every check runs on
 // the test goroutine.
-func passBound[V any](t *testing.T, fake *clocktest.Fake, what string, at time.Time, answered <-chan callAnswer[V]) callAnswer[V] {
+func passBound[V any](t *testing.T, fake *clocktest.Fake, what string, at time.Time, answered <-chan callAnswer[V], armed ...func()) callAnswer[V] {
 	t.Helper()
-	fake.AwaitArmedAt(t, what, at)
+	answeredEarly := func(got callAnswer[V]) {
+		t.Helper()
+		t.Fatalf("the call answered %+v, %v before %s passed; want it to wait for that bound", got.value, got.err, what)
+	}
+	var early *callAnswer[V]
+	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano)+", or the call's answer", func() ([]time.Time, bool) {
+		select {
+		case got := <-answered:
+			early = &got
+			return nil, true
+		default:
+		}
+		armed := fake.Armed()
+		return armed, slices.ContainsFunc(armed, at.Equal)
+	})
+	if early != nil {
+		answeredEarly(*early)
+	}
 	select {
 	case got := <-answered:
-		t.Fatalf("the call answered %+v, %v before %s passed; want it to wait for that bound", got.value, got.err, what)
+		answeredEarly(got)
 	default:
+	}
+	for _, check := range armed {
+		check()
 	}
 	now := fake.Now()
 	if now.After(at) {
@@ -1273,22 +1297,21 @@ func passBound[V any](t *testing.T, fake *clocktest.Fake, what string, at time.T
 // with the machine's clock on fake. It reads where the read's bound
 // (projectaccess.RelayedReadBound) falls on fake and how many of s's reads have returned, and
 // starts call on a goroutine of its own (onItsOwn). Once the read has reached Dispatch
-// (s.arrived) and its bound is armed on fake, it checks that no read of s has returned since the
-// call began, and then passes the bound (passBound), whose own wait finds the bound still armed
-// and which checks that the call has not answered before it moves fake; it answers what the call
-// then answered. Every check runs on the test goroutine.
+// (s.arrived), it passes the bound (passBound), checking, once the bound is armed and before the
+// move, that no read of s has returned since the call began; it answers what the call then
+// answered. Every check runs on the test goroutine.
 func endsAtTheBound[V any](t *testing.T, s *stalledKind, fake *clocktest.Fake, what string, call func() (V, error)) callAnswer[V] {
 	t.Helper()
 	at := fake.Now().Add(projectaccess.RelayedReadBound)
-	bound := what + "'s relayed member-kind read's bound"
 	returned := s.returned.Load()
 	answered := onItsOwn(call)
 	testwait.Receive(t, what+"'s member-kind read to reach Dispatch", s.arrived)
-	fake.AwaitArmedAt(t, bound, at)
-	if n := s.returned.Load() - returned; n != 0 {
-		t.Fatalf("%s: %d member-kind reads returned before the fake reached their bound; want none, since Dispatch does not answer", what, n)
-	}
-	return passBound(t, fake, bound, at, answered)
+	return passBound(t, fake, what+"'s relayed member-kind read's bound", at, answered, func() {
+		t.Helper()
+		if n := s.returned.Load() - returned; n != 0 {
+			t.Fatalf("%s: %d member-kind reads returned before the fake reached their bound; want none, since Dispatch does not answer", what, n)
+		}
+	})
 }
 
 // TestAMemberKindReadDispatchDoesNotAnswerEndsWithinTheRelaysWait: Dispatch's server waits

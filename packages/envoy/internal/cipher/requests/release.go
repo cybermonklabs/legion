@@ -335,7 +335,7 @@ func gitHubValueOf(served policy.Secret) string {
 // ctx, and the release answers at once: nothing the release answers depends on it, and a
 // give-back that waited on GitHub, up to its bound for each installation of each value, could
 // hold a session's release past the time its client gives the call. Each GiveBack bounds its own
-// revokes; one a stopping broker cuts short leaves its token to lapse, as before the give-back.
+// revokes; one a stopping broker cuts short leaves its token to lapse.
 // A GiveBack that panics leaves its value to lapse too, logged (recoverGiveBack), and the
 // give-back goes on to the next value: net/http recovers a panic only on a handler's own
 // goroutine, so one here would end the broker.
