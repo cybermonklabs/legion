@@ -219,12 +219,11 @@ func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
 		return commitFiles(t, fixture, repo, map[string]string{"README.md": content}, message)
 	}
 	base := commit(t, "main", "", "one\n", "the commit the destination holds")
-	// The destination holds the base commit on a remote-tracking ref of this repository, and
-	// origin then names it by theURL, each push's URL below, whose two reads by the guard fail
-	// (GIT_ALLOW_PROTOCOL=file): that ref and each push's remote commit, base, bound the push.
-	fixture.Run(repo, "git", "remote", "add", "origin", remote)
-	fixture.Run(repo, "git", "push", "--quiet", "origin", "main")
-	fixture.Run(repo, "git", "remote", "set-url", "origin", theURL)
+	// The destination, the local bare repository remote, advertises the base on main, and each push
+	// below is to remote by its path: the guard reads what remote holds through the real git
+	// (Guard.advertised), under the push's GIT_TRACE too, and that and each push's remote commit,
+	// base, bound the push.
+	fixture.Run(repo, "git", "push", "--quiet", remote, "main")
 	refused := commit(t, "refused", base, "one\nthe runner answers at "+leakguardtest.RulesHost+"\n", "moved the run to "+leakguardtest.RulesHost)
 	clean := commit(t, "clean", base, "one\ntwo\n", "a message of no interest")
 	push := func(t *testing.T, head string, extra ...string) error {
@@ -232,7 +231,7 @@ func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
 		return guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, extra...).Push(bound(t), PushRequest{
 			Dir:     repo,
 			Remote:  "origin",
-			URL:     theURL,
+			URL:     remote,
 			Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: base}},
 		})
 	}
