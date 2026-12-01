@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"archive/zip"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -218,6 +220,97 @@ func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 			if got := goTestValue(t, root, filepath.Join(tree, "go.work")); got != tc.want {
 				data, _ := os.ReadFile(filepath.Join(tree, "go.work"))
 				t.Fatalf("the generated workspace builds with %q, want %q as the original does:\n%s", got, tc.want, data)
+			}
+		})
+	}
+}
+
+// fileProxy serves example.com/fork v1.2.3, whose lib.go sets Value to "fork",
+// from a GOPROXY directory, and returns the environment that reads it offline
+// and the go.sum lines for it, which go mod download computes.
+func fileProxy(t *testing.T) (env []string, sums string) {
+	t.Helper()
+	proxy := t.TempDir()
+	const mod = "module example.com/fork\ngo 1.23\n"
+	put(t, proxy, "example.com/fork/@v/list", "v1.2.3\n")
+	put(t, proxy, "example.com/fork/@v/v1.2.3.info", `{"Version":"v1.2.3","Time":"2024-01-01T00:00:00Z"}`+"\n")
+	put(t, proxy, "example.com/fork/@v/v1.2.3.mod", mod)
+	archive, err := os.Create(filepath.Join(proxy, "example.com/fork/@v/v1.2.3.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := zip.NewWriter(archive)
+	for name, text := range map[string]string{"go.mod": mod, "lib.go": "package lib\nconst Value = \"fork\"\n"} {
+		w, err := z.Create("example.com/fork@v1.2.3/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(z.Close(), archive.Close()); err != nil {
+		t.Fatal(err)
+	}
+	env = []string{"GOPROXY=file://" + filepath.ToSlash(proxy), "GOSUMDB=off", "GOMODCACHE=" + t.TempDir(), "GOFLAGS=-modcacherw", "GONOSUMDB=", "GOPRIVATE="}
+	cmd := exec.CommandContext(t.Context(), "go", "mod", "download", "-json", "example.com/fork@v1.2.3")
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local"), env...)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go mod download from the file proxy: %v", err)
+	}
+	var download struct{ Sum, GoModSum string }
+	if err := json.Unmarshal(out, &download); err != nil {
+		t.Fatal(err)
+	}
+	return env, "example.com/fork v1.2.3 " + download.Sum + "\nexample.com/fork v1.2.3/go.mod " + download.GoModSum + "\n"
+}
+
+// A member's go.mod replaces example.com/lib v1.2.3 with the module version
+// example.com/fork v1.2.3, and every other version with ../local. Go takes the
+// exact entry for v1.2.3 (measured: the build reads fork); in the generated
+// go.work the wildcard stands over every version of the go.mod's, so the exact
+// entry must be carried there too, or the test builds from ../local. Without a
+// local replacement of the module, Go reads the exact entry from the member's
+// go.mod, so the go.work carries none.
+func TestGeneratedWorkspaceKeepsAMembersModuleReplacement(t *testing.T) {
+	env, sums := fileProxy(t)
+	for _, tc := range []struct {
+		name, local string
+		carried     bool
+	}{
+		{"beside a local replacement of the module", "replace example.com/lib => ../local\n", true},
+		{"alone", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			put(t, root, "go.work", "go 1.23\n\nuse ./app\n")
+			put(t, root, "app/go.mod", "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.3\nreplace example.com/lib v1.2.3 => example.com/fork v1.2.3\n"+tc.local)
+			put(t, root, "app/go.sum", sums)
+			put(t, root, "app/app_test.go", "package app\nimport (\"testing\";\"example.com/lib\")\nfunc TestLib(t *testing.T) { t.Log(\"value\", lib.Value) }\n")
+			put(t, root, "local/go.mod", "module example.com/lib\ngo 1.23\n")
+			put(t, root, "local/lib.go", "package lib\nconst Value = \"local\"\n")
+			if got := goTestValue(t, root, "", env...); got != "fork" {
+				t.Fatalf("control: the original workspace builds with %q, want fork", got)
+			}
+			w, err := Workspace(t.Context(), root, "app")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree := t.TempDir()
+			if err := w.Write(tree, root); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(tree, "go.work"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := goTestValue(t, root, filepath.Join(tree, "go.work"), env...); got != "fork" {
+				t.Fatalf("the generated workspace builds with %q, want fork as the original does:\n%s", got, data)
+			}
+			if carried := strings.Contains(string(data), `"example.com/fork" v1.2.3`); carried != tc.carried {
+				t.Errorf("the generated workspace carries the module replacement: %t, want %t:\n%s", carried, tc.carried, data)
 			}
 		})
 	}
