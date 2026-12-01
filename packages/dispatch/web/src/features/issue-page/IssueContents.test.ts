@@ -598,11 +598,13 @@ function PublishedContents({ root }: { root: TreeNode }): ReactNode {
   });
 }
 
-// R1, R14 and R16: a Contents entry is a plain line, and names each reference its words cite as
-// the node's row in the outline names it, by the one rule (`rowReferenceNames`,
-// `rowReferenceWords`) from the same names the page published: an issue by its key and its title.
-// The entry read the key alone where the row read the key and the title.
-test("a Contents entry and its outline row name a resolved issue alike, by key and title", async () => {
+// R1, R14 and R16: a Contents entry is a plain line, and names each reference its words cite
+// from the same names the page published as the node's row in the outline names it, by the one
+// rule (`rowReferenceNames`). A plain line holds no markup, so the entry writes an issue by its
+// key alone, with no status mark and no title (INFRA-4009 R6, `plainReferenceWords`), where the
+// row draws the issue's status mark before its key, with its key, its status's words and its
+// title its accessible name (INFRA-4009 R1 and R3). Their words read alike.
+test("a Contents entry writes a resolved issue by its key alone, as its outline row's words read after the mark", async () => {
   await warmMarkdownRenderer();
   const cited = "dispatch://CORE-7";
   const title = "The header draws the approval of each step";
@@ -610,7 +612,10 @@ test("a Contents entry and its outline row name a resolved issue alike, by key a
   const tree = displayTree(text);
   if (tree === undefined) throw new Error("the engine read no tree of the question's words");
   const root = node("CORE-1", "issue", [node("ask-1", "ask", [], { text, tree })]);
-  const published = publishedNames(new Map([[cited, title]]));
+  const published = {
+    ...publishedNames(new Map([[cited, title]])),
+    statuses: new Map([[cited, "in_progress"]]),
+  };
   // 1000 px leaves the entry's whole line room beside its parts, so the box cuts nothing.
   const view = drawMeasured(
     1000,
@@ -643,20 +648,24 @@ test("a Contents entry and its outline row name a resolved issue alike, by key a
     )
   );
   try {
-    const drawn = `Does CORE-7 ${title} still hold?`;
+    const drawn = "Does CORE-7 still hold?";
     const entry = () =>
       view.container.querySelector<HTMLElement>(
         '[data-contents-entry="ask-1"] [data-contents-line]'
       );
     const row = () => view.container.querySelector<HTMLElement>("[data-outline-row]");
     await waitFor(() => expect(entry()?.textContent, "the Contents entry").toBe(drawn));
-    await waitFor(() =>
-      expect(
-        row()?.querySelector(`a[data-row-reference="${cited}"]`)?.textContent,
-        "the outline row's link"
-      ).toBe(`CORE-7 ${title}`)
-    );
-    expect(row()?.textContent?.trim(), "the outline row").toBe(drawn);
+    const link = await waitFor(() => {
+      const found = row()?.querySelector(`a[data-row-reference="${cited}"]`);
+      expect(found?.getAttribute("aria-label"), "the outline row's link").toBe(
+        `CORE-7, In progress, ${title}`
+      );
+      return found;
+    });
+    expect(link?.querySelector("svg[data-status-glyph]"), "the row's status mark").not.toBeNull();
+    expect(link?.textContent, "the outline row's link").toBe(" CORE-7");
+    expect(row()?.textContent?.replace(/\s+/gu, " ").trim(), "the outline row").toBe(drawn);
+    expect(entry()?.textContent, "the Contents entry writes the title").not.toContain(title);
     for (const [where, words] of [
       ["the Contents entry", entry()?.textContent],
       ["the outline row", row()?.textContent],

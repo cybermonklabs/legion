@@ -16,7 +16,7 @@ import type { DispatchReferenceRoute, PartyRoute } from "../../refs/routes";
 import { firstWordedBlock, wordsOf } from "../../refs/tree-fragment";
 import { drawnLine, firstLineOf } from "../first-line";
 import { NODE_REFERENCES_WORDS } from "../page-words";
-import { knownIssueKeys, rowReferences, rowReferenceWords } from "../row-references";
+import { knownIssueKeys, plainReferenceWords, rowReferences } from "../row-references";
 
 /**
  * What references one node, as Details draws it: one row per node that points at the focused
@@ -324,9 +324,10 @@ function itemNumbers(reading: DisplayTree): string {
  * The words a citing node is named by, before any cut: an item's all of them, since a row of a
  * node's references draws an item of the focused node's issue whole, and a block's the first
  * block of them that holds a word, which its caller cuts to one line (`blockLine`). Their runs of
- * white space are one space each, and each reference they write is named as the outline's row
- * names it (`rowReferenceWords`), `issue` being the issue the citing node is of: an issue by its
- * key and its title, a party by the name its own read gives it, anything else by its target's
+ * white space are one space each, and each reference they write is named as plain text writes it
+ * (`plainReferenceWords`), `issue` being the issue the citing node is of: an issue by its key
+ * alone, with no status mark and no title, where the outline's row draws its mark before the key
+ * (INFRA-4009 R6), a party by the name its own read gives it, anything else by its target's
  * words, then ` · edited` where its post's author edited it (`known.edited`). The server's reading
  * of a bare `dispatch://` reference is a link whose words are the address itself, so the words
  * write it as typed; a reference the read has not named is drawn by the page's word for what it
@@ -348,8 +349,7 @@ function namedWords(
     if ((known.names.get(one.reference) ?? "").trim() === "" && !isPartyRoute(one.route)) {
       written += unnamedWords(one.route);
     } else {
-      const named = rowReferenceWords(one, known.names, new Map(), issue, known.edited);
-      written += named.key === undefined ? named.words : `${named.key} ${named.words}`;
+      written += plainReferenceWords(one, known.names, issue, known.edited);
     }
     at = one.end;
   }
@@ -358,12 +358,12 @@ function namedWords(
 
 /**
  * What a citing node's words draw for a reference the page's batched read names nothing for:
- * an issue by its key alone, as the outline's row draws one whose title has not come
- * (`rowReferenceWords`), and anything else by the page's word for its kind, as the list names a
- * node it holds no words of (`NODE_REFERENCES_WORDS.kinds`): a question, a comment or a message
- * by its own word, a block of any of them by its item's, a document, a block of one or an
- * agent's file by the word for a document, and a component by its own. Never its address, its
- * slug, its id or a document's file name.
+ * an issue by its key alone, as they write one the read named (`plainReferenceWords`,
+ * INFRA-4009 R6), and anything else by the page's word for its kind, as the list names a node it
+ * holds no words of (`NODE_REFERENCES_WORDS.kinds`): a question, a comment or a message by its
+ * own word, a block of any of them by its item's, a document, a block of one or an agent's file
+ * by the word for a document, and a component by its own. Never its address, its slug, its id or
+ * a document's file name.
  */
 function unnamedWords(route: Exclude<DispatchReferenceRoute, PartyRoute>): string {
   switch (route.kind) {

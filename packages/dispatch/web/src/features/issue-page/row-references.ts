@@ -226,6 +226,10 @@ const NO_AMBIGUOUS: ReadonlySet<string> = new Set();
 /** No reference read as edited: what a caller that hands no set of them reads by. */
 const NO_EDITED: ReadonlySet<string> = new Set();
 
+/** No issue's status: what plain text reads its references by, since it draws no status mark
+ *  (`plainReferenceWords`). */
+const NO_STATUSES: ReadonlyMap<string, string> = new Map();
+
 /** The references of `text` a row draws by name, in the order it holds them: every address that
  *  names something a page shows (`referenceHref`), which is every node, an agent and a role, a
  *  person, whom no page shows and a row names with no link (R5), and each bare key among
@@ -345,6 +349,28 @@ export function rowReferenceWords(
       ? name
       : editedName(chipName(one.route, name), edited.has(one.reference)),
   };
+}
+
+/**
+ * What a plain line writes a reference as, from `names`, the name each reference has as a link
+ * reads it (`rowReferenceNames`). A row draws an issue by its status mark and its key
+ * (`rowReferenceWords`), and a plain line holds no markup, so it writes an issue - its own
+ * address or a tab of its page (`issueOfRoute`) - by its key alone, with no mark and no title
+ * (INFRA-4009 R6). It writes the key once `names` holds a name for the issue, and until then the
+ * words its author wrote, as a row draws an issue with no name. It writes anything else as a row
+ * draws it: a whole document by the page's word for it, a party by the name its own read gives
+ * it, and any other target by its own words cut as a chip cuts them, then ` · edited` where
+ * `edited` holds its post. `issue` is the issue the words belong to.
+ */
+export function plainReferenceWords(
+  one: Pick<RowReference, "reference" | "route" | "written">,
+  names: ReadonlyMap<string, string>,
+  issue: string | undefined,
+  edited: ReadonlySet<string> = NO_EDITED
+): string {
+  const key = issueOfRoute(one.route);
+  if (key === undefined) return rowReferenceWords(one, names, NO_STATUSES, issue, edited).words;
+  return (names.get(one.reference) ?? "").trim() === "" ? one.written : key;
 }
 
 /** The mark a row's own reference carries: the reference it names, by which a later pass gives

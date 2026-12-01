@@ -378,6 +378,42 @@ test("a citing item's words name a reference whose post its author edited with i
   );
 });
 
+// INFRA-4009 R6: Details' list holds no markup, so a citing node's words write an issue they cite
+// by its key alone, with no status mark and no title, where the outline's row draws the mark
+// before the key: one the page's batched read named, by its own address, a tab of its page or a
+// bare key, and one it named nothing for, since the list never writes an address. An item of the
+// issue and a citing block's line write it alike.
+test("a citing node's words write an issue by its key alone, named or not, with no title", () => {
+  const title = "The rail follows the statement";
+  const known = { edited: new Set<string>(), names: new Map([["dispatch://LAY-7", title]]) };
+  const text = "Compare dispatch://LAY-7, dispatch://LAY-7/plan, LAY-7 and dispatch://LAY-9 first.";
+  const [item] = referenceRows(
+    commentWords({ "c-1": reading(text) }),
+    [
+      edge({
+        excerpt: text,
+        id: "c-1",
+        kind: "mentions",
+        nodeKind: "comment",
+        ref: buildDispatchReference({ id: "c-1", key: "LAY-2", kind: "comment" }),
+      }),
+    ],
+    NO_TARGETS,
+    known,
+    "LAY-2"
+  );
+  const [block] = taskRows(
+    [servingTask("t1", "Answer dispatch://LAY-7 and dispatch://LAY-9 first. Then draw the panel.")],
+    known
+  );
+  expect(item?.words).toBe("Compare LAY-7, LAY-7, LAY-7 and LAY-9 first.");
+  expect(block?.words).toBe("Answer LAY-7 and LAY-9 first.");
+  for (const line of [item?.words ?? "", block?.words ?? ""]) {
+    expect(line, "the row writes the issue's title").not.toContain(title);
+    expect(line, "the row writes an address").not.toContain("dispatch://");
+  }
+});
+
 // A citing comment's words cite a question of a project document by its bare address, which the
 // page's batched read names nothing for. The row draws the question by the page's word for a
 // question, as it draws an issue's question, never by its address. It drew it by the word for a

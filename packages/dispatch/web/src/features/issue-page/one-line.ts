@@ -6,9 +6,9 @@ import { drawnLine, firstLineOf } from "./first-line";
 import { withoutDirectiveLines } from "./RowText";
 import {
   knownIssueKeys,
+  plainReferenceWords,
   rowReferenceNames,
   rowReferences,
-  rowReferenceWords,
 } from "./row-references";
 
 /**
@@ -262,14 +262,16 @@ export interface LineNames
  * or a fence drawn in it is one a reader can neither follow nor read: a typed block's source
  * lines are markup and no word of the text, so they are left out, and each reference the row's
  * reader finds (`rowReferences`: each address, and each bare key the page named an issue for,
- * and none the page read as ambiguous) is named as the node's row in the outline names it
- * (`RowText.tsx`), by the same rule (`rowReferenceNames`, `rowReferenceWords`) from the same
- * published names (`LineNames`): an issue by its key, a space and its title; a block or a whole
- * document as its chip names it; a deleted post by its deleted line; a post its author edited
- * with its mark; and a reference the page published no name for - a party, a target that is
- * gone or has not answered - as the words its author wrote (`RowReference.written`). So the
- * words `standIn` is given hold each bare address as its author wrote it (`lineWordsRaw`, and a
- * person's quote's `firstBlockWordsRaw`), since one already named leaves it nothing to name.
+ * and none the page read as ambiguous) is named by the same rule and from the same published
+ * names as the node's row in the outline names it (`RowText.tsx`, `rowReferenceNames`,
+ * `LineNames`), and written as plain text writes it (`plainReferenceWords`): an issue by its key
+ * alone, with no status mark and no title, where the row draws its mark before the key
+ * (INFRA-4009 R6); a block or a whole document as its chip names it; a deleted post by its
+ * deleted line; a post its author edited with its mark; and a reference the page published no
+ * name for - a party, a target that is gone or has not answered - as the words its author wrote
+ * (`RowReference.written`). So the words `standIn` is given hold each bare address as its author
+ * wrote it (`lineWordsRaw`, and a person's quote's `firstBlockWordsRaw`), since one already named
+ * leaves it nothing to name.
  *
  * `standIn` stands in for each word of a name by a token as long as the word: one private-use
  * character of its own, repeated, so a token holds no space, letter, digit or sentence mark,
@@ -282,10 +284,9 @@ export interface LineNames
  * - a name counts against `firstLineOf`'s 100 characters and a row's pixels as the characters
  *   the line draws of it, so the drawn line keeps to R1's limit;
  * - a cut never falls inside a word: it falls at a space, before a name, after it, or between
- *   two of its words, so a long title is cut at a word ("Read ACME-7 The new issue page…")
- *   rather than dropped whole or carried past the limit whole. A limit that falls inside a
- *   token, which only a token run into the words before it with no space can make, draws the
- *   whole word;
+ *   two of its words, so a long name is cut at a word ("Read R2. Every address…") rather than
+ *   dropped whole or carried past the limit whole. A limit that falls inside a token, which only
+ *   a token run into the words before it with no space can make, draws the whole word;
  * - a line draws one ellipsis, never two (below).
  *
  * One holder may stand in for the references of several texts whose lines are read together, as
@@ -369,10 +370,9 @@ export function referenceStandIns({
         // The author's words before the reference are stood in for first, so the holder's tokens
         // are taken in the order the text holds them.
         held += ownStandIns(words.slice(at, one.start));
-        const { key, words: name } = rowReferenceWords(one, known, new Map(), issue, edited);
         // Each word of the name a token as long as the word, with the name's own spaces between
         // them, so a cut falls between two of its words and inside none.
-        held += (key === undefined ? name : `${key} ${name}`)
+        held += plainReferenceWords(one, known, issue, edited)
           .split(" ")
           .map((word) =>
             names.length < STAND_INS ? tokenOf(word).repeat(word.length) : ownStandIns(word)
