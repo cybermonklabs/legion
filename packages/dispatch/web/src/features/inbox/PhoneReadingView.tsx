@@ -37,11 +37,14 @@ export interface PhoneMore {
 
 /** The open item's title on a phone's strip: the issue, document or session it belongs to, as
  *  the list's row names it, on one line that ends in an ellipsis. Its flex basis of 0 gives it
- *  only the room the strip leaves beside the mark, so it gives way first, and its 24 px minimum
- *  keeps the key's ellipsis drawn before the mark starts to give way. */
+ *  only the room the strip leaves beside the mark, so it gives way first, and its minimum of
+ *  0.75em at the link's 14 px type (10.5 px), room for the key's ellipsis, keeps that ellipsis
+ *  drawn before the mark starts to give way. At 360 px a ten-character key beside a whole
+ *  "Verification v12" leaves the title 12.4 px (builds Job e2e-rows-99kzk), so a larger minimum
+ *  cuts the mark there: 24 px and 1em did (e2e-rows-w8lhw, e2e-rows-x757f). */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
-    <div className="flex min-w-6 flex-1 items-center" data-inbox-reading-title="">
+    <div className="flex min-w-[0.75em] flex-1 items-center text-sm" data-inbox-reading-title="">
       {row.kind === "ask" ? (
         <InboxOwnerLink ask={row.ask} fitStrip rowOwner={false} />
       ) : (
