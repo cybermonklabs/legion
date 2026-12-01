@@ -23,24 +23,33 @@ import (
 // The larger sizes of the rows of this file (growsLinearly), each growthStep times the smaller for a
 // counted row and growthScale² times for a timed one. A count moves with no load, so a counted
 // row's size need only be large enough that work for each pair of units outweighs the rest at its
-// smaller size. A timed row keeps the sizes its CPU time was held at before: a walk that is one
-// scan of the standard library reads a byte many times faster than the parse around it, so it
-// outweighs the parse only at a larger size.
+// smaller size, and it is kept under the wrap of a 32-bit coverage counter (countedFullMax). A
+// timed row keeps the sizes its CPU time was held at before: a walk that is one scan of the
+// standard library reads a byte many times faster than the parse around it, so it outweighs the
+// parse only at a larger size.
 const (
 	// parseFullTarget is a counted parse's.
-	parseFullTarget = 128 << 10
+	parseFullTarget = countedFullMax
 	// renderFullTarget is a counted render's.
-	renderFullTarget = 128 << 10
+	renderFullTarget = countedFullMax
 	// timedParseTarget is a timed parse's: a mebibyte, the write-path limit (MaxDocumentBytes) the
 	// parse reads back, since a caller's write of this much is refused for the elements it makes.
 	timedParseTarget = 1 << 20
 	// timedRenderTarget is a timed render's, smaller: rendering is not bound by MaxDocumentBytes.
 	timedRenderTarget = 512 << 10
 	// updateSeedTarget is TestUpdateIsLinearInTheBlockCount's seed of one-word paragraphs.
-	updateSeedTarget = 128 << 10
+	updateSeedTarget = countedFullMax
 	// updateShapeTarget is its other shapes'.
-	updateShapeTarget = 64 << 10
+	updateShapeTarget = countedFullMax
 )
+
+// countedFullMax is the most bytes a counted row's call reads with nothing but its counts to hold
+// it. A coverage counter is 32 bits wide (heavy_bodies_test.go's header), so a block run 2^32
+// times or more reads as the remainder, which a growth bound may pass: a walk over every ordered
+// pair of 65,536 bytes runs one block exactly 2^32 times and reads 0. Under 60 KiB such a walk runs
+// it at most 61,440² times, under 2^32. A row counted at a larger size is held from a wrap by its
+// CPU time too (countedWrapCPU).
+const countedFullMax = 60 << 10
 
 // alternatingBlocks are the two documents TestUpdateIsLinearInTheBlockCount replaces every other
 // block of, growthStep times apart.
@@ -111,8 +120,9 @@ func delimiterRows() []linearRow {
 	// accepted at every size here, and any refusal - of the elements above all, which would stop
 	// the read before the cost - fails the case rather than passing it. Moving the stream is a copy
 	// no counter sees, so the count holds the walk of the marks alone: with insertEvents walking
-	// every line's first mark, half of that walk, the count grew 26.9 times at parseFullTarget,
-	// just past the bound, so the row is counted at four times that.
+	// every line's first mark, half of that walk, the count grew 26.9 times at 128 KiB, just past
+	// the bound, and 35.2 times at four times parseFullTarget, 239 KiB, where the row is counted.
+	// That is past countedFullMax, so the row's CPU time holds it from a counter's wrap.
 	{
 		repeat := "> :::callout{#c%d kind=\"note\" title=\"T\"}\n>\nb\n" + strings.Repeat("\n", 200)
 		unit := len(fmt.Sprintf(repeat, 1000))
@@ -493,10 +503,10 @@ func readsAndWritesLinearly(head, shape, tail string, full int, uncounted string
 // 134 ms and 5.83 s of CPU at 4,096 and 16,384 blocks (2.1 and 1.6 times ygo's walks), the Update
 // before sjawhar/legion#1892 112 ms and 5.65 s (1.6 and 1.6 times); the write that typed its batch
 // from the live fragment's children, walking the whole fragment once more per replaced block, took
-// 936 ms at 4,096 (12.7 times). Counted, Update executes 1.0 to 1.1 times the statements of ygo's
-// walks; with that walk put back it executed 1.4 to 1.5 times them, since a walk executes few
-// statements for each child, and the slice of every child it allocates for each replaced block is
-// what grows: the bytes grow with the square of the blocks.
+// 936 ms at 4,096 (12.7 times). Counted, Update executes 1.0 to 1.2 times the statements of ygo's
+// walks, and 1.4 to 1.5 times them with that walk put back, since a walk executes few statements
+// for each child; the slice of every child it allocates for each replaced block grows its bytes
+// with the square of the blocks too.
 func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 	t.Parallel()
 	growEachLinearly(t, updateRows())
@@ -510,11 +520,11 @@ func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 			allocated[index] = update.bytes
 			ratio := float64(update.steps) / float64(walked)
 			if walked == 0 || ratio > alternatingAllowance {
-				t.Errorf("replacing every other block of %d executed %d statements, %.1f times the %d that ygo's own Delete and Insert at those indexes execute (at most %d)",
+				t.Errorf("replacing every other block of %d executed %d statements, %.2f times the %d that ygo's own Delete and Insert at those indexes execute (at most %.2f)",
 					blocks, update.steps, ratio, walked, alternatingAllowance)
 				continue
 			}
-			t.Logf("replacing every other block of %d: %d statements, %.1f times ygo's walks (%d, at most %d)", blocks, update.steps, ratio, walked, alternatingAllowance)
+			t.Logf("replacing every other block of %d: %d statements, %.2f times ygo's walks (%d, at most %.2f)", blocks, update.steps, ratio, walked, alternatingAllowance)
 		}
 		growth := alternatingBlocks[1] / alternatingBlocks[0]
 		ratio := float64(allocated[1]) / float64(allocated[0])
@@ -634,9 +644,10 @@ func failedInput(err error) func() (string, error) {
 // alternatingAllowance is how many times the statements of ygo's own index walks replacing every
 // other block Update's may be (TestUpdateIsLinearInTheBlockCount). Update's work beside the walks
 // - building each block and comparing the trees - grows linearly while the walks grow
-// quadratically, so the ratio falls as the document grows: 1.0 to 1.1 at the sizes the test counts.
-// A count moves with no load, so the allowance holds Update to as much work again as ygo's walks.
-const alternatingAllowance = 2
+// quadratically, so the ratio falls as the document grows: 1.0 to 1.2 at the sizes the test counts,
+// and 1.4 to 1.5 with the walk of the live fragment once more per replaced block put back. A count
+// moves with no load, so the allowance sits between the two.
+const alternatingAllowance = 1.25
 
 // writeUpdate writes tree into fragment in one transaction of doc.
 func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
@@ -737,14 +748,30 @@ func countedWork(t *testing.T, dir string, row linearRow, size int) callWork {
 		t.Fatalf("the counted build answered %s at %s otherwise than this build, %q: a counter changed what it reads, so its count is of another path:\n%s", row.name, sizeText(size), answer, out)
 	}
 	var bytes uint64
-	if _, err := fmt.Sscanf(out[at+len(answered):], "%d bytes allocated", &bytes); err != nil {
-		t.Fatalf("the counted build's answer for %s at %s names no bytes allocated (%v):\n%s", row.name, sizeText(size), err, out)
+	var nanoseconds int64
+	if _, err := fmt.Sscanf(out[at+len(answered):], "%d bytes allocated; %d ns of CPU", &bytes, &nanoseconds); err != nil {
+		t.Fatalf("the counted build's answer for %s at %s names no bytes allocated and CPU time (%v):\n%s", row.name, sizeText(size), err, out)
+	}
+	if took := time.Duration(nanoseconds); size > countedFullMax {
+		if took >= countedWrapCPU {
+			t.Fatalf("%s at %s took %v of CPU in the counted build, enough to run one block 2^32 times, past which its coverage counter wraps and its count of %d statements says nothing (countedWrapCPU, %v)",
+				row.name, sizeText(size), took, total-min(built, total), countedWrapCPU)
+		}
+		t.Logf("%s at %s took %v of CPU in the counted build, under the %v a counter's wrap takes at least (countedWrapCPU)", row.name, sizeText(size), took, countedWrapCPU)
 	}
 	if total < built {
 		t.Fatalf("%s at %s: the run that made the call executed %d statements, fewer than the %d of the run that only built its input", row.name, sizeText(size), total, built)
 	}
 	return callWork{steps: total - built, bytes: bytes, characters: size}
 }
+
+// countedWrapCPU is the CPU time a counted call past countedFullMax may take. Running one block
+// 2^32 times takes 2^32 cycles at least, each run adding one to the same counter after the last:
+// 0.7 s at 6 GHz. A call that takes this long may have wrapped a counter, so its count is refused.
+// The CPU time is the call's thread's (cputest.OnThread), which a load on the machine only raises,
+// so a call that stays under it wrapped nothing. The one row counted past countedFullMax, quoted
+// typed blocks ending on a bare line, takes 62 to 82 ms of it at its full size.
+const countedWrapCPU = 500 * time.Millisecond
 
 // timedChild holds row to timeGrowsLinearly in a run of this test binary of its own, with one
 // processor for the program (GOMAXPROCS 1). The CPU time is the thread clock's (cputest.Growth),
@@ -874,13 +901,15 @@ func TestLinearRowHelper(t *testing.T) {
 		call := row.input(size)
 		runtime.GC()
 		var before, after runtime.MemStats
+		var answer string
+		var err error
 		runtime.ReadMemStats(&before)
-		answer, err := call()
+		took := cputest.OnThread(func() { answer, err = call() })
 		runtime.ReadMemStats(&after)
 		if err != nil {
 			t.Fatalf("%s at %s: %v", name, sizeText(size), err)
 		}
-		t.Logf("%s%s: %s; %d bytes allocated", linearRowRan, text, answer, after.TotalAlloc-before.TotalAlloc)
+		t.Logf("%s%s: %s; %d bytes allocated; %d ns of CPU", linearRowRan, text, answer, after.TotalAlloc-before.TotalAlloc, took.Nanoseconds())
 	case linearTimed:
 		// The process times one row and nothing else, so the collector stays stopped for it, up to
 		// windowMemoryLimit: cputest.Growth collects before each window, and a collection inside

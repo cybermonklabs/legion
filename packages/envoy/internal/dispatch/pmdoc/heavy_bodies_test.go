@@ -824,9 +824,9 @@ func workGrowsLinearly(t *testing.T, what string, sizes []int, allowance int, me
 // countGrowthVerdict is workGrowsLinearly's verdict on one count without a *testing.T to report
 // through: which step (0-based, among sizes[1:]) first grew past its bound, or -1 if none did,
 // and one line for every step up to and including a failure. counts[i] is the count at sizes[i],
-// and a step's bound is allowance times its growth times the count at the size before it, the
-// bound growthVerdict (linear_test.go) puts on two times. A count of none at the first size is a
-// failure at step 0, since a growth from nothing says nothing: none of the work is counted.
+// and a step's bound is allowance times its growth times the count at the size before it. A count
+// of none at the first size is a failure at step 0, since a growth from nothing says nothing: none
+// of the work is counted.
 // TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone calls this directly.
 func countGrowthVerdict(sizes []int, counts []uint64, allowance int, unit string) (failedStep int, lines []string) {
 	before := counts[0]
@@ -853,8 +853,7 @@ func countGrowthVerdict(sizes []int, counts []uint64, allowance int, unit string
 
 // countGrowthVerdict passes work that grows with its input at this file's growth step and slack,
 // fails work that grows with its square there, and fails a count of none, which would pass any
-// growth at all: the same arithmetic TestGrowsLinearlyCatchesQuadraticAtThisFilesGrowthStepAndSlack
-// proves of the timed verdict, on counts.
+// growth at all.
 func TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone(t *testing.T) {
 	t.Parallel()
 	sizes := []int{4_000, 4_000 * growthStep}
