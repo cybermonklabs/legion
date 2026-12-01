@@ -47,10 +47,11 @@ import (
 //   - settings: a change of the delivery settings rewrites, in one transaction, the days of the
 //     delivery and CI evals it moves whose rows it can move, from their first input day on, and
 //     begins no walk (settings_rewrite.go: settingsMoves names what each setting moves and
-//     movedDeliveryDays the days it can move, and the pass finds the change by comparing the
-//     settings it reads with those the rows stand built under, so one that moves no eval
-//     rewrites nothing, a move of the deploy repository among them, whose evals are kept for
-//     every repository that holds a run, deploy_repos.go).
+//     movedDeliveryDays the days it can move, and a page finds the change by comparing the
+//     settings it reads, as each page after the pass's first reads them again, with those the
+//     rows stand built under, so one that moves no eval rewrites nothing, a move of the deploy
+//     repository among them, whose evals are kept for every repository that holds a run,
+//     deploy_repos.go).
 //   - issue_facts: the issue's Legion close day before the change and after it, which the change
 //     names itself (t_old and t_new, migration 20261117100002) and no read is made to find: a
 //     Legion day counts an issue on its close day alone, so an issue closed again on another day
@@ -129,8 +130,10 @@ type refresh struct {
 	owners   []string
 	known    map[string]bool
 	absent   map[string]bool
-	// settings is nil where no delivery settings exist, which leaves the delivery and CI rows
-	// unwritten: without them no production rule judges a run and no deploy card follows a job.
+	// settings is the delivery settings load read, read again by each page after the pass's first
+	// and by each that holds a change of them (page); nil where none exist, which leaves the
+	// delivery and CI rows unwritten: without them no production rule judges a run and no deploy
+	// card follows a job.
 	settings *delivery.DeliverySettings
 	// builtUnder is the delivery settings the stored delivery and CI rows stand built under
 	// (eval_days_settings), read by the pass's first page that has settings (builtRead) and moved by
@@ -290,7 +293,8 @@ type pageWork struct {
 	restart map[string]bool
 	rebuild string
 	// settings is set where one of the page's changes is of the delivery settings row: the page
-	// reads the settings again and brings the rows to them (syncSettings).
+	// reads the settings again, the pass's first page too, and the first days of the delivery
+	// family with them, and brings the rows to them (syncSettings).
 	settings bool
 	// built is the delivery settings commitPage records in eval_days_settings with the cursors and
 	// the rebuild the page begins (syncSettings), nil for none. settingsApplied is set where that
@@ -405,13 +409,16 @@ func (w *pageWork) restarts(projects []string) []walkKey {
 }
 
 // page is one page of each feed: it reads where each cursor stands and a page of each feed after
-// it, brings the delivery and CI rows to the delivery settings it reads (syncSettings), writes the
-// days the page names, and moves the cursors in a transaction of its own, which also records the
-// walks the page begins again and the rebuild it begins, and, where the page's days move what days
-// it does not name hold, writes them and those days (apply, commitPage). Where that commit
-// published a move of the default repositories, it next folds the first paints of the cuts the move
-// marked (foldMarkedFirstPaints). It then writes each day a write left owed (writeOwed). It answers
-// whether a feed holds more rows.
+// it, reads the delivery settings again unless it is the pass's first page and holds no change of
+// them (load has just read them), brings the delivery and CI rows to those settings
+// (syncSettings), writes the days the page names, and moves the cursors in a transaction of its
+// own, which also records the walks the page begins again and the rebuild it begins, and, where
+// the page's days move what days it does not name hold, writes them and those days (apply,
+// commitPage). Where that commit published a move of the default repositories, it next folds the
+// first paints of the cuts the move marked (foldMarkedFirstPaints). It then writes each day a
+// write left owed (writeOwed). It answers whether a feed holds more rows. A save of the settings
+// that commits while a pass reads a backlog of changes is so brought to the rows by the pass's
+// next page, wherever its own change stands in the log.
 //
 // A database holding no cursor row has committed no pass: the cursors start at the feeds' heads,
 // and a rebuild of every family begins (rebuild.go), which builds every day the feeds' history
@@ -483,14 +490,21 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 		work.addEvents(events)
 		parts.mark(partEvents)
 	}
-	if work.settings {
-		// The settings moved: the first days this pass read before were read under the old ones,
-		// so each is read again.
+	// parts.pages counts this page, and load read the settings just before the pass's first.
+	if work.settings || parts.pages > 1 {
+		held := r.settings
 		if err := r.loadSettings(ctx); err != nil {
 			return false, err
 		}
-		for _, owner := range r.owners {
-			delete(r.first, walkKey{family: walkDelivery, project: owner})
+		// The first days this pass read were read under the settings it held, so each is read
+		// again where the page holds a change of them, or where a setting the rows are built under
+		// moved (sameBuiltSettings: a save of another setting, or a write of the freshness columns,
+		// moves no first day).
+		changed := (held == nil) != (r.settings == nil) || held != nil && !sameBuiltSettings(*held, *r.settings)
+		if work.settings || changed {
+			for _, owner := range r.owners {
+				delete(r.first, walkKey{family: walkDelivery, project: owner})
+			}
 		}
 	}
 	if err := r.syncSettings(ctx, work); err != nil {

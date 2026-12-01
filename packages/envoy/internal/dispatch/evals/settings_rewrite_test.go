@@ -2733,3 +2733,92 @@ func TestASettingsChangeSaysTheRowsStandAtItWhereItMovesTheDeployRepository(t *t
 		t.Logf("%s: the pass logged %d eval_days changes of an eval and %d that the rows stand at the settings", change.name, ofEvals, applied)
 	}
 }
+
+// TestASettingsSaveDuringAPassIsRewrittenByTheNextPageAheadOfTheBacklog: over a settled history, a
+// pass reads a backlog of changes that name no day, one change a page, and once its first page has
+// committed, a save of the delivery settings names the staging gate as a job every run holds, its
+// change logged behind the rest of the backlog. The pass's next page, which holds a change of the
+// backlog, reads the settings again and rewrites what the save moves: once it has committed, the
+// rows stand built under the saved settings (eval_days_settings), and the delivery and CI rows and
+// the members are those a whole walk under them writes, while a change of the backlog still stands
+// between the cursor and the save's. The pages after it, the one that holds the save's change among
+// them, leave them so. Red where a page reads the settings only where it holds a change of the
+// settings row: the rows then stand under the old settings until the pass reaches that page, behind
+// the whole backlog.
+func TestASettingsSaveDuringAPassIsRewrittenByTheNextPageAheadOfTheBacklog(t *testing.T) {
+	t.Parallel()
+	r, deliveries := newSettingsRig(t, walkBatch)
+	ctx, pool := t.Context(), r.database.Pool
+	saved := deliveries.Settings
+	saved.StagingE2EJobName = new("build / image")
+	if slugs, _ := settingsMoves(deliveries.Settings, saved); len(slugs) == 0 {
+		t.Fatal("naming the staging gate as a job every run holds moves no eval, and the check needs a save that moves one")
+	}
+	walk, _ := newSettingsHistory(t, walkBatch)
+	walk.putSettings(t, saved, alice)
+	walk.settle(t)
+	if len(sameValues(r.valuesOf(t, deliveryCut), walk.valuesOf(t, deliveryCut), rowFacts)) == 0 {
+		t.Fatal("a whole walk under the saved settings writes the rows that stand, so the check would examine nothing")
+	}
+	expect := func(what string) {
+		t.Helper()
+		built, _, err := builtUnderIn(ctx, pool)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		gate := "none"
+		if built != nil && built.StagingE2EJobName != nil {
+			gate = *built.StagingE2EJobName
+		}
+		if built == nil || !sameBuiltSettings(*built, saved) {
+			t.Errorf("%s: the rows stand built under the staging gate %s, want the saved settings, whose gate is %s", what, gate, *saved.StagingE2EJobName)
+		}
+		if differ := sameValues(r.valuesOf(t, deliveryCut), walk.valuesOf(t, deliveryCut), rowFacts); len(differ) > 0 {
+			t.Errorf("%s: the day rows differ from those a whole walk under the saved settings writes, first ones:\n\t%s", what, strings.Join(differ, "\n\t"))
+		}
+		if differ := sameValues(r.memberLines(t), walk.memberLines(t), func(at string) string { return at }); len(differ) > 0 {
+			t.Errorf("%s: the members differ from those a whole walk under the saved settings writes, first ones:\n\t%s", what, strings.Join(differ, "\n\t"))
+		}
+	}
+
+	if _, err := delivery.DrainPending(ctx, pool); err != nil {
+		t.Fatalf("drain the change log's outbox: %v", err)
+	}
+	const backlog = 3
+	for n := range backlog {
+		r.exec(t, "log a change of the backlog", `insert into delivery_changes (kind, repo, ref) values ('session_group', null, $1)`, fmt.Sprintf("backlog-%d", n))
+	}
+	last := r.latestSeq(t)
+	safe, err := r.horizon.Await(ctx)
+	if err != nil {
+		t.Fatalf("await the event log's safe horizon: %v", err)
+	}
+	pass := r.registry.newRefresh(r.build, r.now, r.batch)
+	if err := pass.load(ctx, r.seeds); err != nil {
+		t.Fatalf("load the pass: %v", err)
+	}
+	if more, err := pass.page(ctx, safe, 1); err != nil || !more {
+		t.Fatalf("the first page answered more %t, %v; want a full page", more, err)
+	}
+	r.putSettings(t, saved, alice)
+	if save := r.latestSeq(t); save <= last {
+		t.Fatalf("the save logged no change after the backlog's last, %d: the newest change is %d", last, save)
+	}
+	if more, err := pass.page(ctx, safe, 1); err != nil || !more {
+		t.Fatalf("the second page answered more %t, %v; want a full page", more, err)
+	}
+	cursors, _, err := r.registry.readRefresherCursors(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cursors.changes.Seq >= last {
+		t.Fatalf("the second page left the change cursor at %d, and the check needs a change of the backlog, %d, still before the save's", cursors.changes.Seq, last)
+	}
+	expect("once the page after the save committed")
+	for more := true; more; {
+		if more, err = pass.page(ctx, safe, refresherPage); err != nil {
+			t.Fatalf("a later page of the pass: %v", err)
+		}
+	}
+	expect("once the pass read the save's change")
+}
