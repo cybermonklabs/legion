@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/natsgrant"
+
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The daemon's durables on fresh names (ConsumerSpec.Names, consumernames.ModeFresh). Each durable
@@ -476,15 +478,22 @@ func (d *durableNames) requireStreamID(ctx context.Context, logical string) erro
 // missingRecord refuses logical when the daemon keeps a checkpoint for it (consumer_positions,
 // keyed by the logical name) and no selection record: the record was lost, and taking the name
 // for a new project would start it at the next message and skip what it had not applied. A name
-// with no checkpoint is a new project's.
+// with no checkpoint is a new project's. The checkpoint is read in one read-only transaction
+// (store.ReadOnly).
 func (d *durableNames) missingRecord(ctx context.Context, logical string) error {
-	var seq int64
-	err := d.pool.QueryRow(ctx, `select stream_seq from consumer_positions where consumer = $1`, logical).Scan(&seq)
+	what := "read the checkpoint of durable consumer " + logical
+	seq, err := store.ReadOnly(ctx, d.pool, what, func(ctx context.Context, tx pgx.Tx) (int64, error) {
+		var seq int64
+		if err := tx.QueryRow(ctx, `select stream_seq from consumer_positions where consumer = $1`, logical).Scan(&seq); err != nil {
+			return 0, fmt.Errorf("%s: %w", what, err)
+		}
+		return seq, nil
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("read the checkpoint of durable consumer %s: %w", logical, err)
+		return err
 	}
 	return fmt.Errorf("%w: %s applied through stream sequence %d, and intake_consumers holds no row for it; the operator's `envoy-infra consumer-names replay` gives it a start",
 		errCheckpointWithoutRecord, logical, seq)

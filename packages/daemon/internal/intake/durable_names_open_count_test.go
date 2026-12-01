@@ -18,6 +18,7 @@ import (
 // stays at 2 and the reader closes nothing, which no other row catches, since the leak row reads
 // on a creator that never opened and the interleaving rows assert only that nothing closes.
 func TestAnEndedOpenLeavesAReaderFreeToClose(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, _, _ := freshJetStream(t)

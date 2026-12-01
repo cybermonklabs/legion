@@ -50,6 +50,7 @@ func namingDiffers(creator, table consumernames.Naming, logical string, keys []s
 // runs in the row: a Config built by hand with another prefix and no key rule, which the same
 // comparison reports for every logical name.
 func TestTheDaemonCreatorNamesAsTheFamilyTable(t *testing.T) {
+	t.Parallel()
 	spec := consumerSpec(&lockedBuffer{})
 	family := familyOf(t, spec.Project)
 	d, err := newDurableNames(nil, nil, spec, nil)

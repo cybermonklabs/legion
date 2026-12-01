@@ -101,6 +101,9 @@ func (r privateRetryRig) requireSettled(t *testing.T, handle jetstream.Consumer,
 // conflicts with the reader's, and Ensure settles on a fresh name at that first try. The control is
 // the code before d6fa98f614, whose reader closed the connection under the retry's read.
 func TestForcedOrderAPrivateRetryOutlivesAReaderThatAbandonsItsCandidate(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook, through
+	// newPrivateRetryRig), a process-wide CompareAndSwap that refuses a second test hooking the
+	// server at once, and holds a consumer info at that hook's hold point (Hooks.Hold at APIWorker).
 	r := newPrivateRetryRig(t)
 	logical := r.private.Name
 	abandoned := consumernames.FreshName(logical)
@@ -133,6 +136,9 @@ func TestForcedOrderAPrivateRetryOutlivesAReaderThatAbandonsItsCandidate(t *test
 // privateCreateBound. The control is the code before d6fa98f614, whose first reader closed the
 // connection under the retry's create.
 func TestForcedOrderAPrivateRetryOutlivesTwoReadersAfterItsCreateOutlivesTheSettleAge(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook, through
+	// newPrivateRetryRig), a process-wide CompareAndSwap that refuses a second test hooking the
+	// server at once, and holds a create at that hook's hold point (Hooks.Hold at APIWorker).
 	r := newPrivateRetryRig(t)
 	logical := r.private.Name
 	if _, err := r.pool.Exec(context.Background(), `delete from intake_consumers where logical = $1`, consumernames.PGKey(rigFamily(), logical)); err != nil {

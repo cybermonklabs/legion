@@ -446,6 +446,9 @@ func leadOn(t *testing.T, conn *nats.Conn, stream jetstream.Stream, name, server
 // (collisionOrder). On fresh names the consumer made again is another name, created at the
 // predecessor's last floor + 1, and after the restart every message from there arrives.
 func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook, through
+	// collide), a process-wide CompareAndSwap that refuses a second test hooking the server at once,
+	// and holds consumer state writes at that hook's hold points (Hooks.Hold).
 	for _, where := range topologies {
 		t.Run(where.name, func(t *testing.T) {
 			for _, order := range collisionOrders {
@@ -494,6 +497,9 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 // operator's status lists the candidate as retired and cleanup deletes it. On main the hold is
 // never reached: main creates the fixed name, which is no fresh name.
 func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook), a
+	// process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds a
+	// create at that hook's hold point (Hooks.Hold at APIWorker).
 	server, url := testnats.StartInProcess(t)
 	hooks := testnatsinprocess.Hook(t)
 	js := inProcessJetStream(t, url)

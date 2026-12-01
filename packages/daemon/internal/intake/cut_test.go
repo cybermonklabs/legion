@@ -24,6 +24,7 @@ import (
 // control is natsauth.Unreachable before this row, which did not count the empty buffer's refusal,
 // so the boot exited on a cut.
 func TestABootWaitsOutACutWhileItOpensTheConsumers(t *testing.T) {
+	t.Parallel()
 	r := newCutRig(t)
 	cutting := &cutOnConsumer{JetStream: r.js, cut: r.cut}
 	if _, err := OpenConsumers(context.Background(), cutting, r.pool, r.spec); err == nil {
@@ -45,6 +46,7 @@ func TestABootWaitsOutACutWhileItOpensTheConsumers(t *testing.T) {
 // is bounded. The control is the code before this row, whose bare deadline error Unreachable
 // refused.
 func TestABootWaitsOutACutBeforeItReadsTheServersVersion(t *testing.T) {
+	t.Parallel()
 	r := newCutRig(t)
 	r.cut()
 	attempt, cancel := context.WithTimeout(context.Background(), 5*time.Second)

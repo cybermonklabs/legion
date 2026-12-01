@@ -18,6 +18,7 @@ import (
 // cutover not run and after a rollback, the boot stops with the ERROR line, before any consumer is
 // created or read, and never falls back to the fixed names.
 func TestFreshNamesRefuseUntilTheCutoverIsDone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		marker string
@@ -72,6 +73,7 @@ func TestFreshNamesRefuseUntilTheCutoverIsDone(t *testing.T) {
 // naming stream_id, before any consumer call. The control is the rig's sentinel, which records
 // one, and opens.
 func TestFreshNamesRefuseASentinelWithNoStreamIdentity(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	if _, err := storeOf(t, rigFamily(), pool).WriteSentinel(context.Background(), consumernames.StoreState{Family: rigFamily(), Cutover: consumernames.CutoverDone}, 0); err != nil {
 		t.Fatalf("write a sentinel with no stream identity: %v", err)
@@ -103,6 +105,7 @@ func TestFreshNamesRefuseASentinelWithNoStreamIdentity(t *testing.T) {
 // is not stopped. The control is one sentinel row for both, as the table held before: P's done in
 // the row Q reads stops Q's fixed daemon.
 func TestTwoProjectsOnOneDatabaseReadOnlyTheirOwnSentinel(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		shared bool
@@ -156,6 +159,7 @@ func TestTwoProjectsOnOneDatabaseReadOnlyTheirOwnSentinel(t *testing.T) {
 // the ERROR line before any consumer call. The control is the same raw row naming the daemon's own
 // family, on which the boot opens.
 func TestADaemonStoreRefusesASentinelOfAnotherFamily(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		family  string

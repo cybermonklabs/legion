@@ -32,6 +32,7 @@ import (
 // at the next boot, and writes nothing to intake_consumers, whose sentinel is all it reads
 // (TestFixedNamesRefuseADatabaseTheCutoverConverted): with the table gone it opens the same.
 func TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		mode    consumernames.Mode
@@ -82,6 +83,7 @@ func TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord(t *testing.T) {
 // consumer made again gets its own and the gone one's is closed, and Close closes them all. The
 // control is the fixed names, which open no connection beside the daemon's own.
 func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
+	t.Parallel()
 	connections := func(t *testing.T, project string) []string {
 		t.Helper()
 		var names []string
@@ -148,6 +150,7 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 // a converted store. With no marker, before any cutover, and after a rollback, which restores the
 // fixed names, it opens them as main does.
 func TestFixedNamesRefuseADatabaseTheCutoverConverted(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		marker  string
@@ -205,6 +208,7 @@ func TestFixedNamesRefuseADatabaseTheCutoverConverted(t *testing.T) {
 // start-only build, whose try goes on and creates legion-go-<P>-private-dispatch after the
 // cutover.
 func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -265,6 +269,7 @@ func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
 // Run still ends with the refusal naming consumer_names. The control is Run with no watch, which
 // goes on consuming.
 func TestAFixedRunEndsAtAReconnectPastTheCutoverWithNoOtherCause(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	js, _ := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -306,6 +311,7 @@ func TestAFixedRunEndsAtAReconnectPastTheCutoverWithNoOtherCause(t *testing.T) {
 // The next boot keeps each consumer and writes its floor again. The daemon's checkpoint stays keyed
 // by the logical name across the two boots, so a fact applied once is applied once (family 8).
 func TestAFreshDaemonCreatesEachDurableAtAFreshNameAndKeepsItAcrossBoots(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	cutover(t, pool, consumernames.CutoverDone)
@@ -393,6 +399,7 @@ func TestAFreshDaemonCreatesEachDurableAtAFreshNameAndKeepsItAcrossBoots(t *test
 // reading each one first would open a connection per retired name for nothing (consumernames'
 // NoDelete). The boot stops with the cap's refusal, and the operator's cleanup frees the slots.
 func TestAFreshDaemonAtTheConsumerCapDialsNoRetiredName(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js := testnats.JetStream(t)
@@ -437,6 +444,7 @@ func TestAFreshDaemonAtTheConsumerCapDialsNoRetiredName(t *testing.T) {
 // connection of the logical name. The control is the code before this row, which closed none on a
 // failed Ensure: one connection more per try.
 func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js := testnats.JetStream(t)
@@ -473,6 +481,7 @@ func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
 // control is the code before this row, under which the abandoned candidate's connection stayed
 // open.
 func TestAReadThatAbandonsACreateLeavesNoConnectionOpen(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, _, _ := freshJetStream(t)
@@ -509,6 +518,7 @@ func TestAReadThatAbandonsACreateLeavesNoConnectionOpen(t *testing.T) {
 // fixed name through a generation's connection and stopped every such boot, the fixed name gone or
 // not.
 func TestAFreshBootSettlesAConvertsReplaceOnItsOwnConnection(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		held bool
@@ -566,6 +576,7 @@ func TestAFreshBootSettlesAConvertsReplaceOnItsOwnConnection(t *testing.T) {
 // A failed read is labelled with its own step on the ERROR line, not as a create: a boot whose dial
 // of the current's connection fails names op connect and the current, and nothing is created.
 func TestAFailedDialIsLabelledConnect(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
@@ -595,6 +606,7 @@ func TestAFailedDialIsLabelledConnect(t *testing.T) {
 // ignores it, as natsauth's connect does: the boot stops when its context ends, names op connect,
 // and the connection that arrives late is closed, never kept.
 func TestADialEndsWithItsContext(t *testing.T) {
+	// Not parallel: its boot must reach the dial inside a 200 ms context and return before `waited > time.Second`, wall-clock bounds the load of tests beside it can cross.
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, _, _ := freshJetStream(t)
@@ -630,6 +642,8 @@ func TestADialEndsWithItsContext(t *testing.T) {
 // the connection it makes late is closed. The control is the fixed names, whose probes are named
 // the table's Probe and sent on the daemon's own connection: they dial nothing.
 func TestEachFreshProbeDialsAConnectionOfItsOwnAndClosesIt(t *testing.T) {
+	// Not parallel: its row of a dial that passes the bound requires the probe's answer within probeBound + 500 ms, a wall-clock bound the load of tests beside it can cross.
+
 	// recordDials wraps spec's Connect, or a dial of js's servers where it has none, so each
 	// connection it makes is kept with the name it was dialled for.
 	type dialled struct {
@@ -750,6 +764,7 @@ func TestEachFreshProbeDialsAConnectionOfItsOwnAndClosesIt(t *testing.T) {
 // one name twice, no call on a fixed name at all, a probe's among them, and no delete from the
 // daemon.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
+	t.Parallel()
 	t.Run("boots, the probes, a private consumer's try and a missing current", func(t *testing.T) {
 		pool := migratedPool(t)
 		cutover(t, pool, consumernames.CutoverDone)
@@ -847,6 +862,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 // connections, and an event published after the failure is still applied, so Run's next try
 // (retryPrivate) finds a running daemon.
 func TestAFailedFreshPrivateTryKeepsTheConsumersRunReads(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	cutover(t, pool, consumernames.CutoverDone)
@@ -879,6 +895,7 @@ func TestAFailedFreshPrivateTryKeepsTheConsumersRunReads(t *testing.T) {
 // (failureSweep.sweepConsumer), and Run consumes. None of them sends the server a call on a fixed
 // name, a probe's among them, and none makes one again. Lag keeps the logical names for display.
 func TestEveryReaderFindsTheCurrentName(t *testing.T) {
+	// Not parallel: it requires every consumer's Lag and failure-sweep read answered within consumerLagBound, 2 s, a wall-clock bound the load of tests beside it can cross.
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream, _ := freshJetStream(t)
@@ -952,6 +969,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 // on another stream, or from the predecessor, whose later floor never raises the saved start
 // (family 3).
 func TestAMissingCurrentIsCreatedAgainAtTheStartItsRecordProves(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// record is the wake consumer's record with gone as its current, on the stream id, over
@@ -1004,6 +1022,7 @@ func TestAMissingCurrentIsCreatedAgainAtTheStartItsRecordProves(t *testing.T) {
 // is adopted too; one that never lands is retired once its reservation is two seconds old on this
 // boot's clock, and a fresh one is created at the saved start.
 func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
+	// Not parallel: its row of a candidate that lands during the boot lands it 300 ms in and requires it adopted before the reservation passes the 2 s settle age, a margin the load of tests beside it can eat.
 	for _, tc := range []struct {
 		name string
 		// lands is when the candidate reaches the server: before the boot, during it, or never.
@@ -1083,6 +1102,7 @@ func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
 // naming (consumernames.CheckFamily), and its cleanup deletes it, once it has landed and the owner
 // check by the same naming passes (consumernames.OwnsFamily), and touches nothing the record selects.
 func TestARetiredDaemonNameIsListedByStatusAndDeletedByCleanup(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
@@ -1135,6 +1155,7 @@ func TestARetiredDaemonNameIsListedByStatusAndDeletedByCleanup(t *testing.T) {
 // comes before any selection record is read or written: nats:2.10, v2.10.29, the image the hub ran
 // before 2.15.1.
 func TestFreshNamesRefuseAServerThatSkipsAFilterAsFixedNamesDo(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	url := testnats.StartImage(t, testnats.SkippingImage)

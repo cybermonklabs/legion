@@ -476,11 +476,11 @@ func consumerConfig(row natsgrant.DaemonConsumer, ackWait time.Duration) jetstre
 	return jetstream.ConsumerConfig{Durable: row.Name, FilterSubject: row.Filter, AckPolicy: jetstream.AckExplicitPolicy, AckWait: ackWait}
 }
 
-// Pool is what OpenConsumers opens on: the transactions facts are applied and positions kept in
-// (store.TxPool), and the one-statement reads the durables' naming makes outside any transaction,
-// of the selection records (pgstore.Querier, durable_names.go), of a checkpoint
-// (durableNames.missingRecord) and of the cutover marker (refuseConvertedStore). The daemon's
-// guarded pool (store.Pool) is both.
+// Pool is what OpenConsumers opens on: the transactions facts are applied and positions kept in,
+// and the read-only one a checkpoint is read in (store.TxPool, durableNames.missingRecord), and
+// the one-statement reads the durables' naming makes outside any transaction, of the selection
+// records (pgstore.Querier, durable_names.go) and of the cutover marker (refuseConvertedStore).
+// The daemon's guarded pool (store.Pool) is both.
 type Pool interface {
 	store.TxPool
 	pgstore.Querier

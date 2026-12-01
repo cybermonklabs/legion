@@ -72,6 +72,7 @@ func (s *unavailableStream) Consumer(ctx context.Context, name string) (jetstrea
 // as "consumer not found", returns at once. The control is the helper before this row, a single
 // bind, which returned the first 10008.
 func TestABindWaitsOutJetStreamsTemporaryUnavailability(t *testing.T) {
+	t.Parallel()
 	js, stream, _ := freshJetStream(t)
 	if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{Durable: "bound-after-two-refusals", AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
 		t.Fatalf("create the consumer to bind: %v", err)

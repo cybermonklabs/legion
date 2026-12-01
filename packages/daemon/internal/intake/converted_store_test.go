@@ -41,6 +41,7 @@ func (r failedRow) Scan(...any) error { return r.err }
 // the table holds — is read again until it answers, and the boot never runs the fixed names on a
 // marker it did not read: it ends on the read's error once its deadline passes.
 func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
+	// Not parallel: its third-try rows need the marker's third read, 750 ms in, answered inside the row's 2 s context, a wall-clock bound the load of tests beside it can cross.
 	unreachable := errors.New("failed to connect to `host=127.0.0.1 user=legion database=legion`: dial error (dial tcp 127.0.0.1:5432: connect: connection refused)")
 	refused := &pgconn.PgError{Code: "42501", Message: "permission denied for table intake_consumers"}
 	for _, tc := range []struct {
@@ -90,6 +91,7 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 // opens the fixed names over a marker it cannot read. The control is the row absent
 // (ErrNoSentinel), on which the fixed names open.
 func TestFixedNamesNeverOpenOverAMalformedSentinel(t *testing.T) {
+	// Not parallel: its control needs the marker's one read answered inside the row's 1 s context, a wall-clock bound the load of tests beside it can cross.
 	for _, tc := range []struct {
 		name      string
 		malformed bool
