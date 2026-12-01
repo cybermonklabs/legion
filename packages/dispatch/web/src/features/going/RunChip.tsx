@@ -7,6 +7,7 @@ import {
   borderDefault,
   calloutWarningBorder,
   card,
+  spinnerRing,
   textPrimaryOnSurface,
   unreadDotBg,
 } from "../../theme/classes";
@@ -154,7 +155,7 @@ function ChipMark({ state }: { readonly state: RunState }): ReactNode {
     return (
       <span
         aria-hidden="true"
-        className="inline-block size-3 shrink-0 rounded-full border-2 border-current border-t-transparent motion-safe:animate-spin"
+        className={`inline-block size-3 shrink-0 ${spinnerRing} motion-safe:animate-spin`}
       />
     );
   }

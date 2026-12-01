@@ -40,6 +40,7 @@ import {
   quoteBodyText,
   secondaryButtonCompact,
   secondaryButtonPaired,
+  spinnerRing,
   successText,
   surfaceBg,
   textMutedOnSurface,
@@ -141,9 +142,7 @@ const MARK_GLYPHS: Readonly<Record<Exclude<RowMark, "waits">, ReactNode>> = {
       <path d="M3 6.5h6.5a3.5 3.5 0 0 1 0 7H7" />
     </svg>
   ),
-  running: (
-    <span className="inline-block size-3 rounded-full border-2 border-current border-t-transparent motion-safe:animate-spin" />
-  ),
+  running: <span className={`inline-block size-3 ${spinnerRing} motion-safe:animate-spin`} />,
   turn: <span className={textMutedOnSurface}>○</span>,
 };
 

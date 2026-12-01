@@ -44,6 +44,7 @@ import {
   secondaryButtonCompact,
   selectedCardBg,
   selectedCardBorder,
+  spinnerRing,
   surfaceMutedBg,
   textMutedOnSelectedCard,
   textMutedOnSurface,
@@ -718,7 +719,7 @@ function LineOption({
       {row.line === "filing" ? (
         <span
           aria-hidden="true"
-          className={`size-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent ${textMutedOnSurface}`}
+          className={`size-3.5 shrink-0 animate-spin ${spinnerRing} ${textMutedOnSurface}`}
         />
       ) : (
         <span aria-hidden="true" className={`shrink-0 text-sm ${textMutedOnSurface}`}>

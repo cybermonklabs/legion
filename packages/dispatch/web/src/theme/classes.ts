@@ -1228,6 +1228,8 @@ export const bgTransparent = "bg-transparent";
  * pulsing background instead of the real (not-yet-loaded) text. Same reasoning as
  * `borderTransparent`. */
 export const textTransparent = "text-transparent";
+/** A spinner's ring: a text-coloured circle with a clear top, which its caller sizes and spins. */
+export const spinnerRing = "rounded-full border-2 border-current border-t-transparent";
 
 /** The active-tab underline/indicator border: identical values to `FOCUS_ACCENT`, reused under
  * its own name since a tab indicator is a different semantic role even though it happens to
