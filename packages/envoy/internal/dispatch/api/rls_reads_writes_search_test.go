@@ -1834,6 +1834,92 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Errorf("bob's comment.created for bare %s differs from bare %s: %s\nthe event for bare %s: %s", hush.issue, nonexistent, diff, hush.issue, cutBody(bareEvent))
 		}
 	})
+	// The approval carry answers an open approval request in its approver's name, inside the
+	// request of whoever uploads the approved text again (docs.CarryUploadedApproval,
+	// answerApprovalAsk), so the answer's person node and its answered_by and decided_by tuples
+	// name a person that writer may not see. vera, a full member no list names, approves SEAL's
+	// spec while SEAL is public; the agent's edit stales the approval and alice requests approval
+	// of that version; SEAL turns private, listing lena, who then uploads the approved text. The
+	// settle appends the answerer's facts as the owner (graphstore.UncausedTuple.ToAnswerer), so
+	// the upload is lena's own write and succeeds, and each viewer then reads those facts as its
+	// rules read them. It lists lena on a project of its own, so it stands after every row that
+	// reads what she sees.
+	t.Run("a_limited_members_upload_of_the_approved_text_answers_the_request_in_the_name_of_an_approver_she_does_not_see", func(t *testing.T) {
+		const project, approver = "SEAL", "vera"
+		seed(t, `insert into people (email, member_kind) values ($1, 'full')`, approver)
+		w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "The SEAL project"}, http.StatusCreated)
+		issue := createdIssue(t, "file SEAL's issue", w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": "The sealed plan", "spec": restoreSpec, "force": true,
+		}))
+		spec := issue.PrimaryArtifactID
+		waitForArtifactVersion(t, w.handler, spec, 1)
+		if review := decodeBody[model.ArtifactReview](t, w.asOK(t, approver, http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews",
+			map[string]any{"state": "approved"}, http.StatusCreated)); review.Version != 1 {
+			t.Fatalf("vera's review = %#v, want an approval of version 1", review)
+		}
+		reviseDocument(t, w.handler, spec, "behind a flag.", "behind a flag and a canary.", 2)
+		request := decodeBody[struct {
+			Ask carriedAsk `json:"ask"`
+		}](t, w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/artifacts/"+spec+"/approval-requests", nil, http.StatusCreated)).Ask
+		if request.Approval.Version != 2 || request.Approval.Approved == nil || request.Approval.Approved.Version != 1 {
+			t.Fatalf("request = %#v, want one at version 2 following vera's approval of version 1", request.Approval)
+		}
+		listOnProject(t, w.database, project, "person", rlsGrouped)
+		makeRLSPrivate(t, w.database, w.deps.Events, project)
+
+		uploaded := w.as(t, rlsGrouped, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+			"name": "spec.md", "content": versionMarkdown(t, w.handler, spec, 1), "precondition": uploadBase(t, w.handler, spec),
+		})
+		if uploaded.Code != http.StatusCreated {
+			t.Fatalf("lena's upload of the approved text under the open request: status=%d body=%s, want 201", uploaded.Code, cutBody(uploaded.Body.String()))
+		}
+		if answered := readBlockAsk(t, w.handler, request.ID); answered.State != "answered" || answered.Answer == nil || answered.Answer.User != approver {
+			t.Fatalf("the request after lena's upload = state %q answer %#v, want answered in vera's name", answered.State, answered.Answer)
+		}
+		ownerCount := func(t *testing.T, sql string, args ...any) int {
+			t.Helper()
+			var count int
+			if err := w.database.Pool.QueryRow(ctx, sql, args...).Scan(&count); err != nil {
+				t.Fatalf("count as the owner: %v", err)
+			}
+			return count
+		}
+		const answerer = `select count(*) from graph_tuples
+			where from_kind = 'ask' and from_id = $1 and kind = $2 and to_kind = 'person' and to_id = $3 and asserted`
+		if stored := ownerCount(t, answerer, request.ID, "answered_by", approver); stored != 1 {
+			t.Errorf("the request's node holds %d answered_by tuples to vera, want 1", stored)
+		}
+		// The answer made vera's node and moved it onto its event: a node the move missed would
+		// keep the node write's mark, a negative source_event.
+		if made := ownerCount(t, `select count(*) from graph_nodes where kind = 'person' and id = $1 and source_event > 0`, approver); made != 1 {
+			t.Errorf("the store holds %d person nodes of vera caused by an event, want 1", made)
+		}
+
+		t.Run("a_viewer_who_does_not_see_the_approver_or_the_project_reads_no_answerer_fact", func(t *testing.T) {
+			lenaSees := model.Viewer{Person: rlsGrouped, Sees: []string{rlsHush, project}, AnyPrivate: true}
+			unaSees := model.Viewer{Person: rlsUnlisted, AnyPrivate: true}
+			// alice owns SEAL, which aliceSees, written before SEAL was, does not name.
+			aliceSeesSeal := model.Viewer{Person: rlsOwner, Open: true, Sees: []string{rlsHush, rlsList, rlsOpen, project, rlsVeil}, AnyPrivate: true}
+			const facts = `select count(*) from graph_tuples
+				where from_kind = 'ask' and from_id = $1 and kind in ('answered_by', 'decided_by') and to_kind = 'person' and to_id = $2`
+			const node = `select count(*) from graph_nodes where kind = 'person' and id = $1`
+			for _, read := range []struct {
+				who          string
+				viewer       model.Viewer
+				facts, nodes int
+			}{
+				{"lena, who sees SEAL and not vera,", lenaSees, 0, 0},
+				{"una, who sees neither SEAL nor vera,", unaSees, 0, 0},
+				{"bob, an open member who does not see SEAL,", bobSees, 0, 1},
+				{"alice, who sees SEAL and vera,", aliceSeesSeal, 2, 1},
+			} {
+				got := []int{countAs(t, read.viewer, facts, request.ID, approver), countAs(t, read.viewer, node, approver)}
+				if want := []int{read.facts, read.nodes}; !slices.Equal(got, want) {
+					t.Errorf("%s reads [the request's answered_by and decided_by tuples to vera; vera's person node] %v, want %v", read.who, got, want)
+				}
+			}
+		})
+	})
 }
 
 // rlsGoingAnswerer is the model of the going rows of TestDispatchRLSReadsWritesAndSearch: it
