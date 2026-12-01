@@ -26,7 +26,7 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
-import { askQuery } from "./reference-target";
+import { blockQuery } from "./reference-target";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -2455,15 +2455,32 @@ test("a time link whose words are an issue's key draws that issue's chip, with t
 // the question is reworded short, its title ends in no "…", and the stop is back.
 test("a link whose title is cut draws no second full stop after its …, and draws it again once the title is whole", async () => {
   await warmMarkdownRenderer();
-  const question =
+  // A block of a document reads as the headline of its text, cut as every link title is cut. (A
+  // post's own address reads as its citation, which no cut ends.)
+  const text =
     "Does a reply in the side panel start a new turn, or is it the same turn as the last one?";
-  const asked = Promise.withResolvers<AskRead>();
-  const getAsk = spyOn(api, "getAsk").mockReturnValue(asked.promise);
+  const reference = "dispatch://CORE-1/spec#b-p1";
+  const node = {
+    ...graphNodeFields(),
+    block_id: "p1",
+    changed_version: 1,
+    document: "dispatch://CORE-1/spec",
+    id: "CORE-1/spec#p1",
+    issue_key: "CORE-1",
+    kind: "block" as const,
+    project: "CORE",
+    ref: reference,
+    text,
+    text_tree: displayTree(text),
+  };
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+  const read = Promise.withResolvers<Awaited<ReturnType<typeof api.getReferences>>>();
+  const getReferences = spyOn(api, "getReferences").mockReturnValue(read.promise);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MarkdownBody
       chips
-      markdown="Asked in [dispatch://CORE-1/ask/ask-1](dispatch://CORE-1/ask/ask-1). Pick one."
+      markdown={`Asked in [${reference}](${reference}). Pick one.`}
       referenceText=""
       softBreaks="line"
     />,
@@ -2474,42 +2491,10 @@ test("a link whose title is cut draws no second full stop after its …, and dra
     }
   );
   try {
-    const link = await view.findByRole("link", { name: "dispatch://CORE-1/ask/ask-1" });
-    // Until the question is read, the address ends in no "…", and the stop stays.
-    expect(view.container.textContent).toBe("Asked in dispatch://CORE-1/ask/ask-1. Pick one.");
-    asked.resolve({
-      answers: [],
-      ask: {
-        anchor: null,
-        answer: null,
-        artifact_id: null,
-        asked_of: null,
-        asked_of_at: null,
-        asked_of_by: null,
-        author: { id: "alice", kind: "user" },
-        block_id: null,
-        created_at: "2026-09-09T00:00:00Z",
-        edited_at: null,
-        id: "ask-1",
-        issue_key: "CORE-1",
-        kind: "question",
-        multiple: false,
-        opened_event_id: 1,
-        options: [],
-        question,
-        question_tree: displayTree(question),
-        state: "open",
-        urgency: "med",
-      },
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-    });
+    const link = await view.findByRole("link", { name: reference });
+    // Until the block is read, the address ends in no "…", and the stop stays.
+    expect(view.container.textContent).toBe(`Asked in ${reference}. Pick one.`);
+    read.resolve({ edges: [], node });
     // Cut at 60 characters, as every link title is cut.
     await waitFor(() =>
       expect(link.textContent).toBe("Does a reply in the side panel start a new turn, or is it th…")
@@ -2520,19 +2505,17 @@ test("a link whose title is cut draws no second full stop after its …, and dra
 
     const reworded = "One turn or two";
     act(() =>
-      client.setQueryData(askQuery("ask-1").queryKey, (read) =>
-        read === undefined
-          ? read
-          : {
-              ...read,
-              ask: { ...read.ask, question: reworded, question_tree: displayTree(reworded) },
-            }
+      client.setQueryData(blockQuery(reference).queryKey, (answer) =>
+        answer === undefined
+          ? answer
+          : { ...answer, node: { ...node, text: reworded, text_tree: displayTree(reworded) } }
       )
     );
     await waitFor(() => expect(link.textContent).toBe(reworded));
     expect(view.container.textContent).toBe(`Asked in ${reworded}. Pick one.`);
   } finally {
     view.unmount();
-    getAsk.mockRestore();
+    getReferences.mockRestore();
+    getIssueSummary.mockRestore();
   }
 });

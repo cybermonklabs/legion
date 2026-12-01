@@ -352,6 +352,7 @@ function timeLinkAnchors(element: HTMLElement): ReferenceAnchor[] {
     anchor.setAttribute("data-dispatch-ref", reference);
     link.replaceChildren(anchor);
     anchors.push({
+      address: false,
       anchor,
       host: anchor,
       key: `${reference}:time:${anchors.length}`,
