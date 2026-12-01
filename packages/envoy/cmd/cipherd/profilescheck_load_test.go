@@ -81,8 +81,12 @@ func gcloudList(t *testing.T, store []memory.Secret) string {
 // reason but that row's for the subject. The rows of a profile whose source the load does not
 // serve are one for each state of that source the store's tags show (Profiles.SourceMissingFault):
 // refused, a profile, and absent; the fourth, a source waiting for its value, is
-// TestProfilesCheckReadsASourceWaitingForItsValueAsServed's. The control, a narrowed profile within
-// its kind, is served by the load and passes the check.
+// TestProfilesCheckReadsASourceWaitingForItsValueAsServed's. Four rows are of a dotted name, whose
+// id in the store's list holds an underscore for the name's dot (readStoreTags): a stored secret
+// and a profile of it owned by the person their namespace names, and a stored secret and a profile
+// of Legion's own namespace, owned by shared, whose first label is not the kind its proxy tag, or
+// its source's, names. The control, a narrowed profile within its kind, is served by the load and
+// passes the check.
 func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.T) {
 	t.Parallel()
 	narrowed := map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}
@@ -190,6 +194,30 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 			[]string{`{"name": "TOKEN_READ", "source": "GONE", "proxy": "github"}`},
 			[]memory.Secret{stored("OTHER", nil)},
 			"TOKEN_READ", "", policy.ReasonProfileSourceMissing,
+		},
+		{
+			"a dotted secret's proxy tag naming no kind of the file",
+			nil,
+			[]memory.Secret{stored("slack.ada", map[string]string{policy.TagProxy: "nokind"})},
+			"", "slack.ada", policy.ReasonProxyKindUnknown,
+		},
+		{
+			"a dotted profile's proxy string naming another kind than its dotted source's tag",
+			[]string{`{"name": "slack.ada.read", "source": "slack.ada", "proxy": "github"}`},
+			[]memory.Secret{stored("slack.ada", map[string]string{policy.TagProxy: "slack"})},
+			"slack.ada.read", "", policy.ReasonProxyKindConflict,
+		},
+		{
+			"a dotted secret whose first label is not the kind its proxy tag names",
+			nil,
+			[]memory.Secret{policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "value"), "github")},
+			"", "slack.legion", policy.ReasonNameKindMismatch,
+		},
+		{
+			"a dotted profile whose first label is not the kind its source's proxy tag names",
+			[]string{`{"name": "slack.legion.x", "source": "github.legion"}`},
+			[]memory.Secret{policytest.Proxied(policytest.Secret("github.legion", policy.OwnerShared, policy.TierAgent, "value"), "github")},
+			"slack.legion.x", "", policy.ReasonNameKindMismatch,
 		},
 		{
 			"the control: a narrowed profile within its kind",

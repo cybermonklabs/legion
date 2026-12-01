@@ -58,7 +58,8 @@ func repositories(n int) string {
 // TestParseProfilesRefusesEachMalformedField holds one row per rule of the profiles file's shape:
 // each refuses the file, and its refusal names the profile by its index and its name and the field
 // it refuses, so the author of the pull request can find it. The control is the rows' own first
-// profile, with a profile of each other kind beside it: a file the broker serves.
+// profile, with a profile of each other kind beside it and one whose name and source are dotted:
+// a file the broker serves.
 func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -71,6 +72,9 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 		{"a name written with hyphens", `{"name": "GITHUB-WRITE", "proxy": "github"}`, "name", []string{"not an agent secret name"}},
 		{"a name another profile holds", githubRead, "name", []string{"profiles[0]"}},
 		{"a source in lower case", `{"name": "GITHUB_WRITE", "source": "legion-implement-app", "proxy": "github"}`, "source", []string{"not an agent secret name"}},
+		{"a dotted name whose label holds an underscore", `{"name": "github.leg_ion", "proxy": "github"}`, "name", []string{"not an agent secret name"}},
+		{"a dotted name of 201 characters", `{"name": "` + dottedOfLength(policy.MaxDottedName+1) + `", "proxy": "github"}`, "name", []string{"not an agent secret name", "200"}},
+		{"a dotted source whose label holds an underscore", `{"name": "github.legion.read-all", "source": "github.leg_ion", "proxy": "github"}`, "source", []string{"not an agent secret name"}},
 		{"a tier that is neither agent nor human", `{"name": "GITHUB_WRITE", "tier": "admin", "proxy": "github"}`, "tier", []string{`"admin"`}},
 		{"requesters present and empty", `{"name": "GITHUB_WRITE", "requesters": [], "proxy": "github"}`, "requesters", []string{"nobody"}},
 		{"a requester in upper case", `{"name": "GITHUB_WRITE", "requesters": ["Ada@Example.com"], "proxy": "github"}`, "requesters[0]", []string{"Ada@Example.com"}},
@@ -137,6 +141,7 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 			`{"name": "GOOGLE_READ", "source": "GCS_READER", "requesters": ["ada@example.com", "legion-daemon"], "maxGrant": "1h", "google": {"scopes": ["devstorage.read_only"]}}`,
 			adminPAT(`"github", "allow": [{"method": "GET", "pathPrefix": "/", "host": "api.github.com"}]`),
 			minted(`{"hosts": ["dispatch.example.com", "*.example.org"], "headers": [], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}`),
+			`{"name": "github.legion.read-all", "source": "github.legion", "github": {"accounts": ["example-org"], "permissions": {"contents": "read", "metadata": "read"}}, "proxy": "github"}`,
 		)
 		if _, err := policy.ParseProfiles([]byte(valid)); err != nil {
 			t.Fatalf("ParseProfiles of a file of valid profiles: %v", err)

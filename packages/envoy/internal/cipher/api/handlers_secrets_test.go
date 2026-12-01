@@ -196,6 +196,18 @@ func TestRereadServesANewSecretAndDropsADeletedOne(t *testing.T) {
 	if status, body = ts.req(t, http.MethodPost, "/v1/secrets/"+tooLong+"/reread", nil, nil); status != http.StatusBadRequest || decode[wireError](t, body).Code != "SECRET_NAME_INVALID" {
 		t.Fatalf("over-long name: %d %s, want 400 SECRET_NAME_INVALID", status, body)
 	}
+	// A dotted name that breaks the rules of one names no secret either: a label that holds an
+	// underscore, and a name of 201 characters. The control is a dotted name no secret carries,
+	// which is a name, so a session's reread of it reads the store and answers it absent.
+	for _, name := range []string{"github.leg_ion", "github.alice." + strings.Repeat("a", 188)} {
+		if status, body = ts.req(t, http.MethodPost, "/v1/secrets/"+name+"/reread", nil, nil); status != http.StatusBadRequest || decode[wireError](t, body).Code != "SECRET_NAME_INVALID" {
+			t.Fatalf("the dotted name %s: %d %s, want 400 SECRET_NAME_INVALID", name, status, body)
+		}
+	}
+	status, body = ts.sessionReread(t, "github.alice")
+	if r := decode[wireReread](t, body); status != http.StatusOK || r.Served || r.Reason != policy.ReasonAbsent {
+		t.Fatalf("a dotted name no secret carries: %d %s, want 200 absent", status, body)
+	}
 }
 
 // TestARereadNamesTheTypeItServes: a reread's answer names the type the broker serves the secret

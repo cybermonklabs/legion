@@ -177,6 +177,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_GITHUB_APP_FIELD":            givesNone("a switch, off or unset"),
 	"BROKER_GITHUB_APP_FIELD_REQUESTERS": givesNone("services and people a github_app field is answered for"),
 	"BROKER_GITHUB_APP_FIELD_SECRETS":    givesNone("the stored secrets a github_app field hands over"),
+	"BROKER_UPPERCASE_NAMES":             givesNone("a switch, on or off"),
 
 	// parseSignIn's.
 	"BROKER_SIGNIN_ISSUER":             givesNone("an issuer"),

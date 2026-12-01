@@ -105,8 +105,11 @@ const ValueReadRecoveredMessage = "agent secret value read succeeded again"
 // Why a secret under the prefix is refused, as its Refusal's Reason and its RefusedMessage line's
 // reason.
 const (
-	// ReasonNameMalformed: the name under the prefix is not lowercase letters, digits and single
-	// hyphens starting with a letter, so it maps to no name a session can ask for.
+	// ReasonNameMalformed: the name under the prefix gives back no name a session can ask for
+	// (SlugToName): it is neither an uppercase name's slug, lowercase letters, digits and single
+	// hyphens starting with a letter, nor a dotted name's labels joined by underscores. Or the
+	// name is uppercase, a stored secret's or a profile's of the profiles file, in a deployment
+	// that has turned the uppercase names off (Loader.UppercaseNamesOff).
 	ReasonNameMalformed = "name-malformed"
 	// ReasonOwnerTagMissing: the secret has no owner tag.
 	ReasonOwnerTagMissing = "owner-tag-missing"
@@ -313,10 +316,6 @@ const (
 	ReasonGitHubInstallationsNoProfile = "github-installations-no-profile"
 )
 
-// slugPattern is a secret's name under the prefix: the lowercase form of an environment-variable
-// name, with each underscore a hyphen.
-var slugPattern = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
-
 // emailPattern is an owner tag naming a person: their lowercase email, as their sign-in names them.
 var emailPattern = regexp.MustCompile(`^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$`)
 
@@ -379,6 +378,11 @@ type Loader struct {
 	// before Evaluate reads it. A loader without one refuses every secret carrying a
 	// dispatch-project tag (ReasonProjectUnchecked) and serves every other secret as before.
 	ProjectChecks bool
+	// UppercaseNamesOff is the deployment's BROKER_UPPERCASE_NAMES=off: Load and LoadOne refuse
+	// each stored secret of an uppercase name, and Current each profile of the profiles file of
+	// one (Profiles.apply), ReasonNameMalformed, so the broker serves dotted names alone. A Loader
+	// that sets nothing serves both forms, as a deployment does while its names move.
+	UppercaseNamesOff bool
 	// now is the clock the loader weighs a secret waiting for its value by (pendingAt): Current's
 	// own, which NewCurrent sets, and time.Now while it is nil, for a Loader no Current holds.
 	now func() time.Time
@@ -494,9 +498,9 @@ func (lk Lookup) pending() Pending {
 }
 
 // secretName is the one place that answers whether name can name a secret under the prefix: its
-// slug and its whole name in the store when it can, and ErrNameInvalid when it is not of
-// namePattern's form or is a name the store refuses (Store.ValidName: past its length limit, or
-// outside its character set), so no lookup is made for one.
+// slug and its whole name in the store when it can, and ErrNameInvalid when it is a name of
+// neither form (NameToSlug) or a name the store refuses (Store.ValidName: past its length limit,
+// or outside its character set), so no lookup is made for one.
 func (l Loader) secretName(name string) (slug, id string, err error) {
 	slug, err = NameToSlug(name)
 	if err != nil {
@@ -546,15 +550,19 @@ func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 }
 
 // secret reads one secret under the prefix at now, answering the reason it is refused when it is,
-// and that refusal's detail where it has one (a proxy tag's, proxyTags). It asks the store whether
-// the secret is on the agent-secrets key only after every tag check, so a secret refused for its
-// name or tags costs no key lookup; a failed lookup is an error.
+// and that refusal's detail where it has one: a proxy tag's (proxyTags), or the kind rule's
+// (nameKindFault). It asks the store whether the secret is on the agent-secrets key only after
+// every tag check, so a secret refused for its name or tags costs no key lookup; a failed lookup
+// is an error.
 func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing, now time.Time) (Secret, string, string, error) {
 	s, reason, err := l.storedSecret(ctx, slug, ls)
 	if err != nil || reason != "" {
 		return Secret{}, reason, "", err
 	}
 	if reason, detail := proxyTags(l.Profiles, &s, ls.Tags); reason != "" {
+		return Secret{}, reason, detail, nil
+	}
+	if reason, detail := nameKindFault(s); reason != "" {
 		return Secret{}, reason, detail, nil
 	}
 	if !ls.HasCurrentValue {
@@ -614,25 +622,43 @@ func proxyTags(file Profiles, s *Secret, tags map[string]string) (reason, detail
 	return "", ""
 }
 
-// SecretOfTags is the stored secret whose store source is storeSource and whose store tags are
-// tags, as far as Cipher's proxy reads it, read as the policy load reads it under p (Loader.secret),
-// through the load's own readers: its max-grant, default-grant and type tags, the type with the old
-// kind tag beside it, frozen into its Source (grantAndType), and its proxy-narrowed and proxy tags
-// against p's kinds (proxyTags), which give it its kind, its way and its fingerprint. It answers the
-// reason and detail the load refuses the secret for by one of those tags, in the load's order
-// (ReasonMaxGrantMalformed, ReasonDefaultGrantMalformed, ReasonTypeUnknown, then proxyTags'
-// reasons), and "" for none. It reads no other tag, so a secret it answers no reason for may still
-// be refused for its owner, tier or the rest; and it writes no line where the load writes
-// LegacyTypeTagMessage. storeSource is not "": a typed secret's Source holds it after its type, and
-// Secret.Type reads none from a Source with no store source. `envoy-broker profiles check` reads a
-// store's tags through it, so a source it holds a profile to (ProxyFaults) is the Secret the load
-// would hold it to.
-func (p Profiles) SecretOfTags(storeSource string, tags map[string]string) (Secret, string, string) {
-	s := Secret{Source: storeSource}
+// nameKindFault is the kind rule of the stored secret s, whose proxy tags proxyTags has read: the
+// reason and detail it is refused for where the first label of its dotted name is not the kind its
+// proxy tag names (ReasonNameKindMismatch), and "" for a secret the rule serves, which is one
+// behind no kind, one of an uppercase name, or a dotted name whose first label is its kind. The
+// load (Loader.secret) and SecretOfTags both hold a secret to it after its proxy tags, so
+// `envoy-broker profiles check` refuses a secret for it as the load does.
+func nameKindFault(s Secret) (reason, detail string) {
+	label, mismatch := kindMismatch(s.Name, s.Proxy)
+	if !mismatch {
+		return "", ""
+	}
+	return ReasonNameKindMismatch, fmt.Sprintf("the first label is %s, and the %s tag names %s", label, TagProxy, s.Proxy)
+}
+
+// SecretOfTags is the stored secret a session asks for as name, whose store source is storeSource
+// and whose store tags are tags, as far as Cipher's proxy reads it, read as the policy load reads
+// it under p (Loader.secret), through the load's own readers: its max-grant, default-grant and
+// type tags, the type with the old kind tag beside it, frozen into its Source (grantAndType), its
+// proxy-narrowed and proxy tags against p's kinds (proxyTags), which give it its kind, its way and
+// its fingerprint, and then its name against that kind (nameKindFault). It answers the reason and
+// detail the load refuses the secret for by one of those tags or by its name's kind, in the load's
+// order (ReasonMaxGrantMalformed, ReasonDefaultGrantMalformed, ReasonTypeUnknown, proxyTags'
+// reasons, then ReasonNameKindMismatch), and "" for none. It reads no other tag, so a secret it
+// answers no reason for may still be refused for its owner, tier or the rest; and it writes no
+// line where the load writes LegacyTypeTagMessage. storeSource is not "": a typed secret's Source
+// holds it after its type, and Secret.Type reads none from a Source with no store source.
+// `envoy-broker profiles check` reads a store's names and tags through it, so a source it holds a
+// profile to (ProxyFaults) is the Secret the load would hold it to.
+func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string) (Secret, string, string) {
+	s := Secret{Name: name, Source: storeSource}
 	if _, reason := grantAndType(&s, tags, func() string { return TypeFromTags(tags) }); reason != "" {
 		return Secret{}, reason, ""
 	}
 	if reason, detail := proxyTags(p, &s, tags); reason != "" {
+		return Secret{}, reason, detail
+	}
+	if reason, detail := nameKindFault(s); reason != "" {
 		return Secret{}, reason, detail
 	}
 	return s, "", ""
@@ -697,12 +723,16 @@ func kindMaxGrant(kind proxyrules.Kind, maxGrant time.Duration) string {
 }
 
 // storedSecret is secret up to its proxy tags and its value: the secret's name and every tag but
-// proxy and proxy-narrowed, answering the reason it is refused when it is.
+// proxy and proxy-narrowed, answering the reason it is refused when it is. Its name is the one its
+// slug gives back (SlugToName), of either form; a slug that gives back none, and an uppercase name
+// in a deployment whose uppercase names are off (Loader.UppercaseNamesOff), is
+// ReasonNameMalformed.
 func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Listing) (Secret, string, error) {
-	if !slugPattern.MatchString(slug) {
+	name := SlugToName(slug)
+	if back, err := NameToSlug(name); err != nil || back != slug || l.UppercaseNamesOff && !isDotted(name) {
 		return Secret{}, ReasonNameMalformed, nil
 	}
-	s := Secret{Name: SlugToName(slug), Source: ls.Source}
+	s := Secret{Name: name, Source: ls.Source}
 	var ok bool
 	if s.Owner, ok = ls.Tags[TagOwner]; !ok {
 		return Secret{}, ReasonOwnerTagMissing, nil

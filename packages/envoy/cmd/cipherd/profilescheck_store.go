@@ -97,16 +97,17 @@ func readStoreTags(path string) (*storeTags, error) {
 // proxyFaults is every refusal the policy load makes, for a fault of the file's kinds and profiles
 // or of the store's proxy tags, of a name the file and the store put behind Cipher's proxy: one
 // text per fault, `<subject>: <reason>: <detail>` in the load's words, the subject a stored secret
-// (`secret "<name>"`) or a profile (`profile "<name>"`). It holds each listed secret's tags to the
-// file's kinds as the load reads them (Profiles.SecretOfTags), each secret they tag proxy-narrowed
-// to the narrowed rule (Profiles.NarrowedFaults), and then each profile, in the file's order, to
-// the load's rules for it (Profiles.ProxyFaults) under its source as those tags read it, after any
-// fault the narrowed rule finds in it, which the load refuses it for first. A profile whose source
-// the list does not hold, or holds and the load refuses, is refused in the load's words for that
-// state (Profiles.SourceMissingFault): the source's refusal, a profile, which is never the source
-// of another, or absent. A source waiting for its value is a state the list cannot show, since it
-// names no version: such a source reads as a served one. A dpop profile is the boot's to hold
-// (config.MintedEntryRules): the load serves no secret through it.
+// (`secret "<name>"`) or a profile (`profile "<name>"`). It holds each listed secret's tags, and
+// the first label of its name, to the file's kinds as the load reads them (Profiles.SecretOfTags),
+// each secret they tag proxy-narrowed to the narrowed rule (Profiles.NarrowedFaults), and then
+// each profile, in the file's order, to the load's rules for it (Profiles.ProxyFaults) under its
+// source as those tags read it, after any fault the narrowed rule finds in it, which the load
+// refuses it for first. A profile whose source the list does not hold, or holds and the load
+// refuses, is refused in the load's words for that state (Profiles.SourceMissingFault): the
+// source's refusal, a profile, which is never the source of another, or absent. A source waiting
+// for its value is a state the list cannot show, since it names no version: such a source reads as
+// a served one. A dpop profile is the boot's to hold (config.MintedEntryRules): the load serves no
+// secret through it.
 //
 // With no tags read (tags nil), it holds a profile with a proxy string to every fault the file
 // decides of it, and answers, as unknown, one text for each profile with none in a file that
@@ -128,7 +129,7 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 	refusedReason, refusedDetail := map[string]string{}, map[string]string{}
 	if tags != nil {
 		for _, name := range slices.Sorted(maps.Keys(tags.secrets)) {
-			secret, reason, detail := now.SecretOfTags(tags.sources[name], tags.secrets[name])
+			secret, reason, detail := now.SecretOfTags(name, tags.sources[name], tags.secrets[name])
 			if reason != "" {
 				fault("secret", name, policy.ProfileFault{Reason: reason, Detail: detail})
 				refusedReason[name], refusedDetail[name] = reason, detail

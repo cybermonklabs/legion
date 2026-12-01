@@ -841,3 +841,203 @@ func TestNewSetDigest(t *testing.T) {
 		t.Fatalf("Version = %s, want %s: a namespace with no requesters digests the bytes it always did", set.Version, want)
 	}
 }
+
+// TestAnIDThatIsNoNameIsRefused: a store id under the prefix that gives back no name of either
+// form is refused at the load, name-malformed, under its whole name in the store with the owner
+// its tag names: an empty label (two underscores, one at either end), a label that starts with a
+// hyphen or holds an uppercase letter, and the id of a name one character past the 200 a dotted
+// name may have. The dotted secret and the uppercase one beside them are served.
+func TestAnIDThatIsNoNameIsRefused(t *testing.T) {
+	store := memory.New(
+		storedAt(policytest.Prefix+"github_alice", alice),
+		storedAt(policytest.Prefix+"typesafe-api-key", policy.OwnerShared),
+	)
+	want := map[string]policy.Refusal{}
+	tooLong := strings.ReplaceAll(dottedOfLength(policy.MaxDottedName+1), ".", "_")
+	for _, slug := range []string{"github__x", "github_", "github_-x", "_github", "github_Legion", tooLong} {
+		store.Put(storedAt(policytest.Prefix+slug, alice))
+		want[policytest.Prefix+slug] = policy.Refusal{Reason: policy.ReasonNameMalformed, Owner: alice}
+	}
+	set, err := policytest.Loader(store).Load(context.Background())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !maps.Equal(set.Refused, want) {
+		t.Errorf("Load refused\n%+v\nwant each id that is no name, and no other\n%+v", set.Refused, want)
+	}
+	if served := slices.Sorted(maps.Keys(set.Secrets)); !slices.Equal(served, []string{"TYPESAFE_API_KEY", "github.alice"}) {
+		t.Errorf("Load served %v; want the dotted secret and the uppercase one", served)
+	}
+}
+
+// TestAFirstLabelThatIsNotTheKindIsRefused: the first label of a dotted name is the kind its
+// secret's proxy tag names. A stored secret whose first label differs is refused
+// name-kind-mismatch under its own id, with a detail naming both, at the load and at a reread
+// alike; one whose first label is the kind, one with no proxy tag, and an uppercase name behind a
+// kind, which has no label, load. A profile's dotted name is held to the kind its source's proxy
+// tag names, or else its own proxy string, and an uppercase profile to none. The rule never reads
+// the kind of its own that a file of no kinds serves a proxy block behind, so a dotted profile with
+// such a block loads behind that kind.
+//
+// The fixtures are of the namespace legion, the deployment's own, and so owned by shared.
+func TestAFirstLabelThatIsNotTheKindIsRefused(t *testing.T) {
+	stored := func(name string) memory.Secret {
+		return policytest.Secret(name, policy.OwnerShared, policy.TierAgent, "v")
+	}
+	for _, row := range []struct {
+		name   string
+		secret memory.Secret
+		asked  string
+		// kind is the kind the secret is served behind, and refusal the load's refusal of it.
+		kind    string
+		refusal policy.Refusal
+	}{
+		{"a first label that is not the tag's kind", policytest.Proxied(stored("slack.legion"), "github"), "slack.legion", "",
+			policy.Refusal{Reason: policy.ReasonNameKindMismatch, Owner: policy.OwnerShared, Detail: "the first label is slack, and the proxy tag names github"}},
+		{"a first label that is the tag's kind", policytest.Proxied(stored("github.legion"), "github"), "github.legion", "github", policy.Refusal{}},
+		{"no proxy tag", stored("slack.legion"), "slack.legion", "", policy.Refusal{}},
+		{"an uppercase name behind a kind", policytest.Proxied(stored("SLACK_TOKEN"), "github"), "SLACK_TOKEN", "github", policy.Refusal{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			loader := policytest.Loader(memory.New(row.secret))
+			loader.Profiles = policytest.Profiles(t, policytest.KindsFile())
+			set, err := loader.Load(context.Background())
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			lk, err := loader.LoadOne(context.Background(), row.asked)
+			if err != nil {
+				t.Fatalf("LoadOne(%s): %v", row.asked, err)
+			}
+			if row.refusal.Reason != "" {
+				if got, refused := set.Refused[row.secret.Name]; !refused || got != row.refusal || len(set.Secrets) != 0 {
+					t.Errorf("Load refuses %s as %+v (refused %t) and serves %+v; want it refused %+v", row.asked, got, refused, set.Secrets, row.refusal)
+				}
+				if lk.Served || lk.Reason != row.refusal.Reason || lk.Owner != row.refusal.Owner {
+					t.Errorf("LoadOne(%s) = %+v; want the load's refusal, %+v", row.asked, lk, row.refusal)
+				}
+				return
+			}
+			if got, served := set.Secrets[row.asked]; !served || got.Proxy != row.kind || len(set.Refused) != 0 {
+				t.Errorf("Load serves %s as %+v (served %t) and refuses %+v; want it served behind the kind %q", row.asked, got, served, set.Refused, row.kind)
+			}
+			if !lk.Served || lk.Secret.Proxy != row.kind {
+				t.Errorf("LoadOne(%s) = %+v; want it served behind the kind %q", row.asked, lk, row.kind)
+			}
+		})
+	}
+
+	t.Run("a profile behind its source's proxy tag or its own proxy string", func(t *testing.T) {
+		cur, _ := profiled(t, []memory.Secret{policytest.Proxied(stored("github.legion"), "github"), stored("slack.legion")},
+			`{"name": "slack.legion.x", "source": "github.legion"}`,
+			`{"name": "github.legion.x", "source": "github.legion"}`,
+			`{"name": "LEGION_READ", "source": "github.legion"}`,
+			`{"name": "slack.legion.y", "source": "slack.legion", "proxy": "github"}`,
+			`{"name": "slack.legion.z", "source": "slack.legion", "proxy": "slack"}`,
+		)
+		set := cur.Get()
+		for name, detail := range map[string]string{
+			"slack.legion.x": "the first label is slack, and its source github.legion's proxy tag names github",
+			"slack.legion.y": "the first label is slack, and the profile's proxy string names github",
+		} {
+			if got, want := refusedProfile(t, set, name, policy.ReasonNameKindMismatch), (policy.Refusal{Reason: policy.ReasonNameKindMismatch, Owner: policy.OwnerShared, Detail: detail}); got != want {
+				t.Errorf("the profile %s is refused %+v; want %+v", name, got, want)
+			}
+		}
+		for name, kind := range map[string]string{"github.legion.x": "github", "LEGION_READ": "github", "slack.legion.z": "slack"} {
+			if got := servedProfile(t, set, name); got.Proxy != kind {
+				t.Errorf("the profile %s is served behind the kind %q; want %q", name, got.Proxy, kind)
+			}
+		}
+	})
+
+	t.Run("a profile behind a proxy block of a file of no kinds", func(t *testing.T) {
+		const name = "github.legion.read-all"
+		file := policytest.ProfilesFile(`{"name": "` + name + `", "source": "github.legion",
+  "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
+  "proxy": {"hosts": ["api.github.com"], "headers": ["Authorization"]}}`)
+		app := policytest.TypeSecret("github.legion", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+		served := servedProfile(t, policytest.ProfiledCurrent(t, memory.New(app), file).Get(), name)
+		if own := policy.ProfileKind(policytest.Profiles(t, file).Lookup(name), ""); own == "" || own == "github" || served.Proxy != own {
+			t.Errorf("%s is served behind the kind %q, and its block's own kind is %q; want it behind that kind, which is not the kind github its first label names", name, served.Proxy, own)
+		}
+	})
+}
+
+// TestAnUppercaseNameLoadsWhileTheMoveRuns: a loader that sets nothing serves each uppercase name
+// as before, a stored secret and a file profile alike. With uppercase names off
+// (Loader.UppercaseNamesOff, BROKER_UPPERCASE_NAMES=off), each load refuses each stored secret of
+// an uppercase name, name-malformed, under its own id, a reread of it answers the same, and each
+// file profile of an uppercase name is refused name-malformed too, one the narrowed rule would
+// refuse as well included, while the dotted secret and the dotted profile beside them are still
+// served. A dpop profile is a capability the broker mints and no name the policy serves, so its
+// uppercase name is no refusal either way.
+//
+// The dotted fixtures are of the namespaces acme and legion, the deployment's own, and so owned by
+// shared.
+func TestAnUppercaseNameLoadsWhileTheMoveRuns(t *testing.T) {
+	// load is the live policy and the loader of a broker over store and file whose uppercase
+	// names are off, or not.
+	load := func(t *testing.T, store *memory.Store, file string, off bool) (*policy.Set, policy.Loader) {
+		t.Helper()
+		loader := policytest.Loader(store)
+		loader.Profiles = policytest.Profiles(t, file)
+		loader.UppercaseNamesOff = off
+		cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+		if err != nil {
+			t.Fatalf("NewCurrent: %v", err)
+		}
+		return cur.Get(), loader
+	}
+	const block = `"github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}`
+	file := policytest.ProfilesFile(
+		`{"name": "GITHUB_READ", "source": "github.legion", `+block+`}`,
+		`{"name": "github.legion.read-all", "source": "github.legion", `+block+`}`,
+		`{"name": "TEST_MINTED_TOKEN", `+mintedBlock+`}`,
+	)
+	store := memory.New(
+		policytest.Secret("TYPESAFE_API_KEY", policy.OwnerShared, policy.TierAgent, "v"),
+		policytest.Secret("typesafe.acme", policy.OwnerShared, policy.TierAgent, "v"),
+		policytest.TypeSecret("github.legion", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
+	)
+
+	set, loader := load(t, store, file, false)
+	servedSecret(t, set, "TYPESAFE_API_KEY")
+	servedSecret(t, set, "typesafe.acme")
+	servedProfile(t, set, "GITHUB_READ")
+	servedProfile(t, set, "github.legion.read-all")
+	if len(set.Refused) != 0 {
+		t.Errorf("a loader that sets nothing refuses %+v; want every name served", set.Refused)
+	}
+	if lk, err := loader.LoadOne(context.Background(), "TYPESAFE_API_KEY"); err != nil || !lk.Served {
+		t.Errorf("LoadOne(TYPESAFE_API_KEY) with nothing set = %+v, %v; want it served", lk, err)
+	}
+
+	set, loader = load(t, store, file, true)
+	if got, want := refusedSecret(t, set, "TYPESAFE_API_KEY", policy.ReasonNameMalformed), (policy.Refusal{Reason: policy.ReasonNameMalformed, Owner: policy.OwnerShared}); got != want {
+		t.Errorf("with uppercase names off TYPESAFE_API_KEY is refused %+v; want %+v", got, want)
+	}
+	if got := refusedProfile(t, set, "GITHUB_READ", policy.ReasonNameMalformed); got.Owner != policy.OwnerShared {
+		t.Errorf("with uppercase names off the profile GITHUB_READ is refused %+v; want its source's owner, %s", got, policy.OwnerShared)
+	}
+	servedSecret(t, set, "typesafe.acme")
+	servedProfile(t, set, "github.legion.read-all")
+	if len(set.Refused) != 2 {
+		t.Errorf("with uppercase names off the policy refuses %+v; want the uppercase secret and the uppercase profile alone, and not the dpop profile", set.Refused)
+	}
+	if lk, err := loader.LoadOne(context.Background(), "TYPESAFE_API_KEY"); err != nil || lk.Served || lk.Reason != policy.ReasonNameMalformed {
+		t.Errorf("LoadOne(TYPESAFE_API_KEY) with uppercase names off = %+v, %v; want it refused %s, as the load refuses it", lk, err, policy.ReasonNameMalformed)
+	}
+	if lk, err := loader.LoadOne(context.Background(), "typesafe.acme"); err != nil || !lk.Served {
+		t.Errorf("LoadOne(typesafe.acme) with uppercase names off = %+v, %v; want it served", lk, err)
+	}
+
+	// SLACK_READ is the one profile of a narrowed source and has no allow, so the narrowed rule
+	// refuses it; with uppercase names off its name is refused first.
+	narrowed := memory.New(policytest.Narrowed(policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "v"), "slack")))
+	narrowedFile := policytest.KindsFile(`{"name": "SLACK_READ", "source": "slack.legion"}`)
+	for off, reason := range map[bool]string{false: policy.ReasonProxyNarrowedProfiles, true: policy.ReasonNameMalformed} {
+		set, _ := load(t, narrowed, narrowedFile, off)
+		refusedProfile(t, set, "SLACK_READ", reason)
+	}
+}

@@ -1088,20 +1088,23 @@ func TestCreateRequestWithProofTypJWSIs400(t *testing.T) {
 
 // TestCreateRequestWithUnknownSecretNameIs400UnknownSecret pins, over real HTTP, that a request
 // naming a secret the policy does not serve is 400 UNKNOWN_SECRET at record time, not folded into
-// an ordinary deny decision.
+// an ordinary deny decision, and that the request route answers a dotted name that breaks the
+// rules of one, by a label that holds an underscore, the same.
 func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
-	compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", "NOT_A_REAL_SECRET")
-	status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
-		map[string]any{"request": compact, "session_id": nil})
-	if status != http.StatusBadRequest {
-		t.Fatalf("POST /v1/requests (unknown secret) = %d, want 400: %s", status, body)
-	}
-	werr := decode[wireError](t, body)
-	if werr.Code != "UNKNOWN_SECRET" {
-		t.Fatalf("code = %q, want UNKNOWN_SECRET", werr.Code)
+	for _, name := range []string{"NOT_A_REAL_SECRET", "github.leg_ion"} {
+		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", name)
+		status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
+			map[string]any{"request": compact, "session_id": nil})
+		if status != http.StatusBadRequest {
+			t.Fatalf("POST /v1/requests (%s) = %d, want 400: %s", name, status, body)
+		}
+		werr := decode[wireError](t, body)
+		if werr.Code != "UNKNOWN_SECRET" {
+			t.Fatalf("POST /v1/requests (%s): code = %q, want UNKNOWN_SECRET", name, werr.Code)
+		}
 	}
 }
 

@@ -42,14 +42,17 @@ func profileKey(name string) string { return profileKeyPrefix + name }
 //     one does, it is refused so and each of those profiles is too (ReasonProxyNarrowedProfiles),
 //     since each would put its credential on its kind's hosts with the kind's allow alone;
 //   - a source whose profile is behind no kind while only the proxy scopes its credential is
-//     refused by its own id too (ReasonProfileSourceNotProxied), as that profile is.
+//     refused by its own id too (ReasonProfileSourceNotProxied), as that profile is;
+//   - with uppercaseOff, the deployment's uppercase names off (Loader.UppercaseNamesOff), each
+//     profile of an uppercase name is refused (ReasonNameMalformed), as the load refuses each
+//     stored secret of one.
 //
 // Each profile is checked against set's stored secrets alone, never against another profile, so
 // a profile is never the source of another. prefix is the namespace, from which a stored secret's
 // id is formed. A set with no profiles to apply, no github-app secret to refuse and no narrowed
 // secret is answered as it is, so a deployment of none of them allocates nothing here and its
 // Version stays where it was.
-func (p Profiles) apply(set *Set, prefix string) *Set {
+func (p Profiles) apply(set *Set, prefix string, uppercaseOff bool) *Set {
 	if len(p.list) == 0 && !servesAny(set, func(s Secret) bool { return ServesGitHubTokens(s.Type()) || s.ProxyNarrowed }) {
 		return set
 	}
@@ -64,8 +67,11 @@ func (p Profiles) apply(set *Set, prefix string) *Set {
 		profile := &p.list[i]
 		delete(served, profile.Name)
 		delete(versions, profile.Name)
-		secret, refusal := p.serve(i, set, prefix)
-		if narrowedRefusal, held := narrowedProfiles[profile.Name]; held && refusal.Reason != ReasonProfileMinted {
+		secret, refusal := p.serve(i, set, prefix, uppercaseOff)
+		// The narrowed rule's refusal comes before every rule of serve that reads the profile's
+		// source, and after the two that read none: a dpop profile, and a profile of an uppercase
+		// name where the uppercase names are off.
+		if narrowedRefusal, held := narrowedProfiles[profile.Name]; held && refusal.Reason != ReasonProfileMinted && refusal.Reason != ReasonNameMalformed {
 			secret, refusal = Secret{}, narrowedRefusal
 		}
 		if refusal.Reason == "" {
@@ -217,12 +223,14 @@ func scopedOnlyByProxy(secretType string) bool {
 
 // serve checks the profile at index i against its source among set's stored secrets and answers
 // the Secret it is served as, or the refusal of the first rule it fails, in R2's order, after the
-// one rule that reads no source: a profile of kind dpop is never served. Then: its source is no
+// two rules that read no source: a profile of kind dpop is never served, and with uppercaseOff
+// (Loader.UppercaseNamesOff) neither is a profile of an uppercase name. Then: its source is no
 // stored secret set serves; its name is another stored secret's; its github or google block does
 // not fit the source; the tag rules (TagRules) refuse its tags, the profile's own over its
 // source's, so a profile of an admin source is held to the admin rules; it is looser than its
-// source; or it does not fit Cipher's proxy (proxied).
-func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
+// source; or it does not fit Cipher's proxy (proxied), which holds the first label of its dotted
+// name to its kind too.
+func (p Profiles) serve(i int, set *Set, prefix string, uppercaseOff bool) (Secret, Refusal) {
 	profile := &p.list[i]
 	if profile.Proxy != nil {
 		// Proxy configuration for a capability the broker mints for a grant of its own and holds:
@@ -230,6 +238,9 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 		// through it, and nothing of it can be requested or approved. This branch goes with the
 		// dpop block, once the minted capabilities are a kind of the file.
 		return Secret{}, Refusal{Reason: ReasonProfileMinted, Detail: "a profile of kind " + ProxyBlockKindDPoP + " is a capability the broker mints and holds, never a secret the policy serves"}
+	}
+	if uppercaseOff && !isDotted(profile.Name) {
+		return Secret{}, Refusal{Reason: ReasonNameMalformed, Owner: set.Secrets[profile.Source].Owner, Detail: "the profile's name is uppercase, and this broker serves dotted names alone"}
 	}
 	source, ok := set.Secrets[profile.Source]
 	if !ok {
@@ -371,7 +382,12 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //   - a row of its allow names a host the kind does not bind (ReasonProfileAllowHost), one fault for
 //     each such row;
 //   - rows of its allow are outside the kind's allow, by the cover rule proxyrules.Covers
-//     (ReasonProfileAllowOutsideKind), one fault naming them all.
+//     (ReasonProfileAllowOutsideKind), one fault naming them all;
+//   - its name is dotted, and its first label is not the kind its source's proxy tag names, or
+//     else its own proxy string (ReasonNameKindMismatch). With source nil it is weighed against
+//     the string alone, since a tag that was not read decides nothing, and it is never weighed
+//     against the kind of its own that a file of no kinds serves its proxy block behind
+//     (blockKind), so a dotted profile with such a block takes no kind rule.
 //
 // It reads nothing but p and its arguments, and answers nil for a profile the load serves.
 func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
@@ -413,23 +429,29 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 			fault(ReasonProxyMaxGrant, why)
 		}
 	}
-	if profile.Allow == nil {
-		return faults
-	}
-	if source != nil && !source.ProxyNarrowed {
-		fault(ReasonProfileAllowNotNarrowed, fmt.Sprintf("its allow narrows its source %s at the proxy, and %s carries no %s=%s tag", profile.Source, profile.Source, TagProxyNarrowed, ProxyNarrowedTrue))
-	}
-	for _, row := range profile.Allow {
-		if row.Host != "" && !proxyrules.HostBound(kind.Hosts, row.Host) {
-			fault(ReasonProfileAllowHost, fmt.Sprintf("allow row %s names the host %s, which the kind %s does not bind (%s)", RowWords(row), row.Host, kind.Name, strings.Join(kind.Hosts, ", ")))
+	if profile.Allow != nil {
+		if source != nil && !source.ProxyNarrowed {
+			fault(ReasonProfileAllowNotNarrowed, fmt.Sprintf("its allow narrows its source %s at the proxy, and %s carries no %s=%s tag", profile.Source, profile.Source, TagProxyNarrowed, ProxyNarrowedTrue))
+		}
+		for _, row := range profile.Allow {
+			if row.Host != "" && !proxyrules.HostBound(kind.Hosts, row.Host) {
+				fault(ReasonProfileAllowHost, fmt.Sprintf("allow row %s names the host %s, which the kind %s does not bind (%s)", RowWords(row), row.Host, kind.Name, strings.Join(kind.Hosts, ", ")))
+			}
+		}
+		if outside := proxyrules.Outside(kind.Allow, profile.Allow); outside != nil {
+			rows := make([]string, len(outside))
+			for j, row := range outside {
+				rows[j] = RowWords(row)
+			}
+			fault(ReasonProfileAllowOutsideKind, fmt.Sprintf("allow rows %s are outside the kind %s's allow, and a profile narrows its kind and never widens it", strings.Join(rows, " and "), kind.Name))
 		}
 	}
-	if outside := proxyrules.Outside(kind.Allow, profile.Allow); outside != nil {
-		rows := make([]string, len(outside))
-		for j, row := range outside {
-			rows[j] = RowWords(row)
+	if label, mismatch := kindMismatch(profile.Name, cmp.Or(tag, profile.ProxyKind)); mismatch {
+		if tag != "" {
+			fault(ReasonNameKindMismatch, fmt.Sprintf("the first label is %s, and its source %s's %s tag names %s", label, profile.Source, TagProxy, tag))
+		} else {
+			fault(ReasonNameKindMismatch, fmt.Sprintf("the first label is %s, and the profile's proxy string names %s", label, profile.ProxyKind))
 		}
-		fault(ReasonProfileAllowOutsideKind, fmt.Sprintf("allow rows %s are outside the kind %s's allow, and a profile narrows its kind and never widens it", strings.Join(rows, " and "), kind.Name))
 	}
 	return faults
 }

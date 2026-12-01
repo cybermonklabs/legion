@@ -261,7 +261,7 @@ func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, er
 	// profiles applied, before any value refusal: a profile's requesters may name a group its
 	// source's do not, and a secret whose value is refused now still names its groups.
 	if c.loader.Groups != nil {
-		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Prefix).GroupNames())
+		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Prefix, c.loader.UppercaseNamesOff).GroupNames())
 	}
 	return reads, first, nil
 }
@@ -709,7 +709,7 @@ func (c *Current) withhold() *Set {
 	if served != nil {
 		set = setOf(c.loader.Profiles, served, refused, c.base.Pending, c.base.versions)
 	}
-	return c.loader.Profiles.apply(set, c.loader.Prefix)
+	return c.loader.Profiles.apply(set, c.loader.Prefix, c.loader.UppercaseNamesOff)
 }
 
 // publish makes next the live policy, first writing a line for each secret whose state next
@@ -813,18 +813,23 @@ func (c *Current) profilesApplied(next *Set) {
 
 // serves reports whether set serves the secret whose whole name in the store is id, or, for a
 // profile's key (profileKey), the profile of that name. One outside the prefix, or whose name
-// under it is no slug (ReasonNameMalformed), maps to no name a session asks for, so it is served
-// by no set and never taken for the secret its name would fold onto.
+// under it gives back no name of either form (SlugToName, ReasonNameMalformed), maps to no name a
+// session asks for, so it is served by no set and never taken for the secret its name would fold
+// onto.
 func (c *Current) serves(set *Set, id string) bool {
 	if name, profile := strings.CutPrefix(id, profileKeyPrefix); profile {
 		_, served := set.Secrets[name]
 		return served
 	}
 	slug, ok := strings.CutPrefix(id, c.loader.Prefix)
-	if !ok || !slugPattern.MatchString(slug) {
+	if !ok {
 		return false
 	}
-	_, served := set.Secrets[SlugToName(slug)]
+	name := SlugToName(slug)
+	if back, err := NameToSlug(name); err != nil || back != slug {
+		return false
+	}
+	_, served := set.Secrets[name]
 	return served
 }
 

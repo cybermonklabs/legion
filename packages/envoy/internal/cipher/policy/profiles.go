@@ -756,10 +756,12 @@ func (b *ProxyBlock) kindOf(name string) proxyrules.Kind {
 
 // blockKindName is the name of the kind of its own that a file of no kinds serves the proxy block
 // of the profile of name behind (readsBlocks): one lowercase word, as every kind's name is
-// (proxyrules.Validate), and another one for each name a profile may hold (namePattern), so no two
-// blocks share a kind. A letter is itself lowercased, but q; an underscore is x; and q, x and each
-// digit are q and one letter after it (qq, qx, and qa for 0 to qj for 9), so DEEL_API_KEY is
-// deelxapixkey and TOKEN_2 tokenxqc. A character no name holds, which only a file DecodeProfiles
+// (proxyrules.Validate), and another one for each name a profile may hold, of either form
+// (NameToSlug), so no two blocks share a kind. A letter is itself lowercased, but q; an underscore
+// is x; and q, x, each digit, a dot and a hyphen are q and one letter after it (qq, qx, qa for 0
+// to qj for 9, qk for a dot and ql for a hyphen), so DEEL_API_KEY is deelxapixkey, TOKEN_2 is
+// tokenxqc and github.a-b is githubqkaqlb. No uppercase name holds a dot or a hyphen, so no dotted
+// name's kind is an uppercase name's. A character no name holds, which only a file DecodeProfiles
 // reads may give a name, is left out.
 func blockKindName(name string) string {
 	var b strings.Builder
@@ -779,6 +781,10 @@ func blockKindName(name string) string {
 		case c >= '0' && c <= '9':
 			b.WriteByte('q')
 			b.WriteRune('a' + c - '0')
+		case c == '.':
+			b.WriteString("qk")
+		case c == '-':
+			b.WriteString("ql")
 		}
 	}
 	return b.String()

@@ -1714,15 +1714,16 @@ func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *g
 
 // policyLoader is the loader of the broker's policy: the namespace secretStore holds under
 // BROKER_SECRETS_PREFIX, the registered services, the service-account bindings, the profiles file,
-// the store-read counter on registry, and groupReader, which the loader's Current stamps on every
-// set it makes live and names each full load's groups to.
+// the store-read counter on registry, groupReader, which the loader's Current stamps on every set
+// it makes live and names each full load's groups to, and whether the uppercase names are off
+// (BROKER_UPPERCASE_NAMES).
 func policyLoader(cfg config.Config, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory) policy.Loader {
 	// The policy serves each profile by its name, checked against its source at every publish,
 	// and folds each profile's digest into its version, so an edit of a profile's entry ends that
 	// name's grants. With no profiles file it serves no profile and refuses every github-app
 	// secret, whose tokens a profile alone scopes.
 	return policy.Loader{Store: secretStore, Prefix: cfg.Secrets.Prefix(), Services: serviceNames(cfg), ServiceAccounts: cfg.ServiceAccountSecrets, Profiles: profiles,
-		StoreReads: policy.NewStoreReads(registry), Groups: groupReader}
+		StoreReads: policy.NewStoreReads(registry), Groups: groupReader, UppercaseNamesOff: cfg.UppercaseNamesOff}
 }
 
 // firstGroupReadsWait bounds how long the first policy load waits for the group reads it started

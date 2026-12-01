@@ -1217,6 +1217,42 @@ func TestTheBrokerServesItsMetricsOnAPortOfItsOwn(t *testing.T) {
 	}
 }
 
+// TestTheBrokerRefusesUppercaseNamesWhenTheSwitchIsOff drives the REAL compiled binary with
+// BROKER_UPPERCASE_NAMES=off over a memory store of its own, which holds one secret of an uppercase
+// name and one of a dotted name and nothing else, since the switch refuses every uppercase name
+// another fixture's store holds. broker_unservable_secrets holds one series, the uppercase
+// secret's id with name-malformed, so the switch reaches the policy load through the boot
+// (policyLoader); a session's reread of that name answers the same refusal, and its reread of the
+// dotted name answers it served. The dotted secret is owned by the person its namespace names,
+// acme@example.com, and the profiles file declares nothing.
+func TestTheBrokerRefusesUppercaseNamesWhenTheSwitchIsOff(t *testing.T) {
+	t.Parallel()
+	databaseURL := storetest.URL(t)
+	const memorySecrets = `{"secrets": [
+		{"name": "example/agent-secrets/typesafe-api-key", "tags": {"owner": "shared", "tier": "agent"}, "value": "uppercase"},
+		{"name": "example/agent-secrets/typesafe_acme", "tags": {"owner": "acme@example.com", "tier": "agent"}, "value": "dotted"}
+	]}`
+	broker := startBroker(t, brokerOptions{Env: []string{
+		"BROKER_DATABASE_URL=" + databaseURL,
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + writeTempFile(t, "memory-secrets.json", []byte(memorySecrets)),
+		"BROKER_PROFILES_FILE=" + profilesFile(t, `{"profiles": []}`),
+		"BROKER_UPPERCASE_NAMES=off",
+	}})
+	unservable := scrapeMetric(t, broker.MetricsAddr(t), "broker_unservable_secrets")
+	if want := map[string]float64{`secret="example/agent-secrets/typesafe-api-key",reason="name-malformed",owner="shared"`: 1}; !maps.Equal(unservable, want) {
+		t.Fatalf("broker_unservable_secrets reads %v; want the uppercase secret alone, %v", unservable, want)
+	}
+	if status, _, answer := broker.sessionReread(t, databaseURL, "TYPESAFE_API_KEY"); status != http.StatusOK || answer["served"] != false || answer["reason"] != policy.ReasonNameMalformed {
+		t.Errorf("a session's reread of TYPESAFE_API_KEY = status %d, %v; want it refused %s, as the load refuses it", status, answer, policy.ReasonNameMalformed)
+	}
+	if status, _, answer := broker.sessionReread(t, databaseURL, "typesafe.acme"); status != http.StatusOK || answer["served"] != true {
+		t.Errorf("a session's reread of typesafe.acme = status %d, %v; want it served", status, answer)
+	}
+}
+
 // profilesFile writes profiles into a file of t's own and answers its path, the file
 // BROKER_PROFILES_FILE names.
 func profilesFile(t *testing.T, profiles string) string {

@@ -27,8 +27,9 @@ import (
 // Prefix is the namespace every Secret sits under.
 const Prefix = "example/agent-secrets/"
 
-// Secret is the namespace secret a session asks for as name (an environment-variable name such as
-// DEEL_API_KEY), tagged with owner and tier, holding value, on the agent-secrets key.
+// Secret is the namespace secret a session asks for as name (an uppercase name such as
+// DEEL_API_KEY, or a dotted name such as github.legion), tagged with owner and tier, holding
+// value, on the agent-secrets key.
 func Secret(name, owner, tier, value string) memory.Secret {
 	return memory.Secret{
 		Name:  ID(name),

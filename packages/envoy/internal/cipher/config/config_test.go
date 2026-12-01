@@ -155,6 +155,39 @@ func TestTheDispatchSignInSwitchIsOnOrOff(t *testing.T) {
 	}
 }
 
+// TestTheUppercaseNamesSwitchIsOnOrOff: BROKER_UPPERCASE_NAMES unset, empty or on leaves the
+// uppercase names served, and off turns them off; any other value, a word a person would read as
+// on or off and a padded off included, refuses the start with exactly the setting, the three
+// things it takes and the value, so a misspelled off never leaves the uppercase names served.
+func TestTheUppercaseNamesSwitchIsOnOrOff(t *testing.T) {
+	for _, row := range []struct {
+		value string
+		set   bool
+		off   bool
+	}{
+		{set: false, off: false},
+		{value: "", set: true, off: false},
+		{value: "on", set: true, off: false},
+		{value: "off", set: true, off: true},
+	} {
+		e := validEnv()
+		if row.set {
+			e["BROKER_UPPERCASE_NAMES"] = row.value
+		}
+		if cfg, err := Load(env(e)); err != nil || cfg.UppercaseNamesOff != row.off {
+			t.Errorf("Load(BROKER_UPPERCASE_NAMES=%q, set %t) = (uppercase names off %t, %v), want off %t", row.value, row.set, cfg.UppercaseNamesOff, err, row.off)
+		}
+	}
+	for _, bad := range []string{"yes", "ON", " off", "false"} {
+		e := validEnv()
+		e["BROKER_UPPERCASE_NAMES"] = bad
+		want := "BROKER_UPPERCASE_NAMES must be on, off or unset, got " + strconv.Quote(bad)
+		if _, err := Load(env(e)); err == nil || err.Error() != want {
+			t.Errorf("Load(BROKER_UPPERCASE_NAMES=%q) = %v, want %q", bad, err, want)
+		}
+	}
+}
+
 func TestLoadKeepsTheAzureProjectedTokenPathForEachRelease(t *testing.T) {
 	for _, row := range []struct{ configured, want string }{
 		{"", "/var/run/secrets/azure/tokens/azure-identity-token"},
@@ -173,7 +206,7 @@ func TestLoadKeepsTheAzureProjectedTokenPathForEachRelease(t *testing.T) {
 }
 
 func TestLoadLimitsAzureLoginToOneNamedSecret(t *testing.T) {
-	for _, name := range []string{"", "AZURE_LOGIN"} {
+	for _, name := range []string{"", "AZURE_LOGIN", "azure.acme.login"} {
 		e := validEnv()
 		e["BROKER_AZURE_LOGIN_SECRET"] = name
 		cfg, err := Load(env(e))
@@ -181,7 +214,7 @@ func TestLoadLimitsAzureLoginToOneNamedSecret(t *testing.T) {
 			t.Fatalf("Load AzureLoginSecret = %q, %v, want %q", cfg.AzureLoginSecret, err, name)
 		}
 	}
-	for _, name := range []string{"azure-login", "AZURE__LOGIN", " AZURE_LOGIN", "AZURE_LOGIN OTHER_LOGIN"} {
+	for _, name := range []string{"azure-login", "AZURE__LOGIN", " AZURE_LOGIN", "AZURE_LOGIN OTHER_LOGIN", "azure.ac_me.login", "azure"} {
 		e := validEnv()
 		e["BROKER_AZURE_LOGIN_SECRET"] = name
 		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_AZURE_LOGIN_SECRET") {
@@ -210,12 +243,12 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	}
 
 	e := validEnv()
-	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = " DEV_PERSON=" + dev + "\tGCP_ADMIN=" + admin + "\n"
+	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = " DEV_PERSON=" + dev + "\tGCP_ADMIN=" + admin + "\ngcp.acme.admin=" + admin + "\n"
 	cfg, err = Load(env(e))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"DEV_PERSON": dev, "GCP_ADMIN": admin}; !maps.Equal(cfg.ServiceAccountSecrets, want) {
+	if want := map[string]string{"DEV_PERSON": dev, "GCP_ADMIN": admin, "gcp.acme.admin": admin}; !maps.Equal(cfg.ServiceAccountSecrets, want) {
 		t.Fatalf("ServiceAccountSecrets = %v, want %v", cfg.ServiceAccountSecrets, want)
 	}
 
@@ -234,6 +267,7 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	for _, row := range []struct{ entry, want string }{
 		{"DEV_PERSON", "must be <SECRET NAME>=<account email> entries"},
 		{"dev-aditya=" + dev, "not an agent secret name"},
+		{"gcp.ac_me.admin=" + admin, "not an agent secret name"},
 		{"DEV_PERSON=aditya@example.com", "user-managed Google service account"},
 		{"DEV_PERSON=service-123456789012@gcp-sa-example.iam.gserviceaccount.com", "Google-managed service agent"},
 		{"DEV_PERSON=" + admin, "names the secret DEV_PERSON twice"},

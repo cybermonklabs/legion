@@ -687,8 +687,10 @@ const (
 
 // Secret is one namespace secret the policy serves.
 type Secret struct {
-	// Name is what a session asks for: the secret's name under the prefix, uppercased, each hyphen
-	// an underscore (<prefix>deel-api-key is DEEL_API_KEY).
+	// Name is what a session asks for, the name the secret's name under the prefix gives back
+	// (SlugToName): an uppercase name, uppercased with each hyphen an underscore
+	// (<prefix>deel-api-key is DEEL_API_KEY), or a dotted name, each underscore a dot
+	// (<prefix>github_legion is github.legion).
 	Name string
 	// Source is what the secret's value is read by: its ARN in Secrets Manager, or its resource
 	// name in Secret Manager. A type secret's is TypeSource of its type and that store source, so
