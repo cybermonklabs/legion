@@ -344,9 +344,10 @@ cat <<EOF
       requests: {memory: 512Mi}
       limits: {memory: $limit}
     volumeMounts:
+    # One projected volume holds every file under /etc/answer-kind: a subPath file mount inside a
+    # projected volume's directory fails at container start ("not a directory", run 46651039044).
+    # The runner mounts answer-files at the same paths, so both containers name the same files.
     - {name: settings, mountPath: /etc/answer-kind, readOnly: true}
-    - {name: answer-files, mountPath: /etc/answer-kind/sessions-dsn, subPath: sessions-dsn, readOnly: true}
-    - {name: answer-files, mountPath: /etc/answer-kind/model-key, subPath: model-key, readOnly: true}
     - {name: driver, mountPath: /proof, readOnly: true}
 EOF
 if [ "$control" = 0 ]; then
@@ -361,6 +362,7 @@ cat <<EOF
       sources:
       - configMap: {name: answer-settings}
       - secret: {name: daemon-tokens}
+      - secret: {name: answer-files}
   - name: answer-files
     secret: {secretName: answer-files}
 EOF
