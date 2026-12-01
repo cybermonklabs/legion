@@ -1002,3 +1002,45 @@ func splitTarget(res run.CIResult, files map[string]bool) (target, rest run.CIRe
 func overlayTargetLoader(marked run.CIPlan, unclassified *[]string) func(context.Context, string) (run.CIPlan, error) {
 	return overlayLoaderOf(marked, unclassified, targetEvents)
 }
+
+// draftAt reports whether pull request number of repo was a draft at the time at (RFC 3339):
+// its convert_to_draft and ready_for_review events replayed, from the state the first of them
+// changed, or its state now when it has none.
+func draftAt(ctx context.Context, gh, repo string, number int, at string) (bool, error) {
+	var pull struct {
+		Draft bool `json:"draft"`
+	}
+	if err := ghRetry(ctx, gh, fmt.Sprintf("repos/%s/pulls/%d", repo, number), &pull); err != nil {
+		return false, err
+	}
+	type event struct {
+		Event     string `json:"event"`
+		CreatedAt string `json:"created_at"`
+	}
+	var changes []event
+	for page := 1; ; page++ {
+		var events []event
+		if err := ghRetry(ctx, gh, fmt.Sprintf("repos/%s/issues/%d/events?per_page=100&page=%d", repo, number, page), &events); err != nil {
+			return false, err
+		}
+		for _, e := range events {
+			if e.Event == "convert_to_draft" || e.Event == "ready_for_review" {
+				changes = append(changes, e)
+			}
+		}
+		if len(events) < 100 {
+			break
+		}
+	}
+	if len(changes) == 0 {
+		return pull.Draft, nil
+	}
+	draft := changes[0].Event == "ready_for_review"
+	for _, e := range changes {
+		if e.CreatedAt > at {
+			break
+		}
+		draft = e.Event == "convert_to_draft"
+	}
+	return draft, nil
+}

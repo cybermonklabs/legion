@@ -607,3 +607,23 @@ func TestSplitTargetPartsTheTargetWorkflowsSteps(t *testing.T) {
 		t.Fatalf("splitTarget = %+v, %+v", target.Steps, rest.Steps)
 	}
 }
+
+// A local run is never a draft's, so a recorded run of a draft pull request (CI skips its work)
+// is not compared: draftAt replays the draft state at the run's time from the issue's draft
+// events, starting from the state the first event changed, or the state now when there is none.
+func TestDraftAtReplaysTheDraftEvents(t *testing.T) {
+	gh := fakeGH(t, map[string]string{
+		"repos/acme/repo/pulls/7":                             `{"number":7,"draft":false,"base":{"ref":"main"}}`,
+		"repos/acme/repo/issues/7/events?per_page=100&page=1": `[{"event":"ready_for_review","created_at":"2026-11-20T00:00:00Z"},{"event":"convert_to_draft","created_at":"2026-11-22T00:00:00Z"},{"event":"ready_for_review","created_at":"2026-11-24T00:00:00Z"}]`,
+		"graphql": `{"data":{"repository":{"pullRequest":{"timelineItems":{"totalCount":3,"filteredCount":0,"nodes":[]}}}}}`,
+	})
+	for _, tc := range []struct {
+		at    string
+		draft bool
+	}{{"2026-11-19T00:00:00Z", true}, {"2026-11-21T00:00:00Z", false}, {"2026-11-23T00:00:00Z", true}, {"2026-11-25T00:00:00Z", false}} {
+		draft, err := draftAt(context.Background(), gh, "acme/repo", 7, tc.at)
+		if err != nil || draft != tc.draft {
+			t.Errorf("at %s draftAt = %v, %v; want %v", tc.at, draft, err, tc.draft)
+		}
+	}
+}

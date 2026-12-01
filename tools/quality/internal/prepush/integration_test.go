@@ -90,6 +90,12 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		base = pull.Base
+		// CI skips a draft's work, and a local run is never a draft's: such a run is not compared.
+		if draft, err := draftAt(ctx, gh, repo, number, meta.CreatedAt); err != nil {
+			t.Fatal(err)
+		} else if draft {
+			t.Fatalf("UNKNOWN: run %d is of pull request #%d while it was a draft, whose work CI skips, and a local run is never a draft's", id, number)
+		}
 	}
 	if os.Getenv("QUALITY_PARITY_LIVE") == "1" {
 		// Today's pull request is read as GitHub holds it now: its title and labels.
