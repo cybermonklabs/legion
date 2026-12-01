@@ -2,20 +2,22 @@
 
 // The rig's runtime, its worker-stream relay and its front to the listener (RIG.md).
 //
-// rigRuntime is localruntime_live_test.go's runtime: each worker the real `legion worker-shim`
-// around a real Oh My Pi, as a child process group of the test process. Its launch
-// (rigRuntime.launch) is localRuntime's, built from localRuntime's own parts (agentCommand,
-// paneEnvironment, workDir, startTicks, report), with what every check on the rig needs beside it:
+// rigRuntime is localruntime_live_test.go's runtime, which starts every process the rig runs for
+// the daemon: each worker the real `legion worker-shim` around a real Oh My Pi, as a child process
+// group of the test process. startRig sets the two options of localRuntime's launch that every
+// check on the rig needs:
 //
 //   - every secret of the spec written as a launch file and named to the pane, as the tmux runtime
 //     writes them (its secretFiles), so a pane presents the daemon's Envoy token to the real
-//     listener, which the stand-in listener of the other proofs never asked for;
-//   - the project's own controller (`controller: daemon`) in the window and the working directory
-//     the tmux runtime gives it (its controllerWindow), since it works on no issue;
+//     listener, which the stand-in listener of the other proofs never asked for (rigSecretFiles);
 //   - a state home of each claim's own, as the sandbox runtime gives each role one, and the end of
-//     what a generation left running under it once its process group has ended (endRoleProcesses);
-//   - the record of every launch (rigStart), which a check reads a claim's process from, and by
-//     which the relay names a connection (bootTokenOf).
+//     what a generation left running under it once its process group has ended (rigRoleStateHome,
+//     endRoleProcesses).
+//
+// That launch runs the project's own controller (`controller: daemon`) in the window and the
+// working directory the tmux runtime gives it (its controllerWindow), since it works on no issue.
+// rigRuntime adds the reads of localRuntime's record of every launch (launchesOf, current), which
+// a check reads a claim's process from, and by which the relay names a connection (bootTokenOf).
 //
 // The shim dials the relay rather than the daemon's own socket: the rig's runtime factory sets
 // localRuntime.stream, which agentCommand reads, to the relay's address, and hands the daemon's
@@ -31,7 +33,6 @@ package daemon
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -42,7 +43,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -55,35 +55,14 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// rigRuntime is localRuntime with the rig's launch and its record of every launch.
+// rigRuntime is localRuntime, as startRig sets it up, with the reads of its record of every launch.
 type rigRuntime struct {
 	*localRuntime
-
-	mu       sync.Mutex
-	launches []*rigStart
-}
-
-// rigStart is one process the runtime started for the daemon: the spec it was started from (its
-// generation and boot token among it) and the pane.
-type rigStart struct {
-	spec runtime.SpawnSpec
-	pane *localPane
-}
-
-// running is whether the launch's process group's leader still runs.
-func (s *rigStart) running() bool {
-	select {
-	case <-s.pane.done:
-		return false
-	default:
-		return true
-	}
 }
 
 // newRigRuntime wraps local, whose cleanup already kills every process group it started, and has
@@ -92,148 +71,6 @@ func newRigRuntime(local *localRuntime, relay *rigRelay) *rigRuntime {
 	r := &rigRuntime{localRuntime: local}
 	relay.resolve = r.bootTokenOf
 	return r
-}
-
-// Spawn is localRuntime's, over the rig's launch.
-func (r *rigRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	if spec.ResumeSessionFile != "" {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: a spec with a session file is Resume's", spec.Claim)
-	}
-	return r.launch(ctx, spec)
-}
-
-// Resume is localRuntime's, over the rig's launch: it waits out the previous process and refuses a
-// session file that is not there before it launches.
-func (r *rigRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	if prev != nil {
-		if err := r.awaitGone(ctx, *prev); err != nil {
-			return runtime.Locator{}, err
-		}
-	}
-	if spec.ResumeSessionFile != "" {
-		if _, err := os.Stat(spec.ResumeSessionFile); err != nil {
-			return runtime.Locator{}, fmt.Errorf("resume %s: the recorded session file is missing: %s", spec.Claim, spec.ResumeSessionFile)
-		}
-	}
-	return r.launch(ctx, spec)
-}
-
-// launch is localRuntime.launch with what the rig adds (the file's header says what and why). The
-// argv and the pairs beside it are localRuntime.agentCommand's, so the rig builds no second
-// worker-shim command: a resume carries runtime.SessionExclusiveVariable there, as every runtime's
-// resumed Oh My Pi does.
-func (r *rigRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	if err := runtime.ValidateSpawnSpec(spec, nil); err != nil {
-		return runtime.Locator{}, err
-	}
-	l := r.localRuntime
-	l.mu.Lock()
-	if l.stopped {
-		l.mu.Unlock()
-		return runtime.Locator{}, fmt.Errorf("spawn %s: the proof's runtime has stopped", spec.Claim)
-	}
-	if live, ok := l.panes[spec.Claim]; ok && alive(live.pid) {
-		l.mu.Unlock()
-		return runtime.Locator{}, fmt.Errorf("spawn %s: its process (pid %d) still runs", spec.Claim, live.pid)
-	}
-	l.seq++
-	seq := l.seq
-	l.mu.Unlock()
-
-	// The daemon's own controller works on no issue, so it runs in a window and a working
-	// directory of its own, named as the tmux runtime names them: a locator whose window is empty
-	// is one the store refuses to read back.
-	window, workDir := strings.ToLower(spec.Issue), l.workDir(spec.Issue)
-	if spec.Role == claim.RoleController {
-		window, workDir = "controller", filepath.Join(l.stateDir, "controller")
-	}
-	if err := os.MkdirAll(workDir, 0o700); err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: make its working directory: %w", spec.Claim, err)
-	}
-	files := rigSecretFiles(l.stateDir, spec)
-	if err := runtime.WriteSecretFiles(l.stateDir, files); err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
-	}
-	prompt, err := runtime.ComposePrompt(spec.Prompt)
-	if err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
-	}
-	promptFile, err := runtime.WriteSystemPrompt(l.stateDir, string(spec.Claim), prompt)
-	if err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
-	}
-	variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{
-		StateDir: l.stateDir, Workspace: workDir, DaemonURL: l.daemonURL, EnvoyURL: l.envoyURL,
-		DispatchURL: l.dispatchURL, DispatchTokenFile: l.dispatchTokenFile,
-		NATSURLs: l.natsURLs, RoleConfigFiles: l.overlays(spec.Claim),
-	}, files)
-	if err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
-	}
-	argv, pairs, err := l.agentCommand(spec, files[0], promptFile)
-	if err != nil {
-		return runtime.Locator{}, err
-	}
-	// Each claim keeps a state home of its own, as the sandbox runtime gives each role one
-	// (roleStateHome), so its Oh My Pi runs a worker-daemon broker of its own; endRoleProcesses
-	// ends what the pane's generation left under it once the pane's process group has ended. It
-	// comes after every pair a pane is told, the XDG directories among them, so it is the one the
-	// pane reads.
-	stateHome := rigRoleStateHome(l.stateDir, spec.Claim)
-	if err := os.MkdirAll(stateHome, 0o700); err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: make its state home: %w", spec.Claim, err)
-	}
-	logPath := filepath.Join(l.paneLogs, fmt.Sprintf("%s.%d.log", spec.Claim, seq))
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: open its log %s: %w", spec.Claim, logPath, err)
-	}
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir = workDir
-	cmd.Env = append(append(l.paneEnvironment(spec.Claim, variables, workDir), pairs...), "XDG_STATE_HOME="+stateHome)
-	cmd.Stdout, cmd.Stderr = logFile, logFile
-	// Its own process group: one signal ends the shim, Oh My Pi and whatever Oh My Pi started.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		logFile.Close()
-		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
-	}
-	pid := cmd.Process.Pid
-	ticks, _, err := startTicks(pid)
-	if err != nil {
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		_ = cmd.Wait()
-		logFile.Close()
-		return runtime.Locator{}, fmt.Errorf("spawn %s: read pid %d's start ticks: %w", spec.Claim, pid, err)
-	}
-	pane := &localPane{
-		spec: spec, cmd: cmd, pid: pid, log: logPath, done: make(chan struct{}),
-		locator: runtime.Locator{
-			Runtime:     runtime.RuntimeTmux,
-			Claim:       spec.Claim,
-			Incarnation: strconv.Itoa(pid) + ":" + strconv.FormatUint(ticks, 10),
-			Tmux:        &runtime.TmuxLocator{Window: window, Pane: "%" + strconv.Itoa(pid)},
-		},
-	}
-	l.mu.Lock()
-	l.panes[spec.Claim] = pane
-	l.started = append(l.started, pane)
-	l.mu.Unlock()
-	r.mu.Lock()
-	r.launches = append(r.launches, &rigStart{spec: spec, pane: pane})
-	r.mu.Unlock()
-	go func() {
-		_ = cmd.Wait()
-		if ended := endRoleProcesses(stateHome, spec.Generation); len(ended) > 0 {
-			fmt.Fprintf(logFile, "rig: the process group ended; ended the %d processes of generation %d left under its state home %s, as the generation's namespace ends them: %v\n",
-				len(ended), spec.Generation, stateHome, ended)
-		}
-		logFile.Close()
-		close(pane.done)
-		l.report(runtime.Observation{Locator: pane.locator, Kind: runtime.Gone, At: time.Now(),
-			Detail: "the worker's process group ended; its log is " + logPath})
-	}()
-	return pane.locator, nil
 }
 
 // rigRoleStateHome is the state home a claim's panes keep, every generation the same one, as the
@@ -289,10 +126,10 @@ func endRoleProcesses(stateHome string, generation uint64) []int {
 }
 
 // rigSecretFiles are the files a spec's secrets are written to, under runtime.SecretsDir, named as
-// the tmux runtime names them (its secretFiles): the boot token as `<claim>`, first, and each
-// other secret as `<claim>-<lowercased name>`, sorted by name.
+// the tmux runtime names them (its secretFiles): the boot token as `<claim>`, first
+// (bootTokenFile), and each other secret as `<claim>-<lowercased name>`, sorted by name.
 func rigSecretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
-	files := []runtime.SecretFile{{Variable: "LEGION_BOOT_TOKEN", Path: runtime.SecretFilePath(stateDir, string(spec.Claim)), Value: spec.BootToken}}
+	files := []runtime.SecretFile{bootTokenFile(stateDir, spec)}
 	for _, name := range slices.Sorted(maps.Keys(spec.Secrets)) {
 		files = append(files, runtime.SecretFile{
 			Variable: name,
@@ -303,21 +140,23 @@ func rigSecretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFil
 	return files
 }
 
-// launchesOf is every launch of token, oldest first.
-func (r *rigRuntime) launchesOf(token claim.Token) []*rigStart {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var launches []*rigStart
-	for _, s := range r.launches {
-		if s.spec.Claim == token {
-			launches = append(launches, s)
+// launchesOf is every launch of token, oldest first: each the pane localRuntime started, with the
+// spec it was started from (its generation and boot token among it).
+func (r *rigRuntime) launchesOf(token claim.Token) []*localPane {
+	l := r.localRuntime
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var launches []*localPane
+	for _, pane := range l.started {
+		if pane.spec.Claim == token {
+			launches = append(launches, pane)
 		}
 	}
 	return launches
 }
 
 // current is token's latest launch, and nil before its first.
-func (r *rigRuntime) current(token claim.Token) *rigStart {
+func (r *rigRuntime) current(token claim.Token) *localPane {
 	launches := r.launchesOf(token)
 	if len(launches) == 0 {
 		return nil
@@ -328,11 +167,12 @@ func (r *rigRuntime) current(token claim.Token) *rigStart {
 // bootTokenOf is the claim and generation the launch that minted token was started for: what
 // the relay names a connection by, since a boot token is a secret and is never printed.
 func (r *rigRuntime) bootTokenOf(token string) (claim.Token, uint64, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, s := range r.launches {
-		if s.spec.BootToken == token {
-			return s.spec.Claim, s.spec.Generation, true
+	l := r.localRuntime
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, pane := range l.started {
+		if pane.spec.BootToken == token {
+			return pane.spec.Claim, pane.spec.Generation, true
 		}
 	}
 	return "", 0, false

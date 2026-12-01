@@ -266,6 +266,10 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		writeProofFile(t, local.dispatchTokenFile, r.scratch.token+"\n")
 	}
 	local.overlays = func(claim.Token) []string { return []string{overlay} }
+	// Every secret of a spec is a file its pane is told, the daemon's Envoy token among them, which
+	// the real listener asks for, and each claim keeps a state home of its own (the file header of
+	// rig_runtime_live_test.go says why).
+	local.secretFiles, local.stateHome = rigSecretFiles, rigRoleStateHome
 	if run := os.Getenv(rigRunEnv); run != "" {
 		local.environment = append(local.environment, rigRunEnv+"="+run)
 	}
@@ -469,25 +473,29 @@ func (r *rig) token(key string, role claim.Role) claim.Token {
 // ---- the daemon ---------------------------------------------------------------------------------
 
 // boot starts the daemon over the rig, on the API port every pane was told. The daemon is the
-// top-level test's, so one a step restarts runs on into the next step.
+// top-level test's, so one a step restarts runs on into the next step. A boot that fails, a daemon
+// that exits before it serves or does not answer /healthz, fails the running test (r.t) rather than
+// the top-level one (startDaemonLoggingFor), and the daemon's reads fail that test too: in a step,
+// that step alone.
 func (r *rig) boot() {
 	r.t.Helper()
 	r.booted = time.Now()
-	r.d = startDaemonLogging(r.root, r.cfg, r.overrides(), slog.New(r.daemon))
+	r.d = startDaemonLoggingFor(r.root, r.t, r.cfg, r.overrides(), slog.New(r.daemon))
+	r.d.t = r.t
 }
 
 // restartDaemon stops the daemon and starts it again on the same API port, whose socket the rig
 // holds throughout (apiSocket); the runtime, its panes and the relay stay, as a daemon restart
 // leaves a pod's processes, and each shim's redial reaches the new daemon's worker stream through
 // the relay, which the boot hands the stream's new address (overrides). The new daemon's reads
-// fail the running step, as the old one's did (step). It answers when the old daemon stopped and
-// when the new one answered /healthz.
+// fail the running step, as the old one's did (step), and so does a new daemon that does not come
+// up (boot): the step prints its FAIL line and the next step runs. It answers when the old daemon
+// stopped and when the new one answered /healthz.
 func (r *rig) restartDaemon() (stopped, serving time.Time) {
 	r.t.Helper()
 	r.d.stop()
 	stopped = time.Now()
 	r.boot()
-	r.d.t = r.t
 	return stopped, time.Now()
 }
 

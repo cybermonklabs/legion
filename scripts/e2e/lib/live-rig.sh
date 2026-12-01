@@ -12,14 +12,15 @@
 # every other failure. The one exception is proof, whose failure is printed and kept while teardown
 # still runs, so a driver that failed is read for the processes it left too; the run then exits 1.
 #
-#   prerequisites   LEGION_TEST_PG_DSN, the PostgreSQL the daemon migrates and runs on, on a
-#                   loopback host (lib/loopback-dsn.sh's require_loopback_env), which nothing here
-#                   starts or prints; go, git, bun, awk and python3, and this checkout's
-#                   node_modules, which the driver packs the panes' two plugins through;
-#                   LEGION_OMP_PATH, an executable Oh My Pi, which every pane runs; the nats-server
-#                   LEGION_E2E_NATS_BIN names, or live-daemon-proof.sh's pin (nats_version) installed
-#                   with `go install` into a GOBIN of the run's own; and the panes' model, which
-#                   live_rig_model reads from MODEL (below). It notes `go version`,
+#   prerequisites   go, git, bun, awk and python3; LEGION_TEST_PG_DSN, the PostgreSQL the daemon
+#                   migrates and runs on, on a loopback host, which nothing here starts or prints
+#                   (live-daemon-proof.sh's require_test_pg_dsn, which live_daemon_proof calls
+#                   too); this checkout's node_modules, which the driver packs the panes' two
+#                   plugins through; LEGION_OMP_PATH, an executable Oh My Pi, which every pane
+#                   runs; the panes' model, which live_rig_model reads from MODEL (below); and the
+#                   nats-server LEGION_E2E_NATS_BIN names, or live-daemon-proof.sh's pin
+#                   (nats_version) installed with `go install` into a GOBIN of the run's own
+#                   (require_nats_server, live_daemon_proof's too). It notes `go version`,
 #                   `$LEGION_OMP_PATH --version` and `nats-server --version`.
 #   pinned-listener the two pins of packages/daemon/internal/testenvoy/pinned.go: the listener
 #                   production runs (PinnedRelease, PinnedRevision, PinnedImage) and the
@@ -30,7 +31,9 @@
 #                   its image's Dockerfile builds it (testenvoy.PinnedBuild): `bun install` and
 #                   `bun run gen:go`, which must leave its tracked files as they are, then
 #                   `CGO_ENABLED=0 go build` of ./cmd/listener in packages/envoy, stamped with its
-#                   commit. The grants are lib/live-rig-grants.go run in the grants tree's
+#                   commit, whose build information must then name that commit and an unmodified
+#                   tree (vcs.revision, vcs.modified), as testenvoy.CheckPinned holds the driver's
+#                   listener to. The grants are lib/live-rig-grants.go run in the grants tree's
 #                   packages/envoy/infra, which the evidence keeps as grants.json, its `revision`
 #                   set to PinnedGrantsRevision. A caller that sets live_rig_render_grants=no before
 #                   it calls live_rig_proof (live-rig-smoke.sh's `--leave-out grants`) writes no
@@ -204,7 +207,7 @@ live_rig_cleanup() {
 }
 
 live_rig_proof() {
-  local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name tool nats_bin db_host choice
+  local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
   local base model_id key_from name repo listener_from grants_from build_info changed missing leftovers
   local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
@@ -225,17 +228,7 @@ live_rig_proof() {
   test_name=${test_name%\$}
 
   begin prerequisites
-  [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
-    refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the daemon migrates and runs on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
-  for tool in go git bun awk python3; do
-    command -v "$tool" >/dev/null || fail "$tool is not on PATH"
-  done
-  # require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the loopback guard clears
-  # these three, and why the call comes after the tool check above. The call names the variable
-  # and not its value (require_loopback_env), so a run under `bash -x` traces no DSN.
-  unset PGHOSTADDR PGSERVICE PGSERVICEFILE
-  require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops a database there" ||
-    refuse "$db_host"
+  require_test_pg_dsn go git bun awk python3
   [ -d "$root/node_modules" ] ||
     fail "$root/node_modules is missing; run \`bun install --frozen-lockfile\` at the checkout's root first: the driver packs the panes' two plugins from this checkout, and their bundles import through it"
   [ -n "${LEGION_OMP_PATH:-}" ] && [ -x "$LEGION_OMP_PATH" ] ||
@@ -272,19 +265,7 @@ live_rig_proof() {
       "$wanted" "$base" "$model_id" "$key_from" >"$evidence/model.txt"
     note "the panes' model: the gateway at $base, model $model_id, its key from $key_from (the proof asks for $wanted; LEGION_E2E_RIG_MODEL=gateway)"
   fi
-  nats_bin=${LEGION_E2E_NATS_BIN:-}
-  if [ -z "$nats_bin" ]; then
-    note "LEGION_E2E_NATS_BIN names none; installing nats-server $nats_version into this run's own GOBIN"
-    # The toolchain's own go, under its own GOROOT, as live_daemon_proof installs it: mise's go
-    # shim replaces a caller's GOBIN, and an activated shell's GOROOT is mise's Go's.
-    local goroot
-    goroot=$(go env GOROOT) || fail "go env GOROOT failed"
-    GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
-      fail "could not install nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
-    nats_bin=$work/bin/nats-server
-  fi
-  [ -x "$nats_bin" ] || fail "no executable nats-server at $nats_bin"
-  note "nats-server $("$nats_bin" --version)"
+  require_nats_server
   pass
 
   begin pinned-listener
@@ -338,6 +319,12 @@ live_rig_proof() {
     printf 'build: CGO_ENABLED=0 go build -ldflags "%s" -o envoy-listener ./cmd/listener\n' "$ldflags"
     printf 'binary: %s\n' "$build_info"
   } >"$evidence/listener.txt"
+  # Go stamps vcs.modified from the tree's whole status, its untracked files among them, which the
+  # check of the tracked files above leaves out, and testenvoy.CheckPinned refuses a binary that
+  # names another commit or a modified tree. So the binary is held to both here, where the cause
+  # is, rather than refused in proof by startRig.
+  [[ " $build_info " == *" vcs.revision=$revision "* && " $build_info " == *" vcs.modified=false "* ]] ||
+    fail "the listener built at $revision names $build_info, and testenvoy.CheckPinned takes only vcs.revision=$revision vcs.modified=false: Go reads vcs.modified from the tree's status, its untracked files among them"
   if [ "$live_rig_render_grants" = no ]; then
     note "the grants are left out: no $evidence/grants.json is written, and the driver is told that path all the same"
   else

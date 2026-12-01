@@ -241,8 +241,8 @@ func (r *rig) smokeReady(token claim.Token) {
 	if launch == nil {
 		r.fails("worker-shim", "the rig's runtime records no launch of %s", token)
 	}
-	if !slices.Contains(launch.pane.cmd.Args, "worker-shim") {
-		r.fails("worker-shim", "%s's launch ran %q, which is no legion worker-shim", token, launch.pane.cmd.Args)
+	if !slices.Contains(launch.cmd.Args, "worker-shim") {
+		r.fails("worker-shim", "%s's launch ran %q, which is no legion worker-shim", token, launch.cmd.Args)
 	}
 	var shim relayConn
 	carried := r.relay.connsOf(launch.spec.BootToken)
@@ -293,7 +293,7 @@ func (r *rig) smokeReady(token claim.Token) {
 		r.fails("omp-version", "read the Oh My Pi version of %s: %v", r.omp, err)
 	}
 	r.note("%s is %s in session %s; its launch (generation %d, pid %d) ran %s worker-shim", token, held.State, held.Session,
-		launch.spec.Generation, launch.pane.pid, launch.pane.cmd.Args[0])
+		launch.spec.Generation, launch.pid, launch.cmd.Args[0])
 	r.note("the relay carried %s: hello at %s, hello_ack at %s", shim.label(), clockAt(shim.helloAt), clockAt(shim.ackAt))
 	r.note("the task's turn was answered by %s; Oh My Pi %s at %s", answered, strings.TrimSpace(string(version)), r.omp)
 }
@@ -406,7 +406,7 @@ func (r *rig) smokeDaemonRestart(token claim.Token) {
 		r.fails("conn", "GetState over the daemon's connection to %s: %v", token, err)
 	}
 	r.note("the daemon stopped at %s and served again at %s on port %d; %s's shim (generation %d, pid %d) bound it again as %s, acknowledged at %s",
-		clockAt(stopped), clockAt(serving), r.cfg.Port, token, launch.spec.Generation, launch.pane.pid, bound.label(), clockAt(bound.ackAt))
+		clockAt(stopped), clockAt(serving), r.cfg.Port, token, launch.spec.Generation, launch.pid, bound.label(), clockAt(bound.ackAt))
 	r.note("the claim is %s, and GetState answered streaming=%v", state, got.IsStreaming)
 }
 
@@ -447,7 +447,7 @@ func (r *rig) smokeFront(token claim.Token) {
 // plugin's card names as its `id` (envoy-client's renderInbound). The delivery is given 10
 // minutes, since a message that arrives during a turn is shown when that turn ends.
 func (r *rig) smokeController(token claim.Token) {
-	var launch *rigStart
+	var launch *localPane
 	if !testwait.Holds(paneReady, time.Second, func() bool {
 		launch = r.runtime.current(token)
 		return launch != nil
@@ -455,12 +455,12 @@ func (r *rig) smokeController(token claim.Token) {
 		r.fails("controller-launch", "the daemon launched no %s through the rig's runtime within %s", token, paneReady)
 	}
 	window := ""
-	if launch.pane.locator.Tmux != nil {
-		window = launch.pane.locator.Tmux.Window
+	if launch.locator.Tmux != nil {
+		window = launch.locator.Tmux.Window
 	}
 	workDir := filepath.Join(r.cfg.StateDir, "controller")
-	if window != "controller" || launch.pane.cmd.Dir != workDir {
-		r.fails("controller-launch", "%s's launch is in window %q and directory %s, want window controller and %s", token, window, launch.pane.cmd.Dir, workDir)
+	if window != "controller" || launch.cmd.Dir != workDir {
+		r.fails("controller-launch", "%s's launch is in window %q and directory %s, want window controller and %s", token, window, launch.cmd.Dir, workDir)
 	}
 	var (
 		held          api.OperatorClaim
@@ -479,7 +479,7 @@ func (r *rig) smokeController(token claim.Token) {
 			holder, state, token, held.Session, err)
 	}
 	r.note("%s runs in window %s from %s (generation %d, pid %d), and its session %s holds its role, %s",
-		token, window, workDir, launch.spec.Generation, launch.pane.pid, holder, state)
+		token, window, workDir, launch.spec.Generation, launch.pid, holder, state)
 	var ticks []rigNotice
 	if !testwait.Holds(5*time.Minute, 5*time.Second, func() bool {
 		ticks = r.controllerNotices(string(record.TickNotice))
@@ -535,8 +535,8 @@ func (r *rig) smokeTeardownReader(tokens ...claim.Token) {
 			want[string(token)+"'s shim"] = 0
 			continue
 		}
-		want[string(token)+"'s shim"] = launch.pane.pid
-		want[string(token)+"'s Oh My Pi"] = rigChildRunning(launch.pane.pid, r.omp)
+		want[string(token)+"'s shim"] = launch.pid
+		want[string(token)+"'s Oh My Pi"] = rigChildRunning(launch.pid, r.omp)
 	}
 	var named, missing []string
 	for _, what := range slices.Sorted(maps.Keys(want)) {
@@ -565,7 +565,7 @@ func (r *rig) smokeKilledGroup(token claim.Token) {
 	if launch == nil || !launch.running() {
 		r.fails("killed-group", "%s has no running launch to kill", token)
 	}
-	shim := launch.pane.pid
+	shim := launch.pid
 	omp := rigChildRunning(shim, r.omp)
 	if omp == 0 {
 		r.fails("killed-group", "%s's shim (pid %d) runs no Oh My Pi", token, shim)

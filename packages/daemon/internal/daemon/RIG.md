@@ -1,6 +1,6 @@
 # The daemon's live-proof rig
 
-The live proofs of dispatch://INFRA-3353's pieces run on one rig: the whole daemon, as `localruntime_live_test.go` boots it, among the real parts production runs around it.
+The daemon's live proofs run on one rig: the whole daemon, as `localruntime_live_test.go` boots it, among the real parts production runs around it.
 This note is how a proof uses the rig.
 The rig is `rig_live_test.go`, `rig_nats_live_test.go` and `rig_runtime_live_test.go`, each behind the `e2e` build tag, with `rig_model_test.go` and `rig_notices_test.go`, which carry no tag, so their tests run in the package's ordinary `go test` and the tagged rig reads the same types.
 Each file's header says what it holds.
@@ -10,7 +10,7 @@ Each file's header says what it holds.
 
 | Part | What runs | Where it is |
 | --- | --- | --- |
-| The daemon | `run`, the function `legion start` calls (`startDaemonLogging`), with its own NATS user, the listener's bearer as its Envoy token, and the rig's runtime; its API port is one socket the rig holds for the whole run (`takeHeldSocket`, `heldSocketListen`), so a daemon the rig restarts serves where every pane was told | `r.boot`, `r.d`, `r.apiSocket` |
+| The daemon | `run`, the function `legion start` calls (`startDaemonLoggingFor`), with its own NATS user, the listener's bearer as its Envoy token, and the rig's runtime; its API port is one socket the rig holds for the whole run (`takeHeldSocket`, `heldSocketListen`), so a daemon the rig restarts serves where every pane was told | `r.boot`, `r.d`, `r.apiSocket` |
 | Workers | the real `legion worker-shim` this checkout builds (`buildProofLegion`) around a real Oh My Pi, each launch a child process group of the driver | `r.runtime` (`rigRuntime`) |
 | PostgreSQL | the server `LEGION_TEST_PG_DSN` names, on a loopback host; the daemon runs on a clone of the package's migrated template there (`testDSN`) | `r.cfg.PostgresDSN`, `r.st` |
 | NATS | the real `nats-server` that `scripts/e2e/lib/live-daemon-proof.sh` pins (`nats_version`), or the one `LEGION_E2E_NATS_BIN` names, with JetStream, at a loopback address of its own, both its ports the kernel's pick, read back from its log | `r.nats` (`rigNATS`, `startRigNATS`) |
@@ -88,8 +88,8 @@ The last line is `LABEL e2e: PASS in <n>s (evidence: <dir>)`, or `LABEL e2e: FAI
 
 | Check | What it holds |
 | :--- | :--- |
-| `prerequisites` | `LEGION_TEST_PG_DSN` on a loopback host; `go`, `git`, `bun`, `awk` and `python3` on PATH; the checkout's `node_modules`, which the driver packs the two plugins through; an executable `LEGION_OMP_PATH`; a nats-server, named or installed; and the model `MODEL` and the inputs give (`live_rig_model`) |
-| `pinned-listener` | both pins, read from `testenvoy`'s `pinned.go`; each commit fetched into a git repository of the run's own and checked out detached there; the listener built as its image's Dockerfile builds it (`testenvoy.PinnedBuild`), after `bun run gen:go` left its tracked files as they were; and `lib/live-rig-grants.go` run in the grants tree's `packages/envoy/infra`, whose answer the evidence keeps as `grants.json` |
+| `prerequisites` | `go`, `git`, `bun`, `awk` and `python3` on PATH; `LEGION_TEST_PG_DSN` on a loopback host; the checkout's `node_modules`, which the driver packs the two plugins through; an executable `LEGION_OMP_PATH`; the model `MODEL` and the inputs give (`live_rig_model`); and a nats-server, named or installed |
+| `pinned-listener` | both pins, read from `testenvoy`'s `pinned.go`; each commit fetched into a git repository of the run's own and checked out detached there; the listener built as its image's Dockerfile builds it (`testenvoy.PinnedBuild`), after `bun run gen:go` left its tracked files as they were, and its build information naming `PinnedRevision` and an unmodified tree (`vcs.revision`, `vcs.modified`), as `testenvoy.CheckPinned` holds the driver's listener to; and `lib/live-rig-grants.go` run in the grants tree's `packages/envoy/infra`, whose answer the evidence keeps as `grants.json` |
 | `driver` | the daemon package's `-tags e2e` test binary (`build_daemon_driver`) |
 | `proof` | the driver, with `-test.run PATTERN` and an environment that holds none of the caller's own Envoy, Dispatch, NATS or Oh My Pi session variables; it fails when the pattern matched no test or the test skipped, and, with `EXPECT` `pass`, when the driver exited non-zero or printed no `--- PASS` line for the test |
 | `teardown` | after the driver exits, whatever its status, no process of the run is left (below) |
@@ -156,7 +156,7 @@ func TestTheClaimIsReadyOnTheRigLive(t *testing.T) {
 `startRig` calls `fixtureenv.Live(t)` first, then builds and starts everything but the daemon: the nats-server, the listener, the front, the store, the scratch Dispatch where `rigOptions.dispatch` asks for one, this checkout's `legion`, the profile with its model, the relay and the runtime.
 `seed` records issues as the daemon holds them at its boot: each a root in its phase, holding its tree's admission slot with its lifecycle open, its worker's claim mid-launch, and the task the phase's start left pending on the claim, which the pane the boot launches again is sent once it reports ready.
 A proof sets what else its daemon boots with on `r.cfg` before `boot`, as the smoke sets `r.cfg.ControllerLaunch` to `config.ControllerLaunchDaemon` and `r.cfg.ControllerWakeInterval` to 30 seconds, so the daemon launches the project's controller through the rig's runtime.
-`boot` starts the daemon on the top-level test, so a daemon a step restarts outlives that step.
+`boot` starts the daemon on the top-level test, so a daemon a step restarts outlives that step, and a boot that fails, with a daemon that exits before it serves or does not answer `/healthz`, fails the test that is running: inside a step, that step alone (`startDaemonLoggingFor`).
 `step(name, body)` runs one step as a subtest of its own, between its `== name` and `ok name (<s>s)` lines, and a step that fails prints `FAIL name at <assertion> (<s>s)` and does not stop the next.
 While a step runs, the rig's reads fail that step rather than the whole run.
 `fails(assertion, format, args...)` ends the running step at the assertion it names, which a negative control reads back.
@@ -169,7 +169,7 @@ The reads a step makes:
 
 ## The pins and how they move
 
-`packages/daemon/internal/testenvoy/pinned.go` holds two pins, each read on 2026-12-01:
+`packages/daemon/internal/testenvoy/pinned.go` holds two pins:
 
 - the listener production runs: `PinnedImage`, `PinnedRevision`, the commit that image was built from, and `PinnedRelease`, the release tag at that commit;
 
@@ -186,14 +186,14 @@ The reads that give them, which `pinned.go` names beside each:
 
 4. The `envoy-infra:` line of the deployment repository's `envoy-cluster/Pulumi.yaml` names `envoy-infra@<version>`, whose tag `envoy-infra-v<version>` is `PinnedGrantsRelease`, and `gh api repos/cybermonklabs/legion/git/ref/tags/<that tag>` answers it with `PinnedGrantsRevision`.
 
-Each later piece of dispatch://INFRA-3353 makes these reads again before its checks run, and moves `pinned.go` in a pull request of its own where production moved.
+A proof on the rig makes these reads again before its checks run, and moves `pinned.go` in a pull request of its own where production moved.
 Nothing else names a pin: `lib/live-rig.sh` reads each from its line of `pinned.go` (`live_rig_pin`) and refuses a revision that is not a full commit.
 `rigSessionAge`, 5 minutes, is `session.BucketMaxAge` at `PinnedRevision`, which the deployment repository sets nothing over, and the smoke's first step holds the listener to it.
 The smoke prints both pins, in `listener.txt` and in its first step's note, and reads no file of the deployment repository, since a hosted row holds no credential for that private repository.
 
 ## The seams the rig carries
 
-The rig carries each seam that two or more checks of dispatch://INFRA-3353's pieces use, and a step of the smoke runs each one, but for the listener's `Stop(t)`, which no step runs (below).
+The rig carries each seam that two or more of the proofs on it use, and a step of the smoke runs each one, but for the listener's `Stop(t)`, which no step runs (below).
 The smoke's steps, in order:
 
 1. `the-listener-is-the-pinned-release-with-productions-session-age`
@@ -228,8 +228,8 @@ The smoke's steps, in order:
 | The daemon's own connection to a shim | `conn, ok := r.conn(token)`, then `conn.GetState(ctx)` | 7 |
 | A role's notices | `r.roleNotices(token, kind)` and `r.controllerNotices(kind)`, each stored message read with `noticeIn` and kept with the notice (`data`); each fails the step where the listener names no live holder of the role, so no check reads an absence from a role nobody held; `TestNoticeInFindsTheDaemonsNoticeInTheListenersStoredMessage` (`rig_notices_test.go`, untagged) holds `noticeIn` to `testdata/rig/stored-role-message.json`, the message the pinned listener stored for the holder in a run's step 5, formatted, in which it finds the kind, the claim and the reason the step published, and no notice once the payload's `kind` is deleted; the listener stores a role's message on the holder's `notifications.agent.<session>` alone, so that one message is every form it stores | 5, 9 |
 | A scratch Dispatch | `rigOptions{dispatch: true}` starts `r.scratch`; `createScratchDispatchIssue(r.t, r.scratch.base)` | 3, 6 |
-| The runtime | `r.runtime.current(token)` and `r.runtime.launchesOf(token)`, each launch with its `spec`, its `pane` and `running()`; every secret of a spec written as a launch file (`rigSecretFiles`); a state home of each claim's own, and the end of what a generation left under it (`rigRoleStateHome`, `endRoleProcesses`) | 4, 7, 9, 10, 11; the teardown check |
-| The controller's launch | `r.cfg.ControllerLaunch = config.ControllerLaunchDaemon` before `r.boot()`: the rig's launch runs the controller in window `controller`, from `<state>/controller` | 9 |
+| The runtime | `r.runtime.current(token)` and `r.runtime.launchesOf(token)`, each launch the pane `localRuntime` started (`*localPane`), with its `spec`, `pid`, `cmd`, `locator` and `running()`; every secret of a spec written as a launch file (`rigSecretFiles`, which `startRig` sets as `localRuntime.secretFiles`); a state home of each claim's own, and the end of what a generation left under it (`rigRoleStateHome`, which `startRig` sets as `localRuntime.stateHome`, and `endRoleProcesses`) | 4, 7, 9, 10, 11; the teardown check |
+| The controller's launch | `r.cfg.ControllerLaunch = config.ControllerLaunchDaemon` before `r.boot()`: `localRuntime`'s launch runs the controller in window `controller`, from `<state>/controller` | 9 |
 | A process group killed | `killGroup(pid)` | 11 |
 | The worker-stream relay | `r.relay.connsOf(bootToken)`, each connection with `firstFrame(typ)`, `opened`, `helloAt`, `ackAt` and `label()`, named by the launch that minted its boot token (`bootTokenOf`) | 4, 7 |
 | The listener's front | `r.front.blockRegistrations(session)`, `unblock(session)`, `refusals(session)`; `r.lastSeen(session)` | 2, 8 |
@@ -237,7 +237,6 @@ The smoke's steps, in order:
 ## The seams a later piece adds
 
 Each seam below is used by the checks of one piece alone, so that piece adds it.
-https://github.com/cybermonklabs/legion/pull/4175 at `f92389986351269fdb4f0ce3f8340a19ebd3027b` holds each as it was first written.
 
 | Seam | The piece that adds it |
 | --- | --- |

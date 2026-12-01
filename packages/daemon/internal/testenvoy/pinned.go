@@ -11,7 +11,7 @@ import (
 // checkout's: a check on the rig holds the head's daemon and plugins against the listener every
 // issue pod's sessions register with, not against one the same change could have moved too.
 //
-// Each was read on 2026-12-01, and each is read again the same way when production moves.
+// Each is read again the same way when production moves.
 // PinnedImage is `envoyImage` in the deployment repository's envoy-cluster/Pulumi.prod.yaml.
 // GHCR tags that digest with the commit the image was built from, which
 // `gh api --paginate "/orgs/cybermonklabs/packages/container/legion%2Fenvoy/versions?per_page=100"`
@@ -31,7 +31,7 @@ const (
 // Dispatch's deny lists among them: grants read at the listener's commit would not be the ones
 // production's users hold.
 //
-// Each was read on 2026-12-01, and each is read again the same way when production moves.
+// Each is read again the same way when production moves.
 // PinnedGrantsRelease is the `envoy-infra:` line of the deployment repository's
 // envoy-cluster/Pulumi.yaml (`envoy-infra@10.129.0`), whose tag is `envoy-infra-v<version>`, and
 // `gh api repos/cybermonklabs/legion/git/ref/tags/<release>` answers that tag with

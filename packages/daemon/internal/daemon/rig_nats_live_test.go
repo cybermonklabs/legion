@@ -319,16 +319,11 @@ func (n *rigNATS) end() {
 	}
 }
 
-// rigConnz is one client connection /connz lists: the server's id, the name its client carries,
-// the user it authenticated as (the no_auth_user's key for a session), when it opened, and the
-// address it came from.
+// rigConnz is one client connection /connz lists: the name its client carries and the user it
+// authenticated as (the no_auth_user's key for a session).
 type rigConnz struct {
-	CID   uint64 `json:"cid"`
-	Name  string `json:"name"`
-	User  string `json:"authorized_user"`
-	Start string `json:"start"`
-	IP    string `json:"ip"`
-	Port  int    `json:"port"`
+	Name string `json:"name"`
+	User string `json:"authorized_user"`
 }
 
 // connections is /connz with each connection's user, which a check reads to show which user each

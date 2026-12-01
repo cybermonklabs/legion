@@ -1330,25 +1330,37 @@ func startDaemon(t *testing.T, cfg config.Config, o overrides) *daemon {
 	return startDaemonLogging(t, cfg, o, quietLogger())
 }
 
-// startDaemonLogging is startDaemon writing the daemon's log to log. A test that points its
-// workflow at no GitHub of its own gets repositoriesGitHub, so every launch on a repository reads
-// its default branch from a stand-in rather than from github.com.
+// startDaemonLogging is startDaemon writing the daemon's log to log: startDaemonLoggingFor with the
+// daemon's cleanups, its log and its boot's failures all on t.
+func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.Logger) *daemon {
+	t.Helper()
+	return startDaemonLoggingFor(t, t, cfg, o, log)
+}
+
+// startDaemonLoggingFor boots the daemon with its cleanups and its log on t, and reports every
+// failure of the boot on fail. A daemon that must outlive the subtest that boots it, as the
+// live-proof rig's restartDaemon boots one inside a step, is then the top-level test's while a boot
+// that fails ends that subtest alone: a FailNow of the top-level test from inside a subtest ends
+// the whole run. A test that points its workflow at no GitHub of its own gets repositoriesGitHub,
+// so every launch on a repository reads its default branch from a stand-in rather than from
+// github.com.
 //
 // It waits for the daemon's own signal that it serves HTTP, not for a poll of /healthz to pass
 // within a fixed time: the boot takes what the machine's load makes it take, and a bound of the
 // helper's own failed a test whose daemon was only slow. The signal is the
 // seam the boot runs once the goroutine that serves the API has begun (beforeServingLatched,
 // wrapped here around any hook the test set). The wait ends there, at the daemon's exit, which
-// fails the test naming the exit's error, or when testwait.Context ends at the test binary's
+// fails fail naming the exit's error, or when testwait.Context ends at the test binary's
 // deadline less testwait's margin; with no deadline (-timeout 0) it has no end but those two.
 // Once the daemon serves, one GET /healthz confirms the route answers 200.
 //
-// The daemon's own log is kept beside log, and printed when the test fails, its stop included,
+// The daemon's own log is kept beside log, and printed when t fails, its stop included,
 // since a test's own logger is most often quietLogger. Once the daemon answers /healthz, the test
 // logs how long that took and when each boot stage began (bootStages), so a run's output says
 // what the boots of its tests spent their time on.
-func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.Logger) *daemon {
+func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, log *slog.Logger) *daemon {
 	t.Helper()
+	fail.Helper()
 	if o.githubAPI == "" {
 		o.githubAPI = repositoriesGitHub(t)
 	}
@@ -1386,21 +1398,21 @@ func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.
 	case <-serving:
 	case exited := <-d.done:
 		d.stopped.Store(true)
-		t.Fatalf("the daemon exited after %s, before it served HTTP: %v", time.Since(started).Round(time.Millisecond), exited)
+		fail.Fatalf("the daemon exited after %s, before it served HTTP: %v", time.Since(started).Round(time.Millisecond), exited)
 	case <-wait.Done():
-		t.Fatalf("the daemon did not serve HTTP on %s before testwait.Context ended after %s", d.base, time.Since(started).Round(time.Millisecond))
+		fail.Fatalf("the daemon did not serve HTTP on %s before testwait.Context ended after %s", d.base, time.Since(started).Round(time.Millisecond))
 	}
 	request, err := http.NewRequestWithContext(wait, http.MethodGet, d.base+"/healthz", nil)
 	if err != nil {
-		t.Fatal(err)
+		fail.Fatal(err)
 	}
 	response, err := (&http.Client{Transport: transport}).Do(request)
 	if err != nil {
-		t.Fatalf("the daemon serves HTTP on %s, and GET /healthz failed: %v", d.base, err)
+		fail.Fatalf("the daemon serves HTTP on %s, and GET /healthz failed: %v", d.base, err)
 	}
 	response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		t.Fatalf("the daemon serves HTTP on %s, and GET /healthz answered %s", d.base, response.Status)
+		fail.Fatalf("the daemon serves HTTP on %s, and GET /healthz answered %s", d.base, response.Status)
 	}
 	t.Logf("the daemon answered /healthz %s after it started; boot stages: %s", time.Since(started).Round(time.Millisecond), bootStages(kept.String(), started))
 	return d
