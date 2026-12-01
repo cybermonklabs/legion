@@ -716,6 +716,55 @@ describe("every request", () => {
     ).toEqual([user, guidance]);
   });
 
+  test("on a prefix-bound openai-responses session each request's messages begin with the messages the request before it kept", async () => {
+    const pane = rig();
+    const ctx = {
+      ...pane.ctx,
+      model: {
+        id: "gpt-6.2",
+        api: "openai-responses",
+        thinking: { prefixBinding: true },
+        compat: { supportsDeveloperRole: true },
+      },
+    };
+    const history: unknown[] = [user];
+    let previous: readonly unknown[] = [];
+    const request = async (expected: readonly unknown[]) => {
+      const messages = [...history];
+      const kept = (await pane.ladder.request(messages, ctx)) ?? messages;
+      expect<readonly unknown[]>(kept.slice(0, previous.length)).toEqual(previous);
+      expect(kept).toEqual(expected);
+      previous = kept;
+    };
+
+    await request([user]);
+    const firstRefusal = refused();
+    expect(await pane.stop(firstRefusal)).toEqual({
+      continue: true,
+      additionalContext: plain.content,
+    });
+    history.push(firstRefusal, holdEnd, plain);
+    await request([user]);
+
+    const retryRefusal = refused();
+    expect(await pane.stop(retryRefusal)).toEqual({
+      continue: true,
+      additionalContext: guidance.content,
+    });
+    history.push(retryRefusal, holdEnd, guidance);
+    await request([user, guidance]);
+
+    const reply = {
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "The task is done." }],
+    };
+    pane.ladder.turnEnded(reply);
+    const nextTurn = { role: "user", content: [{ type: "text", text: "Review the result." }] };
+    history.push(reply, nextTurn);
+    await request([user, guidance, reply, nextTurn]);
+  });
+
   test("keeps a refused reply that carries a tool call, and another provider's error", async () => {
     const pane = rig();
     const withCall = { ...refused(), content: [{ type: "toolCall", id: "call-1" }] };

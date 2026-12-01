@@ -9143,6 +9143,38 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     expect(await requestOf({ messages: [copy(id), task] }, context)).toBeUndefined();
   });
 
+  test("a second request with another copy of the notice keeps the first request as its prefix", async () => {
+    let branch: readonly unknown[] = [];
+    const { id, beforeAgentStart, requestOf, context } = await recoveryPane(() => branch);
+    branch = [entry(id)];
+    const ctx = {
+      ...context,
+      model: {
+        id: "gpt-6.2",
+        api: "openai-responses",
+        thinking: { prefixBinding: true },
+        compat: { supportsDeveloperRole: true },
+      },
+    };
+    expect(await beforeAgentStart({ prompt: "task" }, ctx)).toBeUndefined();
+    const notice = copy(id);
+    const first = [notice, task];
+    const firstResult = await requestOf({ messages: first }, ctx);
+    expect(firstResult ?? { messages: first }).toEqual({ messages: [notice, task] });
+
+    // Recovery took the saved copy off the branch, but the live messages still hold it.
+    branch = [];
+    expect(await beforeAgentStart({ prompt: "retry task" }, ctx)).toEqual({
+      message: expect.objectContaining({ details: { id } }),
+    });
+    const duplicate = { ...notice, content: "The same notice sent again." };
+    const nextTask = turn("user", "TURN-3").message;
+    const second = [...first, duplicate, nextTask];
+    expect(await requestOf({ messages: second }, ctx)).toEqual({
+      messages: [...first, nextTask],
+    });
+  });
+
   // A session recreated twice carries the earlier recreation's notice in its history. When the
   // recovery drops this process's copy, that earlier notice is not it: the notice is sent again,
   // and the request filter leaves the earlier one where the history put it, keeping this process's

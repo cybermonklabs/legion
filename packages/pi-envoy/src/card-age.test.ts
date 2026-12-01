@@ -3,6 +3,7 @@ import { renderInbound } from "@legion/envoy-client/delivery";
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger";
 import { CardAges, duration, MATERIAL_WAIT_MS } from "./card-age";
 import { REPLAY_DELIVERED_ENTRY } from "./missed-messages";
+import { ServerClock } from "./server-clock";
 
 const SESSION = "ses_reader";
 const SENT = Date.parse("2026-10-31T06:27:17Z");
@@ -803,6 +804,135 @@ describe("a card's delivery the session records", () => {
     expect(files.recorded(SESSION)).toEqual([{ event_id: "evt-shared", at: SENT }]);
     expect(files.recorded("ses_switched")).toEqual([{ event_id: "evt-shared", at: LATE }]);
     expect(files.recorded("ses_third")).toEqual([{ event_id: "evt-shared", at: LATE + 60_000 }]);
+  });
+});
+
+describe("the card age on the request's model", () => {
+  const responses = {
+    id: "gpt-6.2",
+    api: "openai-responses",
+    thinking: { prefixBinding: true },
+    compat: { supportsDeveloperRole: true },
+  } as const;
+  const opus = {
+    id: "claude-opus-5-5",
+    api: "anthropic-messages",
+    thinking: { prefixBinding: true },
+  } as const;
+  const AHEAD = 4 * 3_600_000 + 45 * 60_000;
+
+  function setup() {
+    const files = sessionFiles();
+    const branch = () => files.entries(SESSION);
+    let now = LATE;
+    const process = () => {
+      const listener = new ServerClock(() => now);
+      const ages = new CardAges({
+        now: () => now,
+        clockOffset: () => listener.offset(),
+        record: files.record,
+      });
+      return {
+        ages,
+        listenerReply: () => listener.observe(new Date(now - AHEAD).toUTCString()),
+        request: (model: typeof responses | typeof opus, ...messages: unknown[]) =>
+          ages.annotate(messages, branch, SESSION, model),
+      };
+    };
+    return {
+      files,
+      branch,
+      process,
+      resume: () => {
+        now += 3_600_000;
+        return process();
+      },
+    };
+  }
+
+  test("keeps the same text on append-only Responses after the first listener reply", () => {
+    const session = setup();
+    const pane = session.process();
+    const message = card("evt-live", SENT, LATE);
+    session.branch().push(cardEntry(message, LATE));
+    pane.ages.written(message, SESSION, session.branch);
+
+    const before = textOf(pane.request(responses, message), "evt-live");
+    expect(before).toContain('waited: "4 h 45 min between at and delivered;');
+    pane.listenerReply();
+    expect(textOf(pane.request(responses, message), "evt-live")).toBe(before);
+    expect(session.files.recorded(SESSION)).toEqual([{ event_id: "evt-live", at: LATE }]);
+
+    // Opus can correct the wait, without changing the prefix when Responses is used again.
+    expect(textOf(pane.request(opus, message), "evt-live")).toContain("clocks:");
+    expect(textOf(pane.request(responses, message), "evt-live")).toBe(before);
+    expect(textOf(session.resume().request(responses, message), "evt-live")).toBe(before);
+  });
+
+  test("keeps a recorded card with no offset on append-only Responses after a resume", () => {
+    const session = setup();
+    const pane = session.process();
+    const message = card("evt-resume", SENT, LATE);
+    session.branch().push(cardEntry(message, LATE), ledgerRecord("evt-resume", LATE + 2_000));
+    const before = textOf(pane.request(responses, message), "evt-resume");
+    expect(before).toContain('delivered: "2026-10-31T11:13:04Z"');
+    const recorded = [{ event_id: "evt-resume", at: LATE + 2_000 }];
+    expect(session.files.recorded(SESSION)).toEqual(recorded);
+
+    const resumed = session.resume();
+    resumed.listenerReply();
+    expect(textOf(resumed.request(responses, message), "evt-resume")).toBe(before);
+    expect(session.files.recorded(SESSION)).toEqual(recorded);
+  });
+
+  test("on claude-opus-5-5, applies the first listener offset and changes the card once", () => {
+    const session = setup();
+    const pane = session.process();
+    const message = card("evt-opus", SENT, LATE);
+    session.branch().push(cardEntry(message, LATE));
+    pane.ages.written(message, SESSION, session.branch);
+
+    const before = textOf(pane.request(opus, message), "evt-opus");
+    expect(before).toContain('waited: "4 h 45 min between at and delivered;');
+    pane.listenerReply();
+    const after = textOf(pane.request(opus, message), "evt-opus");
+    expect(after).not.toContain("waited:");
+    expect(after).toContain("clocks: \"this machine's clock runs 4 h 45 min ahead of");
+    expect(textOf(session.resume().request(opus, message), "evt-opus")).toBe(after);
+    expect(session.files.recorded(SESSION)).toEqual([
+      { event_id: "evt-opus", at: LATE },
+      { event_id: "evt-opus", at: LATE, clock_offset: AHEAD },
+    ]);
+  });
+
+  test("restart-no-record: records ages from the ledger or branch position on the first resume", () => {
+    const session = setup();
+    const placed = card("evt-branch", SENT, LATE - 60_000);
+    const logged = card("evt-ledger", SENT, LATE);
+    // An older release left the cards and the ledger, but no card age entries.
+    session.branch().push(
+      cardEntry(placed, LATE - 60_000),
+      cardEntry(logged, LATE),
+      ledgerRecord("evt-ledger", LATE + 2_000)
+    );
+    const first = session.resume();
+    const firstRequest = first.request(responses, placed, logged);
+    const before = textOf(firstRequest, "evt-branch");
+    const loggedBefore = textOf(firstRequest, "evt-ledger");
+    expect(before).toContain('delivered: "2026-10-31T11:12:02Z"');
+    expect(loggedBefore).toContain('delivered: "2026-10-31T11:13:04Z"');
+    const recorded = [
+      { event_id: "evt-branch", at: LATE - 60_000 },
+      { event_id: "evt-ledger", at: LATE + 2_000 },
+    ];
+    expect(session.files.recorded(SESSION)).toEqual(recorded);
+
+    const second = session.resume();
+    second.listenerReply();
+    const secondRequest = second.request(responses, placed, logged);
+    expect(textOf(secondRequest, "evt-branch")).toBe(before);
+    expect(textOf(secondRequest, "evt-ledger")).toBe(loggedBefore);
+    expect(session.files.recorded(SESSION)).toEqual(recorded);
   });
 });
 
