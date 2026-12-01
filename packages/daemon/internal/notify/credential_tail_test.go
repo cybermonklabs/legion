@@ -12,8 +12,7 @@ import (
 // answer (a publish, a role lookup, a registration read, a session delete, a direct send) holds no
 // part of the tail, in its ASCII form or in the `xn--` form a tail that is not ASCII is dialed by.
 // A password holding a "/" ends the authority there, so url.Parse reads its head as the port and
-// no request is built: that error, which quotes the URL whole, holds no part of the password
-// either.
+// no request is built: that error holds no part of the password either.
 func TestThePublishersErrorsHoldNoTailOfThePassword(t *testing.T) {
 	passwordAt := "legion:p" + "@"
 	for name, address := range map[string]string{

@@ -1,0 +1,35 @@
+-- 20261201150007_answer_questions_holds_decision.up.sql — whether a question the answer loop holds
+-- carries a person's decision it holds for the agent's wake, and whether the parked-decision relay
+-- carries that decision.
+--
+-- A person's decision on the ask of an agent whose claim the daemon released is for that agent,
+-- through the outbox row that is for waking its claim (agent_message). A decision that also asks is
+-- recorded as a question, held there, and given with the row the loop writes once the question is
+-- answered or given unanswered (answer_questions.wake, 20261201150005_released_agent_messages). If
+-- the claim fails or retires before that row wakes it, no session of the claim takes the message
+-- again, so the row is to pass the decision on as the agent-decision notice an unreleased agent's
+-- decision is, to the architect that owns the issue or the controller. For that the row carries
+-- the decision (record.AgentMessageDecision), and the loop reads whether a question holds one
+-- from holds_decision, which the loop writes where it records the question and never changes
+-- (store.AnswerQuestion.HoldsDecision). wake alone does not say it: the loop also sets wake for a
+-- released agent's question whose reply it does not post, decision or none.
+--
+-- decision_relayed is whether the parked-decision relay carries the held decision itself
+-- (record.RelayDecisionOutcome), which the loop reads where it records the question and never
+-- changes either (store.AnswerQuestion.DecisionRelayed). That relay acts when the person decides,
+-- and sends nothing while the tree runs. A pass of the decision later, the row's or the loop's own
+-- for a claim held for OpenAI's cyber-policy refusal since, goes by this answer and does not judge
+-- the tree again: a root gone to the backlog in between reads as the relay's, and the decision
+-- would reach nobody.
+--
+-- Every row before this one reads false in both columns: its wake row, written or still to be
+-- written, carries no decision.
+--
+-- There is no down file: migrations here are forward-only. The release before this one names
+-- answer_questions in no statement, so it boots with the two columns standing, and its migrator
+-- refuses no version it does not know (store.Migrate). A rollback leaves the columns and this
+-- version's schema_version row as they are, so no statement is owed on the way back and this
+-- header carries none: the roll forward finds the version recorded and does not run this file
+-- again.
+alter table answer_questions add column holds_decision boolean not null default false;
+alter table answer_questions add column decision_relayed boolean not null default false;

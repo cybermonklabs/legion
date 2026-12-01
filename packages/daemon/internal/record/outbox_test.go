@@ -173,8 +173,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		// A stored review row still reads, though nothing writes one (MergeForwardReview).
 		MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Retro, PullRequest: 42},
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in a Dispatch message on LEGION-208:\nThanks, that settles it."},
-		// A message that carries the person's decision on the agent's ask names it, for the
-		// agent-decision notice the row queues if the claim fails or retires first.
+		// A message that carries the person's decision on the agent's ask names it.
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in the answer to your ask:\nSelected: B",
 			Decision: &AgentMessageDecision{ID: "dispatch:34", Asker: "user:person@example.com", Ref: "dispatch://LEGION-208/ask/a-1", Text: "Selected: B",
 				Answered: true, AskKind: AskQuestion, AskIssue: "LEGION-208"}},
@@ -423,8 +422,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// A merge forward's message goes to one role of the issue and wakes a released one, as a
 		// hook prompt does (main's dispatch://INFRA-4374).
 		OutboxKindMergeForward: "every row",
-		// A message for a released agent wakes that agent, as a merge forward's message does, and
-		// the outbox delivers it after the resume.
+		// A message for a released agent is to wake that agent, as a merge forward's message does.
 		OutboxKindAgentMessage:     "every row",
 		OutboxKindCheckWake:        "every row",
 		OutboxKindCheckLook:        "every row",

@@ -612,12 +612,20 @@ const byIssueNotDueLine = "supervise: this update round's replacement by issue w
 // so the sweeps after that replacement find the runtime as it left it. It sweeps until that
 // replacement has run act, and so has asked its last word. what names that event in the wait's
 // failure.
+//
+// The sweep posts to the members before checking whether it can replace the
+// pod. Wait for those decisions before checking the reason that keeps the pod:
+// a pending decision is itself a reason to refuse replacement. These decisions
+// do not need the launch turn that the hook holds.
 func (r *podUpdateRig) underLaunchTurn(hold func(func()), what string, act func()) {
 	r.t.Helper()
 	ran := false
 	hold(func() {
 		hold(nil)
 		act()
+		for role := range r.tokens {
+			r.awaitPosted(role)
+		}
 		ran = true
 	})
 	testwait.Eventually(r.t, what, func() bool {

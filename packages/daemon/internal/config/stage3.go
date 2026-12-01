@@ -705,8 +705,8 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 
 // runKeyCommand runs command, a key command the operator wrote (`private_key_command`,
 // `api_key_command`), under sh with the daemon's environment less its NATS seeds, and answers what
-// it printed, trimmed; field names the key in every refusal, which carries the command's exit and
-// stderr and never what it printed. Its stderr also goes to the daemon's own stderr a line at a
+// it printed, trimmed; field names the key in every refusal, which never carries what it
+// printed. Its stderr also goes to the daemon's own stderr a line at a
 // time as it is written, so an operator sees what `agent-secrets` prints while it waits for a
 // person's grant (that a request waits, and whose grant it waits for; of the request's id, a UUID,
 // the 8-digit and 12-digit groups print as keyCommandRunShown and the three 4-digit groups as

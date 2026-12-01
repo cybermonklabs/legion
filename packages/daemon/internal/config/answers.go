@@ -120,8 +120,8 @@ type AnswerCredential struct {
 // again, or the command run again (under sh, with the daemon's environment less its NATS seeds,
 // ended with ctx), its surrounding whitespace trimmed. An answer's model calls do not call it:
 // Oh My Pi reads the key for them (AnswerCredential). An unreadable or empty file, and a command
-// that fails or prints nothing, are refusals naming the key and the file or the command's exit
-// and stderr; no refusal and no log line carries the key itself.
+// that fails or prints nothing, are refusals naming the key; no refusal and no log line carries
+// the key itself.
 func (c AnswerCredential) Read(ctx context.Context) (string, error) {
 	switch {
 	case c.File != "":
@@ -333,8 +333,8 @@ func readAnswerEndpoint(value *yaml.Node, key string) (AnswerEndpoint, error) {
 // `answers.providers` names, priced in full. A block that names no provider has nothing to price,
 // so the key may then be absent, null or empty; a model it does price is refused, its provider
 // being one the block does not name. A model whose provider has no key's shape (keyShape) is named
-// in every refusal by its place, `answers.prices[n]` (memberField), as such a provider is under
-// `answers.providers`, since its id holds the provider as written.
+// by its place, `answers.prices[n]` (memberField), in every refusal after its id parses, as such a
+// provider is under `answers.providers`, since its id holds the provider as written.
 func readAnswerPrices(value *yaml.Node, key string, providers map[AnswerProvider]AnswerEndpoint) (map[string]AnswerPrice, error) {
 	if value == nil {
 		if len(providers) == 0 {
@@ -686,14 +686,13 @@ func checkRoutesFile(path string, keys []providerKey) error {
 
 // conversationStoreOf is the connection the daemon reads conversations through, given where the
 // runtime keeps them: a postgres:// URL's file under session_store postgres, kept as an absolute
-// path (absoluteUnderConfig), and the file the panes read under runtime tmux's,
+// path (absoluteUnderConfig), and under runtime tmux's,
 // runtime.tmux.session_dsn_file, kept so by resolveTmux; its own IAM login on session_database's
 // instance under cloudsql-iam; none under runtime tmux's files store, whose conversations are files
 // on the daemon's own host. Each store refuses the key it does not use, as runtime.kubernetes'
-// session keys do; under runtime tmux the block names nothing, since the daemon reads the
-// conversations where its panes keep them. A database store whose own key is unset answers off,
-// the warning that the loop is off (answersOff), in place of a store: a deployment that names no
-// connection runs as one without `answers`.
+// session keys do; under runtime tmux the block names nothing. A database store whose own key is
+// unset answers off, the warning that the loop is off (answersOff), in place of a store: a
+// deployment that names no connection runs as one without `answers`.
 func conversationStoreOf(read *answersFile, configDir string, rt Runtime) (store ConversationStore, off string, err error) {
 	k := rt.Kubernetes
 	if k == nil {
