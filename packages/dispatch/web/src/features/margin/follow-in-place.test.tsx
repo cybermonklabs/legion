@@ -82,7 +82,7 @@ function SpyNavigator({
 /** Supplies the open Details drawer to `Margin`, mirroring the new issue page's shell. */
 function OpenDetails({ children }: { children: ReactNode }): ReactNode {
   const [open, setOpen] = useState(true);
-  const drawer = useMemo<MarginDrawer>(() => ({ open, setOpen }), [open]);
+  const drawer = useMemo<MarginDrawer>(() => ({ open, setOpen, setPage: () => {} }), [open]);
   return (
     <MarginSlotProvider drawer={drawer}>
       <FillNothing />
