@@ -32,7 +32,12 @@ import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
-import { focusListStop, SelectionBar, useLastMarkedPlace } from "../../components/SelectionBar";
+import {
+  focusListStop,
+  MORE_SELECTION_ACTIONS,
+  SelectionBar,
+  useLastMarkedPlace,
+} from "../../components/SelectionBar";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import {
@@ -1713,6 +1718,7 @@ function InboxBody({
       : paneSelection.id === undefined
         ? "list"
         : "reading";
+  const phoneReading = phonePage && mode === "reading" && paneSelection.id !== undefined;
   /** Whether the keys act on the row the reading column or view shows rather than on the focused
    *  row. */
   const keysOnShownRow = mode === "columns" || mode === "reading";
@@ -2331,7 +2337,16 @@ function InboxBody({
       label: "Snooze the focused ask, or every selected ask",
       run: () => {
         if (selectedAsks.length > 0) {
-          bulkPicker()?.focus();
+          if (phoneReading) {
+            // Snooze is the first control in this panel, so opening it takes focus there.
+            bulkBarRef.current
+              ?.querySelector<HTMLButtonElement>(
+                `[aria-label="${MORE_SELECTION_ACTIONS}"][aria-expanded="false"]`
+              )
+              ?.click();
+          } else {
+            bulkPicker()?.focus();
+          }
           return;
         }
         if (mode === "list") {
@@ -3096,6 +3111,69 @@ function InboxBody({
       {spokenCount === 0 ? null : `${spokenCount} ${spokenCount === 1 ? "row" : "rows"} selected`}
     </p>
   );
+  // The bar's Snooze and Dismiss, drawn in the bar's line, or, on a phone over an opened item,
+  // in its More selection actions (`draw` then takes the panel's `close`).
+  //
+  // The picker stays while its own write is out. While Later is folded, the optimistic moment
+  // takes every marked ask out of the asks the selection counts (`selectedAsks`), and under the
+  // Blocked on you narrowing out of the list. A picker unmounted under the reader's hand drops
+  // their focus. One pick at a time: a second while the first is in the air re-sends every id,
+  // and its answer can settle after the live one's and overwrite what the reader was told. It is
+  // held by `aria-disabled` rather than `disabled` because the browser takes focus off a control
+  // that disables itself under it - dropping the reader on the document mid-write, with no Escape
+  // to leave and no way back to the bar. The focus arriving on it records the row it came from,
+  // for Escape to go back to; the list handing the focus back to it records nothing, so the row
+  // outlives a pick (`onTriggerFocus`).
+  const snoozeAction =
+    selectedAsks.length === 0 && bulkSnoozing.size === 0
+      ? undefined
+      : {
+          id: "snooze",
+          draw: (close?: () => void) => (
+            <SnoozePick
+              badge="Snooze"
+              held={bulkSnoozeHeld}
+              label="Snooze selected asks"
+              marks={BULK_PICKER_MARKS}
+              onPick={(until) => {
+                close?.();
+                // The reader is handed on to the item after the last of the asks once Dispatch
+                // has taken them: the write's settling lands the hand-off (`settleBarSnooze`).
+                barAction.current = "snooze";
+                paneSelection.snoozeFromBar(selectedAsks, () => void snoozePick(until));
+              }}
+              onTriggerFocus={(from) => {
+                pickerOrigin.current = rowAround(from)?.dataset.inboxRow ?? null;
+              }}
+            />
+          ),
+        };
+  const dismissAction =
+    selectedThreads.length === 0
+      ? undefined
+      : {
+          id: "dismiss",
+          draw: (close?: () => void) => (
+            <button
+              aria-label={`${dismissLabel} selected threads`}
+              className={BAR_CONTROL_CLASS}
+              data-inbox-bulk-dismiss=""
+              // The reader is handed on to the item after the threads at once, and the bar's own
+              // landing gives that item's row the focus once they have gone (`returnFocus`).
+              onClick={() => {
+                close?.();
+                barAction.current = "dismiss";
+                paneSelection.dismissFromBar(
+                  selectedThreads.map(({ id }) => id),
+                  dismissPick
+                );
+              }}
+              type="button"
+            >
+              {dismissLabel}
+            </button>
+          ),
+        };
   const selectionBar = (
     <SelectionBar
       barRef={bulkBarRef}
@@ -3115,18 +3193,17 @@ function InboxBody({
       phone={
         phonePage
           ? {
-              leading:
-                mode === "reading" && paneSelection.id !== undefined ? (
-                  // Square corners make the whole 44×44 px box a touch target.
-                  <div className="flex shrink-0 items-center gap-1 [&_button]:rounded-none">
-                    <PhoneBackButton onBack={paneSelection.close} />
-                    <span
-                      className="flex shrink-0 items-center gap-1"
-                      ref={setPhoneItemControlsHost}
-                    />
-                  </div>
-                ) : undefined,
+              leading: phoneReading ? (
+                // Square corners make the whole 44×44 px box a touch target.
+                <div className="flex shrink-0 items-center [&_button]:rounded-none">
+                  <PhoneBackButton onBack={paneSelection.close} />
+                  <span className="flex shrink-0 items-center" ref={setPhoneItemControlsHost} />
+                </div>
+              ) : undefined,
               overflowAction: allRows ? undefined : { label: "Select all", run: selectAll },
+              overflowActions: phoneReading
+                ? [snoozeAction, dismissAction].filter((action) => action !== undefined)
+                : undefined,
             }
           : undefined
       }
@@ -3152,53 +3229,8 @@ function InboxBody({
       size={BAR_SIZE}
       state={barState}
     >
-      {/* The picker stays while its own write is out. While Later is folded, the optimistic
-          moment takes every marked ask out of the asks the selection counts (`selectedAsks`),
-          and under the Blocked on you narrowing out of the list. A picker unmounted under the
-          reader's hand drops their focus. */}
-      {selectedAsks.length === 0 && bulkSnoozing.size === 0 ? null : (
-        // One pick at a time: a second while the first is in the air re-sends every id, and its
-        // answer can settle after the live one's and overwrite what the reader was told. It is
-        // held by `aria-disabled` rather than `disabled` because the browser takes focus off a
-        // control that disables itself under it - dropping the reader on the document mid-write,
-        // with no Escape to leave and no way back to the bar. The focus arriving on it records
-        // the row it came from, for Escape to go back to; the list handing the focus back to it
-        // records nothing, so the row outlives a pick (`onTriggerFocus`).
-        <SnoozePick
-          badge="Snooze"
-          held={bulkSnoozeHeld}
-          label="Snooze selected asks"
-          marks={BULK_PICKER_MARKS}
-          onPick={(until) => {
-            // The reader is handed on to the item after the last of the asks once Dispatch has
-            // taken them: the write's settling lands the hand-off (`settleBarSnooze`, above).
-            barAction.current = "snooze";
-            paneSelection.snoozeFromBar(selectedAsks, () => void snoozePick(until));
-          }}
-          onTriggerFocus={(from) => {
-            pickerOrigin.current = rowAround(from)?.dataset.inboxRow ?? null;
-          }}
-        />
-      )}
-      {selectedThreads.length === 0 ? null : (
-        <button
-          aria-label={`${dismissLabel} selected threads`}
-          className={BAR_CONTROL_CLASS}
-          data-inbox-bulk-dismiss=""
-          // The reader is handed on to the item after the threads at once, and the bar's own
-          // landing gives that item's row the focus once they have gone (`returnFocus`, above).
-          onClick={() => {
-            barAction.current = "dismiss";
-            paneSelection.dismissFromBar(
-              selectedThreads.map(({ id }) => id),
-              dismissPick
-            );
-          }}
-          type="button"
-        >
-          {dismissLabel}
-        </button>
-      )}
+      {phoneReading ? null : snoozeAction?.draw()}
+      {phoneReading ? null : dismissAction?.draw()}
       {phonePage || allRows ? null : (
         <button
           className={BAR_CONTROL_CLASS}

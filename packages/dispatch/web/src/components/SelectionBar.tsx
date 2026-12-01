@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type KeyboardEvent,
   type ReactNode,
   type Ref,
@@ -31,15 +32,25 @@ import {
   outOfSight,
   pressIsArmedOwn,
   pressMadeIn,
+  pressOfWrite,
   pressOnRowMark,
   registerBarSelection,
   repeatTookFocusFrom,
   scrollToNearest,
   visibleMarkPoint,
+  type WritePress,
   yieldMarkPressTo,
 } from "./focus-place";
 import { PanelTrigger } from "./PanelTrigger";
 import { ROW_SELECTOR } from "./row-marker";
+
+export const MORE_SELECTION_ACTIONS = "More selection actions";
+
+interface PhoneOverflowAction {
+  readonly id: string;
+  /** Draws the action. Call `close` when it runs, not when it opens a picker of its own. */
+  readonly draw: (close: () => void) => ReactNode;
+}
 
 export interface SelectionBarProps {
   /** The bar's own element, for a page that reads it: where the page's keymap puts the reader on
@@ -68,11 +79,13 @@ export interface SelectionBarProps {
   /** A refusal, or anything else the reader must read before pressing again: its own line inside
    *  the bar, so it never squeezes the actions off the end of theirs. */
   readonly notice?: ReactNode;
-  /** Replaces the phone Inbox's own top bar. The leading control and count stay in the line;
-   *  the overflow action and any notice go in More. */
+  /** Replaces the phone Inbox's own top bar. Over an opened item, the leading item controls,
+   *  count and Clear selection stay in the line; Snooze and Dismiss move to More selection
+   *  actions, above Select all. On the list, only Select all and notices go in that panel. */
   readonly phone?: {
     readonly leading?: ReactNode;
     readonly overflowAction?: { readonly label: string; readonly run: () => void };
+    readonly overflowActions?: readonly PhoneOverflowAction[];
   };
   /** What takes the keyboard focus when the bar goes while it holds it, or when the control in it
    *  that holds the focus goes from a bar that stays, asked once the commit that took it away is
@@ -1276,6 +1289,11 @@ function DrawnBar({
   useFootInset(ref, atFoot, "page", roomProperty);
   const [moreOpen, setMoreOpen] = useState(false);
   const overflowAction = phone?.overflowAction;
+  const overflowActions = phone?.overflowActions;
+  // After a panel action runs, More holds its focus until the action would have left the line.
+  const overflowPress = useRef<{ id: string; press: WritePress; trigger: HTMLElement } | null>(
+    null
+  );
   const hasPhoneNotice = phone !== undefined && notice !== undefined;
   useEffect(() => {
     if (hasPhoneNotice) setMoreOpen(true);
@@ -1354,6 +1372,29 @@ function DrawnBar({
     focused.current = null;
     if (!held.isConnected && focusOnDocument()) wentHolding.current = held;
   });
+  useLayoutEffect(() => {
+    const pending = overflowPress.current;
+    if (pending === null) return;
+    const { id, press, trigger } = pending;
+    if (trigger !== document.activeElement || press !== pressOfWrite()) {
+      overflowPress.current = null;
+    } else if (!overflowActions?.some((action) => action.id === id)) {
+      overflowPress.current = null;
+      trigger.blur();
+      wentHolding.current = trigger;
+    }
+  });
+  const closeOverflow = (close: () => void, id?: string) => {
+    close();
+    const trigger = document.activeElement;
+    const bar = ref.current;
+    if (trigger instanceof HTMLElement && bar?.contains(trigger)) {
+      // Capture already arms the portalled control at the bar's root, but the panel goes now.
+      // Arm from More, where the focus stays while the write is out.
+      armHandOff(trigger, bar, rows);
+      overflowPress.current = id === undefined ? null : { id, press: pressOfWrite(), trigger };
+    }
+  };
   const selectionText = state ?? `${count} selected`;
   return (
     <div
@@ -1361,7 +1402,7 @@ function DrawnBar({
       className={
         phone === undefined
           ? `fixed inset-x-2 top-14 z-30 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-col gap-2 rounded-2xl border text-sm shadow-xl outline-none focus-visible:ring-2 sm:top-auto sm:bottom-4 ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
-          : `sticky top-0 z-30 flex h-11 min-w-0 items-center gap-1 text-sm outline-none focus-visible:ring-2 ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
+          : `sticky top-0 z-30 flex h-11 min-w-0 items-center text-sm outline-none focus-visible:ring-2 ${phone.leading === undefined ? "gap-1" : ""} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
       }
       data-control={CONTROL.selectionBar}
       {...(phone === undefined ? undefined : { [BAR_AT_TOP]: "" })}
@@ -1402,6 +1443,9 @@ function DrawnBar({
         </div>
       ) : (
         <>
+          {/* Over an opened item: Back, Previous, Next, the item's More, the count, Clear, then
+              More selection actions, which holds the selection's Snooze and Dismiss. The line
+              has no gaps there, so the count gets the room between the 44 px buttons. */}
           {phone.leading}
           <span
             className="min-w-0 flex-1 truncate font-semibold"
@@ -1410,12 +1454,12 @@ function DrawnBar({
             {selectionText}
           </span>
           {children}
-          {overflowAction === undefined && !hasPhoneNotice ? null : (
+          {overflowAction === undefined && !overflowActions?.length && !hasPhoneNotice ? null : (
             <PanelTrigger
               align="right"
               appearance={{ kind: "bar", look: { icon: DOTS_GLYPH } }}
               focusOnOpen={!hasPhoneNotice}
-              label="More selection actions"
+              label={MORE_SELECTION_ACTIONS}
               onOpenChange={setMoreOpen}
               open={moreOpen}
               size="toolbar"
@@ -1428,16 +1472,14 @@ function DrawnBar({
                       {notice}
                     </p>
                   ) : null}
+                  {overflowActions?.map(({ id, draw }) => (
+                    <Fragment key={id}>{draw(() => closeOverflow(close, id))}</Fragment>
+                  ))}
                   {overflowAction === undefined ? null : (
                     <button
                       className="min-h-11 whitespace-nowrap px-2"
                       onClick={() => {
-                        close();
-                        const trigger = document.activeElement;
-                        const bar = ref.current;
-                        if (trigger !== null && bar?.contains(trigger)) {
-                          armHandOff(trigger, bar, rows);
-                        }
+                        closeOverflow(close);
                         overflowAction.run();
                       }}
                       type="button"

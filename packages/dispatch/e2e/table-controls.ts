@@ -8,7 +8,7 @@
  *  of it; the one exception is the waiting each opener does, which is how it knows the surface is
  *  drawn at all.
  */
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { CONTROL, type ControlName, NARROW_BELOW } from "../web/src/components/control-names";
 import { shownAgentRows } from "./agents";
@@ -32,7 +32,7 @@ import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
-import { seedCommentThread } from "./inbox-threads";
+import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { isPhone } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 import { assertPageFits } from "./unclipped";
@@ -433,8 +433,80 @@ async function expectPhoneHeight(locator: Locator, where: string): Promise<void>
   expect(Math.abs(height - PHONE_BAR_HEIGHT), `${where}: ${height}px high`).toBeLessThanOrEqual(1);
 }
 
+const PHONE_SELECTION_BUTTONS = [
+  "Back to the Inbox list",
+  "Previous item",
+  "Next item",
+  "More",
+  "Clear selection",
+  "More selection actions",
+];
+
+async function expectPhoneSelectionLine(
+  selection: Locator,
+  count: string,
+  where: string
+): Promise<void> {
+  await selection.scrollIntoViewIfNeeded();
+  const { controls } = await readBar(selection);
+  expect(
+    controls.map(({ name }) => name),
+    `${where}: buttons in reading order`
+  ).toEqual(PHONE_SELECTION_BUTTONS);
+  const countBox = selection.getByText(count, { exact: true });
+  await expect(countBox).toBeVisible();
+  const words = await countBox.evaluate((node) => {
+    const { clientWidth, scrollWidth, textContent } = node;
+    const { left, right, width } = node.getBoundingClientRect();
+    return { clientWidth, left, name: textContent, right, scrollWidth, width };
+  });
+  const bar = await selection.evaluate((node) => {
+    const { left, right, width } = node.getBoundingClientRect();
+    return { left, right, width };
+  });
+  const line = [...controls.slice(0, 4), words, ...controls.slice(4)];
+  const boxes = line.map(({ name, left, width }) => ({ left, name, width }));
+  await test.info().attach(`${where}: ${count}`, {
+    body: JSON.stringify({ bar, boxes, count: words }),
+    contentType: "application/json",
+  });
+  expect(words.clientWidth, `${where}: room for ${count}`).toBeGreaterThan(0);
+  expect(words.scrollWidth, `${where}: whole text of ${count}`).toBeLessThanOrEqual(
+    words.clientWidth
+  );
+  expect(
+    line.filter(
+      ({ left, right }, index) =>
+        left < bar.left - 0.5 || right > (line[index + 1]?.left ?? bar.right) + 0.5
+    ),
+    `${where}: selection line overlaps or extends outside the bar: ${JSON.stringify(boxes)}`
+  ).toEqual([]);
+  // These buttons touch. Chromium can round a fractional probe onto the next button, so
+  // probe the first and last integer CSS pixels inside each box, and its center.
+  const itemTargets = await selection.getByRole("button").evaluateAll((buttons) =>
+    buttons.slice(0, 4).map((button) => {
+      const { bottom, height, left, right, top, width } = button.getBoundingClientRect();
+      const misses: string[] = [];
+      for (const x of [Math.ceil(left), Math.floor((left + right) / 2), Math.ceil(right) - 1]) {
+        for (const y of [Math.ceil(top), Math.floor((top + bottom) / 2), Math.ceil(bottom) - 1]) {
+          if (!button.contains(document.elementFromPoint(x, y))) misses.push(`${x},${y}`);
+        }
+      }
+      return { height, misses, name: button.getAttribute("aria-label"), width };
+    })
+  );
+  expect(
+    itemTargets.filter(({ height, misses, width }) => height < 44 || width < 44 || misses.length),
+    `${where}: each item button must have a 44×44px touch area`
+  ).toEqual([]);
+}
+
 /** k-one-row below 768px: the list bar, reading strip and selection bar each fit one line. */
-export async function expectPhoneInboxOneRow(page: Page, scene: PhoneBarScene): Promise<void> {
+export async function expectPhoneInboxOneRow(
+  page: Page,
+  scene: PhoneBarScene,
+  dismissFromPanel = false
+): Promise<void> {
   await page.goto("/?group=none");
   const list = inboxList(page);
   const rows = list.locator("[data-inbox-row]");
@@ -498,25 +570,7 @@ export async function expectPhoneInboxOneRow(page: Page, scene: PhoneBarScene): 
   for (const name of readingButtons) {
     await expect(selectionButton(name)).toBeVisible();
   }
-  const { controls } = await readBar(selection, true);
-  const line = [...controls].sort((a, b) => a.left - b.left);
-  const boxes = line.map(
-    ({ name, left, right, height }) => `"${name}" [${left}, ${right}] × ${height}px`
-  );
-  const windowWidth = await page.evaluate(() => innerWidth);
-  expect(
-    line.filter(
-      ({ left, right }, index) =>
-        left < -1 || right > windowWidth + 1 || right > (line[index + 1]?.left ?? windowWidth) + 1
-    ),
-    `${where}: selection controls overlap or extend past ${windowWidth}px: ${boxes.join(", ")}`
-  ).toEqual([]);
-  for (const name of readingButtons) {
-    expect(
-      line.find((control) => control.name === name)?.missedTouchPoints,
-      `${where}: "${name}" must have a 44×44px touch area: ${boxes.join(", ")}`
-    ).toEqual([]);
-  }
+  await expectPhoneSelectionLine(selection, "1 selected", where);
   const more = selectionButton("More");
   const itemMenu = view.locator("[data-inbox-more-menu]");
   await more.click();
@@ -554,6 +608,37 @@ export async function expectPhoneInboxOneRow(page: Page, scene: PhoneBarScene): 
     .toBeGreaterThanOrEqual(screen - 1);
   await expect(selection).toContainText("1 selected");
   await expectPhoneFixedPart(page, `${where}: list scrolled by one screen, one row marked`);
+
+  const threadId = rowIds.find((id) => id !== null && isThreadRow(id));
+  if (threadId == null) throw new Error(`${where}: no thread row to mark`);
+  const thread = inboxRow(page, threadId);
+  await thread.getByRole("checkbox").check();
+  await selectRow(page, scene.id);
+  await expect(view).toBeVisible();
+  await expectPhoneSelectionLine(selection, "2 selected", where);
+  const selectionMore = selectionButton("More selection actions");
+  const selectionMenu = page.getByRole("dialog", { name: "More selection actions" });
+  await selectionMore.click();
+  await expect(selectionMenu.getByRole("button", { name: "Snooze selected asks" })).toBeVisible();
+  const dismiss = selectionMenu.getByRole("button", { name: "Dismiss selected threads" });
+  await expect(dismiss).toBeVisible();
+  await expect(
+    selectionMenu.getByRole("button", { name: "Select all", exact: true })
+  ).toBeVisible();
+  await selectionMore.click();
+  await expect(selectionMenu).toBeHidden();
+  if (dismissFromPanel) {
+    await selectionMore.click();
+    await dismiss.click();
+    await expect(selectionMenu).toBeHidden();
+    await expect(thread).toHaveCount(0);
+    // Bulk Dismiss clears every mark, just as it does when pressed on the list.
+    await expect(selection).toHaveCount(0);
+    await expectPhoneHeight(
+      page.locator("[data-inbox-reading-bar]"),
+      `${where}: the reading strip after Dismiss`
+    );
+  }
 
   await page.goto("/?group=none&priority=P0,P1&urgency=high,blocking&type=question&project=CORE");
   await expect(rows).toHaveCount(scene.count);

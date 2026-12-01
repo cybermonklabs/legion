@@ -181,7 +181,7 @@ test("k-one-row: on a phone one 44px bar leads to one 44px reading strip, replac
   page,
 }) => {
   test.setTimeout(120_000);
-  await expectPhoneInboxOneRow(page, await seedPhoneBar(26));
+  await expectPhoneInboxOneRow(page, await seedPhoneBar(26), true);
 });
 
 // SLOW(>=2s): asks and an unread thread seeded, then the list's New message and Options read.

@@ -6,6 +6,7 @@ import {
   render,
   renderHook,
   screen,
+  within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createRef, type ReactNode, type RefObject, useRef, useState } from "react";
@@ -373,6 +374,56 @@ test("the phone bar stays at the top across sm, publishes no foot band and puts 
   } finally {
     view.unmount();
     restoreWidth();
+  }
+});
+
+test("phone overflow actions are only in More selection actions, and running one closes it", async () => {
+  const user = userEvent.setup();
+  let presses = 0;
+  const view = render(
+    <SelectionBar
+      count={1}
+      label="Selected rows"
+      marked={tickedRows}
+      phone={{
+        overflowActions: [
+          {
+            id: "dismiss",
+            draw: (close) => (
+              <button
+                onClick={() => {
+                  close();
+                  presses++;
+                }}
+                type="button"
+              >
+                Dismiss selected threads
+              </button>
+            ),
+          },
+        ],
+      }}
+    >
+      <button type="button">Clear selection</button>
+    </SelectionBar>
+  );
+  try {
+    const bar = within(screen.getByRole("toolbar", { name: "Selected rows" }));
+    const more = bar.getByRole("button", { name: "More selection actions" });
+    const menu = () => screen.queryByRole("dialog", { name: "More selection actions" });
+    expect(menu()).toBeNull();
+    await user.click(more);
+    expect(bar.queryByRole("button", { name: "Dismiss selected threads" })).toBeNull();
+    await user.click(
+      within(screen.getByRole("dialog", { name: "More selection actions" })).getByRole("button", {
+        name: "Dismiss selected threads",
+      })
+    );
+    expect(presses).toBe(1);
+    expect(menu()).toBeNull();
+    expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
   }
 });
 
