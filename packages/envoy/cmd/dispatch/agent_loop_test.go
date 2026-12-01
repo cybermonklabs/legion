@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -1120,15 +1121,17 @@ func requireTheClaimGate(t *testing.T) {
 	server.requireServing(t)
 }
 
-// requireTheShortAnswersBounds: the short answer of R3, the model call that stays in the server
-// with Jev's (R15), keeps its bounds in a real server: a person's new question ends the call of the
-// one before; a stream past 4 MiB fails the answer, and one within it does not; an answer the model
-// writes after 31 s completes, inside the run's 20-minute window (contracts.GoingRunWindow); an
-// answer the model never writes fails at the run's window, on a server started with a window of
-// 3 s (DISPATCH_GOING_RUN_WINDOW), since 20 minutes are no wait a test can make; and of 33
-// questions at once the 33rd waits for a free slot. Jev's call is made in the same run, inside the
-// same bounds, which internal/dispatch/api's TestTheShortAnswerAndJevAreBoundedInTheServer holds
-// with a decision model; this server names none.
+// requireTheShortAnswersBounds, the row "The short answer and Jev's call, in the API": the short
+// answer of R3, the model call that stays in the server with Jev's (R15), keeps its bounds in a
+// real server: a person's new question ends the call of the one before; a stream past 4 MiB fails
+// the answer, and one within it does not; an answer the model writes after 31 s completes, inside
+// the run's 20-minute window (contracts.GoingRunWindow); an answer the model never writes fails at
+// the run's window, on a server started with a window of 3 s (DISPATCH_GOING_RUN_WINDOW), since 20
+// minutes are no wait a test can make; of 33 questions at once the 33rd waits for a free slot; and
+// on a server of the 3 s window, a question that waits out its window for a slot ends SERVER_BUSY,
+// its model asked nothing. Jev's call is made in the same run, inside the same bounds, which
+// internal/dispatch/api's TestTheShortAnswerAndJevAreBoundedInTheServer holds with a decision
+// model; this server names none.
 func requireTheShortAnswersBounds(t *testing.T) {
 	var mu sync.Mutex
 	replies := map[string]agenttest.Reply{}
@@ -1271,5 +1274,78 @@ func requireTheShortAnswersBounds(t *testing.T) {
 		close(holds[freed])
 		released[freed] = true
 		server.eventually(t, 30*time.Second, "the 33rd question to call the model once one was answered", func() bool { return len(waiting()) == 0 })
+	})
+
+	t.Run("a question that waits out its window for a slot ends SERVER_BUSY", func(t *testing.T) {
+		// slots is how many short answers the server answers at once: api's goingQuickSlots,
+		// written here since this package cannot read it.
+		const slots = 32
+		// A server of the short window, as above. Questions whose model call the fake holds
+		// fill its slots, and one question more then waits for a slot. Every window is 3 s from
+		// its POST, so the one posted last waits past the fillers' own windows: a filler gives
+		// its slot back at its ends_at, and without a holder that keeps its slot past that the
+		// waiting question takes the freed slot and ends ANSWER_DID_NOT_ARRIVE. So once every
+		// filler holds a slot, the test holds their going_requests rows for update until the
+		// waiting question has ended: each filler's ending write waits for that lock, as a slow
+		// write would, and its run keeps its slot.
+		const window = 3 * time.Second
+		env := modelEnv(t, fake)
+		env["DISPATCH_GOING_RUN_WINDOW"] = window.String()
+		short := startAgentServer(t, env)
+		holds := make([]chan struct{}, slots)
+		words := make([]string, slots)
+		for filler := range holds {
+			holds[filler], words[filler] = make(chan struct{}), fmt.Sprintf("a question that holds slot %02d", filler)
+		}
+		defer func() {
+			for _, hold := range holds {
+				close(hold)
+			}
+		}()
+		first := time.Now()
+		runs := make([]string, slots)
+		for filler := range holds {
+			runs[filler] = askOf(t, short, fmt.Sprintf("filler-%02d", filler), words[filler], agenttest.Reply{Hold: holds[filler], Text: "An answer."})
+		}
+		short.eventually(t, time.Until(first.Add(window)), fmt.Sprintf("the %d questions that fill the slots to call the model inside their window", slots), func() bool {
+			for _, filler := range words {
+				if len(asked(filler)) == 0 {
+					return false
+				}
+			}
+			return true
+		})
+		ctx := context.Background()
+		holding, err := short.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holding.Rollback(ctx) }()
+		held, err := holding.Exec(ctx, `select id from going_requests where id = any($1::uuid[]) for update`, runs)
+		if err != nil || held.RowsAffected() != slots {
+			t.Fatalf("the test held %d of the %d fillers' rows: %v", held.RowsAffected(), slots, err)
+		}
+		var ended int
+		if err := holding.QueryRow(ctx, `
+			select count(*) from going_events where request_id = any($1::uuid[]) and name in ('end', 'error')
+		`, runs).Scan(&ended); err != nil {
+			t.Fatal(err)
+		}
+		if ended != 0 {
+			t.Fatalf("%d of the %d fillers ended before the test held their rows, want none: their window of %s passed while they filled the slots", ended, slots, window)
+		}
+		const busy = "a question no slot is free for"
+		started := time.Now()
+		name, data := endingOf(t, short, askOf(t, short, "alice", busy, agenttest.Reply{Text: "An answer."}), window+30*time.Second)
+		took := time.Since(started)
+		if err := holding.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if name != "error" || !strings.Contains(data, contracts.GoingErrorServerBusy) || took < window-time.Second || took > window+6*time.Second {
+			t.Errorf("a question that found every slot held ended %s %s after %s, want %s at its window of %s", name, data, took, contracts.GoingErrorServerBusy, window)
+		}
+		if calls := len(asked(busy)); calls != 0 {
+			t.Errorf("the question that got no slot called the model %d times, want none", calls)
+		}
 	})
 }
