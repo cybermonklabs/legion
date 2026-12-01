@@ -215,14 +215,17 @@ type testServerOptions struct {
 	// can cancel itself. It must end by the test's end, so derive it from t.Context().
 	lifetime context.Context
 	// clock is the server's Deps.Clock, which its timers and the listener client's window run
-	// on: nil is clock.Real(), and a test that drives a timer passes a clocktest.Fake.
+	// on, and which the deploy routes and every agent-state cutoff read their now from: nil is
+	// clock.Real(), and a test that drives a timer, or sets the moment a route judges against,
+	// passes a clocktest.Fake.
 	clock clock.Clock
 	// documentClock is the document service's Deps.Clock, which its settle timers run on, and its
 	// other timers with them: a mark's wait (MarkWait), a room query's wait, the compaction queue's
 	// checks, an issue close's settlement budget and Shutdown's drain budget. Nil is clock.Real(),
 	// and a test that waits for a settlement passes a clocktest.Fake it moves through the
 	// settlements armed on it (awaitSettledOn). A server on it runs production's settle
-	// (docs.DefaultSettle): settle set beside it fails the server's build.
+	// (docs.DefaultSettle): settle set beside it fails the server's build. Set, it is also the
+	// moment the reference excerpt reconciliation stamps and judges its retries at.
 	documentClock clock.Clock
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
@@ -268,6 +271,12 @@ type testServerOptions struct {
 	// answered gives that lookup a bound no run reaches, so a loaded machine cannot turn the
 	// answer into an unanswered lookup.
 	mentionLookupBound func(target string) time.Duration
+	// processLiveWindow is the live window the CI reconcile passes routes judge a pass's process
+	// by (server.processLiveWindow); zero keeps production's processes.LiveWindow. A case that
+	// reads a pass as running passes pastTheRun, so a heartbeat it wrote at its start still counts
+	// as live however long a loaded machine takes to reach the read; production's fifteen seconds
+	// would read a slow run's process as gone.
+	processLiveWindow time.Duration
 	// afterIssueLoad is the hold writeIssue runs once it has read the issue it writes under that
 	// issue's owner lock (server.afterIssueLoad); nil holds nothing, as every server the
 	// deployment builds does.
@@ -512,6 +521,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
 	served.mentionLookupBound = options.mentionLookupBound
+	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
 	served.withRelatedBound(options.relatedBound)
 	// waitBackground, as production's shutdown calls it: every keyed handler and every delivery a
