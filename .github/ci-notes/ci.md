@@ -2189,8 +2189,8 @@ stays: a lane label never runs a suite its filter did not select. Between 19:40 
 2026-11-26 the slow suites took 13,072 of the 24,967 pull-request runner-minutes, and on Legion's
 branches 819 of 9,384 went to a suite a `ci_check` of the issue named (dispatch://INFRA-3862).
 
-No label runs every slow suite. A pull-request push read `full-ci` until 2026-12-01 and reads it
-no longer: no output carries a `full-ci` term, so the label turns on nothing, and the two needs it
+No label runs every slow suite. No output carries a `full-ci` term any more, so that label turns
+on nothing on a pull request, and the two needs it
 was kept for are served otherwise. A change to the Dispatch store's migrations carries, before its
 approval, the `lane:<output>` label of each suite the changes job's log says the run held back
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). Whoever wants every
