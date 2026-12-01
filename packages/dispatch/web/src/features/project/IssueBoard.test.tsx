@@ -66,8 +66,8 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { issueStatuses } from "./board-model";
-import { placeNotKeptMessage, staleBoardMessage, useBoardMoves } from "./board-moves";
-import { boardPlaceWrite, PlaceNotKept } from "./board-place";
+import { staleBoardMessage, useBoardMoves } from "./board-moves";
+import { boardPlaceWrite, PlaceNotKept, placeNotKeptMessage } from "./board-place";
 import { IssueBoard } from "./IssueBoard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -3170,11 +3170,13 @@ interface LaneDrop {
  *  CORE-1 dropped into the P0 lane's In progress, which Charlie, at P0, holds; `pressed` run
  *  between that press and the choice, for a row that writes the card while the question is open;
  *  Move them with it chosen, and the question closed while that change is out (`write`, which
- *  `land` answers). Dispatch answers the read of CORE-1 the late place makes at its turn on the
- *  issue's line (`reads`) with CORE-1 as the list holds it, unless a row answers it otherwise. */
+ *  `land` answers). `onPlaced` is the move's, told each time it places the card. Dispatch answers
+ *  the read of CORE-1 the late place makes at its turn on the issue's line (`reads`) with CORE-1
+ *  as the list holds it, unless a row answers it otherwise. */
 async function laneDropLeftOut(
   queryClient: QueryClient,
-  pressed?: () => Promise<void>
+  pressed?: () => Promise<void>,
+  onPlaced?: () => void
 ): Promise<LaneDrop> {
   const queryKey = ["issues", "project", "CORE"] as const;
   queryClient.setQueryData(queryKey, laneDropIssues);
@@ -3185,7 +3187,7 @@ async function laneDropLeftOut(
   const hook = renderMoves(queryClient);
   await chooseAndClose(
     hook,
-    () => hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1),
+    () => hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1, onPlaced),
     { afterPress: pressed }
   );
   const land = async () => {
@@ -3218,60 +3220,222 @@ function writeOnTheIssueLine(queryClient: QueryClient, key: string, input: Updat
   });
 }
 
-// Once a lane drop's question has closed with its chosen change out, the card is drawn where it
-// stood, and the reader can pick its priority again before that change lands. That pick waits on
-// the issue's line behind the change, and the late place takes its turn on that line behind the
-// pick: the card Dispatch answers its read with no longer stands as the press read it, so the
-// drop's place - its rank and its lane's priority, chosen for the cell it was dropped in - is
-// written whole or not at all, and nothing of it goes.
-test("board: writing - a priority picked on the card after a lane drop whose question closed with the change out leaves the late place nothing to write", async () => {
+/** One row of the table below: what was done once the drop's question had closed, what Dispatch
+ *  then holds the card at, and what went out. */
+interface LatePlaceRow {
+  /** Made after the question closed and before the chosen change lands; answers what the row
+   *  must put back after it, or `undefined` where there is nothing to put back. */
+  readonly after?: (queryClient: QueryClient) => (() => void) | undefined;
+  /** Every PATCH body Dispatch received, in order; the late place's own is in none of them. */
+  readonly sent: readonly UpdateIssueInput[];
+  /** CORE-1 as Dispatch answers the late place's read of it (`cardStandsAt`). */
+  readonly stands: Partial<IssueDetails>;
+  /** What the row says where the late place wrote its place all the same. */
+  readonly wrote: string;
+}
+
+/** Each way the card can stand otherwise than the press of a lane drop read it by the time that
+ *  drop's late place takes its turn on the issue's line: the reader's own pick on the card,
+ *  another surface of the page - the issue page's header, a List action - writing that line
+ *  after the drop, and a priority, a rank or a status set from elsewhere - another tab, a
+ *  person, an agent - that the page has not read and that the place's read of the card answers.
+ *  A pick and a write of the line wait on the line behind the chosen change and go before the
+ *  place, so the card it reads holds what they wrote. The drop's place - its rank and its lane's
+ *  priority, chosen for the cell the card was dropped in - is written whole or not at all, so in
+ *  each row nothing of it goes and the board says the place was not kept. */
+const latePlaceNotKept: readonly [string, LatePlaceRow][] = [
+  [
+    "board: writing - a priority picked on the card after a lane drop whose question closed with the change out leaves the late place nothing to write",
+    {
+      after: (queryClient) => {
+        const picker = renderPriorityPicker(queryClient);
+        act(() => picker.result.current.submit(2));
+        return () => picker.unmount();
+      },
+      sent: [{ priority: 2 }],
+      stands: { priority: 2, resolved_priority: 2 },
+      wrote: "the drop's late place wrote over the priority the reader picked after it",
+    },
+  ],
+  [
+    "board: writing - a priority another surface writes to the issue's line after the drop leaves the late place nothing to write",
+    {
+      after: (queryClient) => {
+        writeOnTheIssueLine(queryClient, "CORE-1", { priority: 2 });
+        return undefined;
+      },
+      sent: [{ priority: 2 }],
+      stands: { priority: 2, resolved_priority: 2 },
+      wrote: "the drop's late place wrote over the priority set after it",
+    },
+  ],
+  [
+    "board: writing - a priority set elsewhere that the late place's read of the card answers leaves it nothing to write",
+    {
+      sent: [],
+      stands: { priority: 2, resolved_priority: 2 },
+      wrote: "the drop's late place wrote its lane over a priority the page had not read",
+    },
+  ],
+  [
+    "board: writing - a rank written since the drop leaves the late place nothing to write",
+    {
+      sent: [],
+      stands: { rank: "z" },
+      wrote: "the drop's late place wrote its place over a rank written since the drop",
+    },
+  ],
+  [
+    "board: writing - a status written to the issue's line after a lane drop whose question closed with the change out leaves the late place nothing to write",
+    {
+      after: (queryClient) => {
+        writeOnTheIssueLine(queryClient, "CORE-1", { status: "backlog" });
+        return undefined;
+      },
+      sent: [{ status: "backlog" }],
+      stands: { status: "backlog" },
+      wrote: "the late place wrote the drop's rank and priority under the status set after it",
+    },
+  ],
+  [
+    "board: writing - a status set elsewhere that the late place's read of the issue answers leaves it nothing to write",
+    {
+      sent: [],
+      stands: { status: "backlog" },
+      wrote: "the late place wrote the drop's rank and priority under a status set elsewhere",
+    },
+  ],
+];
+
+test.each(latePlaceNotKept)("%s", async (_title, { after, sent, stands, wrote }) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
   const drop = await laneDropLeftOut(queryClient);
-  const picker = renderPriorityPicker(queryClient);
+  let undo: (() => void) | undefined;
   try {
-    // The reader picks P2 on the card: the pick waits on the issue's line behind the change,
-    // and Dispatch holds P2 by the time the late place reads the card.
-    act(() => picker.result.current.submit(2));
+    undo = after?.(queryClient);
+    // Whatever was pressed waits on the issue's line behind the chosen change, so nothing of it
+    // has gone out yet.
     expect(patchIssue).not.toHaveBeenCalled();
-    cardStandsAt({ priority: 2, resolved_priority: 2 });
+    cardStandsAt(stands);
 
     await drop.land();
     await latePlaceDone(drop, queryClient);
-    expect(
-      bodies(patchIssue),
-      "the drop's late place wrote over the priority the reader picked after it"
-    ).toEqual([{ priority: 2 }]);
+    expect(bodies(patchIssue), wrote).toEqual([...sent]);
     expect(drop.said()).toBe(placeNotKeptMessage("CORE-1", "changed"));
+    // The late place read the card at its turn on the issue's line, held to the attempt's own
+    // deadline rather than a read's longer one.
+    expect(drop.reads).toHaveBeenCalledWith("CORE-1", placeReadBounds);
+    // That turn is behind every write pressed before it: a place that read the card first would
+    // read one Dispatch is about to change.
+    if (sent.length > 0) {
+      expect(patchIssue.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
+        drop.reads.mock.invocationCallOrder[0] ?? 0
+      );
+    }
   } finally {
-    picker.unmount();
+    undo?.();
     drop.leave();
     patchIssue.mockRestore();
   }
 });
 
-// The same for a priority another surface of the page sets after the drop - the issue page's
-// header, a List action - through the store's line of the issue: it goes before the late place
-// there, and the card that place reads holds it.
-test("board: writing - a priority another surface writes to the issue's line after the drop leaves the late place nothing to write", async () => {
+// A place made once the question closed and the chosen change landed is the same move of the
+// reader's, so it tells the move's caller that the card was placed, as a place made with the
+// question open does: a keyboard move then says where the card landed, and the board has the
+// focus follow the card while the focus still stands in the card the press moved
+// (`IssueBoard.tsx`'s `placed`).
+test("board: writing - a place made once the question closed tells the move's caller the card was placed", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
-  const drop = await laneDropLeftOut(queryClient);
+  let placed = 0;
+  const drop = await laneDropLeftOut(queryClient, undefined, () => {
+    placed += 1;
+  });
   try {
-    writeOnTheIssueLine(queryClient, "CORE-1", { priority: 2 });
-    expect(patchIssue).not.toHaveBeenCalled();
-    cardStandsAt({ priority: 2, resolved_priority: 2 });
+    // The move ended as its question closed, with the card where it stood: nothing was placed.
+    expect(placed).toBe(0);
 
     await drop.land();
     await latePlaceDone(drop, queryClient);
-    expect(
-      bodies(patchIssue),
-      "the drop's late place wrote over the priority set after it"
-    ).toEqual([{ priority: 2 }]);
-    expect(drop.said()).toBe(placeNotKeptMessage("CORE-1", "changed"));
+    expect(bodies(patchIssue)).toEqual([{ priority: 0, rank: { after: "CORE-3" } }]);
+    expect(placed, "the late place placed the card and told the move's caller nothing").toBe(1);
   } finally {
     drop.leave();
     patchIssue.mockRestore();
+  }
+});
+
+// A move's late place waits its turn in the board's scope, here behind another card's PATCH
+// that has not answered. The card is drawn where the move put it, so a drag of it made while
+// that place waits holds its own place to the card as Dispatch holds it - at the rank the late
+// place has not written. That drag is a newer move of the card: a place that wrote its rank
+// behind it would leave the reader's own drag reading a card changed since its press, and
+// refused as changed. The waiting place asks at its turn whether its move is still the card's
+// newest and writes nothing, so the newer drag's place goes whole.
+test("board: writing - a drag of the card pressed while its late place waits in the board's scope is placed, and that late place writes nothing", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issues", "project", "CORE"], parentIssues);
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const held = Promise.withResolvers<Issue>();
+  // Dispatch ranks CORE-1 anew at each place of it, and answers a read of the card with where
+  // it stands: in progress, where the chosen change took it, at the rank it last wrote.
+  let rank = "a";
+  const patchIssue = answerIssuePatches().mockImplementation(async (key, input) => {
+    if (key === "CORE-2") return held.promise;
+    if (input.rank !== undefined) rank = "m";
+    return { ...patched, rank };
+  });
+  cardReads().mockImplementation(async (key) => {
+    if (key !== "CORE-1") throw new Error(`this row seeded no read of ${key}`);
+    return core1Read({ rank });
+  });
+  const hook = renderMoves(queryClient);
+  try {
+    await chooseAndClose(hook, () => hook.result.current.moveCard("CORE-1", "in_progress", 1));
+    // Another card's PATCH holds the board's scope while it is out.
+    let other: Promise<void> = Promise.resolve();
+    await act(async () => {
+      other = hook.result.current.moveCard("CORE-2", "done", 0);
+      await settle();
+    });
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    expect(
+      patchIssue,
+      "the late place went before its turn in the board's scope"
+    ).toHaveBeenCalledTimes(1);
+
+    // The reader drags the card again while that place waits; the rule asks nothing of this move.
+    statusChanges.mockResolvedValue(fixtureAnswer("dry-run"));
+    let again: Promise<void> = Promise.resolve();
+    await act(async () => {
+      again = hook.result.current.moveCard("CORE-1", "testing", 0);
+      await settle();
+    });
+
+    await act(async () => {
+      held.resolve(patched);
+      await other;
+      await again;
+    });
+    await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
+    await act(() => settle());
+    expect(
+      bodies(patchIssue),
+      "the waiting place wrote its rank under the drag the reader made after it"
+    ).toEqual([
+      { rank: {}, status: "done" },
+      { rank: {}, status: "testing" },
+    ]);
+    expect(hook.result.current.error).toBeUndefined();
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
   }
 });
 
@@ -3299,55 +3463,6 @@ test("board: writing - a late place whose read of the card does not answer write
         .getQueryData<IssueSummary[]>(drop.queryKey)
         ?.find((entry) => entry.key === "CORE-1")
     ).toMatchObject({ priority: null, status: "todo" });
-  } finally {
-    drop.leave();
-    patchIssue.mockRestore();
-  }
-});
-
-// A priority set from elsewhere - another tab of the reader's, a person, an agent - that has
-// landed on Dispatch, but that the page has not read by the landing: no read or live update has
-// brought it, so the list still holds the drop's value. The late place reads the card, which no
-// longer stands as the press read it, and writes nothing.
-test("board: writing - a priority set elsewhere that the late place's read of the card answers leaves it nothing to write", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
-  const drop = await laneDropLeftOut(queryClient);
-  try {
-    cardStandsAt({ priority: 2, resolved_priority: 2 });
-
-    await drop.land();
-    await latePlaceDone(drop, queryClient);
-    expect(
-      patchIssue,
-      "the drop's late place wrote its lane over a priority the page had not read"
-    ).not.toHaveBeenCalled();
-    expect(drop.reads).toHaveBeenCalledWith("CORE-1", placeReadBounds);
-    expect(drop.said()).toBe(placeNotKeptMessage("CORE-1", "changed"));
-  } finally {
-    drop.leave();
-    patchIssue.mockRestore();
-  }
-});
-
-// A rank written from elsewhere since the drop: the rank is one of the two fields the place
-// writes, so a card at another rank than the press read is one the place is not kept for,
-// whatever its priority and its status say.
-test("board: writing - a rank written since the drop leaves the late place nothing to write", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
-  const drop = await laneDropLeftOut(queryClient);
-  try {
-    // Another tab ranked CORE-1 anew, and Dispatch answers the late place's read with it.
-    cardStandsAt({ rank: "z" });
-
-    await drop.land();
-    await latePlaceDone(drop, queryClient);
-    expect(
-      patchIssue,
-      "the drop's late place wrote its place over a rank written since the drop"
-    ).not.toHaveBeenCalled();
-    expect(drop.said()).toBe(placeNotKeptMessage("CORE-1", "changed"));
   } finally {
     drop.leave();
     patchIssue.mockRestore();
@@ -3505,10 +3620,10 @@ test("board: checking - a priority picked on the card while a lane drop's dry ru
 // A write of the issue page's own - the header's status - writes no project list, so a drag
 // pressed while it is out would hold its place to what the list still draws, which Dispatch is
 // about to change. The press records no standing while a write of this page is live on the
-// issue's line, as it records none while an earlier move of the card is not done, and the
-// move's PATCH goes whole once that write lands: the drop's status, its rank and its lane's
-// priority.
-test("board: checking - a lane drop pressed while a write of this page is still out on the issue's line writes its place once that write lands", async () => {
+// issue's line, as it records none while an earlier move of the card is not done, so no place
+// of the move is written: its PATCH carries the status the reader dropped the card in and
+// nothing else, and the board says the place was not kept.
+test("board: checking - a lane drop pressed while a write of this page is still out on the issue's line writes its status alone, and the board says its place was not kept", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["issues", "project", "CORE"], laneDropIssues);
   const statusChanges = answerStatusChanges().mockResolvedValue(fixtureAnswer("dry-run"));
@@ -3516,8 +3631,6 @@ test("board: checking - a lane drop pressed while a write of this page is still 
   const patchIssue = answerIssuePatches()
     .mockImplementationOnce(() => written.promise)
     .mockResolvedValue(patched);
-  // Dispatch holds the status that write sets by the time anything reads the card.
-  cardStandsAt({ status: "backlog" });
   const hook = renderMoves(queryClient);
   try {
     writeOnTheIssueLine(queryClient, "CORE-1", { status: "backlog" });
@@ -3536,11 +3649,10 @@ test("board: checking - a lane drop pressed while a write of this page is still 
     expect(
       bodies(patchIssue),
       "the drop held its place to what the list drew while a write of the page was out"
-    ).toEqual([
-      { status: "backlog" },
-      { priority: 0, rank: { after: "CORE-3" }, status: "in_progress" },
-    ]);
-    expect(hook.result.current.error).toBeUndefined();
+    ).toEqual([{ status: "backlog" }, { status: "in_progress" }]);
+    expect(hook.result.current.error).toBe(placeNotKeptMessage("CORE-1", "outstanding"));
+    // Nothing read the card: a place with no standing holds it to nothing.
+    expect(cardReads()).not.toHaveBeenCalled();
   } finally {
     hook.unmount();
     patchIssue.mockRestore();
@@ -3640,11 +3752,10 @@ test("board: checking - a priority write that Dispatch refused, kept in Pending 
 
 // A board move joins the issue's line at its turn, not at its press: a checked move's PATCH goes
 // once its dry run answers. A second move of the card pressed while the first's dry run is out
-// sees the first's PATCH join after its press, but that PATCH is a move of the card's own, which
-// the board's scope orders, and no later write of the reader's: the second move still writes its
-// own rank. Taking the first's rank for one the reader set after the press leaves the second
-// move's PATCH with its status alone.
-test("board: checking - a second move of a card pressed while its first move's dry run is out still writes its own rank", async () => {
+// reads a list that holds neither the rank the first move writes nor the rank Dispatch answers
+// it with, so that press records no standing to hold a place to: its PATCH carries the status
+// the reader chose and nothing else, and the board says the place was not kept.
+test("board: checking - a second move of a card pressed while its first move's dry run is out writes its status alone, and the board says its place was not kept", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["issues", "project", "CORE"], parentIssues);
   const dryRun = Promise.withResolvers<StatusChangeAnswer>();
@@ -3668,11 +3779,12 @@ test("board: checking - a second move of a card pressed while its first move's d
     });
     expect(
       bodies(patchIssue),
-      "the second move left out its rank for the first move's PATCH"
-    ).toEqual([
-      { rank: { before: "CORE-3" }, status: "in_progress" },
-      { rank: {}, status: "done" },
-    ]);
+      "the second move wrote a rank it held to a list that knew neither move's answer"
+    ).toEqual([{ rank: { before: "CORE-3" }, status: "in_progress" }, { status: "done" }]);
+    expect(hook.result.current.error).toBe(placeNotKeptMessage("CORE-1", "outstanding"));
+    // The first move's place read the card; the second move's read nothing, having no standing
+    // to read it against.
+    expect(cardReads()).toHaveBeenCalledTimes(1);
   } finally {
     hook.unmount();
     patchIssue.mockRestore();
@@ -3874,37 +3986,6 @@ async function latePlaceDone(drop: LaneDrop, queryClient: QueryClient) {
   await act(() => settle());
 }
 
-// A status set from another surface of the page after a lane drop whose question closed with the
-// change out goes on the issue's line after that change, and the late place takes its turn on
-// that line behind it: its read of the card answers the reader's status, not the one the chosen
-// change set, so the drop's rank and its lane's priority go not at all. The order assertion
-// holds the turn: a place that reads the card before the writes pressed before it have gone
-// reads a card Dispatch is about to change.
-test("board: writing - a status written to the issue's line after a lane drop whose question closed with the change out leaves the late place nothing to write", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
-  const drop = await laneDropLeftOut(queryClient);
-  try {
-    writeOnTheIssueLine(queryClient, "CORE-1", { status: "backlog" });
-    expect(patchIssue).not.toHaveBeenCalled();
-    cardStandsAt({ status: "backlog" });
-
-    await drop.land();
-    await latePlaceDone(drop, queryClient);
-    expect(
-      bodies(patchIssue),
-      "the late place wrote the drop's rank and priority under the status set after the drop"
-    ).toEqual([{ status: "backlog" }]);
-    expect(patchIssue.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
-      drop.reads.mock.invocationCallOrder[0] ?? 0
-    );
-    expect(drop.said()).toBe(placeNotKeptMessage("CORE-1", "changed"));
-  } finally {
-    drop.leave();
-    patchIssue.mockRestore();
-  }
-});
-
 // A write the reader stopped stays in the store for their Retry, and that Retry puts it back on
 // the issue's line at the back (`Writes.retry`), behind a chosen change that joined while it
 // stood refused. The late place joins that line behind both, so the card it reads stands at the
@@ -3938,28 +4019,6 @@ test("board: writing - a status write stopped before a lane drop's chosen change
       bodies(patchIssue),
       "the late place wrote the drop's rank and priority under the status retried after the change"
     ).toEqual([{ status: "backlog" }, { status: "backlog" }]);
-    expect(drop.said()).toBe(placeNotKeptMessage("CORE-1", "changed"));
-  } finally {
-    drop.leave();
-    patchIssue.mockRestore();
-  }
-});
-
-// The same for a status set elsewhere - another tab, a person, an agent - once the change
-// landed, which the late place's read of the card answers though the page has not learned of it.
-test("board: writing - a status set elsewhere that the late place's read of the issue answers leaves it nothing to write", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
-  const drop = await laneDropLeftOut(queryClient);
-  try {
-    cardStandsAt({ status: "backlog" });
-
-    await drop.land();
-    await latePlaceDone(drop, queryClient);
-    expect(
-      patchIssue,
-      "the late place wrote the drop's rank and priority under a status set elsewhere"
-    ).not.toHaveBeenCalled();
     expect(drop.said()).toBe(placeNotKeptMessage("CORE-1", "changed"));
   } finally {
     drop.leave();

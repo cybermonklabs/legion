@@ -3,7 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { type KeptTab, keptTab, keyMinted, memoryFiles } from "../../__tests__/kept-sends-harness";
-import { ApiError, api, NetworkError, type WriteRequest } from "../../api/client";
+import { ApiError, api, NetworkError, type WriteBounds, type WriteRequest } from "../../api/client";
 import { FIRST_BACKOFF_MS } from "../writes/keyed-write";
 import type { KeptState } from "../writes/write-storage";
 import "../writes/kinds";
@@ -51,8 +51,9 @@ function row(writes: Writes): Write | undefined {
 // An attempt that ends without Dispatch's verdict is made again under the same key, and the
 // first PATCH may have reached Dispatch though its connection failed: the card then stands at
 // the very place this write set, so a read of it before the second attempt finds the card
-// changed and refuses a place that landed. Only the attempt that sends the first PATCH under a
-// key reads and compares; Dispatch answers the repeat with what the first one did.
+// changed and refuses a place that landed. Only the attempt made where nothing has gone out
+// under the key (`WriteBounds.carried`) reads and compares; Dispatch answers the repeat with
+// what the first one did.
 test("a place whose first PATCH fails at the connection is placed by the attempt after it, and reads the card once", async () => {
   await onFakeClock(async () => {
     // Dispatch takes the first PATCH and answers nothing, so from then on it holds the card at
@@ -62,12 +63,18 @@ test("a place whose first PATCH fails at the connection is placed by the attempt
       async () => (placedThere ? { ...card, priority: 0, rank: "m" } : card) as never
     );
     let first = true;
-    const send = spyOn(api, "send").mockImplementation(async () => {
+    // The client tells `sent` as the request goes out, whatever becomes of it, which is how the
+    // key comes to have carried a `PATCH` (`writeUnderKey`).
+    const send = spyOn(api, "send").mockImplementation((async (
+      request: WriteRequest,
+      bounds: WriteBounds
+    ) => {
+      bounds.sent?.(request);
       placedThere = true;
-      if (!first) return { key: "CORE-1", rank: "m" } as never;
+      if (!first) return { key: "CORE-1", rank: "m" };
       first = false;
       throw new NetworkError("/api/v1/issues/CORE-1", new TypeError("failed"));
-    });
+    }) as typeof api.send);
     const writes = new Writes(signedIn(), keptTab().page(), memoryFiles());
     try {
       const placed = pressPlace(writes);

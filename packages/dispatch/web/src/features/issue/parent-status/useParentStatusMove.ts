@@ -65,7 +65,8 @@ export function cardHasOpenChild(issue: Pick<IssueSummary, "progress">): boolean
  * The dry run of a status change: what `input` would change, or the refusal it would get, with
  * nothing written. Dispatch answers it as the rule is on, whatever its setting, so a write the
  * rule would refuse is answered `409 PARENT_STATUS_CONFLICT` here. It goes under a key of its own,
- * as every `POST` does, and is held to the silence deadline of a read, since it is one.
+ * as every `POST` does, which nothing has gone out under (`carried`), and is held to the silence
+ * deadline of a read, since it is one.
  */
 export function dryRunStatusChange(
   client: QueryClient,
@@ -73,6 +74,7 @@ export function dryRunStatusChange(
   input: StatusChangeInput
 ): Promise<StatusChangeAnswer> {
   return api.send(statusChangeRequest(key, { ...input, dry_run: true }), {
+    carried: null,
     deadlineMs: REQUEST_DEADLINE_MS,
     key: newSendKey(),
     login: signedInLogin(client),

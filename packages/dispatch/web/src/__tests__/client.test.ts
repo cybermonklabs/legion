@@ -20,6 +20,7 @@ import {
   RequestTimeoutError,
   UnreadableAnswerError,
   type UploadImplementation,
+  type WriteBounds,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
@@ -82,9 +83,10 @@ function outcome(pending: Promise<unknown>): Promise<unknown> {
 }
 
 /** The bounds one press of a write gives the client: its key, which a `POST` or a `PATCH` sends as
- *  `Idempotency-Key` and a `PUT` or a `DELETE` leaves off. */
-function keyed(key: string): { key: string } {
-  return { key };
+ *  `Idempotency-Key` and a `PUT` or a `DELETE` leaves off, and what that key has carried, which
+ *  is nothing for a press's first attempt (`WriteBounds.carried`). */
+function keyed(key: string): Pick<WriteBounds, "carried" | "key"> {
+  return { carried: null, key };
 }
 
 // A read Dispatch never answers would leave its page loading for good: every GET gives up at the
@@ -478,9 +480,9 @@ test("a 2xx whose body read fails is a NetworkError, retried under its key", asy
 test("a write carries the login of the person who pressed it", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);
-  await api.patchIssue("CORE-1", { status: "done" }, { key: "k", login: "alice" });
-  await api.putIssueState("CORE-1", { pinned: true }, { key: "p", login: "alice" });
-  await api.patchIssue("CORE-1", { status: "done" }, { key: "k" });
+  await api.patchIssue("CORE-1", { status: "done" }, { ...keyed("k"), login: "alice" });
+  await api.putIssueState("CORE-1", { pinned: true }, { ...keyed("p"), login: "alice" });
+  await api.patchIssue("CORE-1", { status: "done" }, keyed("k"));
   expect(stub.requests.map(({ init }) => new Headers(init?.headers).get("Dispatch-Login"))).toEqual(
     ["alice", "alice", null]
   );
@@ -510,7 +512,12 @@ test("a keyed DELETE answered 204 with an empty body stream lands", async () => 
   globalThis.Response = FetchResponse as typeof Response;
   try {
     expect(
-      await answered.revokeAgentToken("token-1", { deadlineMs: 15_000, key: "k", login: "alice" })
+      await answered.revokeAgentToken("token-1", {
+        carried: null,
+        deadlineMs: 15_000,
+        key: "k",
+        login: "alice",
+      })
     ).toBeUndefined();
   } finally {
     globalThis.Response = BunResponse;

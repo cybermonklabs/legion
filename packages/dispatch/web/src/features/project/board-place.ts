@@ -15,16 +15,23 @@ import { defineWriteKind } from "../writes/write-store";
  */
 
 /** Why a place a move made wrote nothing: the card stands otherwise than the press of that move
- *  read it, or Dispatch did not answer the read of it. */
-export type PlaceNotKeptWhy = "changed" | "unread";
+ *  read it, Dispatch did not answer the read of it, or that press could record no standing to
+ *  hold the card to, since a change of the card's own was still out as it was moved
+ *  (`outstanding`, `board-moves.ts`'s `commit`). */
+export type PlaceNotKeptWhy = "changed" | "outstanding" | "unread";
 
 /** What the board says of the place of `key` a move made and did not write. A place is written
  *  whole or not at all, so nothing of it went out and the card keeps the place Dispatch holds
  *  it at. */
 export function placeNotKeptMessage(key: string, why: PlaceNotKeptWhy): string {
-  return why === "unread"
-    ? `${key} could not be read, so the place you moved it to was not kept.`
-    : `${key} changed since you moved it, so the place you moved it to was not kept.`;
+  switch (why) {
+    case "changed":
+      return `${key} changed since you moved it, so the place you moved it to was not kept.`;
+    case "outstanding":
+      return `${key} had a change of its own still out when you moved it, so the place you moved it to was not kept.`;
+    case "unread":
+      return `${key} could not be read, so the place you moved it to was not kept.`;
+  }
 }
 
 /** A place the page refused itself, before any PATCH of it went out. Its message is what the
@@ -54,20 +61,23 @@ function stillStands(now: PressedCard, at: PressedCard): boolean {
 }
 
 /** One place of the board as the write store keeps it: the card, the standing it must still be
- *  at, and what the PATCH writes - the card's rank, its priority for a move into another lane,
- *  and its status where the move's own PATCH carries it. */
+ *  at - `null` where the press of its move could record none - and what the PATCH writes, the
+ *  card's rank, its priority for a move into another lane, and its status where the move's own
+ *  PATCH carries it. */
 export interface BoardPlace {
-  readonly at: PressedCard;
+  readonly at: PressedCard | null;
   readonly input: Pick<UpdateIssueInput, "priority" | "rank" | "status">;
   readonly key: string;
 }
 
 const keptPlace = shape.record({
-  at: shape.record({
-    priority: shape.nullable(shape.number),
-    rank: shape.string,
-    status: shape.string,
-  }),
+  at: shape.nullable(
+    shape.record({
+      priority: shape.nullable(shape.number),
+      rank: shape.string,
+      status: shape.string,
+    })
+  ),
   input: shape.record({
     priority: shape.optional(shape.nullable(shape.number)),
     rank: shape.optional(
@@ -83,11 +93,21 @@ const keptPlace = shape.record({
   key: shape.string,
 }) satisfies Shape<BoardPlace>;
 
-/** The key each place's PATCH last went out under, by the place itself - one record per press,
- *  which every attempt of that press is made with. A place has no second standing to hold the
- *  card to: once a PATCH of it has gone out under a key, what Dispatch holds may be this very
- *  place. Weak, so a place is forgotten with the press that made it. */
-const patchedUnder = new WeakMap<BoardPlace, string>();
+/** Whether a move of the card has been made since the place that holds the record was planned,
+ *  told by the board's moves (`yieldsToNewerMove`). Held beside the live place and nowhere
+ *  else: a place a reload took up has no record and is nobody's to supersede. Weak, so a record
+ *  is forgotten with the press that made it. */
+const supersededBy = new WeakMap<BoardPlace, () => boolean>();
+
+/** Holds `place` to the move that planned it: `newer` says whether a move of the card has been
+ *  made since, and a place whose move is no longer the card's newest writes nothing at its turn
+ *  (`placeAttempt`). Hands `place` back, for the write to be made with. Only a place that waits
+ *  for a turn of the board's scope needs it - the one a chosen change makes once its question
+ *  closed - since a move of the card made while it waits is newer and places the card itself. */
+export function yieldsToNewerMove(place: BoardPlace, newer: () => boolean): BoardPlace {
+  supersededBy.set(place, newer);
+  return place;
+}
 
 /** One attempt of the place `place`: Dispatch's answer to a read of the card, which must still
  *  stand as the press read it, and then the PATCH of the place. Nothing goes out where the card
@@ -97,16 +117,30 @@ const patchedUnder = new WeakMap<BoardPlace, string>();
  *  holds the issue's line while it is out, and the board's scope with it for a place made inside
  *  the move's check.
  *
- *  Only the attempt that sends the first PATCH of this place under a key reads and compares. An
- *  attempt made again under that key - `writeUnderKey` makes one after a connection that failed,
- *  15 s of silence, a 5xx, a 408 or `409 KEY_IN_FLIGHT` - sends the PATCH again and reads
- *  nothing: where the first PATCH reached Dispatch the card stands at this very place, so a read
- *  there would find the card changed and refuse a place that landed, and Dispatch answers the
- *  repeat under the key with what that first one did. A Retry under a new key is the person's
- *  action anew, so it reads and compares afresh. */
-export async function placeAttempt(place: BoardPlace, bounds: WriteBounds): Promise<Issue> {
+ *  A place a newer move of the card supersedes writes nothing and says nothing: it answers as a
+ *  place with no answer to give (`null`), and the newer move places the card.
+ *
+ *  A place whose press could record no standing (`at` is `null`) holds the card to nothing, so
+ *  nothing of it is written: it is refused before any read, and the board says the card had a
+ *  change of its own still out when it was moved.
+ *
+ *  Only the attempt that sends the first PATCH of this place under a key reads and compares: one
+ *  made where the key has carried nothing (`WriteBounds.carried`). An attempt made again under
+ *  that key - `writeUnderKey` makes one after a connection that failed, 15 s of silence, a 5xx, a
+ *  408 or `409 KEY_IN_FLIGHT` - sends the PATCH again and reads nothing: where the first PATCH
+ *  reached Dispatch the card stands at this very place, so a read there would find the card
+ *  changed and refuse a place that landed, and Dispatch answers the repeat under the key with
+ *  what that first one did. A Retry after Dispatch's verdict goes under a new key, which has
+ *  carried nothing, so it reads and compares afresh. */
+export async function placeAttempt(place: BoardPlace, bounds: WriteBounds): Promise<Issue | null> {
   const { at, input, key } = place;
-  if (patchedUnder.get(place) !== bounds.key) {
+  if (bounds.carried === null) {
+    if (supersededBy.get(place)?.() === true) {
+      return null;
+    }
+    if (at === null) {
+      throw new PlaceNotKept(key, "outstanding");
+    }
     const card = await api.getIssue(key, bounds).catch(() => undefined);
     if (card === undefined) {
       throw new PlaceNotKept(key, "unread");
@@ -115,9 +149,6 @@ export async function placeAttempt(place: BoardPlace, bounds: WriteBounds): Prom
       throw new PlaceNotKept(key, "changed");
     }
   }
-  // From here a PATCH of this place may have reached Dispatch under this key, whatever becomes
-  // of the attempt that sends it.
-  patchedUnder.set(place, bounds.key);
   return api.send(issuePatchRequest(key, input), bounds);
 }
 
@@ -127,16 +158,10 @@ export async function placeAttempt(place: BoardPlace, bounds: WriteBounds): Prom
  *  reads holds every write of that issue pressed before it. A reload, and the Retry the shell's
  *  Pending changes offers, make that same attempt again (`placeAttempt`, which sends the place's
  *  own PATCH, so the request the store kept is made afresh rather than replayed from the
- *  record). The key a PATCH of the place has already gone out under (`sentUnder`) is taken up
- *  with it, so an attempt under that very key sends the PATCH again with no read - Dispatch
- *  answers the repeat with what the first one did - while an attempt under any other key, a
- *  Retry after Dispatch's verdict, reads and compares afresh and writes only a place the card
- *  still allows. */
+ *  record), and what the key has carried before it is the attempt's own (`WriteBounds.carried`),
+ *  so a kept place whose PATCH had gone out sends it again with no read. */
 export const boardPlaceWrite = defineWriteKind<BoardPlace>({
   kept: keptPlace,
   name: "board-place",
-  resume: (place, _request, sentUnder) => {
-    if (sentUnder !== null) patchedUnder.set(place, sentUnder);
-    return (bounds) => placeAttempt(place, bounds);
-  },
+  resume: (place) => (bounds) => placeAttempt(place, bounds),
 });

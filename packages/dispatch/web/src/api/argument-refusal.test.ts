@@ -20,7 +20,7 @@ interface Refusal {
   readonly message: string;
 }
 
-const bounds = { key: "press-1" };
+const bounds = { carried: null, key: "press-1" };
 const timestamp = "2026-11-09T00:00:00.000Z";
 const notOwnerRepo = "repository must be formatted as owner/repo";
 

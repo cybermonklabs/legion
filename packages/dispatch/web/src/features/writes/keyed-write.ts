@@ -438,7 +438,9 @@ export async function writeUnderKey<T>(
   // What has gone out under this write's key: what the caller knows went out before this call,
   // and then this call's own attempts, each told as it goes out. A request told here may not
   // have reached Dispatch - the connection can fail after it leaves - which is the point: from
-  // then on the key may name something there, and its age decides the write.
+  // then on the key may name something there, its age decides the write, and an attempt that
+  // must know whether Dispatch may hold this write already reads it on its bounds
+  // (`WriteBounds.carried`).
   let underKey: WriteMethod | null = carried;
   // Whether an attempt went out that the page has no answer to, or one that can come after
   // Dispatch acted on it (a 5xx or a 408, `mayHaveReachedServer`): a resent `DELETE` then finds the
@@ -476,6 +478,7 @@ export async function writeUnderKey<T>(
       if (keySpent(underKey, key, Date.now())) throw new SendExpiredError();
       try {
         return await attempt({
+          carried: underKey,
           deadlineMs: KEYED_SEND_ATTEMPT_MS,
           key,
           login,

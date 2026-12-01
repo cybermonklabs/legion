@@ -677,11 +677,11 @@ export function IssueBoard({
     }
     // Each move function tells `placed` (its `onPlaced`) once it has placed the card in the cache:
     // in the call itself, before its request goes out, or, for a move the rule's question checks
-    // first, after the dry run or a choice of the question. So the announcement reads the
-    // optimistic position - the one the user sees - and, after a choice, each other issue it
-    // moved is already in its cell, so the count holds them. A move that ends without placing
-    // the card (kept, cancelled or refused, or its question closed while a choice was out, whose
-    // landing places the card later) says nothing and takes no focus.
+    // first, after the dry run or a choice of the question - a choice that lands once the
+    // question has closed included. So the announcement reads the optimistic position - the one
+    // the user sees - and, after a choice, each other issue it moved is already in its cell, so
+    // the count holds them. A move that ends without placing the card (kept, cancelled or
+    // refused) says nothing and takes no focus.
     const lane: PriorityLane | undefined = laneId === null ? undefined : laneFromKey(laneId);
     /** Says where the card stands now - its position and count in the visible cell, the one the
      *  user sees, or nothing while it is not in that cell - and, while the focus stands in the

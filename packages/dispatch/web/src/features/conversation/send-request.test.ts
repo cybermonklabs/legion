@@ -100,7 +100,7 @@ test("a comment on a statement is sent with its quote and no occurrence", async 
       pickedDelivery: undefined,
       statement: { artifact: "core-1-spec", quote, row: "core-1-spec#b-r1" },
     };
-    const bounds = { key: sent.sendKey };
+    const bounds = { carried: null, key: sent.sendKey };
     await sendAttempt(sent)(bounds);
 
     expect(createComment.mock.calls).toStrictEqual([
@@ -128,8 +128,8 @@ test("a reply under an ask names the ask by ask_id and no reply_to, and a reply 
         parentKind,
       },
     });
-    await sendAttempt(reply("ask"))({ key: "send-ask" });
-    await sendAttempt(reply("comment"))({ key: "send-comment" });
+    await sendAttempt(reply("ask"))({ carried: null, key: "send-ask" });
+    await sendAttempt(reply("comment"))({ carried: null, key: "send-comment" });
     expect(createComment.mock.calls.map(([issueKey, input]) => [issueKey, input])).toStrictEqual([
       ["CORE-1", { ask_id: "ask-1", body: "Status please" }],
       ["CORE-1", { body: "Status please", reply_to: "comment-1" }],

@@ -1182,11 +1182,7 @@ export class ViewportAnchor extends Component<
    *  it down together: that is no change of height above a row in the list, so neither a commit
    *  (`putPlaceBack`) nor a place kept from before it (`followBox`) makes it up, since scrolling
    *  the box would carry the row up inside the box, under its sticky head, which moved down with
-   *  the box. Measured on the project List at 390x664: the notice above the table grew by the
-   *  line that says its read has not settled, with that line's Retry, as the selection bar went,
-   *  and with the box scrolled to keep the row the reader marked last at its place on screen, the
-   *  sticky head covered that row's checkbox, so the bar's hand-off put the focus on the table
-   *  instead. */
+   *  the box. */
   private boxMovedSince(before: number | null): number {
     if (before === null) return 0;
     return (this.boxTop() ?? before) - before;

@@ -325,12 +325,16 @@ export interface WriteRequest<T = unknown> {
  *  belongs to: the key that names the person's action - minted when the person acts, the same on
  *  every attempt of it, and what the store keeps it under; sent as `Idempotency-Key` on a `POST`
  *  and a `PATCH`, and never on a `PUT` or a `DELETE`, which are the same however often they are
- *  made - the login of the person who pressed it (`Dispatch-Login`, sent on every write, so
- *  Dispatch refuses it under anyone else's session), the attempt's silence deadline, `sent`, told
- *  the request as it goes out, for a caller that keeps it to make again, and `progress`, told how
- *  much of an upload's body has gone up. Every write method takes these, so a write made outside
- *  the store does not type-check. */
+ *  made - what has gone out under that key before this attempt (`carried`, the method of that
+ *  request, `null` where nothing has), which an attempt that must know whether Dispatch may
+ *  hold this write already reads (the board's place, which reads the card before the first
+ *  PATCH of it and not after, `board-place.ts`), the login of the person who pressed it
+ *  (`Dispatch-Login`, sent on every write, so Dispatch refuses it under anyone else's session),
+ *  the attempt's silence deadline, `sent`, told the request as it goes out, for a caller that
+ *  keeps it to make again, and `progress`, told how much of an upload's body has gone up. Every
+ *  write method takes these, so a write made outside the store does not type-check. */
 export interface WriteBounds extends RequestBounds {
+  readonly carried: WriteMethod | null;
   readonly key: string;
   readonly login?: string;
   readonly sent?: (request: WriteRequest) => void;

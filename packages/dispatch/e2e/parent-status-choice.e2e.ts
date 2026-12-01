@@ -4,7 +4,7 @@ import type { ParentStatusOption } from "../web/src/features/issue/parent-status
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { statusText } from "../web/src/features/project/board-model";
-import { placeNotKeptMessage } from "../web/src/features/project/board-moves";
+import { placeNotKeptMessage } from "../web/src/features/project/board-place";
 import { STOPPED_WRITE_WORDS } from "../web/src/features/writes/write-words";
 import {
   changeIssueStatus,

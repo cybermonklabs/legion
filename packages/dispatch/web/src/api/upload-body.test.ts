@@ -37,7 +37,7 @@ function recordingClient(): {
   };
 }
 
-const bounds = { key: "upload-body-test" };
+const bounds = { carried: null, key: "upload-body-test" };
 const markdown = () =>
   new File(["# Notes\n\nSecond version.\n"], "notes.md", { type: "text/markdown" });
 

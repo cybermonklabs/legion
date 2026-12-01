@@ -325,7 +325,10 @@ test("the write the page going makes is let finish as the page goes, and one mad
       label="Title"
       onSave={(title) => {
         pressed += 1;
-        void client.send(priorityPatchRequest("rocq-lean", { title }), { key: `press-${pressed}` });
+        void client.send(priorityPatchRequest("rocq-lean", { title }), {
+          carried: null,
+          key: `press-${pressed}`,
+        });
       }}
       value="Old name"
     />

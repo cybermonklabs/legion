@@ -101,7 +101,10 @@ test("a POST answered with no route is sent again with the same body", async () 
   ]);
   const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
 
-  await api.createIssue({ project: "CORE", title: "Ship the widgets" }, { key: "write-1" });
+  await api.createIssue(
+    { project: "CORE", title: "Ship the widgets" },
+    { carried: null, key: "write-1" }
+  );
   expect(stub.requests).toHaveLength(2);
   const [first, second] = stub.requests;
   expect(second?.path).toBe("/api/v1/issues");
@@ -184,11 +187,14 @@ test("every request names the page's entry chunk in Dispatch-Web-Build", async (
   const api = createApiClient(stub.fetch, upload, recordedSleep().sleep);
   try {
     await api.whoAmI();
-    await api.createIssue({ project: "CORE", title: "Ship the widgets" }, { key: "write-1" });
+    await api.createIssue(
+      { project: "CORE", title: "Ship the widgets" },
+      { carried: null, key: "write-1" }
+    );
     await api.uploadArtifact(
       { issue: "CORE-1" },
       { file: new File(["# Notes\n"], "notes.md", { type: "text/markdown" }), name: "notes.md" },
-      { key: "upload-1" }
+      { carried: null, key: "upload-1" }
     );
     expect(
       [...stub.requests.map((request) => request.init), ...uploads].map((init) =>
