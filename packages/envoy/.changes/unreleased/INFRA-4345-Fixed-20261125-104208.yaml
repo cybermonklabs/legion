@@ -32,7 +32,11 @@ body: |-
   naming the ask. In the browser editor, text typed after a mark's closing `**`, `*` or backtick is
   no longer under that mark, so typing `**Status quo is not an excuse.** Reject historical
   mistakes.` stores exactly that, and the mark that names a person's own typing lands on the
-  characters they typed alone, not on the next paragraph's second character.
+  characters they typed alone, not on the next paragraph's second character. A bold or italic span
+  whose text runs past a link's edge is written with the emphasis outside the link, so the space
+  beside that edge needs no `&#32;`: `**[Sami ](https://u.example/1)X[ bold](https://u.example/1)**`.
+  A `replace` whose `with` is blocks, in a paragraph that has no block id yet, takes the spaces off
+  the cut as it does in a paragraph that has one, so a bold run split there ends with no `&#32;`.
 time: 2026-11-25T10:42:08Z
 custom:
     Issue: INFRA-4345

@@ -2598,6 +2598,108 @@ func emptyParagraphCount(tree *pmdoc.Node) (empty int) {
 	return empty
 }
 
+// A `replace` whose `with` is blocks, over a find inside a textblock that carries no block id,
+// trims the halves it splits that textblock into as it trims those of a textblock carrying one
+// (INFRA-4345 R6): the part before the match is stored with no space at its end and the part after
+// it with none at its start, so a bold run split there ends with no `&#32;`. The service gives
+// every block it stores an id, so only a paragraph a browser wrote and edited before its
+// settlement gave it one reaches this with none: measured at bbc04fd6, `**Sami said bold**` with
+// its id deleted stored `**Sami&#32;**\n\nX\n\nY\n\n**&#32;bold**\n`. Only the split halves are
+// trimmed: a paragraph with no id beside the split one in a list item, a quote or a callout keeps
+// the spaces at its edges, whether the match lies inside the text or at either end of it. The row
+// whose paragraph keeps its id is the guard: it stores what it stored before this change.
+func TestAReplaceThatSplitsATextblockWithNoBlockIDTrimsItsHalves(t *testing.T) {
+	t.Parallel()
+	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\n&#32;before&#32;\n\n**Sami said bold**\n\n&#32;after&#32;\n:::\n"
+	for _, test := range []struct {
+		name, markdown, find, want string
+		// keepIDs says each paragraph keeps the id its parse gave it; otherwise every paragraph
+		// has its id deleted, as a browser's paragraph reaches a write before its settlement.
+		keepIDs bool
+	}{
+		{
+			name:     "a bold run in a paragraph with no id, as reported",
+			markdown: "**Sami said bold**\n",
+			find:     "said",
+			want:     "**Sami**\n\nX\n\nY\n\n**bold**\n",
+		},
+		{
+			name:     "a bold run in a list item's paragraph with no id, beside a paragraph with none",
+			markdown: "- **Sami said bold**\n\n  &#32;kept&#32;\n",
+			find:     "said",
+			want:     "- **Sami**\n\n  X\n\n  Y\n\n  **bold**\n\n  &#32;kept&#32;\n",
+		},
+		{
+			name:     "a bold run in a quote's paragraph with no id, between paragraphs with none",
+			markdown: "> &#32;before&#32;\n>\n> **Sami said bold**\n>\n> &#32;after&#32;\n",
+			find:     "said",
+			want:     "> &#32;before&#32;\n>\n> **Sami**\n>\n> X\n>\n> Y\n>\n> **bold**\n>\n> &#32;after&#32;\n",
+		},
+		{
+			name:     "a bold run in a callout's paragraph with no id, between paragraphs with none",
+			markdown: callout,
+			find:     "said",
+			want:     ":::callout{#c1 kind=\"note\" title=\"T\"}\n&#32;before&#32;\n\n**Sami**\n\nX\n\nY\n\n**bold**\n\n&#32;after&#32;\n:::\n",
+		},
+		{
+			name:     "a match opening the callout's paragraph, which leaves only the part after it",
+			markdown: callout,
+			find:     "Sami",
+			want:     ":::callout{#c1 kind=\"note\" title=\"T\"}\n&#32;before&#32;\n\nX\n\nY\n\n**said bold**\n\n&#32;after&#32;\n:::\n",
+		},
+		{
+			name:     "a match ending the callout's paragraph, which leaves only the part before it",
+			markdown: callout,
+			find:     "bold",
+			want:     ":::callout{#c1 kind=\"note\" title=\"T\"}\n&#32;before&#32;\n\n**Sami said**\n\nX\n\nY\n\n&#32;after&#32;\n:::\n",
+		},
+		{
+			name:     "guard: the same paragraph with its id",
+			markdown: "**Sami said bold**\n",
+			find:     "said",
+			want:     "**Sami**\n\nX\n\nY\n\n**bold**\n",
+			keepIDs:  true,
+		},
+		{
+			name:     "plain text with no mark and no id",
+			markdown: "Sami said bold\n",
+			find:     "said",
+			want:     "Sami\n\nX\n\nY\n\nbold\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !test.keepIDs {
+				pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+					if node.Type == "paragraph" {
+						delete(node.Attrs, pmdoc.BlockIDAttr)
+					}
+					return true
+				})
+			}
+			const with = "X\n\nY"
+			next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: test.find, With: with})
+			if err != nil {
+				t.Fatalf("replace of %q with %q: %v", test.find, with, err)
+			}
+			markdown, err := renderTree(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("replace of %q with %q wrote %q", test.find, with, markdown)
+			if markdown != test.want {
+				t.Fatalf("replace of %q with %q = %q, want %q", test.find, with, markdown, test.want)
+			}
+			if back, err := parseInput(markdown); err != nil || !back.Equal(next) {
+				t.Fatalf("replace of %q with %q stored %q, which does not read back as the tree it wrote (%v)", test.find, with, markdown, err)
+			}
+		})
+	}
+}
+
 // The block ids a `replace` that writes blocks carries (INFRA-1520): the id of the paragraph the
 // match lay in goes to the first block, in document order, that still holds that paragraph's
 // text, so an ask, a comment or a reference keyed on it still names the block its reader sees.

@@ -2956,13 +2956,49 @@ func refuseWrittenBlocks(tree *batchTree, next, fragment *pmdoc.Node) error {
 // taking the rule it already follows.
 //
 // The ids follow the settlement, which drops an unwritten half only while that half carries no id
-// of its own (carryReplacedBlockIDs).
+// of its own (carryReplacedBlockIDs). A textblock that carries no id, as a paragraph a browser
+// wrote does until its settlement gives it one, has its halves found where the splice left them
+// (unnamedSplitHalves), so its edges are trimmed alike (INFRA-4345 R6).
 func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node, with string) *pmdoc.Node {
 	held := blockID(at.Node)
-	trimSplitEdges(splitHalves(next, found, held), at, r)
+	var halves []*pmdoc.Node
+	if held == "" {
+		halves = unnamedSplitHalves(valid.Node(), next, at, r)
+	} else {
+		halves = splitHalves(next, found, held)
+	}
+	trimSplitEdges(halves, at, r)
 	next = settleAccepted(valid, next, found, with)
 	carryReplacedBlockIDs(next, found, held, fragment)
 	return next
+}
+
+// unnamedSplitHalves is splitHalves for a textblock that carries no id, so that the splice gives
+// its halves none to find them by: they are found where the splice left them. Nothing before the
+// match moved, so the part before it starts where the textblock did, and nothing after it moved
+// but by what the write added or took away, so the part after it ends where the textblock did,
+// moved by that much. Each is taken only where it is a textblock of the split one's type that
+// carries no id either, so no block the write did not split is ever trimmed.
+func unnamedSplitHalves(before, next *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range) []*pmdoc.Node {
+	half := func(position int) *pmdoc.Node {
+		found, ok := pmdoc.ContainingTextblock(next, position)
+		if !ok || found.Node.Type != at.Node.Type || blockID(found.Node) != "" {
+			return nil
+		}
+		return found.Node
+	}
+	var halves []*pmdoc.Node
+	if r.From > at.Content.From {
+		if first := half(at.Content.From); first != nil {
+			halves = append(halves, first)
+		}
+	}
+	if r.To < at.Content.To {
+		if last := half(at.Content.To + pmdoc.Size(next) - pmdoc.Size(before)); last != nil && (len(halves) == 0 || halves[0] != last) {
+			halves = append(halves, last)
+		}
+	}
+	return halves
 }
 
 // splitHalves are the parts of the textblock the match lay in that the write left, in document
