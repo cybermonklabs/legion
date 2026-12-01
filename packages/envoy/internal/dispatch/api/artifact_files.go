@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -63,8 +64,8 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, writer 
 	}
 	if err := s.deps.Files.Put(r.Context(), sha, input.contentType, input.content); err != nil {
 		// A request its client closed while the store wrote is no fault of the store's: its line
-		// says 499 and logs no ERROR line (closedByClient), and it is answered as any other.
-		if !closedByClient(w, err) {
+		// says 499 and logs no ERROR line (accesslog.ClosedByClient), and it is answered as any other.
+		if !accesslog.ClosedByClient(w, err) {
 			slog.Error("dispatch: store an uploaded file", "sha256", sha, "size", len(input.content), "error", err)
 		}
 		writeError(w, r, apicode.FileStoreUnavailable, "the file store did not accept the upload")
@@ -219,7 +220,7 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 			return
 		}
 		// A request its client closed while the store opened the object, as putUploadedFile's.
-		if !closedByClient(w, err) {
+		if !accesslog.ClosedByClient(w, err) {
 			slog.Error("dispatch: read a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
 		}
 		writeError(w, r, apicode.FileStoreUnavailable, "the file store did not return this file")

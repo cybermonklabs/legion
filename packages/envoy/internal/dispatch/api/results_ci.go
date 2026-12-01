@@ -91,6 +91,10 @@ const (
 	// recorded a result of its own for the check (jobAtHeadRecorded): no_result, since the run's
 	// conclusion is the whole job's.
 	ciCaseJobRecorded = "job_recorded"
+	// ciCaseNotDerivedAt is the `ci` of a read at a commit (?at=) that is none of the heads the
+	// check is derived at (ciAt): no_result there, since Dispatch reads no check run at that
+	// commit, and a run at another head is no answer at it.
+	ciCaseNotDerivedAt = "not_derived_at"
 	// ciCaseReadFailed is a check whose run Dispatch did not read because a read of its own did
 	// not answer: unread. Where the issue has no open pull request and Dispatch cannot tell which
 	// of its merged ones merged last (ciHeadsOf), it reads no head, since the head it would read
@@ -118,12 +122,13 @@ type ciRun struct {
 }
 
 // deriveCIResults answers every check CI proves among checks (validCICheck, its block and whether
-// it holds a recorded result): its `ci` member, the read of the newest head, and, at each head
-// where the run that decides it passed or failed, the result derived from that run, merged into
-// the results the read loaded for it, newest first (newestResultsFirst). The heads are the head
-// of each open pull request of the issue (ciHeadsOf), each read in the repository of its own row,
-// or where none is open the merged one that merged last, which the read's fill (fillMergeTimes,
-// over fills, the memo listCheckResults made) orders. Where Dispatch cannot tell which merged one
+// it holds a recorded result): its `ci` member, the read at the commit the reader named or, where
+// it named none, the read of the newest head (ciAt), and, at each head where the run that decides
+// it passed or failed, the result derived from that run, merged into the results the read loaded
+// for it, newest first (newestResultsFirst). The heads are the head of each open pull request of
+// the issue (ciHeadsOf), each read in the repository of its own row, or where none is open the
+// merged one that merged last, which the read's fill (fillMergeTimes, over fills, the memo
+// listCheckResults made) orders. Where Dispatch cannot tell which merged one
 // merged last, it reads no head, and each such check's `ci` is unread for the case read_failed
 // (ciCaseReadFailed). It answers each check's read at each head, by block id and then by the
 // head's repository and commit (ciHeadKey), which the comparison gives each subject
@@ -199,10 +204,33 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			}
 		}
 		p.check.Results = newestResultsFirst(p.check.Results)
-		p.check.CI = atHead[ciHeadKeyOf(heads[0].Repo, heads[0].HeadSHA)]
+		p.check.CI = ciAt(*p.check, p.name, reader.at, heads, atHead, words)
 		answers[p.check.BlockID] = atHead
 	}
 	return answers, nil
+}
+
+// ciAt is the `ci` of a check CI proves, out of atHead, the read at each of heads. With no commit
+// named (at is noCommitNamed) it is the read at heads[0], the open pull request of the highest
+// number. A commit named that one of heads is at takes the read at the first such head. A commit
+// named that none of heads is at holds no result there for the case not_derived_at, which names
+// that commit and each head the check is derived at: Dispatch reads no check run at that commit,
+// and the run at another head is no answer at it.
+func ciAt(check model.CheckBlock, name, at string, heads []delivery.NewestHead, atHead map[ciHeadKey]*model.CheckCI, words lineWords) *model.CheckCI {
+	if at == noCommitNamed {
+		return atHead[ciHeadKeyOf(heads[0].Repo, heads[0].HeadSHA)]
+	}
+	derivedAt := make([]string, len(heads))
+	for index, head := range heads {
+		if head.HeadSHA == at {
+			return atHead[ciHeadKeyOf(head.Repo, head.HeadSHA)]
+		}
+		derivedAt[index] = fmt.Sprintf("at %s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
+	}
+	ci := ciUnconcluded(check, name, nil, model.CIStateNoResult, ciCaseNotDerivedAt,
+		fmt.Sprintf("Dispatch holds no result of this check at %s, since it derives the check only %s.", at, joinAnd(derivedAt)), words)
+	ci.Commit = at
+	return ci
 }
 
 // ciHeadKey is one head a check CI proves is read at: the repository of its pull request, where

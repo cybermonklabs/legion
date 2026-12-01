@@ -85,13 +85,10 @@ export const askEditPreviousFields = {
 
 export const AskEditPreviousSchema = z.strictObject(askEditPreviousFields).readonly();
 
-/** One recorded rewording of an ask: what the question was before this edit, who edited, when. */
 export const AskEditSchema = z
   .strictObject({ previous: AskEditPreviousSchema, edited_by: ActorSchema, at: z.string() })
   .readonly();
 
-/** One recorded rewording as the route table holds it (`AskEditWithTrees`), with the content it
- *  replaced back to the shape the bus payload carries. */
 export type AskEdit = Omit<AskEditWithTrees, "previous"> & { readonly previous: AskEditPrevious };
 
 export const askAnchorArtifactFields = {
@@ -159,7 +156,6 @@ export const askFields = {
   block_id: z.string().nullable().optional(),
   /** The document named by `anchor`, present on ask reads and ask events. */
   anchor_artifact: AskAnchorArtifactSchema.optional(),
-  /** The document that contains a typed ask block. */
   block_artifact: AskBlockArtifactSchema.optional(),
   author: ActorSchema,
   /** `approval` asks are server-created document reviews; a `question`'s asker chooses its
@@ -173,10 +169,8 @@ export const askFields = {
   state: z.enum(["open", "answered", "resolved"]),
   answer: AskAnswerSchema.nullable(),
   resolution: AskResolutionSchema.optional(),
-  /** The canonical event ID of this ask's opening turn. */
   opened_event_id: z.number().int().positive(),
   created_at: z.string(),
-  /** Batches the current inbound graph-edge count for ask-list surfaces. */
   referenced_by_count: z.number().int().optional(),
   /** The current revision of the ask's parts: the number a reference to one of them pins
    *  (`dispatch://<key>/ask/<id>#b-<part>@v<N>`). Batched beside the part ids of the options and
@@ -289,9 +283,22 @@ export const WrittenAskEventPayloadSchema = z.strictObject(askEventPayloadFields
 export type AskEventPayload = z.output<typeof WrittenAskEventPayloadSchema>;
 
 /** An `ask.answered` payload. `previous_answer` is present when the answer replaced an earlier
- *  one; the asker and every follower receive it as they received the first. */
+ *  one; the asker and every follower receive it as they received the first, and so does each
+ *  agent and role its text names. */
 export const AskAnsweredEventPayloadSchema = z
-  .strictObject({ ...askEventPayloadFields, previous_answer: AskAnswerSchema.optional() })
+  .strictObject({
+    ...askEventPayloadFields,
+    previous_answer: AskAnswerSchema.optional(),
+    /** The route of each agent (`session:<id>`) and each role (`role:<token>`) the answer's text
+     *  names, each once and in the order the text names them, read by a comment's rules: a
+     *  reference inside code names nobody, a named person is not told, and a reference no route
+     *  reads names nobody. Dispatch's outbox sends the event to each of them as to a follower.
+     *  Only a person's answer (`POST /api/v1/asks/{id}/answer`, or `PUT /api/v2/asks/{id}/state`
+     *  with state answered) records them, and not one an approve-only token makes, so the review
+     *  route's answer of an approval request, a restored answer and a carried approval name none;
+     *  absent when the answer names nobody. */
+    named_targets: z.array(z.string()).optional(),
+  })
   .readonly();
 
 export type AskAnsweredEventPayload = z.output<typeof AskAnsweredEventPayloadSchema>;
@@ -356,6 +363,10 @@ const inboundAskEventPayloadFields = {
       at: askAnswerFields.at.optional(),
     })
     .nullish(),
+  // Whom the answer's text names, as routes: a reader that finds its own session there, or the
+  // role whose topic carried the frame, was sent the answer because the answer named it. A
+  // reader built before the field strips it, as this object strips every key it does not declare.
+  named_targets: z.array(z.string()).optional(),
   restored: askEventPayloadFields.restored,
   anchor: z
     .object({
@@ -414,10 +425,6 @@ export const AskEventPayloadSchema = z.intersection(
   })
 );
 
-/**
- * What a reader of the bus makes of an `ask.edited` payload: the ask fields above plus the
- * rewording, with `urgency` an open string for the same reason `kind` is one.
- */
 export const AskEditEventPayloadSchema = z.object({
   ...inboundAskEventPayloadFields,
   multiple: askFields.multiple,
@@ -451,8 +458,6 @@ export const WrittenAskFollowerEventPayloadSchema = z
 
 export type AskFollowerEventPayload = z.output<typeof WrittenAskFollowerEventPayloadSchema>;
 
-/** What a reader of the bus makes of an `ask.follower_added` or `ask.follower_removed` payload:
- *  every field optional, and the writer read as a frame may carry it. */
 export const AskFollowerEventPayloadSchema = z.object({
   ask_id: askFollowerEventPayloadFields.ask_id.optional(),
   session_id: askFollowerEventPayloadFields.session_id.optional(),
