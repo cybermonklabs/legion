@@ -121,6 +121,8 @@ func TestAConnectionOfABuildThatHoldsNoCommitNamesNoBuild(t *testing.T) {
 // without the suffix. A name that holds another word, the client's own or one after the build,
 // and a build that is not legion@ and a whole commit id, read as no client's name.
 func TestClientNameReadsBackTheNameConnectionNameWasGiven(t *testing.T) {
+	// Not parallel: it swaps connectionBuild, the package variable every connection's name is
+	// built from.
 	const build = "legion@0123456789abcdef0123456789abcdef01234567"
 	const name = "dispatch-intake/delivery-events/GenNowA1b2C3d4E5f6G7h8"
 	previous := connectionBuild
