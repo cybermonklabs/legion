@@ -26,8 +26,9 @@ package api
 // (withoutCloseWait), which follows the contract the caller states, else its pod's highest. No
 // member of it is an enumerated field: no plugin code reads one (`LEGION_ANSWER_READS`), so each
 // reader takes every member as optional and each word as a string. An issue in verifying reads
-// `why.state` `waiting`, whose sentence names the first thing its close waits for; the word is
-// older than the floor, so no value moves.
+// `why.state` `waiting`, whose sentence names the first thing its close waits for; the four words
+// of `why.state` arrived with the field (whyAndLineFieldsContract), and a caller below that
+// contract is served no `why`, so no value moves.
 // The change ships no store migration: the issues' wait columns are the done-by-checks release's
 // `20261130081101_done_by_checks`'s, which moves the daemon's own record and is no part of this
 // number.

@@ -52,9 +52,10 @@ const (
 	Held      Phase = "held"
 )
 
-// All is every phase the daemon writes, in the transition table's order. Step is none of them yet:
-// no issue stands at it until the store takes the phase (its check of an issue's phase) and a plan
-// may name a role the deployment defines.
+// All is every phase the store takes (its check of an issue's phase, issues_phase_check) and the
+// wire serves, in the transition table's order. Step is the one phase of this package outside it:
+// no issue stands at it until the store takes the phase and a plan may name a role the deployment
+// defines.
 var All = []Phase{
 	Admitted, AwaitingPerson, AwaitingChildren, Planning, Implementing, Testing, Reviewing, Accepting, Retro, Merging,
 	Verifying, Done, Held,
@@ -211,16 +212,16 @@ func Handoff(p Phase) (word string, writer claim.Role, ok bool) {
 // RoleFor is the role that works a phase: the one a transition starts, and the one whose handoff
 // record the `legion` tool's `handoff_complete` reads for a phase with a handoff (Handoff, whose
 // writer a test holds to this; packages/pi-shared/src/handoff-record.ts). A phase no role works —
-// awaiting_person, awaiting_children, done, held — has none, and neither has step, whose role is
-// the one the issue's plan names rather than one of the phase's. Admitted and accepting are the
-// architect's, and neither phase starts a worker. On a root both are its own architect's. On a
+// awaiting_person, awaiting_children, verifying, done, held — has none, and neither has step, whose
+// role is the one the issue's plan names rather than one of the phase's. Admitted and accepting are
+// the architect's, and neither phase starts a worker. On a root both are its own architect's. On a
 // child both are the architect that owns it: its own while that claim holds its role, else the one
 // above. At admitted that is the one above, since the child's own architect has not started yet or
 // a leave suspended or retired it, unless a person set the child back to todo while it ran or was
-// held: that re-entry starts and stops nothing, so a child's own architect that held its role
-// still holds it (workflow's ReenterChild). Every site that starts, resumes or reports a phase's
-// worker skips the architect, so it skips both phases (workflow's start, admit's
-// startMidPhaseMembers, workflow's booted and Stranded).
+// held: that re-entry starts and stops nothing, so a child's own architect that held its role still
+// holds it (workflow's ReenterChild). Every site that starts, resumes or reports a phase's worker
+// skips the architect, so it skips both phases (workflow's start, admit's startMidPhaseMembers,
+// workflow's booted and Stranded).
 //
 // It stands in this package, with the phase vocabulary it reads, rather than in internal/workflow,
 // which starts the roles: the state projection names the role each issue's entry numbers are of

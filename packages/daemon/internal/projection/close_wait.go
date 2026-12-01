@@ -39,8 +39,6 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 		at := since.UTC()
 		view.Since = &at
 	}
-	// A defect's id is served as the decimal string of the number the stored wait holds
-	// (record.WaitReason.ID).
 	if n := len(stored.Defects); n > 0 {
 		view.Defects = make([]api.CloseWaitDefectView, n)
 		for i, defect := range stored.Defects {
