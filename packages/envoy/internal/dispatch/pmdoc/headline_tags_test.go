@@ -343,6 +343,42 @@ func TestACutLinkWhoseDestinationIsATagKeepsItsWords(t *testing.T) {
 	balanced(t, "read [the docs](<a.md>", "read the docs")
 }
 
+// A link's syntax inside a code span is code: CommonMark reads a code span before a link that
+// starts inside it (0.31, section 6.1), so the cut's link mend leaves the span, and each tag it
+// holds, byte for byte. Each fragment below holds no link outside its code span, so it is balanced
+// as it stands. The first two hold a comment the text-search parser reads inside the span, which
+// ts_headline wrote as a space and SearchSnippet set back, so a mend there would change a tag's
+// text; the last three hold the same link shapes in a span that holds no tag.
+func TestACutLinkMendLeavesACodeSpanByteForByte(t *testing.T) {
+	t.Parallel()
+	for _, fragment := range []string{
+		// An open link's text inside the span: a `[` with no `]` after it.
+		"fifteen alpha zqai `x <!-- [draft --> y` kept beta",
+		// A closed link's tail inside the span: `](b)`, at the fragment's start.
+		"`<!-- a](b) -->` alpha zqai kept beta",
+		"fifteen alpha zqai `arr[0` kept beta",
+		"`a](b)` alpha zqai kept beta",
+		// An open link's destination inside the span, at the fragment's end.
+		"alpha zqai kept `[x](y`",
+	} {
+		balanced(t, fragment, fragment)
+	}
+	// The first shape through SearchSnippet: PostgreSQL 18.7 answers this headline for zqai with
+	// headlineOptions, the comment a space, and the snippet must hold the comment as the body does.
+	source := "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen " +
+		"alpha zqai `x <!-- [draft --> y` kept beta gamma sixteen seventeen eighteen nineteen twenty " +
+		"twentyone twentytwo twentythree twentyfour twentyfive"
+	headline := "seven eight nine ten eleven twelve thirteen fourteen fifteen alpha " + snippetStart + "zqai" +
+		snippetStop + " `x   y` kept beta gamma sixteen seventeen eighteen nineteen twenty twentyone " +
+		"twentytwo twentythree"
+	want := "seven eight nine ten eleven twelve thirteen fourteen fifteen alpha " + snippetStart + "zqai" +
+		snippetStop + " `x <!-- [draft --> y` kept beta gamma sixteen seventeen eighteen nineteen twenty " +
+		"twentyone twentytwo twentythree"
+	if got := SearchSnippet(headline, source, snippetStart, snippetStop); got != want {
+		t.Errorf("SearchSnippet(%q, %q) = %q, want %q", headline, source, got, want)
+	}
+}
+
 // readsHTML checks that the snippet's display read holds tags, in order, as its HTML nodes, which
 // is how it keeps a tag of the source outside code.
 func readsHTML(tags ...string) func(*testing.T, string) {
