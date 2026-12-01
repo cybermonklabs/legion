@@ -102,17 +102,11 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 		if err != nil || issue == nil {
 			return err
 		}
-		place := &ownerPlace{issue: *issue, treeGeneration: issue.Generation, task: record.PlanTask{Task: plan.DefaultTask}}
-		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-			root, err := s.records.Issue(ctx, tx, issue.Tree)
-			if err != nil {
-				return err
-			}
-			if root == nil {
-				return fmt.Errorf("the tree root %s of %s is not recorded", issue.Tree, issue.Key)
-			}
-			place.treeGeneration = root.Generation
+		root, err := s.treeRootOf(ctx, tx, *issue)
+		if err != nil {
+			return err
 		}
+		place := &ownerPlace{issue: *issue, treeGeneration: root.Generation, task: record.PlanTask{Task: plan.DefaultTask}}
 		stored, err := s.records.Plan(ctx, tx, key, issue.Generation)
 		if err != nil {
 			return err
@@ -215,7 +209,7 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 			"run is %d, and it names the run of the step by its count of starts, as the step's owner-step notice names it, 0 or more; nothing was recorded", run))
 		return
 	}
-	// An empty commit, which the request's plain string cannot tell from none, is none here.
+	// commit decodes as a plain string, which cannot tell an empty commit from none.
 	if req.Commit != "" {
 		if _, ok := s.namedCommit(w, r, &req.Commit); !ok {
 			return

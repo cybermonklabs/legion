@@ -222,14 +222,6 @@ const OWNER_REVIEW_PHASES: Readonly<Partial<Record<LegionPhase, true>>> = {
   accepting: true,
 };
 
-/** The phases, beside the review ones, whose step writes a handoff record, so that its report names
- * that record's commit and takes none of the agent's. */
-const HANDOFF_RECORD_PHASES: Readonly<Partial<Record<LegionPhase, true>>> = {
-  planning: true,
-  implementing: true,
-  testing: true,
-};
-
 /** The task and the run `complete_step`'s agent gives, each checked; a field it does not give is
  * left out, for the step's owner-step notice to name. */
 function completeStepRun(parameters: Readonly<Record<string, unknown>>): {
@@ -1791,12 +1783,14 @@ export function createLegionTool(deps: {
                 return role === undefined ? {} : handoffReport.standing();
               }
               if (commit !== undefined) {
-                // Refused here only where the owner's step stands at a phase that writes a handoff
-                // record, whose report names that record's commit; anywhere else the daemon answers
-                // the report, naming where the task stands when no step of the owner's runs.
-                if (role !== undefined && HANDOFF_RECORD_PHASES[phase] === true) {
+                // A step of the owner's place here, its retro among them, reports the commit
+                // handoff_complete would report there (the head its handoff record names, or the
+                // commit the workspace stands on), so a commit the agent names is refused; where no
+                // place of the owner's stands, the daemon answers the report, naming where the
+                // task stands.
+                if (role !== undefined) {
                   throw new Error(
-                    `complete_step of a step of the phase ${phase} reports the commit its handoff record and the workspace name, as handoff_complete does, and takes none of yours: send it again without commit. Nothing was sent`
+                    `complete_step of a step of the phase ${phase} reports the commit handoff_complete would report there, the head its handoff record names or the commit the workspace stands on, and takes none of yours: send it again without commit. Nothing was sent`
                   );
                 }
                 return { commit };

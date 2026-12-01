@@ -91,14 +91,9 @@ func (s *server) handoffPosition(ctx context.Context, key string) (completionPos
 		if err != nil || issue == nil {
 			return err
 		}
-		root := issue
-		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-			if root, err = s.records.Issue(ctx, tx, issue.Tree); err != nil {
-				return err
-			}
-			if root == nil {
-				return fmt.Errorf("the tree root %s of %s is not recorded", issue.Tree, issue.Key)
-			}
+		root, err := s.treeRootOf(ctx, tx, *issue)
+		if err != nil {
+			return err
 		}
 		rows, err := s.records.Phases(ctx, tx, key)
 		if err != nil {
@@ -136,4 +131,22 @@ func (s *server) handoffPosition(ctx context.Context, key string) (completionPos
 		return nil
 	})
 	return position, err
+}
+
+// treeRootOf is the root of issue's tree as tx reads it: issue itself where it is its tree's root,
+// else the recorded root, an error where none is recorded. Every key that names a tree's
+// generation reads the root this way: a worker's completion's (handoffPosition) and the owner's
+// report's (readOwnerPlace).
+func (s *server) treeRootOf(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Issue, error) {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return issue, nil
+	}
+	root, err := s.records.Issue(ctx, tx, issue.Tree)
+	if err != nil {
+		return record.Issue{}, err
+	}
+	if root == nil {
+		return record.Issue{}, fmt.Errorf("the tree root %s of %s is not recorded", issue.Tree, issue.Key)
+	}
+	return *root, nil
 }

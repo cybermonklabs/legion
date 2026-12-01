@@ -4549,11 +4549,14 @@ test("complete_step posts the owner's report naming the run its owner-step named
 });
 
 // A commit the owner names on a report of a step that no owner-step notice of this session names
-// goes to the daemon wherever the issue's record shows no step of the owner's at a phase that
-// writes a handoff record: at held the daemon answers that the step does not run, naming where the
-// task stands, and the tool gives that answer; at implementing, the implementer's file-backed
-// phase, the tool refuses the commit itself and sends nothing.
-test("complete_step leaves a named commit to the daemon where no file-backed step of the owner's stands", async () => {
+// goes to the daemon only where the issue's record shows no place of the owner's: at held the
+// daemon answers that the step does not run, naming where the task stands, and the tool gives that
+// answer. At a place of the owner's outside the review phases and `step`, whose report names the
+// commit its handoff record and the workspace name, the tool refuses the commit itself and sends
+// nothing: at implementing, the implementer's file-backed phase, and at the retro, which the owner
+// does as the implementer. The control: a tool that refuses the commit only at the phases that
+// write a handoff record sends the retro's.
+test("complete_step sends a named commit only where no place of the owner's stands", async () => {
   const architect = claimSession("architect");
   const notRunning = new LegionDaemonApiError(
     "POST",
@@ -4636,4 +4639,18 @@ test("complete_step leaves a named commit to the daemon where no file-backed ste
     { type: "text", text: expect.stringContaining("takes none of yours") },
   ]);
   expect(implementing.calls.some(([route]) => route === "completeStep")).toBeFalse();
+
+  const retro = toolOn("retro");
+  const retroRefused = await retro.tool.execute(
+    "",
+    { ...report, step: 0, plan_rating: 4, plan_reason: "Fit." },
+    undefined,
+    undefined,
+    contextShown([])
+  );
+  expect(retroRefused.isError).toBe(true);
+  expect(retroRefused.content).toEqual([
+    { type: "text", text: expect.stringContaining("takes none of yours") },
+  ]);
+  expect(retro.calls.some(([route]) => route === "completeStep")).toBeFalse();
 });

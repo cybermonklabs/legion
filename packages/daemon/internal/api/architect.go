@@ -347,51 +347,44 @@ func requestFactID(route string) string {
 // applyFact applies one fact of a fact route and answers the empty object every fact route
 // answers (AnswerEmptyObject), or the refusal the workflow committed.
 func (s *server) applyFact(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact, response any) {
-	if s.factTaken(w, r, eventID, fact) {
+	if _, taken := s.factTaken(w, r, eventID, fact); taken {
 		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, response)
 	}
 }
 
-// factTaken applies one fact of a fact route and says whether the workflow took it, or writes the
-// failure of the apply or the refusal the workflow committed and answers false. A route whose
-// answer is not the empty object, register_plan's (AnswerPlanRegister), reads what it answers once
-// the fact is taken and writes that itself.
-func (s *server) factTaken(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact) bool {
+// factTaken applies one fact of a fact route under eventID and answers what the workflow made of
+// it and whether it took it, or writes the failure of the apply or the refusal the workflow
+// committed and answers false. A fact whose key the workflow took already answers true with
+// intake.Result.Duplicate set: it changed nothing. A route whose answer is not the empty object,
+// register_plan's (AnswerPlanRegister), reads what it answers once the fact is taken and writes
+// that itself.
+func (s *server) factTaken(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact) (intake.Result, bool) {
 	if s.pool == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
-		return false
+		return intake.Result{}, false
 	}
 	result, err := s.apply(r.Context(), "api", eventID, fact)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact")
-		return false
+		return intake.Result{}, false
 	}
 	if result.Refusal != nil {
 		s.writeRefusal(w, r, result.Refusal)
-		return false
+		return intake.Result{}, false
 	}
-	return true
+	return result, true
 }
 
-// reportTaken applies one report fact of a completion route under eventID and says whether the
-// workflow took it, or writes why not and answers false: FACT_APPLY_FAILED for a failed apply, 409
-// HANDOFF_ALREADY_RECORDED naming what for a report whose key the workflow took already, which
-// changes nothing, and the refusal the workflow committed.
+// reportTaken is factTaken for one report fact of a completion route, but for a report whose key
+// the workflow took already, which it answers 409 HANDOFF_ALREADY_RECORDED naming what, so the
+// agent learns its repeat changed nothing.
 func (s *server) reportTaken(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact, what string) bool {
-	result, err := s.apply(r.Context(), "api", eventID, fact)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact")
-		return false
-	}
-	if result.Duplicate {
+	result, taken := s.factTaken(w, r, eventID, fact)
+	if taken && result.Duplicate {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", what+" was already received; this call changed nothing")
 		return false
 	}
-	if result.Refusal != nil {
-		s.writeRefusal(w, r, result.Refusal)
-		return false
-	}
-	return true
+	return taken
 }
 
 func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
@@ -1626,8 +1619,7 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 // shape than GitHub's spelling of a head, 40 lower-case hexadecimal characters (reviewround.IsHead),
 // the empty string among them, is refused 400 INVALID_COMMIT, recording nothing, and namedCommit
 // answers false: the workflow holds the commit to the heads the record's merge forwards name, and a
-// commit spelled otherwise names none. complete_step decodes its commit as a plain string, so it
-// reads an empty commit as none and passes namedCommit only a commit it names.
+// commit spelled otherwise names none.
 func (s *server) namedCommit(w http.ResponseWriter, r *http.Request, commit *string) (string, bool) {
 	if commit == nil {
 		return "", true
