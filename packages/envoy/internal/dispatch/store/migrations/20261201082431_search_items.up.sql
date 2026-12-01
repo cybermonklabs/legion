@@ -17,11 +17,13 @@
 -- text or never - its project, its issue (an issue's own key; none for a project document, or for
 -- a comment or an ask on one), its author, the time searchRowFilters reads as the item's written
 -- time, and the node refs.VisibleEnd reads for it, a document's by its ref_key - and its text,
--- that text's vector, and its name. The text and the vector come from the functions that make the
--- kind's search column today (search_text, search_document_text, search_vector,
--- issue_search_vector; an issue's, a comment's, an ask's and a message's vector is a copy of the
--- item's own search column), so a match on this table is a match today's arm makes, and a text
--- whose vector would pass Postgres's 1 MB limit gets the bounded vector 0087 gives it. The name
+-- its vector, and its name. The text comes from the functions that make the kind's search column
+-- today (search_text, search_document_text). The vector is the one today's arm of the kind
+-- matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's
+-- own search column, and a document's is its document_search vector, the whole vector of its
+-- latest version's markdown, so a document's name and slug are in its text and its name and not
+-- in its vector. So a match on this table is a match today's arm makes, and an item whose vector
+-- would pass Postgres's 1 MB limit holds the bounded vector 0087 gave its search column. The name
 -- is an issue's key and title, or a document's name and slug, in the words
 -- store.SearchNameWords makes of them, and empty for the other three kinds.
 --

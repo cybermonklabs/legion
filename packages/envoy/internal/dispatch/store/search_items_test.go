@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The actors the fixtures below write as.
@@ -487,7 +489,7 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 	seedSearchItemsToWalk(t, store)
 	searchItemsFillBatchOf(t, 2)
 
-	if _, finished, err := store.fillSearchItemsBatch(ctx); err != nil || finished {
+	if _, finished, _, err := store.fillSearchItemsBatch(ctx, searchItemsFillBatchSize); err != nil || finished {
 		t.Fatalf("the first batch = finished %v, %v; want a batch that leaves the pass running", finished, err)
 	}
 	kind, id, done, completed := searchItemsFillRecord(t, store)
@@ -507,7 +509,7 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 		if batch == 50 {
 			t.Fatal("50 batches of two never reached the comment kind: the fill is not moving past its cursor")
 		}
-		if _, finished, err := store.fillSearchItemsBatch(ctx); err != nil || finished {
+		if _, finished, _, err := store.fillSearchItemsBatch(ctx, searchItemsFillBatchSize); err != nil || finished {
 			t.Fatalf("batch %d = finished %v, %v; want a pass still running", batch+2, finished, err)
 		}
 		kind, id, done, completed = searchItemsFillRecord(t, store)
@@ -544,7 +546,7 @@ func TestSearchTableFillKeepsWritesDuringTheFill(t *testing.T) {
 	f := seedSearchItemsToWalk(t, store)
 	searchItemsFillBatchOf(t, 2)
 
-	if _, _, err := store.fillSearchItemsBatch(ctx); err != nil {
+	if _, _, _, err := store.fillSearchItemsBatch(ctx, searchItemsFillBatchSize); err != nil {
 		t.Fatalf("the first batch: %v", err)
 	}
 	if kind, id, _, _ := searchItemsFillRecord(t, store); kind != "issue" || id != "SRCH-2" {
@@ -576,6 +578,106 @@ func TestSearchTableFillKeepsWritesDuringTheFill(t *testing.T) {
 		if !strings.Contains(stored[key][searchItemText], text) {
 			t.Errorf("%s %s holds the text %.200q, want its newest, holding %q", key.kind, key.id, stored[key][searchItemText], text)
 		}
+	}
+}
+
+// The fill sizes each batch by how long the batch before it held the search items lock
+// (nextSearchItemsFillBatch): a batch past SearchItemsFillBatchTarget halves the next, down to
+// one item, a batch under half the target doubles it, up to the pass's most, and a batch in
+// between leaves it as it was. So a run of slow batches, such as documents of hundreds of KB,
+// brings a pass from SearchItemsFillBatch down to one item a batch and no lower, a run of fast
+// ones brings it back to SearchItemsFillBatch and no higher, and a pass whose most a test set to
+// two (searchItemsFillBatchOf) stays within two.
+//
+// Negative control: a rule that never doubles stays at one item after the slow run, and fails the
+// fast run; a rule that halves with no floor reaches zero, a batch that reads nothing and never
+// moves the cursor, and fails the slow run. Seen failing both.
+func TestSearchTableFillSizesItsBatchesByTheirTime(t *testing.T) {
+	t.Parallel()
+	slow := SearchItemsFillBatchTarget + time.Millisecond
+	fast := SearchItemsFillBatchTarget/2 - time.Millisecond
+	for _, row := range []struct {
+		name       string
+		from, most int
+		held       time.Duration
+		want       []int
+	}{
+		{"slow batches from the most", SearchItemsFillBatch, SearchItemsFillBatch, slow, []int{100, 50, 25, 12, 6, 3, 1, 1}},
+		{"fast batches from one", 1, SearchItemsFillBatch, fast, []int{2, 4, 8, 16, 32, 64, 128, 200, 200}},
+		{"batches that hold the lock for the target", 50, SearchItemsFillBatch, SearchItemsFillBatchTarget, []int{50, 50}},
+		{"batches that hold the lock for half the target", 50, SearchItemsFillBatch, SearchItemsFillBatchTarget / 2, []int{50, 50}},
+		{"fast batches under a most of two", 1, 2, fast, []int{2, 2}},
+		{"slow batches under a most of two", 2, 2, slow, []int{1, 1}},
+	} {
+		size := row.from
+		sizes := make([]int, 0, len(row.want))
+		for range row.want {
+			size = nextSearchItemsFillBatch(size, row.most, row.held)
+			sizes = append(sizes, size)
+		}
+		if fmt.Sprint(sizes) != fmt.Sprint(row.want) {
+			t.Errorf("%s: from %d, batches that held the lock for %s are sized %v, want %v", row.name, row.from, row.held, sizes, row.want)
+		}
+	}
+}
+
+// A fill batch answers how long it held the search items lock, from the moment it had it to its
+// commit, so a batch made slow under the lock makes the next one smaller. Here another
+// transaction holds the cursor's row, which the batch reads `for update` once it holds the
+// shared lock, for longer than SearchItemsFillBatchTarget after the batch is seen waiting on it:
+// the batch answers a time past the target, and the size it leaves the pass is half of
+// SearchItemsFillBatch.
+//
+// Negative control: a batch timed from after its read of the cursor, rather than from the moment
+// it had the lock, answers a time short of the target; seen failing so.
+func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	seedSearchItems(t, store)
+	restartSearchItemsFill(t, store)
+
+	holder, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the cursor's row: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	var holderPID int
+	if err := holder.QueryRow(ctx, `select pg_backend_pid() from search_items_fill for update`).Scan(&holderPID); err != nil {
+		t.Fatalf("hold the cursor's row: %v", err)
+	}
+	type batch struct {
+		held time.Duration
+		err  error
+	}
+	ran := make(chan batch, 1)
+	go func() {
+		_, _, held, err := store.fillSearchItemsBatch(ctx, SearchItemsFillBatch)
+		ran <- batch{held, err}
+	}()
+	testwait.Until(t, "the fill batch to wait on the cursor's row", func() (bool, bool) {
+		var waiting bool
+		if err := store.Pool.QueryRow(ctx, `
+			select exists (select 1 from pg_stat_activity
+			                where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))`,
+			holderPID).Scan(&waiting); err != nil {
+			t.Fatalf("read whether the fill batch waits on the cursor's row: %v", err)
+		}
+		return waiting, waiting
+	})
+	time.Sleep(SearchItemsFillBatchTarget + 50*time.Millisecond)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("let the cursor's row go: %v", err)
+	}
+	got := testwait.Receive(t, "the fill batch to commit", ran)
+	if got.err != nil {
+		t.Fatalf("the fill batch: %v", got.err)
+	}
+	if got.held <= SearchItemsFillBatchTarget {
+		t.Fatalf("the batch answers that it held the lock for %s, after it waited under it for more than %s", got.held, SearchItemsFillBatchTarget)
+	}
+	if next := nextSearchItemsFillBatch(SearchItemsFillBatch, SearchItemsFillBatch, got.held); next != SearchItemsFillBatch/2 {
+		t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want %d", SearchItemsFillBatch, got.held, next, SearchItemsFillBatch/2)
 	}
 }
 
@@ -700,17 +802,20 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 	}
 }
 
-// The table reads each item's text as today's keyword vector of its kind reads it. For an issue,
-// a comment, an ask with options and an answer, and a message, a row's vector is the item's own
-// search column. A document's holds every lexeme of its document_search vector and every lexeme
-// of its name and slug. Each text is the design's expression, which keeps an ask block out of a
+// The table reads each item's text as today's keyword vector of its kind reads it, and each
+// item's vector as the vector today's arm of its kind matches. For an issue, a comment, an ask
+// with options and an answer, and a message, a row's vector is the item's own search column; a
+// document's is its document_search vector as it stands, and its text begins with its name and
+// slug, which are in its text and its name and not in its vector, as they are not in the vector
+// today's arm matches. Each text is the design's expression, which keeps an ask block out of a
 // document's text and puts search_text's space into a run of 17 underscore-joined segments. And a
 // comment whose vector would pass Postgres's 1 MB limit is written with the bounded vector
 // search_vector makes: its write and the worker's drain of it do not fail.
 //
 // Negative control: to_tsvector of that comment's body alone raises 54000, which is asserted
-// below, so the text does pass the limit. A document vector made of the markdown alone, without
-// the name and slug, fails the name's lexemes; seen failing so.
+// below, so the text does pass the limit. A document vector made of the name and slug beside the
+// markdown (search_vector of the two, f0d48601's source) fails the document_search equality; seen
+// failing so.
 func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -758,22 +863,21 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	}
 
 	for _, document := range []string{f.spec, f.projectDocument} {
-		var missedDocument, missedName, nameLexemes int
+		var whole, named bool
 		if err := store.Pool.QueryRow(ctx, `
-			select cardinality(array(select unnest(tsvector_to_array(d.search))
-			                         except select unnest(tsvector_to_array(s.search)))),
-			       cardinality(array(select unnest(tsvector_to_array(to_tsvector('english', search_text(a.name) || ' ' || search_text(a.slug))))
-			                         except select unnest(tsvector_to_array(s.search)))),
-			       cardinality(tsvector_to_array(to_tsvector('english', search_text(a.name) || ' ' || search_text(a.slug))))
+			select s.search = d.search,
+			       starts_with(s.text, search_text(a.name) || ' ' || search_text(a.slug) || E'\n')
 			  from search_items s
 			  join document_search d on d.artifact_id::text = s.id
 			  join artifacts a on a.id = d.artifact_id
-			 where s.kind = 'document' and s.id = $1`, document).Scan(&missedDocument, &missedName, &nameLexemes); err != nil {
+			 where s.kind = 'document' and s.id = $1`, document).Scan(&whole, &named); err != nil {
 			t.Fatalf("compare document %s's vector: %v", document, err)
 		}
-		if missedDocument != 0 || missedName != 0 || nameLexemes == 0 {
-			t.Errorf("document %s's vector misses %d lexemes of its document_search vector and %d of the %d of its name and slug, want none",
-				document, missedDocument, missedName, nameLexemes)
+		if !whole {
+			t.Errorf("document %s's vector is not its document_search vector", document)
+		}
+		if !named {
+			t.Errorf("document %s's text does not begin with its name and slug", document)
 		}
 	}
 

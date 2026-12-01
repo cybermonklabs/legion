@@ -29,9 +29,12 @@ func DistinctWords(n int, paragraph string) string {
 // ExpectedItemsQuery is the row of every item today's five keyword arms search, as INFRA-7142's
 // design gives search_items' columns, read from the live tables, in the columns kind, id,
 // project_key, issue_key, author (as text), written_at, node_kind, node_id, first and second (the
-// two parts the name is made of, which the test makes the name of), text and search (as text). It
-// is written apart from the store's own read (store.searchItemSources) so that the two do not
-// share a mistake: an issue's spec by its own join of the primary document's latest version, a
+// two parts the name is made of, which the test makes the name of), text and search (as text).
+// Each search is the vector today's arm of the kind matches: the item's own search column, and
+// for a document the search column of its latest version with markdown, which document_search
+// holds a copy of; a document's name and slug are in its text and not in its vector. It is
+// written apart from the store's own read (store.searchItemSources) so that the two do not share
+// a mistake: an issue's spec by its own join of the primary document's latest version, a
 // document's latest version with markdown by a lateral over artifact_versions rather than through
 // document_search, a project by scalar reads rather than joins.
 const ExpectedItemsQuery = `
@@ -48,10 +51,10 @@ const ExpectedItemsQuery = `
 	select 'document', a.id::text, a.project_key, a.issue_key, a.created_by::text, latest.created_at, 'artifact', a.ref_key,
 	       a.name, a.slug,
 	       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(latest.markdown),
-	       search_vector(search_text(a.name) || ' ' || search_text(a.slug), search_document_text(latest.markdown))::text
+	       coalesce(latest.search, ''::tsvector)::text
 	  from artifacts a
 	  cross join lateral (
-	    select v.created_at, v.markdown from artifact_versions v
+	    select v.created_at, v.markdown, v.search from artifact_versions v
 	     where v.artifact_id = a.id and v.markdown is not null
 	     order by v.number desc limit 1) latest
 	 where a.kind = 'doc' and a.project_key is not null

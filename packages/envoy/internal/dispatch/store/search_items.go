@@ -129,12 +129,16 @@ type searchItemSource struct {
 }
 
 // searchItemSources are the five kinds in the order the fill walks them. Each one's from and
-// where are its arm's (api/search.go searchKeywordLegsIn, searchDocumentKeywordLegIn), and each
-// text and vector the functions that make the kind's search column today: an issue's, a
-// comment's, an ask's and a message's vector is a copy of that column, and a document's is
-// search_vector of its name and slug before the markdown document_search holds the vector of,
-// so the name and the slug match too. A strict function is never handed a null: a null spec is
-// the empty spec, a null markdown the empty markdown, and a null vector the empty vector.
+// where are its arm's (api/search.go searchKeywordLegsIn, searchDocumentKeywordLegIn), each text
+// the functions that make the kind's search column today, and each vector the vector today's arm
+// of the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is
+// the item's own search column, and a document's is its document_search vector, the whole vector
+// of its latest version's markdown. A document's name and slug are in its text and its name, and
+// not in its vector, as they are not in the vector today's arm matches: a vector of the two
+// beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
+// search_vector would then keep only the markdown's first half. A strict function is never handed
+// a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
+// the empty vector.
 var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
@@ -150,22 +154,15 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 	},
 	{
 		kind: "document",
-		// t computes the name and slug's text and the markdown's once, for both the text and the
-		// vector; `offset 0` keeps the planner from folding the subquery into the select list,
-		// which would make each function twice again.
 		selected: `
 		select 'document', a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       t.head || E'\n' || t.body,
-		       search_vector(t.head, t.body)::text
+		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(v.markdown, '')),
+		       coalesce(d.search, ''::tsvector)::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
 		  join document_search d on d.artifact_id = a.id
-		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number
-		  cross join lateral (
-		    select search_text(a.name) || ' ' || search_text(a.slug) as head,
-		           search_document_text(coalesce(v.markdown, '')) as body
-		    offset 0) t`,
+		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
 		filter: `a.kind = 'doc'`,
 		key:    "a.id", keyType: "uuid",
 		nameParts: SearchNameOfDocument,
@@ -484,22 +481,57 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 // dump taken before 20261201082431, and waiting brings neither back.
 var ErrSearchItemsFillGone = errors.New("the search items fill has no progress row to read")
 
-// SearchItemsFillBatch is how many items one transaction of FillSearchItems reads and writes.
+// SearchItemsFillBatch is the most items one transaction of FillSearchItems reads and writes. A
+// pass starts at it, and its batches read fewer while they run past SearchItemsFillBatchTarget
+// (nextSearchItemsFillBatch).
 //
 // What a batch costs a person is nothing: it reads the live tables and takes no lock of theirs,
 // and the rows it writes are search_items' alone, which no person's write touches. What it costs
-// is the worker's latency. The two hold one lock (lockSearchItemsQuery), so a write's queue row
-// waits behind the fill batch that holds it, and RT2 gives the whole of a write's way to the
-// table two seconds at p95. The heaviest kind is the document, whose vector the batch makes again
-// from its markdown, as each version write does, so the size is set by documents: 200 is the
-// batch EmbeddingProjectKeyBatch settled on for a pass of the same shape, small enough that the
-// worker waits for one batch rather than for a stretch of the pass, while each batch's fixed
-// costs - its commit, the `for update` of the cursor, one descent of the kind's primary key - are
-// paid once for 200 items. It is a bound and not a measured optimum for this table.
+// is the worker's latency, which SearchItemsFillBatchTarget bounds. 200 is the batch
+// EmbeddingProjectKeyBatch settled on for a pass of the same shape, small enough that the worker
+// waits for one batch rather than for a stretch of the pass, while each batch's fixed costs - its
+// commit, the `for update` of the cursor, one descent of the kind's primary key - are paid once
+// for 200 items. It is a bound and not a measured optimum for this table.
 const SearchItemsFillBatch = 200
 
-// searchItemsFillBatchSize is SearchItemsFillBatch, a variable only so a test can walk a few
-// items in several batches (TestSearchTableFillResumesFromItsKey).
+// SearchItemsFillBatchTarget is how long one batch of the fill may hold the search items lock
+// before the next batch reads fewer items (nextSearchItemsFillBatch).
+//
+// Why a time and not a count. The worker and the fill take one lock (lockSearchItemsQuery), so a
+// worker batch that comes while a fill batch holds it waits for that batch's commit: the fill
+// batch's length is added to the way to the table of every write whose queue row that worker
+// batch takes. RT2 gives that way, from a person's commit to the item's row, two seconds at p95,
+// and the worker's one-second tick takes up to half of it before any batch runs. How long a batch
+// holds the lock is set by the size of its items, not by their count - a document's text is its
+// whole markdown, read and normalized again - and a count that is short for issues and comments
+// is long for documents of hundreds of KB: over a seeded database whose documents run to that
+// size, the tester's run at f0d48601, whose fill read 200 items in every batch, read the writes'
+// p95 at 1.949 s while the fill ran. 250 ms, an eighth of the two seconds, leaves the tick, the
+// worker's own batch and the one fill batch it can wait behind well inside them, and is still
+// long beside the fixed costs each batch pays, which a shorter target would pay for fewer items.
+const SearchItemsFillBatchTarget = 250 * time.Millisecond
+
+// nextSearchItemsFillBatch is how many items the fill's next batch reads, after a batch that
+// read up to size items held the lock for held, in a pass whose batches read at most most: half
+// of size, and never fewer than one, where the batch held the lock past
+// SearchItemsFillBatchTarget; twice it, and never more than most, where it held it for under
+// half of that target; and size again in between. A long batch halves the next at once, since
+// the worker waits behind each one; a short one doubles it, so a pass past a run of large
+// documents is back at most within a few batches; and the band between the two keeps a size
+// whose batches run near the target from swinging at every batch. The size is the running
+// pass's own: FillSearchItems stores none, and a pass that resumes starts at most again.
+func nextSearchItemsFillBatch(size, most int, held time.Duration) int {
+	switch {
+	case held > SearchItemsFillBatchTarget:
+		return max(size/2, 1)
+	case held < SearchItemsFillBatchTarget/2:
+		return min(size*2, most)
+	}
+	return size
+}
+
+// searchItemsFillBatchSize is SearchItemsFillBatch, the most a batch of a pass reads, a variable
+// only so a test can walk a few items in several batches (TestSearchTableFillResumesFromItsKey).
 var searchItemsFillBatchSize = SearchItemsFillBatch
 
 // searchItemsFillProgressEvery is how often a running fill says where it has got to: often
@@ -534,13 +566,15 @@ func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 //
 // A pass already finished costs one row: the record 20261201082431 creates says so, and this
 // reads nothing else. Otherwise it loops, each iteration one short transaction
-// (fillSearchItemsBatch), so the worker waits for one batch at most. A process that stops
-// mid-pass leaves the cursor at its last committed batch, and the next pass resumes from it.
+// (fillSearchItemsBatch), so the worker waits for one batch at most. Each batch reads up to the
+// size the last one's time left (nextSearchItemsFillBatch), from searchItemsFillBatchSize at the
+// pass's start. A process that stops mid-pass leaves the cursor at its last committed batch, and
+// the next pass resumes from it, at searchItemsFillBatchSize again.
 //
 // What it logs, in the shape FillEmbeddingProjectKeys logs: one line that it began and the cursor
 // it begins from, one every searchItemsFillProgressEvery while it runs with the rows and batches
-// so far, and one that it finished with the rows, the batches and how long it took; a pass with
-// nothing to do says so in the one line it costs.
+// so far and the size of the next batch, and one that it finished with the rows, the batches and
+// how long it took; a pass with nothing to do says so in the one line it costs.
 func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 	var fromKind, fromID string
 	var done bool
@@ -552,12 +586,14 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 		slog.Info(searchItemsFillNothingLine)
 		return 0, nil
 	}
+	most := searchItemsFillBatchSize
+	size := most
 	started := time.Now()
-	slog.Info(searchItemsFillBeganLine, "from_kind", fromKind, "from_id", fromID, "batch", searchItemsFillBatchSize)
+	slog.Info(searchItemsFillBeganLine, "from_kind", fromKind, "from_id", fromID, "batch", size)
 	var written, batches int64
 	said := started
 	for {
-		rows, finished, err := s.fillSearchItemsBatch(ctx)
+		rows, finished, held, err := s.fillSearchItemsBatch(ctx, size)
 		if err != nil {
 			return written, err
 		}
@@ -567,9 +603,10 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 			slog.Info(searchItemsFillFinishedLine, "rows", written, "batches", batches, "duration", time.Since(started))
 			return written, nil
 		}
+		size = nextSearchItemsFillBatch(size, most, held)
 		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
 			said = now
-			slog.Info(searchItemsFillWritingLine, "rows", written, "batches", batches, "elapsed", now.Sub(started))
+			slog.Info(searchItemsFillWritingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
 		}
 	}
 }
@@ -584,37 +621,39 @@ const moveSearchItemsFillQuery = `
 	   set kind = $1, id = $2, done = $3, completed_at = case when $3 then now() end`
 
 // fillSearchItemsBatch runs one batch of the fill in a transaction of its own and commits it,
-// answering the rows it inserted or changed and whether the pass is finished.
+// answering the rows it inserted or changed, whether the pass is finished, and how long it held
+// the shared lock, from the moment it had it to its commit: the time a worker batch that came
+// meanwhile waited behind it, which sizes the next batch (nextSearchItemsFillBatch).
 //
 // It takes the shared lock (lockSearchItemsQuery) before it reads anything, then the cursor,
-// then up to searchItemsFillBatchSize items of the cursor's kind past the cursor's id, in key
-// order, from the kind's source: the very read the worker makes, by keyset rather than by id.
-// It writes them and moves the cursor to the last id it read. A batch that read fewer than a
-// full batch has read the kind to its end, and moves the cursor to the next kind, at its start;
-// after the message kind, the last, it records the pass done and when.
-func (s *Store) fillSearchItemsBatch(ctx context.Context) (int64, bool, error) {
+// then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
+// source: the very read the worker makes, by keyset rather than by id. It writes them and moves
+// the cursor to the last id it read. A batch that read fewer than limit has read the kind to its
+// end, and moves the cursor to the next kind, at its start; after the message kind, the last, it
+// records the pass done and when.
+func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (int64, bool, time.Duration, error) {
 	ctx = WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return 0, false, fmt.Errorf("begin a search items fill batch: %w", err)
+		return 0, false, 0, fmt.Errorf("begin a search items fill batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return 0, false, fmt.Errorf("take the search items lock: %w", err)
+		return 0, false, 0, fmt.Errorf("take the search items lock: %w", err)
 	}
+	locked := time.Now()
 	var kind, id string
 	var done bool
 	if err := tx.QueryRow(ctx, fillSearchItemsCursorQuery).Scan(&kind, &id, &done); err != nil {
-		return 0, false, fmt.Errorf("take the search items fill's cursor: %w", progressRowGone(ErrSearchItemsFillGone, err))
+		return 0, false, 0, fmt.Errorf("take the search items fill's cursor: %w", progressRowGone(ErrSearchItemsFillGone, err))
 	}
 	if done {
-		return 0, true, nil
+		return 0, true, time.Since(locked), nil
 	}
 	source, at, err := searchItemSourceOf(kind)
 	if err != nil {
-		return 0, false, err
+		return 0, false, 0, err
 	}
-	limit := searchItemsFillBatchSize
 	var items []searchItem
 	if id == "" {
 		items, err = readSearchItems(ctx, tx, source, source.firstQuery, limit)
@@ -622,11 +661,11 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context) (int64, bool, error) {
 		items, err = readSearchItems(ctx, tx, source, source.afterQuery, id, limit)
 	}
 	if err != nil {
-		return 0, false, err
+		return 0, false, 0, err
 	}
 	written, err := upsertSearchItems(ctx, tx, items)
 	if err != nil {
-		return 0, false, err
+		return 0, false, 0, err
 	}
 	nextKind, nextID := source.kind, id
 	if len(items) > 0 {
@@ -641,10 +680,10 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context) (int64, bool, error) {
 		}
 	}
 	if _, err := tx.Exec(ctx, moveSearchItemsFillQuery, nextKind, nextID, finished); err != nil {
-		return 0, false, fmt.Errorf("move the search items fill's cursor: %w", err)
+		return 0, false, 0, fmt.Errorf("move the search items fill's cursor: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, false, fmt.Errorf("commit a search items fill batch: %w", err)
+		return 0, false, 0, fmt.Errorf("commit a search items fill batch: %w", err)
 	}
-	return written, finished, nil
+	return written, finished, time.Since(locked), nil
 }
