@@ -269,8 +269,9 @@ func (m *Machine) giveBackHeld() {
 //   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).
 //   - seq: a timer armed before the rebuild must stay fenced out by its sequence.
 //   - goroutines: sends and revocations still running report to it, and Wait waits on it.
-//   - startMu, cancelStart, startStopped: a start's cancel belongs to the decision that holds mu.
-//   - turnOutcomeDecided: a test's hook.
+//   - startMu, cancelStart, startStopped, stopsAsked: a start's cancel belongs to the decision that
+//     holds mu.
+//   - turnOutcomeDecided, startStopAsked: a test's hook.
 //   - launchWritten: the channel of the decision HandleStart runs, set and cleared by that
 //     decision's handle, so it belongs to the decision and not to the claim.
 //   - turnOutcomeFailed: HandleTurnOutcome reads it, and clears it, after the rebuild.

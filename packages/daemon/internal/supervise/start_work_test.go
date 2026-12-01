@@ -4,11 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // startOfPhase is the work of a workflow start of testing on run 1, which the outbox's start row
@@ -536,6 +541,248 @@ func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 			}
 			h.postsReturned()
 			h.wantNoTimerFaults()
+		})
+	}
+}
+
+// A suspension can reach a claim while the grant of its issue pod's start judges the launch the
+// gate parked: the daemon's suspension of a claim whose next start leaves its session
+// (internal/daemon's suspendToLeave) arrives while the grant's read of the start's work waits on
+// the issue's record (startLeftWhileParked), and waits for the grant's lock. Its mark stands until
+// its own decision takes the lock (stopStart), so the start the granted launch registers meanwhile
+// is born cancelled (startable): the runtime is asked for no process, nothing is marked as a stop
+// left unconfirmed (stopUnconfirmed), the suspension's own row suspends the claim for the daemon
+// with no process recorded, and the pod goes to the next start that waits, whose start line names
+// the suspension as what ended its wait, with no timer fault (wantNoTimerFaults). The read is
+// held until the suspension has asked the start in flight to stop (Machine.startStopAsked), the
+// order of a suspension that meets the read, and it then answers that the work still holds, so
+// the suspension alone ends the launch. The control is the same held read that no suspension
+// meets: the grant starts once while the next start waits.
+func TestASuspensionWhileAGrantJudgesItsParkedStartStartsNoProcess(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		suspend bool
+	}{
+		{"the daemon's suspension arrives during the grant's read of the start's work", true},
+		{"the control: no suspension arrives during the read", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := podHarness(t, "")
+			var holding atomic.Bool
+			reading, release := make(chan struct{}, 1), make(chan struct{})
+			releaseRead := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(releaseRead)
+			h.deps.PhaseHolds = func(_ context.Context, c Claim, _ Delivery) (bool, error) {
+				if c.Role == claim.RoleImplementer && holding.CompareAndSwap(true, false) {
+					reading <- struct{}{}
+					<-release
+				}
+				return true, nil
+			}
+			first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
+			third := h.podRole(claim.RoleTester, StateSuspended)
+			h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+			h.wantStarts(first.token, 1)
+			h.parks(second, RequestRuleResume{Claim: second.token, Reason: "it owns its issue's phase", Start: startOfPhase}, 0)
+			h.parks(third, RequestResume{Claim: third.token, By: SuspendedByOperator}, 0)
+
+			holding.Store(true)
+			h.loadEnds(first)
+			testwait.Receive(t, "the grant's read of the parked start's work", reading)
+
+			if !tc.suspend {
+				releaseRead()
+				h.wantGrantedStart(second, 1)
+				h.wantStarts(third.token, 0)
+				h.postsReturned()
+				h.wantNoTimerFaults()
+				return
+			}
+			asked := make(chan struct{})
+			second.m.startStopAsked = func() { close(asked) }
+			suspended := h.postAsync(second.m, RequestSuspend{Claim: second.token, By: SuspendedByDaemon,
+				Reason: fmt.Sprintf("its agent's step on %s starts in a session of its own, which leaves session %s", podIssue, second.session)})
+			testwait.Receive(t, "the suspension's stop of the start in flight", asked)
+			releaseRead()
+			err := testwait.ReceiveWithin(t, helperWait(t), "the daemon's suspension", "the decision has not ended", suspended)
+			h.wantStarts(second.token, 0)
+			if err != nil {
+				t.Fatalf("the daemon's suspension answered %v, want it landed at once", err)
+			}
+			if got := h.claimOf(second.m); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || got.Locator != nil {
+				t.Fatalf("the claim after the suspension = %s by %q recording %+v, want suspended by the daemon with no process",
+					got.State, got.SuspendedBy, got.Locator)
+			}
+			if second.m.stopUnconfirmed {
+				t.Fatal("the cut grant marked a stop left unconfirmed, want none: its park stopped what the launch let go, and it asked the runtime for nothing")
+			}
+			h.wantGrantedStart(third, 1)
+			h.wantStartLine(third.token, podIssue, &podWait{claim: second.token, waited: podLoadSettle, endedBy: "suspension"})
+			h.postsReturned()
+			h.wantNoTimerFaults()
+		})
+	}
+}
+
+// A suspension can reach a claim while the wake pacing's turn of its parked launch judges that
+// launch: the daemon's suspension of a claim whose next start leaves its session
+// (internal/daemon's suspendToLeave) arrives while the turn's read of the start's work waits on the
+// issue's record (runWake, startLeftWhileParked), and waits for the turn's lock. Its mark stands
+// until its own decision takes the lock (stopStart), so the start the turn's launch registers
+// meanwhile is born cancelled (startable), and that try writes nothing and asks the runtime for
+// nothing (launchTries): the claim keeps the generation the park wrote, in memory and in the store,
+// the suspension's own row suspends it for the daemon with no process recorded, nothing is marked
+// as a stop left unconfirmed (stopUnconfirmed), and the timer that ran the turn logs no fault,
+// since its answer is that start's cancellation alone (fire, cutAlone). The read is held until the
+// suspension has asked the start in flight to stop (Machine.startStopAsked), and it then answers
+// that the work still holds, so the suspension alone ends the launch. The control is the same held
+// read that no suspension meets: the turn starts the process once.
+func TestASuspensionDuringAPacedWakesTurnStartsNoProcess(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		suspend bool
+	}{
+		{"the daemon's suspension arrives during the turn's read of the start's work", true},
+		{"the control: no suspension arrives during the read", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var holding atomic.Bool
+			reading, release := make(chan struct{}, 1), make(chan struct{})
+			releaseRead := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(releaseRead)
+			h := pacedHarness(t, wakeRate, func(d *Deps) {
+				d.PhaseHolds = func(_ context.Context, c Claim, _ Delivery) (bool, error) {
+					if c.Token == secondToken && holding.CompareAndSwap(true, false) {
+						reading <- struct{}{}
+						<-release
+					}
+					return true, nil
+				}
+			})
+			second := h.machineFor(wakeClaim(secondToken, StateQueued))
+			h.must(RequestSpawn{Claim: h.token})
+			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase})
+			if second.View().WakeWaiting == nil {
+				t.Fatal("the second claim's launch is not waiting its turn")
+			}
+			h.wantStarts(secondToken, 0)
+			parked := second.View().Claim.Generation
+
+			holding.Store(true)
+			moved := make(chan struct{})
+			go func() {
+				defer close(moved)
+				h.clock.Advance(wakeInterval + wakePart)
+			}()
+			testwait.Receive(t, "the turn's read of the parked start's work", reading)
+
+			if !tc.suspend {
+				releaseRead()
+				testwait.Receive(t, "the move of the clock that ran the turn", moved)
+				h.settle(second)
+				h.wantStarts(secondToken, 1)
+				h.wantNoTimerFaults()
+				return
+			}
+			asked := make(chan struct{})
+			second.startStopAsked = func() { close(asked) }
+			suspended := h.postAsync(second, RequestSuspend{Claim: secondToken, By: SuspendedByDaemon,
+				Reason: "its agent's step on LEGION-209 starts in a session of its own, which leaves session " + session})
+			testwait.Receive(t, "the suspension's stop of the start in flight", asked)
+			releaseRead()
+			testwait.Receive(t, "the move of the clock that ran the turn", moved)
+			err := testwait.ReceiveWithin(t, helperWait(t), "the daemon's suspension", "the decision has not ended", suspended)
+			h.wantStarts(secondToken, 0)
+			if lines := h.logs.lines("cancelling a start that registered while a suspension of the claim waits for its decision"); len(lines) != 1 {
+				t.Fatalf("the turn's launch logged %d starts born cancelled, want one: %v", len(lines), lines)
+			}
+			if err != nil {
+				t.Fatalf("the daemon's suspension answered %v, want it landed at once", err)
+			}
+			got, stored := h.claimOf(second), h.store.load(secondToken)
+			if got.Generation != parked || stored.Generation != parked {
+				t.Fatalf("the claim is at generation %d in memory and %d in the store after the cut turn, want %d, the park's: the cut try wrote a try",
+					got.Generation, stored.Generation, parked)
+			}
+			if got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || got.Locator != nil {
+				t.Fatalf("the claim after the suspension = %s by %q recording %+v, want suspended by the daemon with no process",
+					got.State, got.SuspendedBy, got.Locator)
+			}
+			if second.stopUnconfirmed {
+				t.Fatal("the cut turn marked a stop left unconfirmed, want none: it let nothing go and asked the runtime for nothing")
+			}
+			h.wantNoTimerFaults()
+		})
+	}
+}
+
+// cutSpawn holds Spawn until its context ends and answers that end, joined to also where the
+// test gives one: a start a suspension cut short in the runtime, whose runtime answers a failure
+// of its own beside the cut.
+type cutSpawn struct {
+	*fake.Runtime
+	entered chan struct{}
+	also    error
+}
+
+func (s *cutSpawn) Spawn(ctx context.Context, _ runtime.SpawnSpec) (runtime.Locator, error) {
+	s.entered <- struct{}{}
+	<-ctx.Done()
+	if s.also != nil {
+		return runtime.Locator{}, errors.Join(ctx.Err(), s.also)
+	}
+	return runtime.Locator{}, ctx.Err()
+}
+
+// A timer's decision whose start a suspension cut short logs no fault only where its answer is
+// that cut alone (fire, cutAlone). Here the paced wake's turn of a parked launch asks the runtime
+// for its process, a daemon's suspension cuts that start short in the runtime, and the runtime
+// answers a failure of its own beside the cut: the timer logs that answer at Error, whole. The
+// control is the same cut answered with the start's cancellation alone, which the timer writes at
+// Debug and logs no fault for.
+func TestATimersAnswerOfACutStartThatCarriesAnotherFailureIsAFault(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		also  error
+		fault bool
+	}{
+		{"the runtime answers a failure of its own beside the cut", errBoom, true},
+		{"the control: the runtime answers the cut alone", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := pacedHarness(t, wakeRate)
+			spawn := &cutSpawn{Runtime: h.rt, entered: make(chan struct{}, 1), also: tc.also}
+			h.deps.Runtime = spawn
+			second := h.machineFor(wakeClaim(secondToken, StateQueued))
+			h.must(RequestSpawn{Claim: h.token})
+			h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+			if second.View().WakeWaiting == nil {
+				t.Fatal("the second claim's launch is not waiting its turn")
+			}
+
+			moved := make(chan struct{})
+			go func() {
+				defer close(moved)
+				h.clock.Advance(wakeInterval + wakePart)
+			}()
+			testwait.Receive(t, "the turn's start in the runtime", spawn.entered)
+			suspended := h.postAsync(second, RequestSuspend{Claim: secondToken, By: SuspendedByDaemon,
+				Reason: "its agent's step on LEGION-209 starts in a session of its own, which leaves session " + session})
+			testwait.Receive(t, "the move of the clock that ran the turn", moved)
+			testwait.ReceiveWithin(t, helperWait(t), "the daemon's suspension", "the decision has not ended", suspended)
+			h.settle(second)
+
+			faults := h.logs.lines("supervise: timer")
+			cuts := h.logs.lines("a timer's decision ended a launch a suspension cut short")
+			if tc.fault {
+				if len(faults) != 1 || !strings.Contains(faults[0], "level=ERROR") || !strings.Contains(faults[0], errBoom.Error()) || len(cuts) != 0 {
+					t.Fatalf("the timer logged faults %v and cut lines %v, want one fault at Error naming %q and no cut line", faults, cuts, errBoom)
+				}
+				return
+			}
+			if len(faults) != 0 || len(cuts) != 1 {
+				t.Fatalf("the timer logged faults %v and cut lines %v, want no fault and one cut line", faults, cuts)
+			}
 		})
 	}
 }
