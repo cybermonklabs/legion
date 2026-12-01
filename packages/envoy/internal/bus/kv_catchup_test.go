@@ -259,9 +259,9 @@ func checkRefusedCreateFailsAtOnce(t *testing.T, cluster *testnats.Cluster) {
 // answered (answered): a create on its request wait would wait to the test's give-up.
 // After the relay drops the create, the row moves the start's fake clock to the earliest pending
 // deadline, the create's own RequestTimeout. If the create waits on the JetStream context instead,
-// the earliest deadline is the start's hang guard. Until the start returns, the row moves the
-// fake to each pending read limit before the guard. This lets the start resend a read that a
-// member leaves unanswered. No verdict reads how long anything took.
+// the earliest deadline is the start's hang guard. Then the row waits for the stream to serve.
+// It advances fake once before the guard to retry any pending reads the group may have left
+// unanswered during its election (retryReadsOnceServing). No verdict reads how long anything took.
 //
 // The relay must see the dropped create and at least one more. It cannot tell which sends got an
 // answer.
@@ -290,7 +290,7 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 		t.Fatal("the start's fake clock has no pending deadline after the relay dropped the first create")
 	}
 	guard := time.Unix(0, 0).Add(startHangGuard)
-	moveReadLimitsUntilEnded(t, fake, guard, ensured.ended)
+	retryReadsOnceServing(t, fake, guard, ensured.ended, cluster, "KV_"+bucket, cfg.Replicas)
 
 	kv, err := ensured.await(t, "the start to return after the dropped create")
 	if err != nil {
@@ -313,9 +313,9 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 // update on the client's request wait would wait to the test's give-up.
 // After the relay drops the update, the row moves the start's fake clock to the earliest pending
 // deadline, the update's own RequestTimeout. If the update waits on the JetStream context instead,
-// the earliest deadline is the start's hang guard. Until the start returns, the row moves the
-// fake to each pending read limit before the guard. This lets the start resend a read that a
-// member leaves unanswered.
+// the earliest deadline is the start's hang guard. Then the row waits for the stream to serve.
+// It advances fake once before the guard to retry any pending reads the group may have left
+// unanswered during its election (retryReadsOnceServing).
 //
 // The relay must see the dropped update and at least one more. It cannot tell which sends got an
 // answer. No verdict depends on how long anything took or on an exact count of update tries.
@@ -354,7 +354,7 @@ func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 		t.Fatal("the start's fake clock has no pending deadline after the relay dropped the first raise")
 	}
 	guard := time.Unix(0, 0).Add(startHangGuard)
-	moveReadLimitsUntilEnded(t, fake, guard, raised.ended)
+	retryReadsOnceServing(t, fake, guard, raised.ended, cluster, "KV_"+bucket, cfg.Replicas)
 
 	kv, err := raised.await(t, "the start to return after the dropped raise")
 	if err != nil {

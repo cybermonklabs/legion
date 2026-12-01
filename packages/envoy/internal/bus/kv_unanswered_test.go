@@ -3,10 +3,12 @@ package bus
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -395,21 +397,73 @@ func moveToUnlessEnded(t *testing.T, fake *clocktest.Fake, at time.Time, what st
 	}
 }
 
-// moveReadLimitsUntilEnded moves fake to each pending deadline before the start's hang guard.
-// This lets the start resend a lost read at its read limit, as it does on the wall clock.
-// It never moves fake to the guard or moves it after ended reports that the call returned.
-func moveReadLimitsUntilEnded(t *testing.T, fake *clocktest.Fake, guard time.Time, ended func() bool) {
+// retryReadsOnceServing waits for the stream group to serve because it can leave reads
+// unanswered during its election. It advances fake once so the start retries any still
+// pending reads. Reads sent while the group serves get answers without advancing fake again.
+func retryReadsOnceServing(t *testing.T, fake *clocktest.Fake, guard time.Time, ended func() bool, cluster *testnats.Cluster, stream string, want int) {
 	t.Helper()
-	for untilOrEnded(t, "a pending deadline before the start's hang guard", ended, func() bool {
-		_, moved := fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
-			if ended() || len(pending) == 0 || !pending[0].Before(guard) {
-				return time.Time{}, false
+	ctx := testwait.Context(t)
+	if !untilOrEnded(t, stream+" to serve with all copies current", ended, func() bool {
+		for _, server := range cluster.Servers {
+			if ended() {
+				return false
 			}
-			return pending[0], true
-		})
-		return moved
+			serving, err := jszStreamServing(ctx, server, stream, want)
+			if err != nil {
+				t.Fatalf("read %s /jsz for %s: %v", server.MonitorURL(), stream, err)
+			}
+			if serving {
+				return true
+			}
+		}
+		return false
 	}) {
+		return
 	}
+	fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
+		if !ended() {
+			for _, at := range slices.Backward(pending) {
+				if at.Before(guard) {
+					return at, true
+				}
+			}
+		}
+		return time.Time{}, false
+	})
+}
+
+func jszStreamServing(ctx context.Context, server *testnats.Server, stream string, want int) (bool, error) {
+	// stream-leader-only selects the stream leader. leader-only selects the metadata leader.
+	endpoint := server.MonitorURL() + "/jsz?acc=$G&accounts=true&streams=true&config=true&stream-leader-only=true"
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return false, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("GET returned %s", response.Status)
+	}
+	var jsz struct {
+		Accounts []struct {
+			Streams []nats.StreamInfo `json:"stream_detail"`
+		} `json:"account_details"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&jsz); err != nil {
+		return false, fmt.Errorf("decode response: %w", err)
+	}
+	for _, account := range jsz.Accounts {
+		for i := range account.Streams {
+			info := &account.Streams[i]
+			if info.Config.Name == stream {
+				return copiesBehind(info, want) == "", nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // lookupsUntilTheGuard moves fake, from start, through a start's lookups of a bucket that the relay
@@ -589,11 +643,9 @@ func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 // the row needs each answered. The read after the lost raise and the raise sent again go to a
 // stream of one copy, which has no election to wait for, so the row waits until that raise is
 // answered and its wait released: moving the clock past that wait would end the try before its
-// answer, and the start would send the raise a third time. Then, until the start returns, the row
-// moves the clock to each read limit the start arms before its hang guard
-// (moveReadLimitsUntilEnded): a member of a cluster can leave a read of the raised stream
-// unanswered while its group elects a leader, which the start's read limit gives up and reads
-// again.
+// answer, and the start would send the raise a third time. Then the row waits for the raised
+// stream to serve and advances the clock once, before the guard, to retry any pending reads
+// the group may have left unanswered during its election (retryReadsOnceServing).
 func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_raise"
@@ -617,7 +669,7 @@ func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	untilOrEnded(t, "the second raise to be sent and its wait released", raised.ended, func() bool {
 		return relay.sent() >= 2 && !slices.ContainsFunc(fake.Armed(), replyBy.Equal)
 	})
-	moveReadLimitsUntilEnded(t, fake, start.Add(startHangGuard), raised.ended)
+	retryReadsOnceServing(t, fake, start.Add(startHangGuard), raised.ended, cluster, "KV_"+bucket, 3)
 	if _, err := raised.await(t, "the start to go on once the lost raise's wait passed"); err != nil {
 		t.Fatalf("a start whose first raise drew no answer = %v, want it to go on", err)
 	}
