@@ -70,8 +70,8 @@ test("a host's maxLength replaces that default", () => {
   }
 });
 
-// The cap stays told while the box holds words, as main's Inbox box told it whatever it held,
-// under the whole query, which an ellipsis can cut short in the box.
+// An ellipsis can cut a long query short in the box, so the title holds the whole query, and the
+// cap under it.
 test("a box that holds words still tells its cap in its title, under the whole query", () => {
   const capped = render(
     <SearchBox label="Search labels" maxLength={8} onChange={() => undefined} value="drift" />

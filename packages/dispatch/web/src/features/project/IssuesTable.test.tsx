@@ -337,7 +337,7 @@ test("a row shows ten of its labels and a +N, and its opened labels stay open wh
   const search = screen.getByRole("searchbox", { name: "Search issues" });
   await user.type(search, "sextant");
   // A query longer than the box ends in an ellipsis, so the whole query is the title's first
-  // line, and the box's cap its second, as main's Inbox box told it whatever it held.
+  // line, and the box's cap its second.
   expect(search).toHaveAttribute("title", `sextant\nAt most ${SEARCH_QUERY_MAX} characters`);
   await waitFor(() =>
     expect(screen.queryByRole("row", { name: "CORE-1 Work with many labels" })).toBeNull()

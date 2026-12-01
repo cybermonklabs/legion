@@ -48,16 +48,20 @@ export function rows(list: HTMLElement): string[] {
     .map((option) => option.textContent ?? "");
 }
 
-/** The open list's rows, each as the value it stands for and its whole text, as main's selects
- *  were read (`[option.value, option.text]`), and the values of its picked rows. The shared list
- *  carries a row's value in the row's id, `<list id>-option-<encoded value>` (`MultiSelect`'s
- *  `optionId`), so two rows of one text and two values read as two different rows. */
+/** The open list's rows, each as `[value, text]`, and the values of its picked rows. The shared
+ *  list is `<id>-options` and carries a row's value in the row's id, `<id>-option-<encoded
+ *  value>` (`MultiSelect`'s `listboxId` and `optionId`), so two rows of one text and two values
+ *  read as two different rows. The prefix is the list's own, so a value holding `-option-` reads
+ *  whole. */
 export function valuedRows(list: HTMLElement): { picked: string[]; rows: string[][] } {
+  if (!list.id.endsWith("-options")) throw new Error(`the list ${list.id} is no shared list`);
+  const prefix = `${list.id.slice(0, -"-options".length)}-option-`;
   const options = within(list).getAllByRole("option");
   const rowValue = (option: HTMLElement) => {
-    const at = option.id.lastIndexOf("-option-");
-    if (at === -1) throw new Error(`the row ${option.textContent} carries no value in its id`);
-    return decodeURIComponent(option.id.slice(at + "-option-".length));
+    if (!option.id.startsWith(prefix)) {
+      throw new Error(`the row ${option.textContent} carries no value in its id`);
+    }
+    return decodeURIComponent(option.id.slice(prefix.length));
   };
   return {
     picked: options

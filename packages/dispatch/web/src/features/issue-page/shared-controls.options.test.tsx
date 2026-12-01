@@ -619,9 +619,8 @@ test("the header variant draws the person and the priority bars on the trigger o
   };
   const user = userEvent.setup();
   // The rows the list `trigger` opens offers, once it holds `count` of them, each as its value
-  // and its text, and the value it holds picked, as main compared its selects' options and
-  // values: each list is read open, its rows in its panel, and closed again before the other
-  // opens.
+  // and its text, and the values it holds picked: each list is read open, its rows in its panel,
+  // and closed again before the other opens.
   const offered = async (trigger: HTMLElement, count: number) => {
     await user.click(trigger);
     const list = within(panelOf(trigger)).getByRole("listbox");
