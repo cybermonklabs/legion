@@ -1,4 +1,4 @@
-import { dispatchWritingBox } from "@legion/contracts";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
@@ -9,19 +9,18 @@ import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../hooks/useSending";
+import { enabledCardHoverBorder, textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
-  enabledCardHoverBorder,
   pageInkText,
   pageLineBorder,
   pageQuietText,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
-  textPrimaryOnSurfaceMuted,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { appendToDraft, DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
@@ -126,8 +125,9 @@ const UNSENT_REPLY_WHY =
  * Each colour the unsent box draws inside `NoTooltips`, the new issue page's: its rule the
  * page's, what happened to the reader's text in the quiet grey, and that text in the ink. They
  * stand in a table, as `AskCard`'s do, because `theme/text-on-background.test.ts` reads a class
- * only where it names an export of `theme/classes.ts`, and the issue page's shared controls test
- * (`shared-controls.tooltips.test.tsx`) pairs each entry here with the page's grounds.
+ * only where it names an export of `theme/classes.ts` or `theme/shell-classes.ts`, and the issue
+ * page's shared controls test (`shared-controls.tooltips.test.tsx`) pairs each entry here with the
+ * page's grounds.
  */
 const ON_PAGE = {
   ink: pageInkText,

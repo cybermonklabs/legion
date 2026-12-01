@@ -145,12 +145,12 @@ type Config struct {
 	ReadMergeState func(issue string)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
 	// GitHub's merge state for the open pull requests of active issues on that base, by issue.
-	// The issues are named
-	// all at once, so that one push makes one batch of reads of its base rather than one read of
-	// each pull request (workflowRuntime.queueBaseMergeStates, GraphQL queries of a few pull
-	// requests each, asked for by number). issues is
-	// never empty. Nil asks for none, as ReadMergeState's nil does.
-	ReadBaseMergeStates func(repo, base string, issues []string)
+	// The issues are named all at once, so that one push makes one batch of reads of its base
+	// rather than one read of each pull request (workflowRuntime.queueBaseMergeStates, GraphQL
+	// queries of a few pull requests each, asked for by number). The reads are never empty and
+	// follow the order of the push's walk. Each entry says whether its issue is owed one read
+	// rather than a ladder of reads (BaseRead.Once). Nil asks for none, as ReadMergeState's nil does.
+	ReadBaseMergeStates func(repo, base string, reads []BaseRead)
 	// HoldCatchUp is told the outbox row of a catch-up the engine wrote held, once the fact that
 	// wrote it has committed (claimReady, for an intake.ClaimReady the outbox's start row marked
 	// paced): the daemon joins that row to its wake pacing's queue, where it waits its turn with
@@ -198,18 +198,21 @@ type Config struct {
 	// and end use these reads (keepStartTotals, writeCounts). Nil reads nothing, and an end then
 	// writes neither a set model nor answers.
 	ReadTotals func(ctx context.Context, agents []claim.Token) FactReads
-	// WorkspaceDir is the directory the runtime starts the role processes of the issue key in, when
-	// they work repo, the issue's working copy: the working copy line each start and resume of a
-	// phase's worker opens its task with (WorkingCopy, task, resumeText) names it for the repository
-	// the issue's record holds at the composing, and names the branch alone for a record that holds
-	// no repository, every launch of which the daemon refuses; every send of such a task names it
-	// again for the repository the process it goes to works (Engine.WorkingCopyAtSend), the zero
-	// Repository for a launch that named none, so a task kept across a correction of the issue's
-	// repository names the workspace that process is in. The daemon reads it from the runtime it
-	// runs (engineWorkspaceDir in internal/daemon), the one place each runtime puts that directory.
-	// Nil, or "" for a key and a repository, names no directory, and the task names the branch
-	// alone: an API-only daemon and every test that runs no runtime.
-	WorkspaceDir func(key string, repo ghrepo.Repository) string
+	// WorkspaceDir is the directory the runtime starts a role's process of the issue key in, when
+	// it works repo, that role's working copy: the reviewer's own clone of the issue for the
+	// reviewer, which no other role writes, and the issue's workspace for every other role. The
+	// working copy line each start and resume of a phase's worker opens its task with
+	// (WorkingCopy, task, resumeText) names it for the repository the issue's record holds at the
+	// composing and the phase's worker, and names the branch alone for a record that holds no
+	// repository, every launch of which the daemon refuses; every send of such a task names it
+	// again for the repository the process it goes to works and that process's role
+	// (Engine.WorkingCopyAtSend), the zero Repository for a launch that named none, so a task kept
+	// across a correction of the issue's repository names the workspace that process is in. The
+	// daemon reads it from the runtime it runs (engineWorkspaceDir in internal/daemon), the one
+	// place each runtime puts that directory. Nil, or "" for a key, a repository and a role, names
+	// no directory, and the task names the branch alone: an API-only daemon and every test that
+	// runs no runtime.
+	WorkspaceDir WorkspaceDir
 }
 
 // Engine interprets the table of each issue's walk (Walk: Table, or the table of its plan's line)

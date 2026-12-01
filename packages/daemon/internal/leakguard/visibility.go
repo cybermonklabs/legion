@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
 )
 
@@ -252,13 +253,17 @@ func (g *Guard) keptVisibility(slug string) (Visibility, bool) {
 	if path == "" {
 		return "", false
 	}
-	dir, err := os.OpenFile(filepath.Dir(path), os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	// The open is rolefile.OpenDirectory's, which follows no link under gVisor either and waits on
+	// no FIFO.
+	dirPath := filepath.Dir(path)
+	dirfd, err := rolefile.OpenDirectory(unix.AT_FDCWD, dirPath, dirPath)
 	if err != nil {
 		return "", false
 	}
+	dir := os.NewFile(uintptr(dirfd), dirPath)
 	defer dir.Close()
 	info, err := dir.Stat()
-	if err != nil || !info.IsDir() || !ownedByCurrentUser(info) || info.Mode().Perm()&0o077 != 0 {
+	if err != nil || !ownedByCurrentUser(info) || info.Mode().Perm()&0o077 != 0 {
 		return "", false
 	}
 	fd, err := unix.Openat(int(dir.Fd()), filepath.Base(path), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)

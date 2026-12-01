@@ -106,10 +106,12 @@ type intakeMessage struct {
 // (subscribeDurable), for a caller that creates the durable with it right after (takeOver). The
 // subscription's callback only routes each message (receive); its handler runs on the goroutine of
 // the message's key (keyedRunner) and acknowledges it there. StopDelivering stops the subscription
-// this made last, so a caller subscribing again stops the one before first. A subscribe that fails
-// gives up its handling and the registration the client kept of it (bus.Client.ReleaseFailed): a
-// reconnect would bind that registration otherwise, and its callback, its handling given up, would
-// hand back every message until the intake's next subscribe replaced it.
+// this made last, so a caller subscribing again stops the one before first. The owner's callback
+// for a new subscription (subscribing) runs before the subscription is sent, so before the server
+// can deliver it any message. A subscribe that fails gives up its handling and the registration
+// the client kept of it (bus.Client.ReleaseFailed): a reconnect would bind that registration
+// otherwise, and its callback, its handling given up, would hand back every message until the
+// intake's next subscribe replaced it.
 func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
 	handling, abandon := context.WithCancel(context.Background())
 	delivery := &intakeDelivery{
@@ -124,6 +126,9 @@ func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, er
 		d.handle(delivery, message)
 	})
 	wanted := d.config(d.tuning)
+	if d.subscribing != nil {
+		d.subscribing()
+	}
 	sub, err := subscribeDurable(d.nats, wanted, deliverSubject, delivery.receive)
 	if err != nil {
 		abandon()

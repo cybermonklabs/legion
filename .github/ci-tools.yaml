@@ -131,8 +131,6 @@
 registry: ghcr.io/cybermonklabs/legion/ci
 
 tools:
-  # crane, the registry client .github/scripts/mirror-ci-images.sh copies images with.
-  # .github/actions/install-crane installs it.
   - # The row's key: what a call site names, and what every log line and refusal says.
     name: crane
     # The version string, without the leading `v` its release tag carries.
@@ -140,7 +138,6 @@ tools:
     # The one 64-hex sha256 both paths check, written bare: no `sha256:` prefix, because this one
     # literal goes into a `sha256sum` line and into a ghcr blob URL alike.
     digest: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
-    # The bytes that digest is of.
     digest_of: the release tarball go-containerregistry_Linux_x86_64.tar.gz, whole
     # The word the row's primary is read with, which every log line and every refusal of it
     # says: `github-release` for a release asset, `pypi` for a wheel, `pulumi-releases` for a
@@ -148,17 +145,9 @@ tools:
     # this repository fills is no origin of the bytes, so `ghcr-mirror` and `npm` are second
     # sources and no row's primary.
     primary_source: github-release
-    # The URL the primary path fetches, empty where a third party fetches the bytes for us.
     primary: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
-    # The sha256 of the bytes the primary URL serves, for a row whose own `digest` is of
-    # something inside them, and "" where the primary serves exactly the bytes this row pins,
-    # which is every row but uv.
     primary_digest: ""
-    # The prose saying what `primary_digest` is of, which a refusal of a mismatch on it names.
-    # "" where unused.
     primary_digest_of: ""
-    # The member to take out of the primary's archive before the row's own `digest` is checked,
-    # and "" where the primary serves the pinned bytes themselves.
     primary_member: ""
     # Where the bytes come from when the primary does not serve them: `ghcr-mirror` for a copy in
     # the package `registry:` names, `npm` for the npm registry, and `github-release`, `pypi`,
@@ -623,11 +612,8 @@ no_second_source:
   # runs and the library the daemon links are one release.
   - # The URL exactly as the file that fetches it writes it.
     url: https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-    # The 64-hex sha256 that file checks the bytes against, written bare.
     digest: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-    # The file that pins them. The gate refuses an entry whose digest that file does not hold.
     pinned_in: .github/scripts/release-push.sh
-    # Which second source was looked for, why there is none today, and what building one takes.
     why: >-
       Nothing copies these bytes anywhere else today, and a copy alone would not be reachable
       from the job that fetches them: that job is a publish job holding the release credentials,
@@ -645,7 +631,7 @@ no_second_source:
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: cddc5893c06c7e4cd5e9ac80e073d1e828fa9f2d2f88c225257ea9536422518f
+    digest: d102b75fad31cd38622e4465cf8c9d06f09887ef40f1ec4ee6210eff03fb1fb6
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

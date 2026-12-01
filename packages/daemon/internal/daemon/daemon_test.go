@@ -378,6 +378,15 @@ type built struct {
 	cached     func() []ghrepo.Repository
 }
 
+// connected is whether the daemon's connection directory holds a connection of token's claim.
+func (b *built) connected(token claim.Token) bool {
+	b.mu.Lock()
+	conns := b.conns
+	b.mu.Unlock()
+	_, ok := conns.Conn(token)
+	return ok
+}
+
 // fakeRuntime is a daemon whose runtime is rt — the fake, or a test's runtime built over it: the
 // real stream listener, store, and machines, with nothing launched for real.
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
@@ -1318,6 +1327,11 @@ type daemon struct {
 	transport *http.Transport
 	client    *http.Client
 	base      string
+	// ctx, where it is set, is the context of every request (request): the idle rig's
+	// (idleRigRequestContext), which ends idleRigRequestSpare before the test binary's deadline,
+	// or when the test ends, rather than at a timeout of the client's own (idleWakeRig.boot).
+	// Where it is unset, a request is bounded by the client's Timeout alone.
+	ctx context.Context
 	// stopped is set once the test has begun stopping this run, before the run closes anything:
 	// a goroutine that answers the daemon over a worker stream reads it (stepClaimant.serve) to
 	// tell a write the test's own stop failed from one the daemon failed.
@@ -1477,7 +1491,11 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequest(method, d.base+path, reader)
+	ctx := d.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, d.base+path, reader)
 	if err != nil {
 		d.t.Fatalf("build the request: %v", err)
 	}
@@ -1494,6 +1512,32 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 		d.t.Fatalf("read the answer to %s %s: %v", method, path, err)
 	}
 	return response.StatusCode, answered
+}
+
+// reportActivity posts the activity a worker's plugin reports at the end of each turn. It
+// returns an error if encoding or transport fails or if the daemon answers with anything but
+// 204. Posting before agent_end lets the daemon use the report without holding a task that
+// adopts the shared working copy while it waits for the finished turn's report.
+func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
+	encoded, err := json.Marshal(claim.ActivityRequest{
+		ClaimToken: token,
+		SessionID:  session,
+		Secret:     secret,
+		Activity:   claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: background},
+	})
+	if err != nil {
+		return fmt.Errorf("encode the turn's report of %s: %w", token, err)
+	}
+	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
+	if err != nil {
+		return fmt.Errorf("post the turn's report of %s: %w", token, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(response.Body)
+		return fmt.Errorf("the turn's report of %s = %d %s, want 204", token, response.StatusCode, body)
+	}
+	return nil
 }
 
 func (d *daemon) state() api.State {
@@ -1579,19 +1623,78 @@ func lastLaunch(t *testing.T, rt *fake.Runtime, token claim.Token) runtime.Spawn
 	return runtime.SpawnSpec{}
 }
 
-// shim is the test standing in for `legion worker-shim` on the daemon's worker stream: it dials
-// the socket, says hello with a pane's boot token, and speaks the frames the test tells it to.
+// shim stands in for `legion worker-shim` on the daemon's worker stream. It says hello with the
+// pane's boot token and tracks the agent's turn so prompt can answer state questions.
 type shim struct {
 	t      *testing.T
 	conn   net.Conn
 	lines  *bufio.Reader
 	writer *shimwire.Writer
+	inTurn atomic.Bool
 	// stopping closes when the test ends the connection (end): a goroutine serving it that is
 	// handing a frame on lets it go and returns.
 	stopping chan struct{}
 	// serving counts the goroutines answering the daemon on conn (serve), each of which end waits
 	// for before it closes conn.
 	serving sync.WaitGroup
+}
+
+// aloneTurnQueue serializes the turns an architect works alone. The caller holds the agent's
+// mutex when it queues a turn or reads the queue. The mutex also protects the streaming count.
+type aloneTurnQueue struct {
+	last  chan struct{}
+	turns int
+}
+
+// queue runs turn on a goroutine counted by sh.serving after the preceding turn writes its
+// frames. It skips the turn if sh is stopping. The turn calls beforeEnd before writing
+// agent_end so a state probe after that frame does not count the ended turn. If the turn is
+// skipped or returns early, the queue stops counting it when the goroutine returns.
+func (q *aloneTurnQueue) queue(sh *shim, mu *sync.Mutex, turn func(beforeEnd func())) {
+	before, done := q.last, make(chan struct{})
+	q.last = done
+	q.turns++
+	sh.serving.Add(1)
+	go func() {
+		defer sh.serving.Done()
+		defer close(done)
+		beforeEnd := sync.OnceFunc(func() {
+			mu.Lock()
+			q.turns--
+			mu.Unlock()
+		})
+		defer beforeEnd()
+		if before != nil {
+			select {
+			case <-before:
+			case <-sh.stopping:
+				return
+			}
+		}
+		if !sh.ending() {
+			turn(beforeEnd)
+		}
+	}()
+}
+
+// open returns the channel that closes when the last queued turn finishes writing its frames
+// or is cut short. While the shim is serving, nil means all queued turns have written their
+// frames or returned early.
+func (q *aloneTurnQueue) open() <-chan struct{} {
+	if q.last == nil {
+		return nil
+	}
+	select {
+	case <-q.last:
+		return nil
+	default:
+		return q.last
+	}
+}
+
+// streaming reports whether any queued or running turn has not yet reached its agent_end.
+func (q *aloneTurnQueue) streaming() bool {
+	return q.turns > 0
 }
 
 // dialShim connects to the worker stream at address and says hello with bootToken, returning
@@ -1634,8 +1737,25 @@ func (s *shim) end() {
 	_ = s.conn.Close()
 }
 
+// ending reports whether the test has started to end the connection.
+func (s *shim) ending() bool {
+	select {
+	case <-s.stopping:
+		return true
+	default:
+		return false
+	}
+}
+
+// send records a turn's start or end before writing its frame to the daemon.
 func (s *shim) send(frame shimwire.Frame) {
 	s.t.Helper()
+	switch frame.(type) {
+	case shimwire.AgentStart:
+		s.inTurn.Store(true)
+	case shimwire.AgentEnd:
+		s.inTurn.Store(false)
+	}
 	if err := s.writer.WriteFrame(frame); err != nil {
 		s.t.Fatalf("send %s: %v", frame.FrameType(), err)
 	}
@@ -1669,26 +1789,32 @@ func (s *shim) closed() {
 	}
 }
 
-// prompt answers each negotiation the daemon sends before the prompt, as the real shim answers
-// every one it reads, and returns the prompt frame that follows. A connection can be negotiated
-// more than once: a negotiation that ends unanswered or refused is tried again by the next call
-// (stream.Conn.Negotiate).
+// answerState answers a get_state request with the agent's streaming state.
+func (s *shim) answerState(id string, streaming bool) {
+	s.t.Helper()
+	data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+	if err != nil {
+		s.t.Fatalf("encode the agent's state: %v", err)
+	}
+	s.send(shimwire.Response{ID: id, Command: shimwire.TypeGetState, Success: true, Data: data})
+}
+
+// prompt answers every negotiation and state question before returning the daemon's prompt.
+// A state answer says whether the agent has started a turn it has not ended.
 func (s *shim) prompt() shimwire.Prompt {
 	s.t.Helper()
-	frame := s.next()
 	for {
-		negotiate, ok := frame.(shimwire.NegotiateProtocol)
-		if !ok {
-			break
+		switch f := s.next().(type) {
+		case shimwire.NegotiateProtocol:
+			s.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			s.answerState(f.ID, s.inTurn.Load())
+		case shimwire.Prompt:
+			return f
+		default:
+			s.t.Fatalf("the daemon sent %#v, want a prompt", f)
 		}
-		s.send(shimwire.Response{ID: negotiate.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-		frame = s.next()
 	}
-	prompt, ok := frame.(shimwire.Prompt)
-	if !ok {
-		s.t.Fatalf("the daemon sent %#v, want a prompt", frame)
-	}
-	return prompt
 }
 
 // repoProjectsBoard is the Dispatch of a daemon whose project names no repository: the calls every
@@ -2066,9 +2192,9 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 			if servedBootCall(t, w, r, project) {
 				return
 			}
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key && r.URL.RawQuery == "exclude=artifacts" {
 				// The admission event of an issue not yet recorded is prepared as Dispatch's
-				// detail shows the issue now: as the move left it.
+				// row of the issue shows it now: as the move left it.
 				w.Header().Set("Content-Type", "application/json")
 				if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "project": project, "title": "Captured workflow issue",
 					"status": "todo", "rank": "UUU", "labels": []string{"legion"}, "last_seq": 2, "resolved_repo": "acme/widgets"}); err != nil {
@@ -2080,7 +2206,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				// Once the move is admitted, the outbox reads and writes this project's issue;
 				// those calls are not what this test is about. Another project's issue is never
 				// this daemon's.
-				if !strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") {
+				if !strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") && !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
 					t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				}
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
