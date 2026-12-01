@@ -2042,14 +2042,14 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 // repeatRig is a status change rig, the rule on, whose keyed calls a test stops as a process that
 // died leaves them: the lease of a stopped holder is never renewed, and the test lapses it itself
 // (lapse). The lease is the product's (contracts.IdempotencyLease, on the database's clock), and a
-// held run's lease is staged past the run (holdLease, which stopAfterStep calls), so a live
-// holder's lease never lapses within the run, however long a loaded machine takes. The renewal is
-// pastTheRun (requestKeyRenewal), so no renewal moves a lease the test staged or lapsed; a drained
-// repeat's body is read for pastTheRun (drainReadLimit), so a body sent late is read and judged
-// rather than cut off (body_drain_test.go's rows hold the drain to production's bound). The server
-// runs on clock, a fake that only the row which moves a run to its bound (keyedHandlerLimit)
-// moves: no other row waits on a timer of the server's clock. sweeps records each ask sweep of a
-// closed issue.
+// run a test holds while a repeat meets it has its lease staged past the run (holdLease:
+// stopAfterStep calls it, as does the drained-refusal row), so that repeat finds it in flight
+// however long a loaded machine takes. The renewal is pastTheRun (requestKeyRenewal), so no renewal
+// moves a lease the test staged or lapsed; a drained repeat's body is read for pastTheRun
+// (drainReadLimit), so a body sent late is read and judged rather than cut off (body_drain_test.go's
+// rows hold the drain to production's bound). The server runs on clock, a fake that only the row
+// which moves a run to its bound (keyedHandlerLimit) moves: no other row waits on a timer of the
+// server's clock. sweeps records each ask sweep of a closed issue.
 type repeatRig struct {
 	statusChangeRig
 	sweeps *sweptAsks
@@ -2170,24 +2170,16 @@ func (rig repeatRig) holdLease(t *testing.T, key string) {
 	}
 }
 
-// lapse ages the lease of key, which no answer holds, past the product's lease
-// (contracts.IdempotencyLease), as a holder whose process died leaves it.
+// lapse ages the lease of key, which no answer holds, past IdempotencyLease, as a holder whose
+// process died leaves it.
 func (rig repeatRig) lapse(t *testing.T, key string) {
 	t.Helper()
 	tag, err := rig.database.Pool.Exec(context.Background(), `
-		update request_keys set leased_at = now() - make_interval(secs => $2) where idempotency_key = $1 and status is null
-	`, key, (contracts.IdempotencyLease + time.Minute).Seconds())
+		update request_keys set leased_at = now() - interval '2 minutes' where idempotency_key = $1 and status is null
+	`, key)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("lapse the lease of %s: %v (%d rows)", key, err, tag.RowsAffected())
 	}
-}
-
-// loseAnswer is loseAnswer under the rig's lease: key's row is left in flight as a process that
-// died after its request committed leaves it, its lease lapsed past the product's.
-func (rig repeatRig) loseAnswer(t *testing.T, key string) {
-	t.Helper()
-	loseAnswer(t, rig.database, key)
-	rig.lapse(t, key)
 }
 
 // statusChangeKeyRow is the request_keys row of a status change's key: the attempt that holds it,
@@ -2535,7 +2527,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if first := rig.keyedStatusChange(t, write, key); first.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s, want 200", write, first.Code, first.Body.String())
 		}
-		rig.loseAnswer(t, key)
+		loseAnswer(t, rig.database, key)
 		if retitled := rig.send(t, patchOf(named, map[string]any{"title": "Retitled after the lost answer"})); retitled.Code != http.StatusOK {
 			t.Fatalf("retitle %s: status=%d body=%s", named, retitled.Code, retitled.Body.String())
 		}
@@ -2763,7 +2755,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if held := rig.keyRow(t, key); !held.point.Finished {
 			t.Fatalf("the call left the point %+v, want it marked", held.point)
 		}
-		rig.loseAnswer(t, key)
+		loseAnswer(t, rig.database, key)
 		again := rig.keyedStatusChange(t, write, key)
 		requireStatusChange(t, write.String()+" repeated", again, http.StatusOK, wantAnswer(
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
@@ -2825,10 +2817,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		pattern := "/api/v1/issues/{key}/status-change"
 		holdSettled := func(t *testing.T, write ruleWrite, key, named string) {
 			t.Helper()
-			// The holder's lease was taken a minute past the product's lease ago
-			// (contracts.IdempotencyLease): long lapsed.
 			holdRequestKey(t, rig.database, heldKey{
-				login: "alice", key: key, pattern: pattern, leasedAgo: contracts.IdempotencyLease + time.Minute,
+				login: "alice", key: key, pattern: pattern, leasedAgo: 2 * time.Minute,
 				request: jsonRequest(t, write.method, write.path, write.body, map[string]string{"key": named}),
 			})
 			if _, err := rig.database.Pool.Exec(context.Background(), `
