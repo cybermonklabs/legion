@@ -14,12 +14,14 @@ import (
 )
 
 // a-c-real-state: GET /api/v1/issues/{key}/legion against a real daemon's state. The test reads a
-// capture of one daemon's GET /legion/v1/state (curl -sS "$LEGION_DAEMON_URL/legion/v1/state" >
-// "$TMPDIR/state.json"), which LEGION_STATE_CAPTURE names, serves its bytes unchanged as the
-// project's daemon, lets the base's own whole read record it, and holds the route's answer for
-// every issue of the file to the file's own record of that issue. CI has no capture, so the test
-// skips there (packages/envoy/scripts/database-skips.sh names it in EXPECTED_SKIPS); it has no
-// build tag, so the race build still compiles it.
+// capture of one daemon's GET /legion/v1/state, which LEGION_STATE_CAPTURE names: `legion state
+// --json --operator-token-file <file> > "$TMPDIR/state.json"` writes the state as the daemon
+// LEGION_DAEMON_URL names serves it, read with the operator's bearer, since the route answers no
+// caller without a credential of the daemon (daemon API contract entry 20261130025255). The test
+// serves the capture's bytes unchanged as the project's daemon, lets the base's own whole read
+// record it, and holds the route's answer for every issue of the file to the file's own record of
+// that issue. CI has no capture, so the test skips there (packages/envoy/scripts/database-skips.sh
+// names it in EXPECTED_SKIPS); it has no build tag, so the race build still compiles it.
 
 // capturedState is the part of a daemon's state the comparison reads, decoded from the capture in
 // the daemon's own wire shape (packages/daemon/internal/api/state.go's State, Issue, ClaimView,
@@ -200,7 +202,7 @@ func TestTheLegionReadMatchesACapturedDaemonState(t *testing.T) {
 	path := os.Getenv("LEGION_STATE_CAPTURE")
 	if path == "" {
 		t.Skip(`LEGION_STATE_CAPTURE is unset: it names a capture of a daemon's GET /legion/v1/state ` +
-			`(curl -sS "$LEGION_DAEMON_URL/legion/v1/state" > "$TMPDIR/state.json"), which CI does not have`)
+			`(legion state --json --operator-token-file <file> > "$TMPDIR/state.json"), which CI does not have`)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
