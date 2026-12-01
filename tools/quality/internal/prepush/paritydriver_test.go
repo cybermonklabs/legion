@@ -49,6 +49,11 @@ func latest(jobs []CIJob) map[string]CIJob {
 	return out
 }
 
+// liveJobs are the jobs whose checks read GitHub's state as it is now (the queue's priority pull
+// requests, the pull request's title): a recorded run read that state as it was, so they are held
+// to CI on today's pull requests, and never compared with a record.
+var liveJobs = map[string]bool{"pr-title": true, "priority-conflicts": true}
+
 // CompareParity holds a local run's checks and completions, each a step of a job (a local
 // action's own children are one step on CI's record), to the CI records of the same head: every
 // one CI's conditions selected ran here exactly where it ran in the pull request's run, with the
@@ -73,7 +78,7 @@ func CompareParity(local run.CIResult, pr, full []CIJob) []string {
 		return CIStep{}, false
 	}
 	for _, r := range local.Steps {
-		if r.Index < 0 || (r.Class != string(run.ClassCheck) && r.Class != string(run.ClassCompletion)) {
+		if r.Index < 0 || (r.Class != string(run.ClassCheck) && r.Class != string(run.ClassCompletion)) || liveJobs[r.Job] {
 			continue
 		}
 		name := fmt.Sprintf("%s: %s (step %d)", r.Job, r.Name, ciNumber(prJobs[r.Job], r.Index))
@@ -145,6 +150,10 @@ func StoppedBefore(local run.CIResult, pr []CIJob) []string {
 	jobs := latest(pr)
 	var out []string
 	for _, r := range local.Steps {
+		if liveJobs[r.Job] && r.Index >= 0 && (r.Class == string(run.ClassCheck) || r.Class == string(run.ClassCompletion)) {
+			out = append(out, fmt.Sprintf("%s: %s: it reads GitHub's state now, so it is compared on today's pull requests, not with a record", r.Job, r.Name))
+			continue
+		}
 		if r.Index < 0 || r.Class != string(run.ClassCheck) {
 			continue
 		}
@@ -390,6 +399,11 @@ func CompareWithMergeGroup(local run.CIResult, group []CIJob) (findings, lane []
 			continue
 		}
 		job, onCI := jobs[r.Job]
+		if liveJobs[r.Job] || !onCI {
+			// A live check is compared on today's pull requests; a job the group does not start
+			// (a pull-request-only one) is compared in a pull request's run.
+			continue
+		}
 		name := fmt.Sprintf("%s: %s (step %d)", r.Job, r.Name, ciNumber(job, r.Index))
 		if r.Status == run.StepIncomplete {
 			findings = append(findings, fmt.Sprintf("%s: UNKNOWN: the local run could not complete it (%s)", name, r.Reason))
@@ -403,7 +417,7 @@ func CompareWithMergeGroup(local run.CIResult, group []CIJob) (findings, lane []
 			}
 		}
 		switch {
-		case !onCI || !found:
+		case !found:
 			findings = append(findings, fmt.Sprintf("%s: the merge group's run holds no such step", name))
 			continue
 		case !sameStep(r, ci):

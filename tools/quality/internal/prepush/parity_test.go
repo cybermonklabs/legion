@@ -1,6 +1,7 @@
 package prepush
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -145,5 +146,32 @@ func TestCompareParitySkipsWhatACancelledRunNeverJudged(t *testing.T) {
 	}
 	if got := StoppedBefore(local, []CIJob{job}); len(got) != 2 {
 		t.Fatalf("the steps the cancelled run never judged are %v, want both", got)
+	}
+}
+
+// The two checks that read GitHub's state as it is now are held to CI only on today's pull
+// requests: against a recorded run they are not compared, and are listed as such; and a job the
+// merge group does not start (a pull-request-only one) is not compared with the group.
+func TestLiveChecksAndPullRequestOnlyJobsAreNotComparedWithRecords(t *testing.T) {
+	l := local(localCheck("priority-conflicts", "Check this change against every approved or queued priority pull request", 1, run.StepFailed, "ci"),
+		localCheck("pr-title", "Check the title", 2, run.StepPassed, "ci"),
+		localCheck("changelog-fragments", "Warn about added changelog fragments", 1, run.StepPassed, "ci"),
+		localCheck("lint / lint", "Rule", 0, run.StepPassed, "ci"))
+	group := []CIJob{
+		ciJob("priority-conflicts", 1, CIStep{Number: 1, Name: "Set up job", Conclusion: "success"}, CIStep{Number: 2, Name: "Run actions/checkout", Conclusion: "success"}, CIStep{Number: 3, Name: "Check this change against every approved or queued priority pull request", Conclusion: "success"}),
+		ciJob("lint / lint", 1, CIStep{Number: 1, Name: "Set up job", Conclusion: "success"}, CIStep{Number: 2, Name: "Rule", Conclusion: "success"}),
+	}
+	findings, _ := CompareWithMergeGroup(l, group)
+	if len(findings) != 0 {
+		t.Fatalf("findings %v, want none: the live checks and the pull-request-only job are not compared", findings)
+	}
+	if got := CompareParity(l, group, nil); slices.ContainsFunc(got, func(f string) bool { return strings.Contains(f, "priority") }) {
+		t.Fatalf("a recorded pull request run's comparison holds the live check: %v", got)
+	}
+	not := StoppedBefore(l, group)
+	if !slices.ContainsFunc(not, func(f string) bool {
+		return strings.Contains(f, "priority-conflicts") && strings.Contains(f, "GitHub's state now")
+	}) {
+		t.Fatalf("the not-compared list %v does not name the live check and why", not)
 	}
 }
