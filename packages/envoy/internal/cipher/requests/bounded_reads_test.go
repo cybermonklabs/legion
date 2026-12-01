@@ -28,7 +28,8 @@ import (
 // silentKeptProcess is a broker process's Dispatch client as cmd/cipherd builds one, keeping its
 // answers in st, over a Dispatch that takes every call and answers none until the test ends
 // (projectaccesstest.NewSilent): a process restarted during an outage that hangs, whose reads the
-// answers st kept decide.
+// answers st kept decide. Its clock stands still, as newKeptProcess's does; the read limits under
+// test are measured from the wall clock (projectaccess.ReadDeadline), not from it.
 func silentKeptProcess(t *testing.T, st *store.Store) keptProcess {
 	t.Helper()
 	p := keptProcess{
@@ -36,6 +37,8 @@ func silentKeptProcess(t *testing.T, st *store.Store) keptProcess {
 		logs:     &logtest.Recorder{},
 		registry: metrics.New(),
 	}
+	now := time.Now()
+	p.client.UseClock(func() time.Time { return now })
 	p.client.Keep(st, slog.New(p.logs), p.registry)
 	return p
 }

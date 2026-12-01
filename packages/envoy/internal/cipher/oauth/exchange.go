@@ -510,9 +510,11 @@ func keyFunc(ctx context.Context, keys KeySource) jwt.Keyfunc {
 // exchangeKeysContext is ctx, an exchange's, carrying the keys deadline every key lookup of its
 // JWT types waits by (oidc.WithKeysDeadline): exchangeReadLimit from now, or exchangeReadReserve
 // before ctx's own deadline, whichever comes first, as for a read of Dispatch
-// (projectaccess.ReadDeadline). It is read once per exchange, so the lookups of a person's trade,
-// for its actor token and its subject token, share it. A wait it ends leaves ctx itself live, so
-// the key source answers from its cached set where that set holds the key, however stale.
+// (projectaccess.ReadDeadline). The library reads the token types in its request step and again
+// in its response step, so it runs twice per exchange; the actor and subject tokens' key lookups
+// both run in the request step, so they share one keys deadline, and the second read makes no
+// lookup. A wait it ends leaves ctx itself live, so the key source answers from its cached set
+// where that set holds the key, however stale.
 func exchangeKeysContext(ctx context.Context) context.Context {
 	deadline, _ := projectaccess.ReadDeadline(ctx, exchangeReadLimit, exchangeReadReserve)
 	return oidc.WithKeysDeadline(ctx, deadline)

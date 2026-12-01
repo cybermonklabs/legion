@@ -298,16 +298,16 @@ func (m *Machine) hideGrantFromSession(ctx context.Context, grantID, enrollmentI
 // sessionRuleReserve is what the session rule (hideFromSession) keeps of its request's bound after
 // its reads of Dispatch: they end that long before the request's deadline
 // (projectaccess.ReadContext), with no limit of their own, so a session whose context has no
-// deadline reads as before. A read it ends is one Dispatch did not answer, decided by the answer
-// the broker kept for the person and the project, as during an outage (maySee's
-// projectaccess.OrKept). Under a release's bound, wire.ReleaseDeadline (25 seconds), the reads end
-// by 22 seconds, so while Dispatch takes the calls and answers none the rule's question for the
-// session's person reads its kept answers by 23 seconds (projectaccess's keptReadTimeout, 1
+// deadline gets no limit here, only the client's own. A read it ends is one Dispatch did not
+// answer, decided by the answer the broker kept for the person and the project, as during an outage
+// (maySee's projectaccess.OrKept). Under a release's bound, wire.ReleaseDeadline (25 seconds), the
+// reads end by 22 seconds, so while Dispatch takes the calls and answers none the rule's question
+// for the session's person reads its kept answers by 23 seconds (projectaccess's keptReadTimeout, 1
 // second); its question for nobody, whose context has then ended, answers at once and reads its
 // kept answers by 24; and the route has the last second for its own reads, first the release's
-// owner check (checkRelease), which answers a session that does not hold the grant ErrNotYours
-// (403 NOT_YOURS) where a read on an ended context would fail. The kept reads take milliseconds
-// while the database answers, which leaves the route nearly all of the reserve.
+// owner check (checkRelease), which answers a session that does not hold the grant ErrNotYours (403
+// NOT_YOURS) where a read on an ended context would fail. The kept reads take milliseconds while
+// the database answers, which leaves the route nearly all of the reserve.
 const sessionRuleReserve = 3 * time.Second
 
 // hideFromSession is pgx.ErrNoRows when the row facts describe touches a private project the

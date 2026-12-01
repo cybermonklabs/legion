@@ -117,18 +117,18 @@ const revokeJudgeAttempts = 3
 // (hideUnseenGrant), and the member-kind read of an approver's revoke (revokeApproves). Each ends
 // revokeReadReserve before the request's deadline (projectaccess.ReadContext); the member-kind read
 // ends sooner where approvesSecrets' own bound, projectaccess.RelayedReadBound, does, and the
-// person rule's read has no limit of its own, so a revoke whose context has no deadline reads as
-// before. A read it ends is one Dispatch did not answer, decided by the answer the broker kept, as
-// during an outage (projectaccess.OrKept, projectaccess.Client.Keep). So while Dispatch takes the
-// calls and answers none, both reads have ended 1.5 seconds into the request: the person rule's
-// kept project answers are read by 2.5 seconds (projectaccess's keptReadTimeout, 1 second); the
-// member-kind read, whose context has then ended, answers at once and reads its kept row by 3.5
-// seconds; and the transaction (revokeJudged) has what is left, about 2.5 seconds while the kept
-// reads take the milliseconds they take on a database that answers. The reserve is measured from
-// the request's deadline, not from each attempt's start: a second or third attempt, which runs only
-// when an adoption moved the grant between the rule and the transaction (revokeJudgeAttempts),
-// starts past it, so its reads answer at once from the cache or the kept answers, and add their
-// kept reads and their transaction alone.
+// person rule's read has no limit of its own, so a revoke whose context has no deadline gets no
+// limit here for that read, only the client's own. A read it ends is one Dispatch did not answer,
+// decided by the answer the broker kept, as during an outage (projectaccess.OrKept,
+// projectaccess.Client.Keep). So while Dispatch takes the calls and answers none, both reads have
+// ended 1.5 seconds into the request: the person rule's kept project answers are read by 2.5
+// seconds (projectaccess's keptReadTimeout, 1 second); the member-kind read, whose context has then
+// ended, answers at once and reads its kept row by 3.5 seconds; and the transaction (revokeJudged)
+// has what is left, about 2.5 seconds while the kept reads take the milliseconds they take on a
+// database that answers. The reserve is measured from the request's deadline, not from each
+// attempt's start: a second or third attempt, which runs only when an adoption moved the grant
+// between the rule and the transaction (revokeJudgeAttempts), starts past it, so its reads answer
+// at once from the cache or the kept answers, and add their kept reads and their transaction alone.
 const revokeReadReserve = 2500 * time.Millisecond
 
 // revokeJudged is RevokeByApprover's transaction, for the grant as the person rule judged it, and

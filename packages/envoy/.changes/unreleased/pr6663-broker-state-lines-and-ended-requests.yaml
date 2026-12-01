@@ -38,8 +38,13 @@ body: |-
   whole attempt of 5 seconds, so under the release's bound its three attempts all fit when it
   starts less than 4 seconds in. A read of Dispatch made under one of these bounds ends early
   enough to leave the rest of the request its time, so against a Dispatch that does not
-  answer, a token exchange, a person's revoke of a grant and an airlock release still decide
-  from the answer the broker kept, inside the bound.
+  answer each request decides inside its bound: a machine login's token exchange, and an
+  operator entry's that names no project, decide from the member kind the broker kept; a
+  trade that names projects is refused `temporarily_unavailable`; a person's revoke of a grant
+  decides from the answers the broker kept; a session that does not hold a grant is refused
+  `403 NOT_YOURS` on `POST /v1/grants/{id}/values`; and an airlock release limits the Slack
+  token to no channel. A token exchange's wait on its issuer's key set also ends inside the
+  bound, and then answers from the key set the broker cached where that set holds the key.
 time: 2026-12-01T11:46:53.000000000Z
 custom:
     Issue: pr6663
