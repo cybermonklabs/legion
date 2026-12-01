@@ -92,23 +92,3 @@ func (e *Engine) ReviewBesideFix(ctx context.Context, tx pgx.Tx, issue string) (
 	}
 	return e.reviewBesideFix(ctx, tx, *recorded)
 }
-
-// stepStanding is where the work of the worker of issue's phase stands on w (standingPart), with
-// the daemon's lines of a fix and of the task's CI after the standing's own (fixLines): a step
-// beside a fix that reads its job or runs is told the fix's, and an implementation step of a task
-// that takes a fix the checks that fail at the head. A transition's start (start), a held phase's
-// retry (restart) and every resume (resumeTaskOn) compose their task from it, so each of those
-// starts of a step beside a fix carries the same lines. A parent's return out of awaiting_children
-// (ReturnFromChildren) composes its task from standingPart alone, so it carries none of them.
-func (e *Engine) stepStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (Standing, error) {
-	at, err := e.standingPart(ctx, tx, issue, w)
-	if err != nil {
-		return Standing{}, err
-	}
-	beside, err := e.fixLines(ctx, tx, issue, w)
-	if err != nil {
-		return Standing{}, err
-	}
-	at.lines += beside
-	return at, nil
-}
