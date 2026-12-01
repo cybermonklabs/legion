@@ -236,9 +236,10 @@ const ownersOpening = " " + taskTextLabel + ": the text of the task's block, whi
 // owner gave an issue of a group that runs the default steps holds the owner's. A
 // fence is a line of backticks one longer than the longest run of backticks the text holds, and
 // three at the least, so no line of the text closes it and stands after it as a line of the
-// daemon's. The line end puts what a task adds after the owner's part, the reviewer's round
-// (namingTheReviewRound), on a line of its own, since a line that holds more than backticks closes
-// no fence.
+// daemon's. The line end puts what a task adds after the owner's part, the daemon's own sentences
+// (ownersPart: a return's merged-children sentence, a parent's base-merge sentence and the
+// reviewer's round), on a line of its own, since a line that holds more than backticks closes no
+// fence.
 func ownersText(text string) string {
 	fence := strings.Repeat("`", fenceLength(text))
 	return ownersSentence + fence + "\n" + text + "\n" + fence + "\n"

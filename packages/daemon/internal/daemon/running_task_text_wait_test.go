@@ -27,11 +27,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// baseMergeSentence is the sentence a start adds at the end of a testing task of a parent, as its
-// one writer spells it (workflow's baseMergeRun, which withBaseMergeRun adds). No exported name
-// spells it, so the test spells it once, and a change of the daemon's words fails the test that
-// reads it.
-const baseMergeSentence = "Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result at the head with an `--observed` line naming that base commit, a carried pass too; size the round over the whole tested tree's difference."
+// baseMergeSentence is the sentence a start adds at the end of a testing task of a parent, after a
+// space, as its one writer adds it (workflow's baseMergeSentence, which withBaseMergeRun adds). No
+// exported name spells it, so the test spells it once, and a change of the daemon's words fails the
+// test that reads it.
+const baseMergeSentence = " Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result at the head with an `--observed` line naming that base commit, a carried pass too; size the round over the whole tested tree's difference."
 
 // mergedOpening is how the sentence that names the children of parent that merged during a wait
 // opens, as its one writer spells it (workflow's mergedChildrenSentence): a task holds these words
@@ -43,10 +43,10 @@ func mergedOpening(parent string) string {
 
 // mergedDuringTheWait is the sentence with which a parent's return from awaiting_children ends the
 // task it held, for parent's one child that merged during the wait on pull request number: the
-// writer's form (mergedOpening, workflow's mergedChildrenSentence) and the full stop returnTask
-// ends it with.
+// writer's form (mergedOpening, workflow's mergedChildrenSentence) after a space and closed by a
+// full stop, as workflow's withMergedChildren adds it.
 func mergedDuringTheWait(parent, child string, number int) string {
-	return fmt.Sprintf("%s%s (pull request #%d).", mergedOpening(parent), child, number)
+	return fmt.Sprintf(" %s%s (pull request #%d).", mergedOpening(parent), child, number)
 }
 
 // holdsTextThen fails the test unless task holds want as the text of its owner's part, between the
@@ -108,11 +108,11 @@ func (r *ownerStepsRig) waitChildPullRequest(child string, number int, state rec
 	})
 }
 
-// personMovesChild is a person setting child, a child of the walk's issue, to status in Dispatch,
-// and the issue.updated event Dispatch relays for that write, which carries the issue as Dispatch
-// answered the write, its parent among it (personMoves). It waits for the child to stand done:
-// each status this file moves a child to takes it out of the workflow.
-func (r *ownerStepsRig) personMovesChild(child, status string) {
+// personSetsChildDone is a person setting child, a child of the walk's issue, done in Dispatch, and
+// the issue.updated event Dispatch relays for that write, which carries the issue as Dispatch
+// answered the write, its parent among it (personMoves). It waits for the child to stand done.
+func (r *ownerStepsRig) personSetsChildDone(child string) {
+	const status = "done"
 	t := r.t
 	t.Helper()
 	var moved struct {
@@ -186,9 +186,9 @@ func TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	r.textVersion(plan, one, two, 2)
 	number := r.number + 1
 	r.childPullRequestMerges(child, number)
-	r.personMovesChild(child, "done")
+	r.personSetsChildDone(child)
 	r.waitPhase(phase.Implementing)
-	holdsTextThen(t, "returned implementer", takeText(implementer), two, " "+mergedDuringTheWait(r.key, child, number), one)
+	holdsTextThen(t, "returned implementer", takeText(implementer), two, mergedDuringTheWait(r.key, child, number), one)
 }
 
 // R2's second case, a guard that passes on main too. The walk of the first case, but the child
@@ -206,7 +206,7 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	child := r.childHoldsTheRoot()
 	implementer.endTurn()
 	r.textVersion(plan, one, two, 2)
-	r.personMovesChild(child, "done")
+	r.personSetsChildDone(child)
 	r.waitPhase(phase.Implementing)
 	task := takeText(implementer)
 	holdsTextThen(t, "returned implementer", task, two, "", one)
@@ -235,7 +235,7 @@ func TestAParentsTestingStartAfterTheWaitSendsTheLaterText(t *testing.T) {
 
 	child := r.childHoldsTheRoot()
 	implementer.endTurn()
-	r.personMovesChild(child, "done")
+	r.personSetsChildDone(child)
 	r.waitPhase(phase.Implementing)
 	holdsText(t, "returned implementer", takeText(implementer), one, two)
 
@@ -249,7 +249,7 @@ func TestAParentsTestingStartAfterTheWaitSendsTheLaterText(t *testing.T) {
 		t.Fatalf("register_plan of version 2 names task a running at %+v, want %+v: step 2, the tester", got, want)
 	}
 	release()
-	holdsTextThen(t, "tester", takeText(r.worker(claim.RoleTester)), two, " "+baseMergeSentence, one)
+	holdsTextThen(t, "tester", takeText(r.worker(claim.RoleTester)), two, baseMergeSentence, one)
 }
 
 // R2's fourth case, a guard that passes on main too. Issues A and B each run their owner's task a
@@ -283,7 +283,7 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	r.on(waiting)
 	child := r.childHoldsTheRoot()
 	implementer.endTurn()
-	r.personMovesChild(child, "done")
+	r.personSetsChildDone(child)
 	r.waitsForTheSlot(holding, "the return of "+waiting)
 	r.textVersion(plan, one, two, 2)
 	r.waitsForTheSlot(holding, "version 2 of "+waiting+"'s plan")
@@ -361,14 +361,14 @@ func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing
 	told := len(r.architectNotices(r.key, string(record.OwnerStepNotice)))
 	number := r.number + 1
 	r.childPullRequestMerges(child, number)
-	r.personMovesChild(child, "done")
+	r.personSetsChildDone(child)
 	r.waitPhase(phase.Accepting)
 	var after []listenerPublish
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the owner-step of "+r.key+"'s return", func() bool {
 		after = r.architectNotices(r.key, string(record.OwnerStepNotice))[told:]
 		return len(after) > 0
 	})
-	holdsTextThen(t, "returned owner-step", after[0].Payload, two, " "+mergedDuringTheWait(r.key, child, number), one)
+	holdsTextThen(t, "returned owner-step", after[0].Payload, two, mergedDuringTheWait(r.key, child, number), one)
 	for i, step := range after {
 		if strings.Contains(step.Payload, one) {
 			t.Fatalf("owner-step %d after version 2 = %q, want no %q", i+1, step.Payload, one)

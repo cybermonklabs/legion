@@ -29,10 +29,9 @@ import (
 // A task that carries news of the approved design is sent as its start's own text
 // (record.DeliveryNews.Task) followed by the news, rendered again at each send (designNews), so the
 // rewrite is made in that own text, and the news it carries is answered with it; the text the
-// send renders then holds the new text. A task whose own text holds no owner's part is answered as
-// it is, with no read of the record: the task of an issue with no plan rows, of the merge, and an
-// operator's own. So is a task of a run the issue has left, whose generation
-// (supervise.Delivery.Generation) is not the issue's, or of an issue the record does not hold.
+// send renders then holds the new text. A task withTextInForce answers as it is (one that holds no
+// owner's part, of a run the issue has left, or of an issue with no plan at its generation) is
+// sent as it was queued.
 //
 // It is the machine that asks, because the machine owns the pending delivery, in a short read-only
 // transaction of its own (withTextInForce), as rootHears and designNews are asked.
