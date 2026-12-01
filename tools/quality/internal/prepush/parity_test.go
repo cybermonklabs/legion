@@ -244,12 +244,12 @@ func TestReadMergeTargetReadsAnyCheckedOutJob(t *testing.T) {
 // older runs) is given its pull request by number: its base, and its labels at the run's time.
 func TestPullAtReadsTheBaseAndTheLabelsThen(t *testing.T) {
 	gh := fakeGH(t, map[string]string{
-		"repos/acme/repo/pulls/7":                             `{"number":7,"base":{"ref":"legion/INFRA-1-tree"}}`,
+		"repos/acme/repo/pulls/7":                             `{"number":7,"base":{"ref":"legion/INFRA-1-tree","sha":"b0"}}`,
 		"repos/acme/repo/issues/7/events?per_page=100&page=1": `[{"event":"labeled","label":{"name":"full-ci"},"created_at":"2026-11-21T00:00:00Z"},{"event":"labeled","label":{"name":"late"},"created_at":"2026-11-24T00:00:00Z"}]`,
 		"graphql": `{"data":{"repository":{"pullRequest":{"timelineItems":{"totalCount":40,"filteredCount":0,"nodes":[]}}}}}`,
 	})
 	pr, err := pullAt(context.Background(), gh, "acme/repo", 7, "2026-11-23T00:00:00Z")
-	if err != nil || pr.Number != 7 || pr.Base != "legion/INFRA-1-tree" || !slices.Equal(pr.Labels, []string{"full-ci"}) {
+	if err != nil || pr.Number != 7 || pr.Base != "legion/INFRA-1-tree" || pr.BaseSHA != "b0" || !slices.Equal(pr.Labels, []string{"full-ci"}) {
 		t.Fatalf("pullAt = %+v, %v", pr, err)
 	}
 }

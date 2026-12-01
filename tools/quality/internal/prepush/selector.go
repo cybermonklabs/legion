@@ -27,7 +27,10 @@ import (
 type PullRequest struct {
 	Number int
 	Base   string
-	Labels []string
+	// BaseSHA is the base sha GitHub holds for it: the base's tip when it was opened or its base
+	// last changed, which its events carry, not the tip at each push.
+	BaseSHA string
+	Labels  []string
 	// Title is its title, and CreatedAt when it was opened (RFC 3339, UTC).
 	Title, CreatedAt string
 }
@@ -86,6 +89,10 @@ func Event(in EventInputs) (run.CISelection, error) {
 		repository["default_branch"] = in.DefaultBranch
 	}
 	c := in.Checked
+	baseSHA := c.Target
+	if in.PullRequest != nil && in.PullRequest.BaseSHA != "" {
+		baseSHA = in.PullRequest.BaseSHA
+	}
 	payload := map[string]any{
 		"action": action,
 		"number": float64(number),
@@ -96,7 +103,7 @@ func Event(in EventInputs) (run.CISelection, error) {
 			"labels":        labels,
 			"changed_files": float64(in.Changed),
 			"head":          map[string]any{"sha": c.Head, "ref": in.Branch, "repo": repo},
-			"base":          map[string]any{"sha": c.Target, "ref": c.TargetRef, "repo": repo},
+			"base":          map[string]any{"sha": baseSHA, "ref": c.TargetRef, "repo": repo},
 		},
 		"repository": repository,
 		// A local run before the push, which GitHub never writes: check-pr-text.sh reads what exists
@@ -335,6 +342,7 @@ func ReadPullRequest(ctx context.Context, gh, repo, branch, target string) (*Pul
 		CreatedAt string `json:"created_at"`
 		Base      struct {
 			Ref string `json:"ref"`
+			SHA string `json:"sha"`
 		} `json:"base"`
 		Labels []struct {
 			Name string `json:"name"`
@@ -347,7 +355,7 @@ func ReadPullRequest(ctx context.Context, gh, repo, branch, target string) (*Pul
 		if target != "" && p.Base.Ref != target {
 			continue
 		}
-		pr := &PullRequest{Number: p.Number, Base: p.Base.Ref, Title: p.Title, CreatedAt: p.CreatedAt}
+		pr := &PullRequest{Number: p.Number, Base: p.Base.Ref, BaseSHA: p.Base.SHA, Title: p.Title, CreatedAt: p.CreatedAt}
 		for _, l := range p.Labels {
 			pr.Labels = append(pr.Labels, l.Name)
 		}

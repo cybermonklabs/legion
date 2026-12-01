@@ -60,15 +60,19 @@ func (c checkout) checked(t *testing.T) (*gitx.Tree, gitx.Checked) {
 func TestEventIsAPullRequestOfTheCheckedMerge(t *testing.T) {
 	checked := gitx.Checked{Head: "h", TargetRef: "main", Target: "t", MergeBase: "m", Merge: "c", TreeID: "tree"}
 	dir := t.TempDir()
+	// GitHub's pull request keeps the base sha it had when it was opened (or its base last
+	// changed), not the base's tip at each push, and its events carry that: an open pull request's
+	// payload carries the sha GitHub holds, and a pull request not yet opened the target's.
 	for _, tc := range []struct {
 		name   string
 		pr     *PullRequest
 		number float64
 		action string
 		labels []string
+		base   string
 	}{
-		{"before a pull request exists", nil, 0, "opened", nil},
-		{"with an open pull request", &PullRequest{Number: 42, Labels: []string{"lane:test"}}, 42, "synchronize", []string{"lane:test"}},
+		{"before a pull request exists", nil, 0, "opened", nil, "t"},
+		{"with an open pull request", &PullRequest{Number: 42, Labels: []string{"lane:test"}, BaseSHA: "b0"}, 42, "synchronize", []string{"lane:test"}, "b0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(dir, tc.action+".json")
@@ -92,7 +96,7 @@ func TestEventIsAPullRequestOfTheCheckedMerge(t *testing.T) {
 				t.Fatal(err)
 			}
 			pr := payload["pull_request"].(map[string]any)
-			if pr["number"] != tc.number || pr["draft"] != false || pr["head"].(map[string]any)["sha"] != "h" || pr["base"].(map[string]any)["sha"] != "t" {
+			if pr["number"] != tc.number || pr["draft"] != false || pr["head"].(map[string]any)["sha"] != "h" || pr["base"].(map[string]any)["sha"] != tc.base {
 				t.Fatalf("payload pull_request %v", pr)
 			}
 			var labels []string
@@ -105,7 +109,7 @@ func TestEventIsAPullRequestOfTheCheckedMerge(t *testing.T) {
 			// What this event carries reads as itself; what it does not carry reads as null; a
 			// field this command does not build is unknown.
 			for expr, want := range map[string]bool{
-				"github.event.pull_request.base.sha == 't'":                    true,
+				"github.event.pull_request.base.sha == '" + tc.base + "'":      true,
 				"github.event.merge_group.base_sha == ''":                      true,
 				"github.event.pull_request.changed_files == 3":                 true,
 				"!github.event.pull_request.draft":                             true,
@@ -328,14 +332,14 @@ func fakeGH(t *testing.T, answers map[string]string) string {
 
 func TestPullRequestAndVariablesAreReadFromGitHub(t *testing.T) {
 	gh := fakeGH(t, map[string]string{
-		"repos/acme/repo/pulls?head=acme%3Afeat%2Fx&state=open&per_page=100":    `[{"number":9,"draft":false,"base":{"ref":"other"},"labels":[]},{"number":7,"draft":false,"base":{"ref":"main"},"labels":[{"name":"lane:test"},{"name":"full-ci"}]}]`,
+		"repos/acme/repo/pulls?head=acme%3Afeat%2Fx&state=open&per_page=100":    `[{"number":9,"draft":false,"base":{"ref":"other"},"labels":[]},{"number":7,"draft":false,"base":{"ref":"main","sha":"b0"},"labels":[{"name":"lane:test"},{"name":"full-ci"}]}]`,
 		"repos/acme/repo/pulls?head=acme%3Afeat%2Fnone&state=open&per_page=100": `[]`,
 		"repos/acme/repo/actions/variables?per_page=100":                        `{"total_count":1,"variables":[{"name":"QUALITY_REPORT","value":"off"}]}`,
 	})
 	ctx := context.Background()
 	pr, err := ReadPullRequest(ctx, gh, "acme/repo", "feat/x", "main")
-	if err != nil || pr == nil || pr.Number != 7 || !slices.Equal(pr.Labels, []string{"lane:test", "full-ci"}) {
-		t.Fatalf("ReadPullRequest = %+v, %v; want #7 into main with its two labels", pr, err)
+	if err != nil || pr == nil || pr.Number != 7 || pr.BaseSHA != "b0" || !slices.Equal(pr.Labels, []string{"lane:test", "full-ci"}) {
+		t.Fatalf("ReadPullRequest = %+v, %v; want #7 into main, base sha b0, with its two labels", pr, err)
 	}
 	if pr, err := ReadPullRequest(ctx, gh, "acme/repo", "feat/none", "main"); err != nil || pr != nil {
 		t.Fatalf("a branch with no pull request reads %+v, %v; want none", pr, err)

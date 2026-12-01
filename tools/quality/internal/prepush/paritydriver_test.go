@@ -665,11 +665,12 @@ func ghArgsJSON(ctx context.Context, gh string, args []string, v any) error {
 }
 
 // pullAt is pull request number of repo as a run at the time at saw it: its base branch then
-// (baseAt) and its labels then (labelsAt).
+// (baseAt), the base sha GitHub holds for it, and its labels then (labelsAt).
 func pullAt(ctx context.Context, gh, repo string, number int, at string) (*PullRequest, error) {
 	var pull struct {
 		Base struct {
 			Ref string `json:"ref"`
+			SHA string `json:"sha"`
 		} `json:"base"`
 	}
 	if err := ghRetry(ctx, gh, fmt.Sprintf("repos/%s/pulls/%d", repo, number), &pull); err != nil {
@@ -683,7 +684,14 @@ func pullAt(ctx context.Context, gh, repo string, number int, at string) (*PullR
 	if err != nil {
 		return nil, err
 	}
-	return &PullRequest{Number: number, Base: base, Labels: labels}, nil
+	// GitHub keeps a pull request's base sha from its opening, or its last base change, which
+	// the run's event carried; a base that changed after the run leaves it unknown, and the
+	// event takes the target's.
+	baseSHA := pull.Base.SHA
+	if base != pull.Base.Ref {
+		baseSHA = ""
+	}
+	return &PullRequest{Number: number, Base: base, BaseSHA: baseSHA, Labels: labels}, nil
 }
 
 // baseChanges lists a pull request's base changes, oldest first: a person's
