@@ -251,7 +251,7 @@ func (a *Answer) read(ctx context.Context, line string, argv []string, limit int
 		exit = cmd.ProcessState.ExitCode()
 	}
 	a.host.Log.Info(line, "question", a.question, "issue", a.agent.Issue, "role", a.agent.Role,
-		"app", string(a.agent.App()), "appID", a.agent.AppID, "owner", owner, "args", argv, "exit", exit)
+		"app", string(a.app), "appID", a.agent.AppID, "owner", owner, "args", argv, "exit", exit)
 	if err != nil {
 		return nil, fmt.Errorf("gh %s: %v: %s", strings.Join(argv, " "), err, strings.TrimSpace(stderr.String()))
 	}

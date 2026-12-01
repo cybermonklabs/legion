@@ -174,10 +174,15 @@ func (w *workflowRuntime) answersLoop(cfg config.Config, p plan, s *supervision,
 		Decisions:      routedDecisions{outbox: w.outbox, now: time.Now, log: w.log},
 		Wakes:          releasedWakes{outbox: w.outbox, now: time.Now, log: w.log},
 		AppID: func(role claim.Role) string {
-			if appauth.AppRoleFor(role) == appauth.Implement {
+			// A role the deployment does not define acts as no App; its id is then none.
+			switch app, err := appauth.AppRoleFor(role, w.deployed); {
+			case err != nil:
+				return ""
+			case app == appauth.Implement:
 				return cfg.GitHubApps.Implement.AppID
+			default:
+				return cfg.GitHubApps.Review.AppID
 			}
-			return cfg.GitHubApps.Review.AppID
 		},
 		Answer: runAnswer, Paused: paused, Now: time.Now, Log: w.log,
 	}
@@ -244,7 +249,8 @@ func (w *workflowRuntime) answersTools(ctx context.Context, cfg config.Config, p
 	host := ghtool.Host{
 		GH: p.answers.gh, Git: p.tools["git"], Legion: legion, StateDir: cfg.StateDir,
 		LeakCheck: check, LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256, PrivateNameRules: p.secrets[leakguard.RulesSecret], Environ: environ,
-		Credential: appauth.GitHubCredential(w.apps, p.repositories.servesRepository, cfg.RepositoryRenames, nil, nil, w.log), Calls: st, Log: w.log, Now: time.Now,
+		Credential: appauth.GitHubCredential(w.apps, p.repositories.servesRepository, cfg.RepositoryRenames, nil, nil, w.deployed, w.log),
+		Deployed:   w.deployed, Calls: st, Log: w.log, Now: time.Now,
 	}
 	return ghTools{host: host, bounds: cfg.Answers.Bounds}, stop, nil
 }

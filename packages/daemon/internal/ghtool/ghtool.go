@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -61,10 +60,6 @@ type Agent struct {
 	PullRequest int
 }
 
-// App is the GitHub App the agent's role acts as: implement for an implementer or a merger, review
-// for every other role (appauth.AppRoleFor).
-func (a Agent) App() appauth.AppRole { return appauth.AppRoleFor(a.Role) }
-
 // Usage is how the agent calls the tool: on its issue's repository and pull request.
 func (a Agent) Usage() Usage { return Usage{Repository: a.Repository, PullRequest: a.PullRequest} }
 
@@ -87,8 +82,11 @@ type Recorder interface {
 // this binary, absolute, which the wrapper GH_PATH names runs as `legion gh`. StateDir is the
 // daemon's state directory, under whose answers/ each answer's directory lives. Credential is the
 // function a pane's bundle comes from, appauth.GitHubCredential over the daemon's App tokens and
-// every owner the role's App is installed on. Calls records each call, Log takes its line, Now is
-// the clock.
+// every owner the role's App is installed on. Deployed is every role the deployment defines with
+// the App its github_app names (appauth.DeploymentApps), over which Open reads the App the agent's
+// role acts as (appauth.AppRoleFor): implement for an implementer or a merger, review for every
+// other role of Legion's, and a role of the deployment's as Deployed says. Calls records each
+// call, Log takes its line, Now is the clock.
 //
 // The last four are the leak guard's, which every call passes before gh is handed anything
 // (Answer.leakGuard). LeakCheck is the shared public leak check the guard runs, required and
@@ -119,7 +117,8 @@ type Host struct {
 	Git                     string
 	Legion                  string
 	StateDir                string
-	Credential              runtime.GitHubCredential
+	Credential              appauth.RoleCredential
+	Deployed                appauth.DeploymentApps
 	Calls                   Recorder
 	Log                     *slog.Logger
 	Now                     func() time.Time
@@ -135,8 +134,11 @@ type Host struct {
 // wrapper GH_PATH names, the agent's usage as a refusal ends with it, rendered once, and the gh
 // help its calls have read. Close removes it.
 type Answer struct {
-	host     Host
-	agent    Agent
+	host  Host
+	agent Agent
+	// app is the GitHub App the agent's role acts as (appauth.AppRoleFor over host.Deployed),
+	// which each call's record and log line name.
+	app      appauth.AppRole
 	question string
 	// dir is <state_dir>/answers/<question>/gh, everything below it the answer's own.
 	dir    string
@@ -184,12 +186,16 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	case agent.Repository.IsZero():
 		return nil, fmt.Errorf("the gh tool for %s's %s: the issue's repository is unknown", agent.Issue, agent.Role)
 	}
+	app, err := appauth.AppRoleFor(agent.Role, host.Deployed)
+	if err != nil {
+		return nil, fmt.Errorf("the gh tool for %s's %s: %w", agent.Issue, agent.Role, err)
+	}
 	dir, err := MakeAnswerDir(host.StateDir, question, "gh", "home", "work", filepath.Join("xdg", "config"), filepath.Join("xdg", "cache"),
 		filepath.Join("xdg", "data"), filepath.Join("xdg", "state"), "leak-check-copies", "bin")
 	if err != nil {
 		return nil, err
 	}
-	a := &Answer{host: host, agent: agent, question: question, dir: dir, usage: agent.Usage().String(), helps: map[string]string{}}
+	a := &Answer{host: host, agent: agent, app: app, question: question, dir: dir, usage: agent.Usage().String(), helps: map[string]string{}}
 	a.owners = filepath.Join(a.dir, "owners")
 	a.home, a.cwd = filepath.Join(a.dir, "home"), filepath.Join(a.dir, "work")
 	a.config, a.cache = filepath.Join(a.dir, "xdg", "config"), filepath.Join(a.dir, "xdg", "cache")
@@ -501,7 +507,7 @@ func (a *Answer) guardRefusal(ctx context.Context, call Call, run []string, star
 
 // record is the row a call starts with, the gh tool's.
 func (a *Answer) record(seq int, argv []string, owner string, started time.Time) store.AnswerToolCall {
-	return store.AnswerToolCall{Question: a.question, Seq: seq, Tool: store.ToolGH, Args: argv, App: string(a.agent.App()), Owner: owner, StartedAt: started}
+	return store.AnswerToolCall{Question: a.question, Seq: seq, Tool: store.ToolGH, Args: argv, App: string(a.app), Owner: owner, StartedAt: started}
 }
 
 // log is the call's one line: the question and seq, the App (its role and configured id) and the
@@ -516,7 +522,7 @@ func (a *Answer) log(seq int, argv []string, owner string, result Result) {
 		_, _, writing = writeCommand(argv)
 	}
 	attrs := []any{"question", a.question, "seq", seq, "issue", a.agent.Issue, "role", a.agent.Role,
-		"app", string(a.agent.App()), "appID", a.agent.AppID, "owner", owner, "args", argv, "exit", result.Exit, "ran", result.Ran,
+		"app", string(a.app), "appID", a.agent.AppID, "owner", owner, "args", argv, "exit", result.Exit, "ran", result.Ran,
 		"write", writing}
 	if !result.Ran {
 		attrs = append(attrs, "refused", result.Output)
