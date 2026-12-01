@@ -588,12 +588,24 @@ func Node(ctx context.Context, q Queryer, who model.Actor, kind, id string, byRe
 // author's last edit, and DeletedAt and DeletedBy, the mark of its author's delete. All three are
 // nil on a post that stands as first written and on a target of any other kind. Gone is true on
 // the one entry for a target nothing addresses now: a block of a deleted post.
+//
+// Author is the first maker the target's graph node carries (model.GraphNode.MadeBy), on an ask,
+// a comment or a message and on a block of one (itemTarget): a comment's or a message's author,
+// which a block of either records too, an ask's asker, and for a part of an ask the one that
+// made that part, the answerer for its answer (ask_blocks.made_by). It is nil on a target of
+// any other kind, on a Gone entry and on a node that records no maker. AskPart is the type of a
+// part of an ask (AskParts), "" on every other target. DocumentName is the name of the project
+// document an ask or a comment is written on (projectDocumentName), on that item and on a block
+// of it, "" on an item of an issue and on every other target.
 type TargetName struct {
-	Name      string
-	Gone      bool
-	EditedAt  *time.Time
-	DeletedAt *time.Time
-	DeletedBy *model.Actor
+	Name         string
+	Gone         bool
+	EditedAt     *time.Time
+	DeletedAt    *time.Time
+	DeletedBy    *model.Actor
+	Author       *model.Actor
+	AskPart      string
+	DocumentName string
 }
 
 // TargetNames is the words each of targets is named by where who is shown a reference to it
@@ -604,7 +616,10 @@ type TargetName struct {
 // one. The targets are addressed as the to side of an edge addresses them (TargetOf), so an
 // artifact's id is its ref_key. A comment or a message, and a block of one, carries its post's
 // marks beside its name (TargetName). A deleted post's node stands, with the empty body its
-// delete left, so its name is "" beside its delete mark.
+// delete left, so its name is "" beside its delete mark. An ask, a comment and a message, and a
+// block of one, carry their maker, a part of an ask its type, and an item of a project document
+// and a block of it that document's name (TargetName), each read by the statement that reads
+// the node, so none of them costs a statement.
 //
 // One entry per target that resolves for who: a target with no entry is one nothing addresses
 // now — its node was deleted, or its kind is one this build cannot address (resolveNodes) — or
@@ -631,14 +646,28 @@ func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 	}
 	names := make(map[Target]TargetName, len(nodes))
 	for key, node := range nodes {
-		names[Target{Kind: key[0], ID: key[1]}] = TargetName{
+		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
+			AskPart: node.askPart, DocumentName: node.documentName,
 		}
+		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
+			name.Author = &node.MadeBy[0]
+		}
+		names[Target{Kind: key[0], ID: key[1]}] = name
 	}
 	if err := deletedPostBlocks(ctx, q, who, targets, names); err != nil {
 		return nil, err
 	}
 	return names, nil
+}
+
+// itemTarget reports whether kind, the kind a target is stored under (TargetOf), is an item's,
+// an ask's, a comment's or a message's (itemKinds), or that of a block of one
+// (ItemKind.BlockKind): the targets a TargetName names the Author of.
+func itemTarget(kind string) bool {
+	return slices.ContainsFunc(itemKinds, func(item ItemKind) bool {
+		return kind == string(item) || kind == item.BlockKind()
+	})
 }
 
 // deletedPostBlocks enters into names, Gone and under its post's marks (its delete's and its last
@@ -694,11 +723,16 @@ func deletedPostBlocks(ctx context.Context, q Queryer, who model.Actor, targets 
 }
 
 // resolvedNode is a graph node with the text an excerpt is cut from: a block's is its stored
-// excerpt, already cut.
+// excerpt, already cut. askPart is the type of a part of an ask (AskParts), on that part's node
+// alone, and documentName the name of the project document an ask or a comment is written on
+// (projectDocumentName), on that item's node and on the node of a block of it; each is "" on
+// every other node.
 type resolvedNode struct {
 	model.GraphNode
-	text   string
-	refKey string
+	text         string
+	refKey       string
+	askPart      string
+	documentName string
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes
@@ -1052,11 +1086,14 @@ func anchorVersion(alias string) string {
 // The edit lookup repeats events_ask_payload_id's type list (migration 0030), so the planner can
 // prove the partial index serves it.
 //
+// An ask a project document owns carries that document's name beside its node
+// (projectDocumentName), read from the row that gives its reference the document's slug.
+//
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	rows, err := q.Query(ctx, `
-		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), k.question,
+		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
 		       case
 		         when `+anchorArtifact+` is not null then `+anchorVersion("k")+`
@@ -1065,7 +1102,7 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 		       end
 		from asks k
 		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug from artifacts a where a.id = k.artifact_id limit 1) a on true
+		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
 		left join lateral (
 			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
 			from artifacts doc where doc.id = case
@@ -1089,14 +1126,14 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, project, slug, question string
+		var id, project, slug, name, question string
 		var issueKey *string
 		var author, editedBy []byte
 		var createdAt time.Time
 		var editedAt *time.Time
 		var document documentParent
 		var version *int
-		targets := append([]any{&id, &issueKey, &project, &slug, &question, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
+		targets := append([]any{&id, &issueKey, &project, &slug, &name, &question, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
 		if err := rows.Scan(append(targets, &version)...); err != nil {
 			return fmt.Errorf("scan ask node: %w", err)
 		}
@@ -1108,7 +1145,7 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 		if parent := document.parent(); parent != nil {
 			node.Parent, node.ParentVersion = parent, version
 		}
-		nodes[[2]string{"ask", id}] = resolvedNode{GraphNode: node, text: question}
+		nodes[[2]string{"ask", id}] = resolvedNode{GraphNode: node, text: question, documentName: projectDocumentName(issueKey, project, slug, name)}
 	}
 	return rows.Err()
 }
@@ -1124,15 +1161,18 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 // head's owner, and so the owner its reference, and the reference of the block it names, are
 // written under.
 //
+// A comment a project document owns carries that document's name beside its node
+// (projectDocumentName), read from the row that gives its reference the document's slug.
+//
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
-		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), c.body,
+		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug from artifacts a where a.id = c.artifact_id limit 1) a on true
+		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
 		left join lateral (
 			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
@@ -1143,14 +1183,14 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, project, slug, body string
+		var id, project, slug, name, body string
 		var issueKey, replyTo, replyBlock, askID *string
 		var author, deletedBy []byte
 		var createdAt time.Time
 		var editedAt, deletedAt *time.Time
 		var document documentParent
 		var version *int
-		targets := append([]any{&id, &issueKey, &project, &slug, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
+		targets := append([]any{&id, &issueKey, &project, &slug, &name, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
 		if err := rows.Scan(append(targets, &version)...); err != nil {
 			return fmt.Errorf("scan comment node: %w", err)
 		}
@@ -1173,7 +1213,7 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 		default:
 			node.Parent = issueParent(issueKey)
 		}
-		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body}
+		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name)}
 	}
 	return rows.Err()
 }
@@ -1390,8 +1430,25 @@ func itemRef(kind string, issueKey *string, project, slug, id string) string {
 	if issueKey != nil {
 		return "dispatch://" + *issueKey + "/" + kind + "/" + id
 	}
-	if slug == "" || project == "" {
+	if !documentOwned(issueKey, project, slug) {
 		return ""
 	}
 	return "dispatch://" + project + "/artifact/" + slug + "/" + kind + "/" + id
+}
+
+// documentOwned reports whether itemRef addresses an item of no issue under the project document
+// that owns it, `dispatch://<project>/artifact/<slug>/…`: one with a project and a slug.
+func documentOwned(issueKey *string, project, slug string) bool {
+	return issueKey == nil && slug != "" && project != ""
+}
+
+// projectDocumentName is name, the name of the document that owns an ask or a comment, where
+// itemRef addresses that item under the document (documentOwned): an item of a project document.
+// It is "" for an item of an issue, whose reference names the issue and no document, and for an
+// item itemRef gives no address.
+func projectDocumentName(issueKey *string, project, slug, name string) string {
+	if !documentOwned(issueKey, project, slug) {
+		return ""
+	}
+	return name
 }

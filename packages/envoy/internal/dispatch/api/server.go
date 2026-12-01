@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -51,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -575,9 +577,14 @@ type server struct {
 	// cannot rebuild the hash of a guessed query. A server register did not build has none and
 	// hashes under the empty key, which only a test's server does.
 	searchLogKey []byte
+	// meaningSlots bounds the meaning work this process runs at once; the first call of
+	// meaningSearchSlots makes it.
+	meaningSlots     meaningSlots
+	meaningSlotsOnce sync.Once
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
-	// results route reads of GitHub for the life of the process (spec_results.go).
-	specReads specResultReads
+	// results route (spec_results.go) reads of GitHub for the life of the process
+	// (specresults.Reads).
+	specReads specresults.Reads
 	// going is the action catalogue GET /api/v1/going/catalogue serves, and goingV2 the one GET
 	// /api/v2/going-actions serves: the dispatch tools that write, each held to the rows of its
 	// own version of the table this server mounts (going_catalogue.go).
@@ -597,10 +604,10 @@ type server struct {
 	// (newFailingAdviceHandler, and the check's bound tests), so a case's outcome is its own choice
 	// rather than its machine's speed.
 	suggestionTimeout time.Duration
-	// beforeCrossProjectRead runs at the head of relatedOtherProjects, before it reads, and its
-	// error stands in for the read failing. Only a test sets it: it is how a case holds that one
-	// leg of the related-item check past its grace, or makes it fail, while every other leg runs
-	// as it runs in production.
+	// beforeCrossProjectRead runs in relatedOtherProjects once the leg holds its slot, before it
+	// reads, and its error stands in for the read failing. Only a test sets it: it is how a case
+	// holds that one leg of the related-item check past its grace, holding its slot as a read
+	// still running does, or makes it fail, while every other leg runs as it runs in production.
 	beforeCrossProjectRead func(ctx context.Context) error
 	// beforeCommentCommit runs on a comment write's own request, once the comment, its node and
 	// every event it appended are written and before its transaction commits, with those events;
@@ -1038,6 +1045,88 @@ func (b *backgroundWork) wait() {
 		}
 		<-idle
 	}
+}
+
+const meaningSearchLimit = 4
+const searchBusyRetryAfterSeconds = 1
+
+// meaningSlots bounds concurrent query embeddings and meaning statements. Interactive
+// searches take a shared slot or receive a refusal. The question answerer waits for a
+// shared slot within its deadline. Related checks also need one of the relatedWork places,
+// so those checks cannot occupy the final shared slot.
+type meaningSlots struct {
+	shared      *semaphore.Weighted
+	relatedWork *semaphore.Weighted
+}
+
+// meaningSearchSlots is the process's one meaningSlots, which every route and direct server
+// caller shares; the first call makes it.
+func (s *server) meaningSearchSlots() meaningSlots {
+	s.meaningSlotsOnce.Do(func() {
+		s.meaningSlots = meaningSlots{
+			shared:      semaphore.NewWeighted(meaningSearchLimit),
+			relatedWork: semaphore.NewWeighted(meaningSearchLimit - 1),
+		}
+	})
+	return s.meaningSlots
+}
+
+// admitInteractive refuses an interactive search if it cannot take a shared slot at once.
+func (s meaningSlots) admitInteractive() *apiError {
+	if s.shared.TryAcquire(1) {
+		return nil
+	}
+	refusal := errorf(apicode.SearchBusy, "Search is busy. Try again in %d second.", searchBusyRetryAfterSeconds)
+	refusal.retryAfter = searchBusyRetryAfterSeconds
+	return refusal
+}
+
+// waitForAnswerer gives the question answerer a shared slot within its own deadline.
+func (s meaningSlots) waitForAnswerer(ctx context.Context) error {
+	return s.shared.Acquire(ctx, 1)
+}
+
+// release returns a shared slot held by the caller.
+func (s meaningSlots) release() {
+	s.shared.Release(1)
+}
+
+// errMeaningSlotWait distinguishes a related read that never took a slot from a read
+// that started and failed or ran out of time.
+var errMeaningSlotWait = errors.New("wait for a meaning-search slot")
+
+// relatedMeaningSlot is a single goroutine's hold on the two places a related read needs.
+// The caller can defer release once, then release and take again between reads.
+type relatedMeaningSlot struct {
+	slots meaningSlots
+	held  bool
+}
+
+// take reserves a related place and a shared slot unless the hold already has both.
+// If the context ends before both are available, take leaves neither held.
+func (h *relatedMeaningSlot) take(ctx context.Context) error {
+	if h.held {
+		return nil
+	}
+	if err := h.slots.relatedWork.Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("%w: %w", errMeaningSlotWait, err)
+	}
+	if err := h.slots.shared.Acquire(ctx, 1); err != nil {
+		h.slots.relatedWork.Release(1)
+		return fmt.Errorf("%w: %w", errMeaningSlotWait, err)
+	}
+	h.held = true
+	return nil
+}
+
+// release gives back the place and the slot the hold has, if it has them.
+func (h *relatedMeaningSlot) release() {
+	if !h.held {
+		return
+	}
+	h.held = false
+	h.slots.release()
+	h.slots.relatedWork.Release(1)
 }
 
 // register is Register, answering the server it mounted, whose delivery hub and event stream
