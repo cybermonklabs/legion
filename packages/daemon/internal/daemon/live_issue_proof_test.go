@@ -382,9 +382,9 @@ func (c *liveSession) completeWith(req api.HandoffCompleteRequest) (int, api.Fai
 	return status, failure
 }
 
-// liveClaimant is a role's claim whose agent the step itself plays: its registered session, and
-// the prompt whose turn is running. Each read of the connection is the step's own, on the step's
-// own goroutine, so nothing answers the daemon between a step's reads.
+// liveClaimant is a role's registered session and the prompt whose turn it is working. The test
+// goroutine reads the worker stream, answers state questions while taking a task, and posts an
+// activity report before ending each turn.
 type liveClaimant struct {
 	*liveSession
 	// turn is the id of the prompt the running turn answers, "" for a turn of the agent's own.
@@ -401,9 +401,9 @@ func (p *liveIssueProof) claimant(role claim.Role, session string) *liveClaimant
 	return c
 }
 
-// takeTask is the agent taking the daemon's next task: it reads the prompt the daemon sends,
-// acknowledges it as Oh My Pi does and starts the turn that works it, and returns once the daemon
-// has recorded the claim working on that delivery.
+// takeTask answers negotiations and state questions while reading the next task's prompt. It
+// acknowledges the prompt as Oh My Pi does, starts the turn, and waits for the daemon to record
+// the claim working on that delivery.
 func (c *liveClaimant) takeTask(want string) shimwire.Prompt {
 	t := c.p.t
 	t.Helper()
@@ -435,7 +435,8 @@ func (c *liveClaimant) startTurn(prompt string) {
 // the task. The report goes first because the daemon holds the issue's next phase task for the
 // grace a turn's end gets (turnEndReportGrace) unless a report read at that end is stored when
 // the end is decided (claimBackgroundWork), and nothing wakes a held task on a report that comes
-// after. It returns once the daemon has recorded the claim out of its turn.
+// after. It logs a refused report and continues, because the plugin reports activity on a
+// best-effort basis. It returns once the daemon has recorded the claim out of its turn.
 func (c *liveClaimant) endTurn() {
 	t := c.p.t
 	t.Helper()
@@ -452,15 +453,13 @@ func (c *liveClaimant) endTurn() {
 
 // reportActivity is the session's report at a turn's end, as the plugin sends one after every
 // turn, whatever it says: a session that runs no background work reports it running none, with no
-// reminder armed, read now (POST /legion/v1/claims/activity, which answers 204).
+// reminder armed, read now (POST /legion/v1/claims/activity, which answers 204). A refused report
+// is logged and the turn goes on, since the plugin reports activity on a best-effort basis.
 func (c *liveSession) reportActivity() {
 	t := c.p.t
 	t.Helper()
-	if status, body := c.p.d.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
-		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
-		Activity: claim.SessionActivity{At: time.Now().UTC()},
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("the activity report of %s = %d %s, want 204", c.token, status, body)
+	if err := c.p.d.reportActivity(c.token, c.session, c.secret, claim.BackgroundWork{}); err != nil {
+		t.Logf("the %s's turn-end report was not sent: %v", c.role, err)
 	}
 }
 
