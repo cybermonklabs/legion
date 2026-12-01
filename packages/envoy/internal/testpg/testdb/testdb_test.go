@@ -21,11 +21,8 @@ import (
 // port, quoting this part, in the error it wraps too.
 const plantedPart = "plantedfirstpart"
 
-// unparsableDSN is a DSN whose password is plantedPart, a '#' and more, unescaped.
 const unparsableDSN = "postgres://u:" + plantedPart + "#rest@db.example:5432/postgres"
 
-// fatalRecorder is a testing.TB whose Fatal and Fatalf record what they were given and end the
-// goroutine that called them, as testing.T's do; every other method is the test's own.
 type fatalRecorder struct {
 	testing.TB
 	messages []string
@@ -104,9 +101,6 @@ func TestADatabaseURLDropsOnlyTheQuerysDatabasePairs(t *testing.T) {
 	}
 }
 
-// A pair DatabaseURL is given replaces every pair of its key the server's query held, whatever
-// that pair's escapes, and follows the pairs it keeps; the others stay byte for byte. Control:
-// keep the server's pairs of a key set names, and the row's search_path appears twice.
 func TestADatabaseURLsSetPairsReplaceTheServersOfTheirKey(t *testing.T) {
 	t.Parallel()
 	server, err := url.Parse("postgres://u@h:5432/postgres?search_path=public&options=-c%20work_mem%3D7MB&pool_max_conns=9&se%61rch_path=other")
@@ -220,8 +214,6 @@ func TestADatabaseOnRunsWithoutJIT(t *testing.T) {
 	}
 }
 
-// jitOn is the jit setting conn's session runs with and where it comes from (pg_settings), or two
-// empty strings, with t failed, when it cannot be read.
 func jitOn(t *testing.T, conn *pgx.Conn) (setting, source string) {
 	t.Helper()
 	if err := conn.QueryRow(context.Background(), `select setting, source from pg_settings where name = 'jit'`).Scan(&setting, &source); err != nil {

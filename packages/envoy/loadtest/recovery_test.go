@@ -5,7 +5,6 @@ import (
 	"time"
 )
 
-// recoveryFixture builds requests and writes over a step whose window starts at winStart.
 type recoveryFixture struct {
 	winStart time.Time
 	reqs     []reqRec
@@ -14,7 +13,6 @@ type recoveryFixture struct {
 	marker   int64
 }
 
-// requests adds n requests started at second at of the window, ok of them 2xx, each taking ms.
 func (f *recoveryFixture) requests(at float64, n, ok int, ms float64) {
 	for i := range n {
 		status := 200
@@ -26,7 +24,6 @@ func (f *recoveryFixture) requests(at float64, n, ok int, ms float64) {
 	}
 }
 
-// addWrites adds n comments scheduled at second at of the window, committed of them committed.
 func (f *recoveryFixture) addWrites(at float64, n, committed int) {
 	for i := range n {
 		f.marker++
@@ -99,7 +96,6 @@ func TestComputeRecoveryFindsTheFirstWindowFromWhichEveryWindowRecovered(t *test
 		t.Errorf("window 1 recovered %t, recovery %v s; want false and 30", r.Windows[1].Recovered, r.RecoverySeconds)
 	}
 
-	// A last window that is not recovered: no recovery time.
 	f.requests(118, 50, 0, 40)
 	r = computeRecovery(s, f.winStart, winEnd, f.reqs, f.writes, f.commits, &ref)
 	if r.Windows[5].Recovered || r.RecoverySeconds != nil {
@@ -113,13 +109,11 @@ func TestComputeRecoveryNeedsTwoSegments(t *testing.T) {
 	if r := computeRecovery(one, start, start.Add(time.Minute), nil, nil, nil, nil); r != nil {
 		t.Fatalf("a one-segment schedule has a recovery: %+v", r)
 	}
-	// A last segment shorter than a window: no window, so no recovery time and no reference.
 	short := schedule{{Factor: 3, DurationS: 60}, {Factor: 1, DurationS: 5}}
 	r := computeRecovery(short, start, start.Add(short.total()), nil, nil, nil, nil)
 	if r == nil || len(r.Windows) != 0 || r.RecoverySeconds != nil || r.RefP99Ms != nil {
 		t.Fatalf("a 5 s last segment: %+v, want no window, no recovery time, no reference", r)
 	}
-	// Windows with nothing to measure are met.
 	empty := schedule{{Factor: 3, DurationS: 60}, {Factor: 1, DurationS: 30}}
 	r = computeRecovery(empty, start, start.Add(empty.total()), nil, nil, nil, nil)
 	if len(r.Windows) != 3 || r.RecoverySeconds == nil || *r.RecoverySeconds != 0 {

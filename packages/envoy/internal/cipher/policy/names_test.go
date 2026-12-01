@@ -24,9 +24,6 @@ func TestNameSlugRoundTrip(t *testing.T) {
 	}
 }
 
-// TestDisplayNameIsTheNameASessionAsksFor: a store name under the prefix whose slug maps back to
-// a NAME displays as that NAME, on either store's shape of name; one whose slug maps to none
-// (an underscore, an uppercase letter, two hyphens) displays as the store's whole name.
 func TestDisplayNameIsTheNameASessionAsksFor(t *testing.T) {
 	for _, c := range []struct{ prefix, id, want string }{
 		{"dev/agent-secrets/", "dev/agent-secrets/deel-api-key", "DEEL_API" + "_KEY"},

@@ -16,9 +16,6 @@ import (
 	"time"
 )
 
-// pacedGenerator walks a Poisson schedule of rate per second from stream of rngSeed under the
-// -schedule sched (nil for none), the schedule openLoopPlan gives runEvents and runRequests, and
-// paces each arrival as sent at send(at): a generator whose clock is send.
 func pacedGenerator(rngSeed uint64, rate float64, stream uint64, sched schedule, start, winStart, winEnd time.Time, send func(at time.Time) time.Time) *pacer {
 	p := newPacer(start, winStart, winEnd)
 	openLoopPlan(rngSeed, stream, ratePlan(rate, start, winStart, sched), winStart, winEnd, func(_ *rand.Rand, at time.Time, _ bool) bool {
@@ -28,14 +25,11 @@ func pacedGenerator(rngSeed uint64, rate float64, stream uint64, sched schedule,
 	return p
 }
 
-// pacingWindow is a step of a 10 s warm-up and a 60 s window.
 func pacingWindow() (start, winStart, winEnd time.Time) {
 	start = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 	return start, start.Add(10 * time.Second), start.Add(70 * time.Second)
 }
 
-// rateDrop is the reviewer's step: a 10 s warm-up, then -schedule 1x:60s,10x:60s,1x:60s, whose
-// drop from 10x to 1x opens second 120 of the window (drop).
 func rateDrop(t *testing.T) (sched schedule, start, winStart, winEnd, drop time.Time) {
 	t.Helper()
 	sched, err := parseSchedule("1x:60s,10x:60s,1x:60s")
@@ -47,13 +41,10 @@ func rateDrop(t *testing.T) (sched schedule, start, winStart, winEnd, drop time.
 	return sched, start, winStart, winStart.Add(sched.total()), winStart.Add(120 * time.Second)
 }
 
-// bothKinds is a step that was to send requests and event writes.
 var bothKinds = paceTargets{requests: true, events: true}
 
-// ms is d in ms, as arrivals.json and summary.json record a lateness.
 func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 
-// msIs says a lateness field holds want ms, or is null for want -1.
 func msIs(got *float64, want float64) bool {
 	if want < 0 {
 		return got == nil
@@ -61,14 +52,6 @@ func msIs(got *float64, want float64) bool {
 	return got != nil && *got == want
 }
 
-// TestPacingSetsAsideAGeneratorThatSleepsThenCatchesUp: a generator the box stalls from second 20
-// to second 35 of the window sends nothing in those seconds, then every arrival it owes at once,
-// as openLoop does once sleepUntil returns for a time already past. The second it catches up in
-// holds fifteen seconds of schedule, so the step is set aside, naming that second for the
-// requests and for the event writes, and arrivals.json keeps every arrival: those the stall
-// delayed are sent late, not lost. Their lateness is seconds, far past lateTolerance, so the
-// tolerance leaves the burst in the second it lands in; the largest lateness of each kind, the
-// first arrival the stall held, is recorded, and the warm-up's, 2 ms, apart.
 func TestPacingSetsAsideAGeneratorThatSleepsThenCatchesUp(t *testing.T) {
 	start, winStart, winEnd := pacingWindow()
 	stallFrom, stallTo := winStart.Add(20*time.Second), winStart.Add(35*time.Second)
@@ -78,7 +61,6 @@ func TestPacingSetsAsideAGeneratorThatSleepsThenCatchesUp(t *testing.T) {
 		}
 		return at.Add(2 * time.Millisecond)
 	}
-	// latest is the largest lateness of a window arrival each generator below sent.
 	latest := map[uint64]time.Duration{}
 	tracked := func(stream uint64) func(time.Time) time.Time {
 		return func(at time.Time) time.Time {
@@ -143,9 +125,6 @@ func TestPacingSetsAsideAGeneratorThatSleepsThenCatchesUp(t *testing.T) {
 	}
 }
 
-// TestPacingKeepsAGeneratorOnSchedule: a generator that sends each arrival a few ms after its
-// time, some of them across a second's edge, is not set aside: at 1x (60 requests and 4 event
-// writes a second) and at 10x (600 and 40). Its furthest second is within the tenth.
 func TestPacingKeepsAGeneratorOnSchedule(t *testing.T) {
 	start, winStart, winEnd := pacingWindow()
 	late := func(at time.Time) time.Time { return at.Add(3 * time.Millisecond) }
@@ -197,12 +176,6 @@ func TestPacingJudgesARateDropOnTime(t *testing.T) {
 	}
 }
 
-// TestPacingCountsAnArrivalPastTheToleranceWhereItWasSent: at the same drop, the arrivals
-// scheduled in the last 150 ms before it are sent late, every other 12 ms late. Sent exactly
-// lateTolerance late, they count in their scheduled second, so the drop second sends what it
-// scheduled and the step is on time. Sent 1 ms later, those that cross into the drop second count
-// there: it sends that many more than it scheduled, the second before it that many fewer, and
-// the step is set aside at the drop second alone, for the requests and for the event writes.
 func TestPacingCountsAnArrivalPastTheToleranceWhereItWasSent(t *testing.T) {
 	sched, start, winStart, winEnd, drop := rateDrop(t)
 	for _, lateness := range []time.Duration{lateTolerance, lateTolerance + time.Millisecond} {
@@ -252,10 +225,6 @@ func TestPacingCountsAnArrivalPastTheToleranceWhereItWasSent(t *testing.T) {
 	}
 }
 
-// TestPacingDoesNotJudgeASecondWithTooSmallASchedule: a second scheduled fewer than
-// minJudgedSchedule arrivals is judged against minJudgedSchedule: one or two arrivals across its
-// edge (scheduled 1, sent 3; scheduled 4, sent 6) break nothing, while a burst into it (scheduled
-// 2, sent 12) still does. At the minimum, one arrival over is exactly a tenth, which is not more.
 func TestPacingDoesNotJudgeASecondWithTooSmallASchedule(t *testing.T) {
 	for _, c := range []struct {
 		scheduled, sent int
@@ -269,8 +238,6 @@ func TestPacingDoesNotJudgeASecondWithTooSmallASchedule(t *testing.T) {
 			t.Errorf("a second scheduled %d that sent %d breaks the rule: %t, want %t", c.scheduled, c.sent, breaks, c.breaks)
 		}
 	}
-	// In a step: the event writes at 4 a second, every one sent across the next second's edge
-	// from second 30 on, set nothing aside.
 	f := arrivalsFile{Window: []arrivalSecond{
 		{Second: 0, EventsScheduled: 3, EventsSent: 1, RequestsScheduled: 60, RequestsSent: 60},
 		{Second: 1, EventsScheduled: 1, EventsSent: 4, RequestsScheduled: 58, RequestsSent: 59},
@@ -281,13 +248,6 @@ func TestPacingDoesNotJudgeASecondWithTooSmallASchedule(t *testing.T) {
 	}
 }
 
-// TestPacerCountsWhereEachArrivalFalls: the warm-up's seconds count from the step's start, the
-// window's from its start. An arrival counts as sent in its scheduled second unless it was sent
-// more than lateTolerance late, and then in the second it was sent, which for one sent at or
-// after the window's end is after the window. So of the warm-up's last second, an arrival sent
-// 80 ms into the window counts in the warm-up and one sent 200 ms late in the window; of the
-// window's last second, one sent 70 ms after its end counts in that second, one sent 1 s after
-// it after the window.
 func TestPacerCountsWhereEachArrivalFalls(t *testing.T) {
 	start, winStart, winEnd := pacingWindow()
 	p := newPacer(start, winStart, winEnd)
@@ -317,10 +277,6 @@ func TestPacerCountsWhereEachArrivalFalls(t *testing.T) {
 	}
 }
 
-// TestPacingRecordsTheLargestLateness: arrivals.json and summary.json's pacing hold each kind's
-// largest lateness, sent minus scheduled, over every generator of the kind, of the arrivals the
-// warm-up's schedule held and of the window's apart (an arrival of the window sent after its end
-// counts in the window's), null for a span that held none; run.log and the tables show it.
 func TestPacingRecordsTheLargestLateness(t *testing.T) {
 	start, winStart, winEnd := pacingWindow()
 	a, b, events := newPacer(start, winStart, winEnd), newPacer(start, winStart, winEnd), newPacer(start, winStart, winEnd)
@@ -374,10 +330,6 @@ func TestPacingRecordsTheLargestLateness(t *testing.T) {
 	}
 }
 
-// TestPacingRefusesToJudgeAKindItRecordedNothingOf: a kind the step was to send (a target above
-// zero) whose pacer recorded nothing scheduled, in the warm-up or the window, never reached the
-// rule: the step is set aside with that reason, never read as on time. A kind with no target is
-// not refused for recording nothing, nor is one whose arrivals fell in the warm-up alone.
 func TestPacingRefusesToJudgeAKindItRecordedNothingOf(t *testing.T) {
 	requestsOnly := arrivalsFile{Window: []arrivalSecond{{Second: 0, RequestsScheduled: 60, RequestsSent: 60}}}
 	if _, aside := judgePacing(requestsOnly, paceTargets{requests: true}); aside != nil {
@@ -413,13 +365,6 @@ func TestPacingRefusesToJudgeAKindItRecordedNothingOf(t *testing.T) {
 	}
 }
 
-// TestPacingCountsWhatTheGeneratorsSent: the request generator and the event generator, run for 4
-// seconds against a server, feed their pacers every arrival they schedule and send. For each
-// kind the pacer's scheduled counts are what the generator scheduled, and its sent counts, with
-// those after the window, every request of that kind the server received: the event writes'
-// scheduled seconds are their write records' own, and the requests the window scheduled are the
-// window's request records. A step whose pacers recorded this is judged, not refused as
-// unrecorded.
 func TestPacingCountsWhatTheGeneratorsSent(t *testing.T) {
 	var gets, posts atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -471,15 +416,12 @@ func TestPacingCountsWhatTheGeneratorsSent(t *testing.T) {
 	}
 	reqs, evs := count(paceRequests, f.RequestsSentAfterWindow), count(paceEvents, f.EventsSentAfterWindow)
 
-	// The requests: the server received each one the generator sent, and the window's request
-	// records are those its schedule put in the window.
 	if n := int(gets.Load()); n < 100 || reqs.sent != n || reqs.warmupScheduled+reqs.windowScheduled != n {
 		t.Errorf("the request generator sent %d requests; its pacer recorded %+v, want all %d scheduled and sent", n, reqs, n)
 	}
 	if in := len(p.reqs.recs.snapshot()); reqs.windowScheduled != in || p.reqs.dropped.Load() != 0 {
 		t.Errorf("the window holds %d request records; its pacer scheduled %d there", in, reqs.windowScheduled)
 	}
-	// The event writes: one write record each, holding its scheduled time, and one POST each.
 	writes := p.writes.snapshot()
 	if n := int(posts.Load()); n < 50 || len(writes) != n || evs.sent != n || evs.warmupScheduled+evs.windowScheduled != n {
 		t.Errorf("the event generator sent %d writes (%d records); its pacer recorded %+v, want all scheduled and sent", n, len(writes), evs)
@@ -508,8 +450,6 @@ func TestPacingCountsWhatTheGeneratorsSent(t *testing.T) {
 	}
 }
 
-// TestPaceTargetsAreTheKindsTheStepSends: a kind is a target when a population's rate for it is
-// above 0; a step at 0 sends none of it.
 func TestPaceTargetsAreTheKindsTheStepSends(t *testing.T) {
 	for _, c := range []struct {
 		events, requests float64
@@ -523,10 +463,6 @@ func TestPaceTargetsAreTheKindsTheStepSends(t *testing.T) {
 	}
 }
 
-// TestSetAsideReachesTheTables: a set-aside step says so before the first table, carries the mark
-// in every table's step cell, and the pacing table reads yes with its seconds, or with the kind
-// it recorded nothing of, and each kind's largest lateness; a step on schedule carries no mark,
-// and a summary.json from before pacing reads - in the pacing cells.
 func TestSetAsideReachesTheTables(t *testing.T) {
 	over, second, prompt := 1.02, 17, 3.2
 	onTime := &pacingSummary{Requests: pacingKind{Scheduled: 10_800, Sent: 10_800, MaxOver: &over, MaxOverSecond: &second, MaxLatenessMs: &prompt},

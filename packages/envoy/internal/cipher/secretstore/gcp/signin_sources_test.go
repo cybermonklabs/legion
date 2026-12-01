@@ -1,15 +1,3 @@
-// The GCP writer's sign-in through the sources Google's own loaders read, not the seams gcptest
-// arms: a stub gcloud alone on PATH with a gcloud configuration directory of its own
-// (gcptest.UseGcloudConfigurations), service-account key files whose token endpoint is a local
-// server (gcptest.WriteServiceAccountFile, gcptest.StartGoogleTokenServer), and a metadata server
-// GCE_METADATA_HOST points at (gcptest.StartMetadataServer, gcptest.StartPartialMetadataServer),
-// each loader armed by name (gcptest.UseCredentialsFileLoading, gcptest.UseMetadataServer,
-// gcptest.UsePathGcloud). Each test reads the bearer token the fake Secret Manager saw, so it
-// reads which source signed the call, and the writer's own words: Identity, ChooseAnother and the
-// refusals. The agent-secrets CLI's tests (cmd/cipher secret_gcp_order_test.go and
-// secret_gcp_test.go) check only what the CLI adds to these: its exit codes and the lines it
-// prints.
-
 package gcp_test
 
 import (
@@ -54,17 +42,6 @@ func TestAChosenConfigurationSignsInWithItsLogin(t *testing.T) {
 	}
 }
 
-// TestAStoreRefusalNamesTheSourceAndHowToChooseAnother: Identity names the source the credential
-// came from and whom it acts as - or that the principal is unknown, with no userinfo call to learn
-// it - and ChooseAnother how to choose another, built from that source: a lent token outranks
-// every other source, so only unsetting it chooses another; a credentials file outranks the gcloud
-// variables, so they choose only once it is unset; under every later source the gcloud variables
-// and GOOGLE_APPLICATION_CREDENTIALS choose, with the gcloud configurations here. Where
-// CLOUDSDK_CORE_ACCOUNT is set, it outranks a configuration's account, so a configuration chooses
-// only once it is unset, and the advice says so. Under each, a create the store refuses
-// PermissionDenied says so and reads as access denied, and a create IAM lets make the secret but
-// not add its value is refused in words that name the sign-in and its advice; neither refusal
-// carries another source's advice.
 func TestAStoreRefusalNamesTheSourceAndHowToChooseAnother(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer's and gcptest.UseGcloudConfigurations' t.Setenv, and its own).
 	const (
@@ -159,10 +136,6 @@ func TestAStoreRefusalNamesTheSourceAndHowToChooseAnother(t *testing.T) {
 	}
 }
 
-// TestEachSourceOutranksEveryLaterOne: each source of the order wins over every source after it, a
-// person's chosen gcloud login over the machine's, on a Google VM whose active gcloud configuration
-// is the machine's own (box) and whose person's login is in another (person). Each row adds one
-// source to the row before it and reads the bearer token a describe's calls carried.
 func TestEachSourceOutranksEveryLaterOne(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer's, gcptest.UseGcloudConfigurations' and useOrderSources' t.Setenv, and its own).
 	const (
@@ -215,11 +188,6 @@ func TestEachSourceOutranksEveryLaterOne(t *testing.T) {
 	}
 }
 
-// TestWithNoSourceTheRefusalNamesEverySource: with no source present - no gcloud on PATH, no
-// credentials file, no variable, and nothing answering at the metadata server's address - the
-// sign-in stops at once, waiting on nothing (testwait.OnTimeWithin), before any Secret Manager call,
-// with one refusal that names each of the six sources: the third by both its variables, the
-// well-known file by the setting that names its directory, never its path.
 func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' t.Setenv, and its own); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
 	fake := gcptest.NewFakeSecretManager()
@@ -435,17 +403,10 @@ func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 	}
 }
 
-// orderSetup is the sources of the order of credential sources useOrderSources makes present,
-// each on top of the ones before it: a service-account key file for each email it names, and the
-// value of each variable it names.
 type orderSetup struct {
 	WellKnown, ChosenConfig, ChosenAccount, CredentialsFile, LentToken string
 }
 
-// useOrderSources makes present each source setup names, writing the key files with tokenURI as
-// their token endpoint: the well-known credentials file in dir, a credentials file
-// GOOGLE_APPLICATION_CREDENTIALS names, CLOUDSDK_ACTIVE_CONFIG_NAME, CLOUDSDK_CORE_ACCOUNT and a
-// lent access token.
 func useOrderSources(t *testing.T, dir, tokenURI string, setup orderSetup) {
 	t.Helper()
 	if setup.WellKnown != "" {

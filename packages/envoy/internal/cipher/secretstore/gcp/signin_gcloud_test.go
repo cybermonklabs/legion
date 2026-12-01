@@ -1,10 +1,3 @@
-// The GCP writer's gcloud sources, through a stub gcloud alone on PATH: which login gcloud lends
-// the token of, what each gcloud run's environment and token command hold, the prefix a command
-// printed for running again carries, and the reads of gcloud's logins and settings that fail or
-// never answer. The agent-secrets CLI's tests (cmd/cipher secret_gcp_test.go) check only what the
-// CLI adds to these: its exit codes and the lines it prints; these open the writer as the CLI does
-// and check what it does.
-
 package gcp_test
 
 import (
@@ -63,10 +56,6 @@ func TestTheGcloudLoginIsTheOneGcloudUses(t *testing.T) {
 	}
 }
 
-// TestACoreAccountGcloudHoldsNoLoginForIsRefused: where CLOUDSDK_CORE_ACCOUNT names a login gcloud
-// does not hold, the sign-in is refused, naming each login gcloud holds and never the account the
-// variable names, with no token lent and no Secret Manager call - never run as another login,
-// though gcloud holds only one.
 func TestACoreAccountGcloudHoldsNoLoginForIsRefused(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseNoADC's and gcptest.UseGcloud's t.Setenv, and its own).
 	const machine = "robot@acme-deployment.iam.gserviceaccount.com"
@@ -233,10 +222,6 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 	}
 }
 
-// TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline: `gcloud auth list`, which decides
-// whether the gcloud source is present, runs under the writer's call deadline, so a gcloud that never
-// answers stops the sign-in at that deadline, naming it, before any Secret Manager call, timed
-// against that deadline less the time this process was held up (testwait.OnTimeWithin).
 func TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
 	fake := gcptest.NewFakeSecretManager()
@@ -255,9 +240,6 @@ func TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline(t *testing.T) {
 	}
 }
 
-// TestWithNoApplicationDefaultCredentialsEveryCallRunsUnderTheGcloudLogin: with no Application
-// Default Credentials and no GOOGLE_APPLICATION_CREDENTIALS, a list and a create each run every
-// call under the active gcloud login, and gcloud lends that login's token alone.
 func TestWithNoApplicationDefaultCredentialsEveryCallRunsUnderTheGcloudLogin(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseNoADC's and gcptest.UseGcloud's t.Setenv).
 	fake := gcptest.NewFake(map[string]gcptest.Stored{
@@ -308,8 +290,6 @@ func TestAReadUnderTheGcloudLoginMakesNoUserinfoCall(t *testing.T) {
 	}
 }
 
-// requireRunUnder fails t unless every Secret Manager call fake took so far, and at least one,
-// carried the token the stub gcloud lends account, and gcloud lent tokens for account alone.
 func requireRunUnder(t *testing.T, fake *gcptest.FakeSecretManager, gcloud gcptest.GcloudStub, account string) {
 	t.Helper()
 	if got, calls := fake.CalledUnder(); got != "Bearer "+gcptest.StubTokenPrefix+account || calls == 0 {
