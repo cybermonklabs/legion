@@ -22,7 +22,7 @@ import {
   patchIssue,
   requestApproval,
 } from "./api";
-import { displayChoice, openDisplayMenu } from "./filters";
+import { chooseDisplay, openDisplayMenu } from "./filters";
 import { openFilterFields, showPhoneOptions } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import {
@@ -383,5 +383,6 @@ export async function openView(page: Page): Promise<Locator> {
 /** Picks one choice of one **View** section; the sections share value words, so each is read
  *  through its own fieldset, and each choice by the value its radio carries. */
 export async function chooseView(page: Page, section: string, value: string): Promise<void> {
-  await displayChoice(await openView(page), section, value).click();
+  await showPhoneOptions(page);
+  await chooseDisplay(page, section, value);
 }

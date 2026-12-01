@@ -366,7 +366,6 @@ test("the thread order switch reorders the open thread with no reload", async ({
     await test.step("read Thread order inside Inbox options on the phone list", async () => {
       await showPhoneOptions(page);
       const options = page.getByRole("dialog", { name: "Inbox options" });
-      await expect(options).toBeVisible();
       const view = options.getByRole("button", { exact: true, name: "View" });
       await expect(view).toHaveText("View");
       await view.click();
@@ -376,6 +375,8 @@ test("the thread order switch reorders the open thread with no reload", async ({
         .getByRole("group", { exact: true, name: "Thread order" });
       await expect(order.getByRole("radio", { name: "Oldest first" })).toBeChecked();
       await expect(order.getByRole("radio", { name: "Newest first" })).toBeVisible();
+      // As on main, the pick is read with Inbox options still open over the list.
+      await expect(options).toBeVisible();
     });
   } finally {
     await alice.close();
