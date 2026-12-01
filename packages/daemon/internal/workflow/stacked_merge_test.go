@@ -249,12 +249,14 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 		path                  stackedCheckPath
 		factWithout, factWith bool
 		hasCheck              bool
+		wantNumber            int
 	}{
-		{"unmerged", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnmerged, waitFor: waitingBase}, false, false, true},
-		{"older", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitOlder, waitFor: waitingBase}, true, true, true},
-		{"unordered", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnordered, waitFor: waitingBase}, true, true, true},
-		{"open", stackedCheckPath{kind: stackedCheckOpen, merge: record.Merge{Number: 44, Base: issue.DefaultBranch}}, true, false, true},
-		{"unknown", stackedCheckPath{kind: stackedCheckUnknown}, true, true, false},
+		{"unmerged", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnmerged, waitFor: waitingBase}, false, false, true, 0},
+		{"older", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitOlder, waitFor: waitingBase}, true, true, true, 0},
+		{"unordered", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnordered, waitFor: waitingBase,
+			into: record.Merge{Number: 44, Base: waitingBase}}, true, true, true, 44},
+		{"open", stackedCheckPath{kind: stackedCheckOpen, merge: record.Merge{Number: 44, Base: issue.DefaultBranch}}, true, false, true, 0},
+		{"unknown", stackedCheckPath{kind: stackedCheckUnknown}, true, true, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -265,6 +267,9 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 				t.Run(mode.name, func(t *testing.T) {
 					t.Parallel()
 					notice := mergedIntoOtherBase(issue, &pr, tc.path, mode.checks)
+					if n := tc.wantNumber; n != 0 && !strings.Contains(notice, fmt.Sprintf("#%d", n)) {
+						t.Errorf("notice must name pull request #%d: %q", n, notice)
+					}
 					base := stackedBaseMergeClause(issue.DefaultBranch, pr.Base)
 					if strings.Count(notice, base) != 1 {
 						t.Errorf("notice must give the starting base clause once: %q", notice)
@@ -419,8 +424,9 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				pr := recordedPR(t, pool, child)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					path, err := engine.stackedMergePath(t.Context(), tx, issue, &pr)
-					if err == nil && (path.kind != stackedCheckWait || path.cause != wantCause) {
-						t.Errorf("stacked path = %+v, want kind %v and cause %v", path, stackedCheckWait, wantCause)
+					wantInto := mergeOfPullRequest(&pr)
+					if err == nil && (path.kind != stackedCheckWait || path.cause != wantCause || path.into != wantInto) {
+						t.Errorf("stacked path = %+v, want kind %v, cause %v, and merge into the waiting branch %+v", path, stackedCheckWait, wantCause, wantInto)
 					}
 					return err
 				})
