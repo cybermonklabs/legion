@@ -100,15 +100,21 @@ func MintAttempts(err error) int {
 }
 
 // attemptsError is the error of a call that failed, carrying how many attempts it made. It says
-// what the last attempt's error says and unwraps to it.
+// what the last attempt's error says and unwraps to it. cancelled is whether that attempt was
+// one the caller's context ended (classify's attemptCancelled), which makes it ErrMintCancelled
+// too, so the class the failure is named by is the one its attempt was counted under.
 type attemptsError struct {
-	err      error
-	attempts int
+	err       error
+	attempts  int
+	cancelled bool
 }
 
 func (e *attemptsError) Error() string { return e.err.Error() }
 
 func (e *attemptsError) Unwrap() error { return e.err }
+
+// Is reports a cancelled call as ErrMintCancelled; every other class is read through Unwrap.
+func (e *attemptsError) Is(target error) bool { return e.cancelled && target == ErrMintCancelled }
 
 // withAttempts is err carrying the attempts named by call, a failed call's error, for a minter
 // that names that failure in words of its own (a Google login's invalid_grant, a narrowing GitHub

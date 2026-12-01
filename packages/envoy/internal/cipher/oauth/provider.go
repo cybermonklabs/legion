@@ -672,7 +672,10 @@ func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, ses
 // request the store refused to keep (oauthstore.ErrUnstorableText, however the library wrapped it:
 // a control character in a form parameter or a DPoP proof's jti, or a proof's jti and target URI
 // too long) is the caller's, not the broker's: it is answered 400 invalid_request REQUEST_INVALID
-// and logs nothing.
+// and logs nothing. A server error of a request whose context had ended - its caller went away,
+// or it passed the request bound - is that end and no failure of the broker or its store: it is
+// answered as the library answers it, writes no line and is counted cancelled
+// (answer.Recorder.NoteCallerEnded), as a reread and a held read are.
 func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, request oauth2.AccessRequester, err error) {
 	if errors.Is(err, oauthstore.ErrUnstorableText) {
 		WriteRefusal(w, &Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID",
@@ -680,7 +683,11 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 		return
 	}
 	if oauth2.ErrorToRFC6749Error(err).CodeField >= http.StatusInternalServerError {
-		slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		if ctx.Err() != nil {
+			answer.FromContext(ctx).NoteCallerEnded()
+		} else {
+			slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		}
 	}
 	p.oauth.WriteAccessError(ctx, w, request, err)
 }

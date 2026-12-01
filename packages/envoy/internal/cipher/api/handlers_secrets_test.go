@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -233,15 +235,16 @@ func TestARereadNamesTheTypeItServes(t *testing.T) {
 }
 
 // TestARereadWhoseRequestEndedLogsNoError pins that a session's reread whose request ended before
-// it finished - its caller went away, or its deadline passed - is answered 503 REQUEST_ENDED
-// without the ERROR line "broker: reread secret failed", which reports the broker's own failures,
-// as the miss path logs nothing for one, while a reread Secrets Manager itself fails for a caller
-// still waiting is still that 500 and that line. A request that ends during the value read of a
-// type secret's version the pod has not decoded, once the metadata read has served the secret,
-// ended before the reread finished too: it is that 503, not a 200 answering for a value nobody
-// checked. That reread has merged the tags it read into this pod's policy, though, so the other
-// pods are told to reread the name as on a 200, on a context of the handler's own; one whose
-// request ended during its metadata read merged nothing and tells nobody, nor does the 500.
+// it finished - its caller went away, or its deadline passed - is answered 503 REQUEST_ENDED,
+// counted cancelled and not failed, without the ERROR line "broker: reread secret failed", which
+// reports the broker's own failures, as the miss path logs nothing for one, while a reread Secrets
+// Manager itself fails for a caller still waiting is still that 500 and that line. A request that
+// ends during the value read of a type secret's version the pod has not decoded, once the metadata
+// read has served the secret, ended before the reread finished too: it is that 503, not a 200
+// answering for a value nobody checked. That reread has merged the tags it read into this pod's
+// policy, though, so the other pods are told to reread the name as on a 200, on a context of the
+// handler's own; one whose request ended during its metadata read merged nothing and tells
+// nobody, nor does the 500.
 func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	verifier, sign := oneSession(t)
@@ -273,6 +276,10 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 	valueMux := route(abandoningReader{Store: valueLocal, cancel: cancelValue}, valueNotifier)
 	valueLocal.Put(policytest.TypeSecret("APP_KEY", testApprover, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	logged := policytest.CaptureLog(t)
+	// answers counts each answer the recorder sees, as the broker's own server does around this
+	// route.
+	registry := metrics.New()
+	answers := answer.NewAnswers(registry)
 
 	for _, ended := range []struct {
 		during   string
@@ -286,14 +293,19 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 		{"its metadata read", mux, ctx, "NEW_KEY", notifier, nil},
 		{"its value read", valueMux, valueCtx, "APP_KEY", valueNotifier, []string{"APP_KEY"}},
 	} {
-		answer := httptest.NewRecorder()
-		ended.mux.ServeHTTP(answer, signed(ended.ctx, ended.name))
-		if answer.Code != http.StatusServiceUnavailable || decode[wireError](t, answer.Body.Bytes()).Code != "REQUEST_ENDED" || strings.Contains(logged.String(), "reread secret failed") {
-			t.Fatalf("a reread whose caller went away during %s: %d %s, logged %q; want 503 REQUEST_ENDED and no line", ended.during, answer.Code, strings.TrimSpace(answer.Body.String()), logged.String())
+		got := httptest.NewRecorder()
+		answer.Middleware(ended.mux, answers).ServeHTTP(got, signed(ended.ctx, ended.name))
+		if got.Code != http.StatusServiceUnavailable || decode[wireError](t, got.Body.Bytes()).Code != "REQUEST_ENDED" || strings.Contains(logged.String(), "reread secret failed") {
+			t.Fatalf("a reread whose caller went away during %s: %d %s, logged %q; want 503 REQUEST_ENDED and no line", ended.during, got.Code, strings.TrimSpace(got.Body.String()), logged.String())
 		}
 		if got := ended.notifier.recorded(); !slices.Equal(got, ended.notified) {
 			t.Fatalf("a reread whose caller went away during %s notified %q, want %q", ended.during, got, ended.notified)
 		}
+	}
+	scrape := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_answers_total{outcome="cancelled",code="HTTP_503",caller_class="session"} 2` + "\n"; !strings.Contains(scrape.Body.String(), want) {
+		t.Fatalf("the two rereads whose callers went away are counted\n%s\nwant %s", scrape.Body.String(), want)
 	}
 
 	failed := httptest.NewRecorder()

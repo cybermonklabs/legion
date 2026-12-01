@@ -35,7 +35,11 @@ import (
 // error>, attempts=<secrets.MintAttempts of the error: the attempts the upstream call the mint
 // failed at made, 1 to 3, and 0 for a failure that was no call's> and error=<the minter's
 // message>, which never holds the stored value or a token. The session's answer is 502
-// MINT_FAILED; this line is the operator's.
+// MINT_FAILED; this line is the operator's. A mint whose release's context had ended when it
+// failed - its caller went away, or its request passed its bound - writes no line: that is the
+// request's end and no failure of the upstream or of the broker, the call the caller ended is
+// counted cancelled in broker_mint_attempts_total (secrets.ErrMintCancelled, which MintErrorClass
+// names "cancelled"), and the route answers 503 REQUEST_ENDED.
 const MintFailedMessage = "broker: mint failed"
 
 // TrailingLineEndingRemovedMessage is logged, at INFO, in release, each time the line-ending rule
@@ -849,6 +853,12 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		return secrets.Minted{}, mintedFrom{}, err
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			// The release's context ended first, so this failure is the request's end, not the
+			// upstream's: it writes no line and refuses no stored value, since the minter never
+			// got its answer.
+			return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w", ErrMintFailed, err)
+		}
 		// The minter's error names its class and why, never the stored value or a token, so the
 		// line is safe to log; the session sees the same words as MINT_FAILED.
 		slog.Error(MintFailedMessage, "name", g.name, "type", secretType, "class", secrets.MintErrorClass(err), "attempts", secrets.MintAttempts(err), "error", err)

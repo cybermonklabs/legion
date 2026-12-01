@@ -364,7 +364,8 @@ func TestMintCallRetriesATransportFailure(t *testing.T) {
 }
 
 // TestMintCallTriesACancelledContextOnce: a call whose caller's context ends while it waits for
-// the answer is not made again, and is counted as cancelled.
+// the answer is not made again, and is counted as cancelled; its failure is named by that same
+// class (secrets.MintErrorClass "cancelled", secrets.ErrMintCancelled), not as the upstream's.
 func TestMintCallTriesACancelledContextOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -404,6 +405,41 @@ func TestMintCallTriesACancelledContextOnce(t *testing.T) {
 	}
 	if samples := attemptSamples(registry); !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",outcome="cancelled",attempt="1"} 1`+"\n") {
 		t.Fatalf("the attempts counter holds\n%s\nwant attempt 1 counted as cancelled", samples)
+	}
+	if class := secrets.MintErrorClass(err); class != "cancelled" || !errors.Is(err, secrets.ErrMintCancelled) || !errors.Is(err, secrets.ErrMintUpstream) {
+		t.Fatalf("Mint under a context cancelled mid-call is of class %q (ErrMintCancelled %v, ErrMintUpstream %v); want cancelled, the class its attempt was counted under, and still a transport failure", class, errors.Is(err, secrets.ErrMintCancelled), errors.Is(err, secrets.ErrMintUpstream))
+	}
+}
+
+// refusingTokens is a transport whose every token request fails with no answer, as a dial GitHub
+// refuses does.
+type refusingTokens struct{}
+
+func (refusingTokens) RoundTrip(request *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(request.URL.Path, "/access_tokens") {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	}
+	return http.DefaultTransport.RoundTrip(request)
+}
+
+// TestAMintsTransportFailureWhileItsContextLivesIsTheUpstreams: a call that gets no answer on
+// any of its attempts while its caller's context lives is the upstream's failure, named so
+// (secrets.MintErrorClass "upstream") and never cancelled, and each of its attempts is counted
+// upstream.
+func TestAMintsTransportFailureWhileItsContextLivesIsTheUpstreams(t *testing.T) {
+	key, err := testAppKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, _, registry := testRetry(atTheTop)
+	up := newScripted(t, installed)
+	_, err = secrets.GitHubApp{Base: up.server.URL, HTTP: &http.Client{Transport: refusingTokens{}}, Retry: retry}.
+		Mint(t.Context(), secrets.MintRequest{Type: "github-app", Value: githubAppValue(t, "1", key), GitHub: readScope("acme")})
+	if class := secrets.MintErrorClass(err); err == nil || class != "upstream" || errors.Is(err, secrets.ErrMintCancelled) {
+		t.Fatalf("Mint whose every token call failed while its context lives = %v, of class %q; want an upstream failure, not cancelled", err, class)
+	}
+	if samples := attemptSamples(registry); strings.Contains(samples, `outcome="cancelled"`) || !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`+"\n") {
+		t.Fatalf("the attempts counter holds\n%s\nwant the attempts counted upstream and none cancelled", samples)
 	}
 }
 

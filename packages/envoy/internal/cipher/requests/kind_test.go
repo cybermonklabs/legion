@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // requestTypeSecret is a type secret of the fixture's operator holding a value its type's decoder
@@ -546,6 +548,57 @@ func TestAFailedMintsLineNamesItsAttempts(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if want := `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="3"} 1` + "\n"; !strings.Contains(recorder.Body.String(), want) {
+		t.Fatalf("the registry serves\n%s\nwant %s", recorder.Body.String(), want)
+	}
+}
+
+// TestAMintWhoseReleaseEndedWritesNoFailureLine: a release whose own context ends while its
+// minter waits on Google is the request's end, not a mint failure: Values answers ErrMintFailed
+// of class cancelled (secrets.MintErrorClass), the attempt is counted cancelled, and no
+// MintFailedMessage line is written, where TestAFailedMintsLineNamesItsAttempts holds that a mint
+// Google fails while the release lives still writes it.
+//
+// The named revert: log the mint failure whatever the release's context, and this release writes
+// "broker: mint failed ... class=cancelled".
+func TestAMintWhoseReleaseEndedWritesNoFailureLine(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	machine, enrollmentID, key, _ := newFixture(t)
+	retag(t, machine, requestTypeSecret("ENDED_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// bound is the test's own context, which ends a handler whose client never hangs up.
+	bound := testwait.Context(t)
+	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The server notices the client hang up only once it has read the body whole.
+		_, _ = io.Copy(io.Discard, r.Body)
+		cancel()
+		select {
+		case <-r.Context().Done():
+		case <-bound.Done():
+		}
+	}))
+	defer google.Close()
+	registry := metrics.New()
+	retry := secrets.NewRetry(registry)
+	retry.Sleep = func(context.Context, time.Duration) error { return nil }
+	machine.Minters = map[string]Minter{
+		policy.TypeGoogleLogin: secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}.Mint,
+	}
+	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "ENDED_LOGIN"), "")
+	if err != nil || request.GrantID == nil {
+		t.Fatalf("Create = %+v, %v; want an automatic grant", request, err)
+	}
+	logged := policytest.CaptureLog(t)
+	release, err := machine.Values(ctx, *request.GrantID, enrollmentID, ReleaseCall{})
+	if !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "cancelled" || release.Values != nil {
+		t.Fatalf("Values whose context ended during the mint = %v, %v (class %q); want ErrMintFailed of class cancelled", release.Values, err, secrets.MintErrorClass(err))
+	}
+	if strings.Contains(logged.String(), MintFailedMessage) {
+		t.Fatalf("a release whose context ended logged a mint failure:\n%s", logged)
+	}
+	recorder := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_mint_attempts_total{type="google-login",outcome="cancelled",attempt="1"} 1` + "\n"; !strings.Contains(recorder.Body.String(), want) {
 		t.Fatalf("the registry serves\n%s\nwant %s", recorder.Body.String(), want)
 	}
 }
