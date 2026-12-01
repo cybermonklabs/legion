@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  An issue pod is built with a launcher and Secrets for each role of `roles` beside Legion's six.
+  The pod's own roles decide which launchers it accepts, which Secrets a release of a kept volume
+  deletes, and what its log and launch bound count, so a launcher of a role the deployment dropped
+  since the pod was built still reconnects and stops. No operator volume may take the name of such
+  a role's launcher volume. `role_config_files` takes a role of `roles`, and the boot's overlay
+  checks read each such role's file, in a pane and in a pod.
+  Roll this release's worker image out before the first `roles` entry. Each workflow role's launch
+  carries `LEGION_ROLE_IDENTITIES`, the table of each role's git identity, and once the deployment
+  defines a role the table holds that role beside Legion's six. The `legion` of a release before
+  cybermonklabs/legion#6423 refuses the whole table when it holds a key outside Legion's six roles:
+  its `legion jj` prints `LEGION_ROLE_IDENTITIES is a table with "<role>", which is no role; the
+  push runs with no author step`, and its push step re-authors no commit, for any role. The
+  `legion` of a release from #6423 on, before this one, reads the table and re-authors the commits
+  of Legion's six roles alone, so a commit of a role of the deployment keeps the author its agent
+  gave it; this release's `legion jj` re-authors that commit as the role's App. An issue pod keeps
+  the worker image it was built on until its update round replaces it. So pin this release's worker
+  image first, and add the first `roles` entry once the daemon's log names no issue pod that runs
+  another image than the configured one (`runs image <image>, the configured image is <image>`).
+time: 2026-12-01T07:37:54Z
+custom:
+    Issue: pr6655
