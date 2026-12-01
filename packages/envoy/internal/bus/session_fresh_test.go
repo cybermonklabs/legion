@@ -75,6 +75,7 @@ func selectionRecord(t *testing.T, store *consumernames.KVStore, sessionID strin
 // The fixed mode is the default: it creates today's s-<session id> and reads no selection bucket,
 // which the server here does not hold.
 func TestTheFixedModeIsTheDefaultAndReadsNoSelectionBucket(t *testing.T) {
+	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	if consumers.Fresh() {
 		t.Fatal("SessionConsumers connected with no mode runs the fresh mode")
@@ -97,6 +98,7 @@ func TestTheFixedModeIsTheDefaultAndReadsNoSelectionBucket(t *testing.T) {
 // The fresh mode refuses every call where its selection state is lost, unread, or before the
 // cutover, and never falls back to the fixed name: the stream holds no consumer after each.
 func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *testing.T) {
+	t.Parallel()
 	const session = "ses_fresh_refused"
 	filters := []string{contracts.LegacyAgentSubject(session)}
 	for name, setup := range map[string]func(t *testing.T, conn *natsgo.Conn){
@@ -159,6 +161,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 // consumer with a message awaiting an ack, and a registration after a delete, which starts at the
 // floor the delete recorded.
 func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
+	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
 	ctx := context.Background()
 	const session = "ses_fresh_names"
@@ -245,6 +248,7 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 // the restart returns. Its control is the same row before the fresh restart reported, where the
 // hook heard nothing.
 func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) {
+	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
 	type report struct {
 		sessionID  string
@@ -351,8 +355,11 @@ func spyOnConsumerCalls(t *testing.T, conn *natsgo.Conn) *consumerCreateSpy {
 	return spy
 }
 
-// settle waits until the spy has heard every request sent before it: a request on the spy's own
-// connection, which the server answers after every message it routed before it.
+// settle flushes the spy's own connection, so the server has taken everything the spy sent, and
+// then waits 50 ms for the server to route to the spy the creates other connections sent before
+// the call. A flush answers for the spy's connection alone, not for those others, so a create the
+// server routes later than the 50 ms is not heard: the tests that read the spy run alone, under
+// no load from parallel tests, for that bound.
 func (s *consumerCreateSpy) settle(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	if err := conn.Flush(); err != nil {
@@ -392,6 +399,9 @@ func (s *consumerCreateSpy) reset() {
 // a faulted create and a recovery included. Its control is the fixed mode's own relay restart of a
 // consumer with a message awaiting an ack, which the spy sees create s-<session id> twice.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
+	// Not parallel: it holds a 50 ms wall-clock bound (consumerCreateSpy.settle): the spy's callback
+	// must record every create the server routed to it within 50 ms of its flush, which the load of
+	// the parallel tests could make it miss.
 	ctx := context.Background()
 	t.Run("control: the fixed mode's restart", func(t *testing.T) {
 		owner, consumers := sessionConsumersOnStream(t)
@@ -477,6 +487,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 // A session id of 253 bytes is a key, and one of 254 is refused with the server's 10102 answer
 // before anything is written, as its fixed name s-<id> was refused at its create.
 func TestTheFreshModeRefusesALongSessionIDAsTheFixedNameWasRefused(t *testing.T) {
+	t.Parallel()
 	_, consumers, store := freshSessionConsumersOnStream(t)
 	ctx := context.Background()
 	ok := strings.Repeat("a", 253)
@@ -508,6 +519,7 @@ func TestTheFreshModeRefusesALongSessionIDAsTheFixedNameWasRefused(t *testing.T)
 // controls of the refusal; each unread row's control is today's reading of the same bytes, a
 // lenient decode that takes them for a sentinel with no marker, on which the start went on.
 func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		state   *consumernames.StoreState
@@ -613,6 +625,7 @@ func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
 // and clears it at the next health read once the operator has made the bucket, with no session
 // call between: the health read reads the sentinel again while a store refusal stands.
 func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
+	t.Parallel()
 	_, consumers, conn := freshSessionConsumersWithoutBucket(t)
 	ctx := context.Background()
 	if err := consumers.CheckSelection(ctx); !consumernames.IsSelectionStateLost(err) {
@@ -633,6 +646,7 @@ func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
 // A session whose key was found deleted stays named by the health read after another session's
 // call is admitted: that success says nothing of the lost key.
 func TestASessionsLostKeyStaysNamedAfterAnotherSessionsSuccess(t *testing.T) {
+	t.Parallel()
 	owner, consumers, _ := freshSessionConsumersOnStream(t)
 	ctx := context.Background()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -667,6 +681,7 @@ func TestASessionsLostKeyStaysNamedAfterAnotherSessionsSuccess(t *testing.T) {
 // made. The control is the same converted bucket read with a grant that allows the read, which
 // refuses the start.
 func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	stream := "KV_" + consumernames.SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
@@ -708,6 +723,7 @@ func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 // stops once the marker says the cutover converted the store. The control is the same reconnect
 // over a server that holds no bucket, which stops nothing.
 func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.T) {
+	t.Parallel()
 	srv, uri := testnats.Start(t)
 	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
 	if err != nil {
@@ -763,6 +779,7 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 // missing bucket stays named by the health read after it. The control is the same read before the
 // refused call, which names the bucket too.
 func TestARefusedKeyLeavesTheSelectionHealthAsItWas(t *testing.T) {
+	t.Parallel()
 	_, consumers, _ := freshSessionConsumersWithoutBucket(t)
 	ctx := context.Background()
 	if err := consumers.CheckSelection(ctx); !consumernames.IsSelectionStateLost(err) {

@@ -131,7 +131,10 @@ func spyOnCreates(t *testing.T, uri string) (*createSpy, *natsgo.Conn) {
 	return spy, conn
 }
 
-// settled is every create name the spy heard, once the server answered a request sent after them.
+// settled is every create name the spy heard, once the spy's own connection flushed and 50 ms more
+// passed for the server to route to the spy the creates other connections sent before the call. A
+// flush answers for the spy's connection alone, so a create routed later than that is not heard:
+// the tests that read the spy run alone, under no load from parallel tests, for that bound.
 func (s *createSpy) settled(t *testing.T, conn *natsgo.Conn) []string {
 	t.Helper()
 	if err := conn.Flush(); err != nil {

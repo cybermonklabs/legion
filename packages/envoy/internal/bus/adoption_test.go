@@ -19,6 +19,7 @@ import (
 // and one the table names that the server no longer answers would hide that the table is stale.
 // Upgrading the server module re-reads its ConsumerConfig here.
 func TestTheAdoptionAllowlistNamesEverySettingTheServerAnswers(t *testing.T) {
+	t.Parallel()
 	var answered []string
 	config := reflect.TypeFor[natsserver.ConsumerConfig]()
 	for field := range config.Fields() {
@@ -56,6 +57,7 @@ func sessionCreateAsAnswered(t *testing.T, create jetstream.ConsumerConfig) map[
 // could, is refused naming it: the adoption is an allowlist, not a list of refusals. The control is
 // the same candidate without it, which is adopted.
 func TestAnAdoptionRefusesASettingThisBuildDoesNotKnow(t *testing.T) {
+	t.Parallel()
 	consumers := &SessionConsumers{ackWait: time.Minute}
 	create := consumers.freshConfig("session~A", "ses_a", 3, nil)
 	held := sessionCreateAsAnswered(t, create)
@@ -75,6 +77,7 @@ func TestAnAdoptionRefusesASettingThisBuildDoesNotKnow(t *testing.T) {
 // that the jetstream package types is set on the consumer here, so a setting the correction
 // should keep but did not would show.
 func TestTheCorrectionKeepsWhatNoUpdateChanges(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 	pause := start.Add(24 * time.Hour)
 	current := jetstream.ConsumerConfig{

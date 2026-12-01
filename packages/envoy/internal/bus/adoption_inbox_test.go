@@ -23,6 +23,7 @@ import (
 // in the fresh mode refused its own candidate and exited at every start. The control is a client
 // with nats.go's default prefix, which adopts a candidate under _INBOX. and refuses an edge one.
 func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing.T) {
+	t.Parallel()
 	const edge, otherEdge = "_INBOX_envoy_edge_m", "_INBOX_envoy_edge_n"
 	_, uri := testnats.Start(t)
 	owner, err := ConnectOwningStream([]string{uri})

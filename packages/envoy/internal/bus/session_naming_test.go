@@ -21,6 +21,7 @@ import (
 // owner cases below cannot tell from the table's), and one whose key rule is the durable's
 // (CheckDurableKey) on a session id; a table with no fixed rule fails the convert's case.
 func TestTheSessionCreatorNamesAsTheFamilyTable(t *testing.T) {
+	t.Parallel()
 	_, consumers, _ := freshSessionConsumersOnStream(t)
 	names := consumers.fresh.names
 	creator, table := names.Naming(), consumernames.SessionNaming()

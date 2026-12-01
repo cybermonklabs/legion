@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,9 @@ import (
 // reconnect over the unreadable sentinel creates s-<id>; the liveness row is a sentinel that still
 // says not converted, which opens the gate again on the new connection.
 func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.T) {
+	// Not parallel: it requires the reconnect hook's read of the marker within the 4 s its Ensure
+	// loop retries after the restart: the liveness row's create must land, and the done marker's
+	// stop must have come, by then.
 	for _, tc := range []struct {
 		name string
 		// gate installs the marker gate; false runs today's reconnect check instead.
@@ -73,9 +77,11 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 			}
 
 			tc.cutOff(t, admin)
+			cut := consumers.client.Connection()
+			reconnects := cut.Stats().Reconnects
 			srv.Stop(t)
 			srv.Start(t)
-			awaitClientConnected(t, consumers.client)
+			awaitClientConnected(t, consumers.client, cut, reconnects)
 
 			const probe = "ses_after_the_cut"
 			subjects := []string{contracts.LegacyAgentSubject(probe)}
@@ -126,6 +132,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 // Only the stream's own not-found answer is no bucket. The control is a JetStream server with no
 // bucket, whose read opens the gate.
 func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name      string
@@ -170,6 +177,9 @@ func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
 // is a connection with nats.go's default reconnect buffer, which holds the same publish and sends
 // it once the server is back, creating the consumer.
 func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *testing.T) {
+	// Not parallel: it requires the control's buffered create on the server within 3 s of the
+	// reconnect's flush, and holds a 3 s quiet window in which the other rows' create must not
+	// reach it.
 	for _, tc := range []struct {
 		name     string
 		buffered bool
@@ -326,16 +336,38 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	}
 }
 
-// awaitClientConnected waits until client's connection is connected again after a restart.
-func awaitClientConnected(t *testing.T, client *Client) {
+// awaitClientConnected waits until client's connection is up again after a restart and answers
+// JetStream: cut is the connection the client held before the server stopped, which had
+// reconnected reconnects times by then. A CONNECTED status alone is not that fact: cut still
+// reports it until nats.go reads the relay's EOF, and a request sent on it meanwhile is never
+// answered, so the call that sent it waits out its whole bound. So the wait ends once the client's
+// connection is either another one, which the client dialled to replace cut once it closed, or cut
+// with its count risen; that connection is CONNECTED and answers a flush (connectedAgain); and an
+// account info request on it is answered. It gives up 30 s after the restart.
+func awaitClientConnected(t *testing.T, client *Client, cut *natsgo.Conn, reconnects uint64) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
 	for {
-		if conn := client.Connection(); conn != nil && conn.Status() == natsgo.CONNECTED {
-			return
+		reading := "no connection"
+		if conn := client.Connection(); conn != nil {
+			least := reconnects + 1
+			if conn != cut {
+				// A connection dialled to replace cut counts its reconnects from 0.
+				least = 0
+			}
+			var back bool
+			if reading, back = connectedAgain(conn, least); back {
+				_, err := client.JS().AccountInfo(natsgo.Context(ctx))
+				if err == nil {
+					return
+				}
+				reading = fmt.Sprintf("%s, account info: %v", reading, err)
+			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the client did not connect again within 30 s of the restart")
+			t.Fatalf("the client did not connect again within 30 s of the restart: %s", reading)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
