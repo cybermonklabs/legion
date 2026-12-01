@@ -44,7 +44,7 @@ related_issues:
 
 ## Evidence
 
-sjawhar/legion#1843, spec v8: the merger submits to the merge queue. The spec paragraph read
+sjawhar/legion#1843: the merger submits to the merge queue. The spec paragraph read
 submit-then-post; the implementer ordered it acceptance-first in
 `packages/daemon/internal/prompts/roles/merger.md` step 4 and `go/merger.md` (a refused READY submits
 nothing; a design-gate refusal is submitted later on the architect's word), and the architect kept

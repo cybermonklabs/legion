@@ -37,9 +37,9 @@ Review round 1 marked nine minors `Non-blocking (fast-follow)` — exemption loo
 prototype chain, a read-then-disable race on the session table, a two-invocation session
 creation, a name regex narrower than its docstring, a too-narrow credential predicate, tmux
 errors interpolating stdout, a dead module, and two doc clauses. The architect overruled the
-label: Sami's instructions put deferrals off the table by default
-(https://github.com/sjawhar/dotfiles/blob/b44037a470cfd1740c26f811dec98a7550598b49/.claude/CLAUDE.md#L42-L44), so a
-non-blocking finding is still fixed in the round it was raised. All nine landed in one fix
+label and had each finding fixed in the round it was raised; Sami's instructions put deferrals off
+the table by default (https://github.com/sjawhar/dotfiles/blob/b44037a470cfd1740c26f811dec98a7550598b49/.claude/CLAUDE.md#L42-L44).
+All nine landed in one fix
 commit plus one docs commit, each answered on its own thread with the fixing SHA, and the PR
 body's `Fast-follow:` line stayed `none`.
 

@@ -39,8 +39,8 @@ against the real broker (`secrets` 3.2.1; source github.com/sjawhar/forward, cra
 The mechanism is merged and tested but the LEGION deployment does not use it. On 2026-09-13 Sami
 decided that the two App keys stay agent-tier on this machine, readable by every pane, until the
 daemon runs in its own pod (LEGION-19)
-(https://github.com/cybermonklabs/legion/pull/1033#pullrequestreview-5191338654); the rotation
-happens at that cutover (recorded on LEGION-74). Do not move the keys or the launcher here.
+(https://github.com/cybermonklabs/legion/pull/1033#pullrequestreview-5191338654). The keys
+rotate at that cutover. Do not move the keys or the launcher here.
 `docs/deployment.md` opens with that
 decision and presents everything below as the option a shared-box deployment may choose; how the
 runbook came to be corrected after the fact is

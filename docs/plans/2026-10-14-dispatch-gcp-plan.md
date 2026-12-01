@@ -104,7 +104,7 @@ The coordinator's decisions within those, which this plan implements and never r
    the component makes is resource-level, straight to the Kubernetes service account's Workload
    Identity principal: Secret Manager accessor on the NATS seed secret. `roles/cloudsql.client`
    on that principal is a project-level grant and is the consumer's, made by its bootstrap
-   program, which its project owner applies (decision, 2026-10-14: a deploy identity that may set
+   program, which its project owner applies (a deploy identity that may set
    project IAM can grant itself any role; R30). The NATS seed stays out of Pulumi state: `envoy-infra
    seed generate` writes it into Secret Manager and the pod reads it as a file
    (`NATS_NKEY_SEED_FILE`) through the GKE Secret Manager add-on. The cookie signing key, the agent
