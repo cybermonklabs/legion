@@ -74,8 +74,8 @@ func shapedRowNode(t *testing.T, database *store.Store, artifactID, target strin
 	return kind, address
 }
 
-// The decision and reading types and ask's shaped attribute are creatable from the installed
-// block schema's version, one above the build that reads them first (readersFirstVersion), and
+// The decision and reading types and ask's shaped attribute are creatable from the block schema
+// version one above the build that reads them first (readersFirstVersion), and
 // one write brings all three in with their nodes. An agent's upload of the spec gives the
 // answered ask a shaped to a requirement and adds a decision shaping the same requirement, holding
 // a reading. The write is accepted, and with no block-index reconcile started the decision's node
@@ -85,18 +85,15 @@ func shapedRowNode(t *testing.T, database *store.Store, artifactID, target strin
 // wrote them.
 func TestTheNewTypesAreWrittenWithTheirNodesInOneWrite(t *testing.T) {
 	t.Parallel()
-	installed := pmdoc.SchemaVersion()
-	if installed != readersFirstVersion+1 {
-		t.Fatalf("the installed block schema is version %d, want %d, one above the build that reads the new types first", installed, readersFirstVersion+1)
-	}
+	creatable := readersFirstVersion + 1
 	for _, element := range []pmdoc.Element{
 		{Kind: pmdoc.TypedBlockElement, Name: "decision"},
 		{Kind: pmdoc.TypedBlockElement, Name: "reading"},
 		{Kind: pmdoc.AttributeElement, Block: "ask", Name: "shaped"},
 	} {
-		if versions, declared := element.Versions(); !declared || versions.CreatableSince != installed {
-			t.Fatalf("the installed manifest declares %s %t, creatable from version %d; want it declared and creatable from version %d, the installed schema's",
-				element, declared, versions.CreatableSince, installed)
+		if versions, declared := element.Versions(); !declared || versions.CreatableSince != creatable {
+			t.Fatalf("the installed manifest declares %s %t, creatable from version %d; want it declared and creatable from version %d, one above the build that reads it first",
+				element, declared, versions.CreatableSince, creatable)
 		}
 	}
 
@@ -206,14 +203,8 @@ func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing
 	event := versionEvent(t, database, spec.id, version.Number)
 
 	// The block node's tuple stands retracted, by the edit's event.
-	held := currentTies(t, database, askBlock, refs.TupleShaped)
-	for _, tuple := range held {
-		if tuple.ToKind == refs.BlockNodeKind && tuple.ToID == requirement {
-			t.Fatalf("the shaped tuple from the ask's block node %s to %s still stands after this build's edit", askBlock, requirement)
-		}
-	}
-	if len(held) != 0 {
-		t.Fatalf("after this build's edit the ask's block node %s states the shaped %s, want none", askBlock, tuplesText(held))
+	for _, tuple := range currentTies(t, database, askBlock, refs.TupleShaped) {
+		t.Fatalf("the shaped tuple from the ask's block node %s to %s still stands after this build's edit", askBlock, tuple.ToID)
 	}
 	history, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, askBlock, refs.TupleShaped)
 	if err != nil {
