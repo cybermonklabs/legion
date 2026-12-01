@@ -234,3 +234,16 @@ func TestReadMergeTargetReadsAnyCheckedOutJob(t *testing.T) {
 		t.Fatalf("a run whose logs name no merge gives %v", err)
 	}
 }
+
+// A recorded run that names no pull request (GitHub's runs API leaves pull_requests empty for
+// older runs) is given its pull request by number: its base, and its labels at the run's time.
+func TestPullAtReadsTheBaseAndTheLabelsThen(t *testing.T) {
+	gh := fakeGH(t, map[string]string{
+		"repos/acme/repo/pulls/7":                      `{"number":7,"base":{"ref":"legion/INFRA-1-tree"}}`,
+		"repos/acme/repo/issues/7/events?per_page=100": `[{"event":"labeled","label":{"name":"full-ci"},"created_at":"2026-11-21T00:00:00Z"},{"event":"labeled","label":{"name":"late"},"created_at":"2026-11-24T00:00:00Z"}]`,
+	})
+	pr, err := pullAt(context.Background(), gh, "acme/repo", 7, "2026-11-23T00:00:00Z")
+	if err != nil || pr.Number != 7 || pr.Base != "legion/INFRA-1-tree" || !slices.Equal(pr.Labels, []string{"full-ci"}) {
+		t.Fatalf("pullAt = %+v, %v", pr, err)
+	}
+}

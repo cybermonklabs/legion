@@ -74,13 +74,21 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	base := "main"
 	// The pull request as the run saw it: its labels then, which decide the lane rewrite.
 	var pull *PullRequest
+	// GitHub's runs API leaves pull_requests empty for older runs: QUALITY_PARITY_PR then names
+	// the pull request (the frozen push's own record).
+	number := 0
 	if len(meta.Pulls) > 0 {
-		base = meta.Pulls[0].Base.Ref
-		labels, err := labelsAt(ctx, gh, repo, meta.Pulls[0].Number, meta.CreatedAt)
-		if err != nil {
+		number = meta.Pulls[0].Number
+	} else if raw := os.Getenv("QUALITY_PARITY_PR"); raw != "" {
+		if number, err = strconv.Atoi(raw); err != nil {
+			t.Fatalf("QUALITY_PARITY_PR: %v", err)
+		}
+	}
+	if number != 0 {
+		if pull, err = pullAt(ctx, gh, repo, number, meta.CreatedAt); err != nil {
 			t.Fatal(err)
 		}
-		pull = &PullRequest{Number: meta.Pulls[0].Number, Base: base, Labels: labels}
+		base = pull.Base
 	}
 	if os.Getenv("QUALITY_PARITY_LIVE") == "1" {
 		// Today's pull request is read as GitHub holds it now: its title and labels.

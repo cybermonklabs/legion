@@ -528,3 +528,21 @@ func labelsAt(ctx context.Context, gh, repo string, number int, at string) ([]st
 	}
 	return slices.Sorted(maps.Keys(held)), nil
 }
+
+// pullAt is pull request number of repo as a run at the time at saw it: its base branch, as GitHub
+// holds it now (a pull request's base rarely moves), and its labels then (labelsAt).
+func pullAt(ctx context.Context, gh, repo string, number int, at string) (*PullRequest, error) {
+	var pull struct {
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	}
+	if err := ghJSON(ctx, gh, fmt.Sprintf("repos/%s/pulls/%d", repo, number), &pull); err != nil {
+		return nil, err
+	}
+	labels, err := labelsAt(ctx, gh, repo, number, at)
+	if err != nil {
+		return nil, err
+	}
+	return &PullRequest{Number: number, Base: pull.Base.Ref, Labels: labels}, nil
+}
