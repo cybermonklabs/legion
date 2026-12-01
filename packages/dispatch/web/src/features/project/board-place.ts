@@ -38,9 +38,16 @@ export function placeNotKeptMessage(key: string, why: PlaceNotKeptWhy): string {
  *  board says of it, and what the shell's Pending changes says once the board has gone, there
  *  too after a reload (`keptRefusal`). */
 export class PlaceNotKept extends WriteRefusedHere {
+  /** Why nothing of the place was written, for the board to tell a place refused for want of a
+   *  standing - whose move's status went out alone and landed - from one refused with nothing of
+   *  the move sent (`board-moves.ts`'s `place`). Live only: a reload reads a refusal of the
+   *  page's own back as the words it was kept as (`WriteRefusedHere`). */
+  readonly why: PlaceNotKeptWhy;
+
   constructor(key: string, why: PlaceNotKeptWhy) {
     super(placeNotKeptMessage(key, why));
     this.name = "PlaceNotKept";
+    this.why = why;
   }
 }
 
@@ -109,6 +116,13 @@ export function yieldsToNewerMove(place: BoardPlace, newer: () => boolean): Boar
   return place;
 }
 
+/** Every place that yielded to a newer move at its turn (`placeAttempt`). It wrote nothing and
+ *  answered as a place with no answer to give, which the store meets with a read of every query
+ *  the app holds, as it meets a landing Dispatch had no answer for: the kind reads nothing again
+ *  for one of these (`boardPlaceWrite`). Weak, as `supersededBy` is, so a place is forgotten
+ *  with the press that made it. */
+const yieldedPlaces = new WeakSet<BoardPlace>();
+
 /** One attempt of the place `place`: Dispatch's answer to a read of the card, which must still
  *  stand as the press read it, and then the PATCH of the place. Nothing goes out where the card
  *  stands otherwise, nor where that read failed or was refused - the card could not be read, so
@@ -118,7 +132,10 @@ export function yieldsToNewerMove(place: BoardPlace, newer: () => boolean): Boar
  *  the move's check.
  *
  *  A place a newer move of the card supersedes writes nothing and says nothing: it answers as a
- *  place with no answer to give (`null`), and the newer move places the card.
+ *  place with no answer to give (`null`), and the newer move places the card. It asks before
+ *  the read of the card and again after it, since the reader can begin that move while the read
+ *  is out and nothing of the place has gone out until the PATCH. Nothing was written, so the
+ *  kind reads nothing of the app again for it (`boardPlaceWrite`, `yieldedPlaces`).
  *
  *  A place whose press could record no standing (`at` is `null`) holds the card to nothing, so
  *  nothing of it is written: it is refused before any read, and the board says the card had a
@@ -134,8 +151,17 @@ export function yieldsToNewerMove(place: BoardPlace, newer: () => boolean): Boar
  *  carried nothing, so it reads and compares afresh. */
 export async function placeAttempt(place: BoardPlace, bounds: WriteBounds): Promise<Issue | null> {
   const { at, input, key } = place;
+  /** Whether a move of the card has been made since this place was planned; records the place
+   *  as yielded where one has, since it writes nothing from here on. */
+  const yieldsNow = (): boolean => {
+    if (supersededBy.get(place)?.() !== true) {
+      return false;
+    }
+    yieldedPlaces.add(place);
+    return true;
+  };
   if (bounds.carried === null) {
-    if (supersededBy.get(place)?.() === true) {
+    if (yieldsNow()) {
       return null;
     }
     if (at === null) {
@@ -147,6 +173,9 @@ export async function placeAttempt(place: BoardPlace, bounds: WriteBounds): Prom
     }
     if (!stillStands(card, at)) {
       throw new PlaceNotKept(key, "changed");
+    }
+    if (yieldsNow()) {
+      return null;
     }
   }
   return api.send(issuePatchRequest(key, input), bounds);
@@ -162,6 +191,18 @@ export async function placeAttempt(place: BoardPlace, bounds: WriteBounds): Prom
  *  so a kept place whose PATCH had gone out sends it again with no read. */
 export const boardPlaceWrite = defineWriteKind<BoardPlace>({
   kept: keptPlace,
+  /** A place that yielded to a newer move wrote nothing, so nothing of the app is read again for
+   *  it (`yieldedPlaces`): the newer move writes the card and reads the lists after it. Every
+   *  other landing is the store's own: every query is read again for one no surface awaits and
+   *  for one Dispatch had no answer to give for, which may have written the card. */
+  landed: (client, write, answer, awaited) => {
+    if (yieldedPlaces.has(write.detail)) {
+      return;
+    }
+    if (!awaited || answer === null) {
+      void client.invalidateQueries();
+    }
+  },
   name: "board-place",
   resume: (place) => (bounds) => placeAttempt(place, bounds),
 });

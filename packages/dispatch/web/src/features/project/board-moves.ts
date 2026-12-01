@@ -117,6 +117,16 @@ function withAnsweredRank(issues: IssueSummary[], key: string, rank: string): Is
   return issues.map((issue) => (issue === card ? { ...issue, rank } : issue));
 }
 
+/** `issues` with the card `key` at `status`, the status Dispatch holds it at though the place of
+ *  its move was refused: the one that went out alone where the press of that move recorded no
+ *  standing (`sendPlace`), drawn as `withStatusChange` draws a status. The list is left as it is
+ *  where it holds no such card or holds it at that status already. */
+function withCardStatus(issues: IssueSummary[], key: string, status: string): IssueSummary[] {
+  const card = issues.find((issue) => issue.key === key);
+  if (card === undefined || card.status === status) return issues;
+  return issues.map((issue) => (issue === card ? { ...issue, status } : issue));
+}
+
 /**
  * The one path every board move takes - pointer, touch and keyboard drops alike. `moveCard`
  * places the card optimistically, sends the PATCH naming the visible neighbours, and refetches
@@ -275,8 +285,9 @@ export function useBoardMoves(
    *  (`placedMove`, which takes no scope of the board's, since a place made inside the check
    *  runs in a turn that holds it), and the place that follows it writes nothing and is refused
    *  in the board's words (`placeAttempt`), which the board says and the shell's Pending changes
-   *  says once the board has gone. A place left after a chosen change carries no status of its
-   *  own, so that change is the status write and nothing else goes.
+   *  says once the board has gone. That status landed, so the list the board puts back holds the
+   *  card at it (`place`). A place left after a chosen change carries no status of its own, so
+   *  that change is the status write and nothing else goes.
    *
    *  `superseded` is given to a place that waits for a turn of the board's scope: at that turn
    *  it writes nothing where it answers that a move of the card was made since the place was
@@ -299,9 +310,14 @@ export function useBoardMoves(
   );
   /** Places the move `plan` makes of the list as it reads now, tells `onPlaced`, and sends its
    *  change through `send`; on a refusal puts the list back and says why - but for the rule's
-   *  refusal, which the question that follows says. Its landing leaves `error` as it stands: the
-   *  press of the move cleared it (`commit`), so what it says now came after that press, and
-   *  stays. Answers whether it landed, and the refusal. */
+   *  refusal, which the question that follows says. The list put back keeps what the move
+   *  landed: where its press recorded no standing, the status went out alone and landed before
+   *  the place was refused (`sendPlace`), so the card stands at that status - in the column the
+   *  reader dropped it in, at the rank and the priority it stood at, since the place is those
+   *  two and nothing of it went. Its landing leaves `error` as it stands: the press of the move
+   *  cleared it (`commit`), so what it says now came after that press, and stays. Answers
+   *  whether anything of the move landed - that status counts, so the lists are read again for
+   *  it (`refetch`) - and the refusal. */
   const place = useCallback(
     async (
       key: string,
@@ -332,9 +348,16 @@ export function useBoardMoves(
         }
         return { landed: true };
       } catch (cause) {
-        queryClient.setQueryData(queryKey, previous);
+        const landedStatus =
+          cause instanceof PlaceNotKept && cause.why === "outstanding"
+            ? (moved.input.status ?? undefined)
+            : undefined;
+        queryClient.setQueryData(
+          queryKey,
+          landedStatus === undefined ? previous : withCardStatus(previous, key, landedStatus)
+        );
         if (!isParentStatusConflict(cause)) setError(moveFailure(cause, key));
-        return { landed: false, refusal: cause };
+        return { landed: landedStatus !== undefined, refusal: cause };
       }
     },
     [queryClient, queryKey]
@@ -347,9 +370,9 @@ export function useBoardMoves(
    *  for that read instead would leave those issues in their old cells until it lands, and place
    *  the card among neighbours that lack them. A place left with no field to write sends nothing
    *  and places nothing. Its refusal leaves the status as Dispatch changed it. Every place goes
-   *  through the write that reads the card first (`placeInCheck`, sent through `sendPlace`).
-   *  The read of the lists is not awaited: inside the check the list waits for the check, and
-   *  outside it nothing waits for this. */
+   *  through the write that reads the card first (`placeInCheck` or `latePlace`, sent through
+   *  `sendPlace`). The read of the lists is not awaited: inside the check the list waits for the
+   *  check, and outside it nothing waits for this. */
   const placeAfterChange = useCallback(
     async (
       key: string,

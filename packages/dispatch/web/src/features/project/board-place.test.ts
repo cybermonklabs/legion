@@ -8,7 +8,7 @@ import { FIRST_BACKOFF_MS } from "../writes/keyed-write";
 import type { KeptState } from "../writes/write-storage";
 import "../writes/kinds";
 import { type Write, Writes } from "../writes/write-store";
-import { type BoardPlace, boardPlaceWrite, placeAttempt } from "./board-place";
+import { type BoardPlace, boardPlaceWrite, placeAttempt, yieldsToNewerMove } from "./board-place";
 
 /** A page's query client with the reader signed in, whose login stamps each write and lets the
  *  store keep it for a reload. */
@@ -230,6 +230,64 @@ test("a Retry of a refused place under a new key reads and compares the card aga
       expect(retried?.status === "refused" ? retried.refusal.message : undefined).toBe(
         "CORE-1 changed since you moved it, so the place you moved it to was not kept."
       );
+    } finally {
+      writes.clear();
+      send.mockRestore();
+      reads.mockRestore();
+    }
+  });
+});
+
+// A place a newer move of the card supersedes writes nothing: it answers as a place with no
+// answer to give, which the store meets with a read of every query the app holds, as it meets a
+// landing Dispatch had no answer for - one that may have written the card. Nothing of this one
+// went out, and the newer move writes the card and reads the lists after it, so its kind reads
+// nothing again for it.
+test("a place that yielded to a newer move reads no query of the app again", async () => {
+  await onFakeClock(async () => {
+    const reads = spyOn(api, "getIssue").mockResolvedValue(card as never);
+    const send = spyOn(api, "send").mockResolvedValue({ key: "CORE-1", rank: "m" } as never);
+    const client = signedIn();
+    const refreshed = spyOn(client, "invalidateQueries");
+    const writes = new Writes(client, keptTab().page(), memoryFiles());
+    try {
+      const superseded = yieldsToNewerMove({ ...place }, () => true);
+      const placed = pressPlace(writes, superseded);
+      await settle();
+      expect(await placed, "a place that yields gives no answer").toBeNull();
+      expect(send, "the yielded place sent its PATCH").not.toHaveBeenCalled();
+      expect(reads, "the yielded place read the card").not.toHaveBeenCalled();
+      expect(refreshed, "the yielded place read the app's queries again").not.toHaveBeenCalled();
+    } finally {
+      writes.clear();
+      send.mockRestore();
+      reads.mockRestore();
+      refreshed.mockRestore();
+    }
+  });
+});
+
+// The reader can begin a newer move of the card while the place's read of that card is out: the
+// place is not the card's newest from that moment, and nothing of it has gone out until the
+// PATCH. So it asks again after the read and the compare, and writes nothing.
+test("a place a newer move supersedes while its read of the card is out writes nothing", async () => {
+  await onFakeClock(async () => {
+    const answered = Promise.withResolvers<unknown>();
+    const reads = spyOn(api, "getIssue").mockImplementation(() => answered.promise as never);
+    const send = spyOn(api, "send").mockResolvedValue({ key: "CORE-1", rank: "m" } as never);
+    const writes = new Writes(signedIn(), keptTab().page(), memoryFiles());
+    let newer = false;
+    try {
+      const superseded = yieldsToNewerMove({ ...place }, () => newer);
+      const placed = pressPlace(writes, superseded);
+      await settle();
+      expect(reads, "the place read the card at its turn").toHaveBeenCalledTimes(1);
+      // The reader drags the card again while that read is out.
+      newer = true;
+      answered.resolve(card);
+      await settle();
+      expect(await placed, "a place that yields gives no answer").toBeNull();
+      expect(send, "the place a newer move superseded sent its PATCH").not.toHaveBeenCalled();
     } finally {
       writes.clear();
       send.mockRestore();

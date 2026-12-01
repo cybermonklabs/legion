@@ -3660,6 +3660,63 @@ test("board: checking - a lane drop pressed while a write of this page is still 
   }
 });
 
+// The same drop, on a board under a filter. The status went out alone and landed, so the list
+// the board puts back once the place is refused holds the card at it: the card is drawn in the
+// column the reader dropped it in, at the rank and the priority it stood at, since the place is
+// those two and nothing of it went. That status landed, so the unfiltered list, which holds the
+// card too, is read again beside the board's own (`refetch`).
+test("board: checking - a lane drop with no standing on a filtered board leaves the card at the status that landed and reads the unfiltered list again", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const labels = ["keep"] as const;
+  const labelledKey = ["issues", "project", "CORE", "labels", labels] as const;
+  const baseKey = ["issues", "project", "CORE"] as const;
+  const kept = laneDropIssues.map((entry) => ({ ...entry, labels: ["keep"] }));
+  queryClient.setQueryData(labelledKey, kept);
+  queryClient.setQueryData(baseKey, kept);
+  const statusChanges = answerStatusChanges().mockResolvedValue(fixtureAnswer("dry-run"));
+  const written = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => written.promise)
+    .mockResolvedValue(patched);
+  const hook = renderMoves(queryClient, labels);
+  try {
+    writeOnTheIssueLine(queryClient, "CORE-1", { status: "backlog" });
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    // The reader drags the card into the P0 lane's In progress while that write is still out.
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1);
+      await settle();
+    });
+
+    await act(async () => {
+      written.resolve({ ...patched, status: "backlog" });
+      await moved;
+    });
+    expect(bodies(patchIssue), "the drop wrote more than its status").toEqual([
+      { status: "backlog" },
+      { status: "in_progress" },
+    ]);
+    const card = queryClient
+      .getQueryData<IssueSummary[]>(labelledKey)
+      ?.find((entry) => entry.key === "CORE-1");
+    expect(
+      [card?.status, card?.rank, card?.priority],
+      "the board put the card back at a status Dispatch no longer holds"
+    ).toEqual(["in_progress", "a", null]);
+    expect(hook.result.current.error).toBe(placeNotKeptMessage("CORE-1", "outstanding"));
+    expect(
+      queryClient.getQueryState(baseKey)?.isInvalidated,
+      "the status that landed left the unfiltered list unread"
+    ).toBe(true);
+    expect(queryClient.getQueryState(labelledKey)?.isInvalidated).toBe(true);
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
 // While the rule's question is open, another surface of the page can write the card's priority
 // to the issue's line. A choice that lands with the question open places the card after it, from
 // inside the check: that place takes its turn on the line behind the write, and the card it
