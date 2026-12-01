@@ -78,16 +78,19 @@ func present[T any](member *T) string {
 // owner's report of that retro is judged on the run that owes it, not on the issue's current
 // generation (ownersRetroReport).
 type ownerPlace struct {
-	issue     record.Issue
-	stored    bool
-	task      record.PlanTask
-	steps     []record.PlanStep
-	role      claim.Role
-	row       record.PhaseRow
-	pr        *record.PullRequest
-	run       record.StepStart
-	retro     *record.RunRetro
-	retroTask string
+	issue record.Issue
+	// treeGeneration is the generation of issue's tree, its root's, which a re-admission raises
+	// while a child keeps its own.
+	treeGeneration uint64
+	stored         bool
+	task           record.PlanTask
+	steps          []record.PlanStep
+	role           claim.Role
+	row            record.PhaseRow
+	pr             *record.PullRequest
+	run            record.StepStart
+	retro          *record.RunRetro
+	retroTask      string
 }
 
 // readOwnerPlace reads where the owner's report of the place named, of task, finds key
@@ -99,7 +102,17 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 		if err != nil || issue == nil {
 			return err
 		}
-		place := &ownerPlace{issue: *issue, task: record.PlanTask{Task: plan.DefaultTask}}
+		place := &ownerPlace{issue: *issue, treeGeneration: issue.Generation, task: record.PlanTask{Task: plan.DefaultTask}}
+		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+			root, err := s.records.Issue(ctx, tx, issue.Tree)
+			if err != nil {
+				return err
+			}
+			if root == nil {
+				return fmt.Errorf("the tree root %s of %s is not recorded", issue.Tree, issue.Key)
+			}
+			place.treeGeneration = root.Generation
+		}
 		stored, err := s.records.Plan(ctx, tx, key, issue.Generation)
 		if err != nil {
 			return err
@@ -202,6 +215,7 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 			"run is %d, and it names the run of the step by its count of starts, as the step's owner-step notice names it, 0 or more; nothing was recorded", run))
 		return
 	}
+	// An empty commit, which the request's plain string cannot tell from none, is none here.
 	if req.Commit != "" {
 		if _, ok := s.namedCommit(w, r, &req.Commit); !ok {
 			return
@@ -282,7 +296,7 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 			"%s of %s ends with no handoff record, and this report names one: report without handoffId and handoffVersion; nothing was recorded", record.PlaceWords(named), issue.Key))
 		return
 	}
-	eventID := ownerReportFactID(issue, req, named, at.role, recordBacked)
+	eventID := ownerReportFactID(issue, at.treeGeneration, req, named, at.role, recordBacked)
 	received := fmt.Sprintf("%s of %s, run %d of task %s", record.PlaceWords(named), issue.Key, run, req.Task)
 	entry := record.StepEntry{Place: named.StepPlace(req.Task), Starts: run}
 	if at.role == claim.RoleAcceptance {
@@ -310,21 +324,26 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 }
 
 // ownerReportFactID is the key of the owner's report of a step of its own that is applied as the
-// completion of the place's role (applyCompletion): the issue and its generation, the run the
-// report names (its task, its place and its count of starts), the role of the place, and what the
-// report names, the handoff record of a phase that ends with one (recordBacked), at its version,
-// and otherwise the commit, with the verdict and the step a fail returns to. So the same report
+// completion of the place's role (applyCompletion): the issue, its generation and its tree's
+// (treeGeneration), the run the report names (its task, its place and its count of starts), the
+// role of the place, and what the report names, the handoff record of a phase that ends with one
+// (recordBacked), at its version, and the commit, with the verdict and the step a fail returns to.
+// The tree's generation is in it as in a worker's completion's key: a re-admission raises only the
+// root's, and a report the workflow refused while the tree lingered must not take the key of the
+// same report after the re-admission. The commit is in it beside the handoff record because an
+// owner's review step sends its own commit with the review record, and a commit refused as merged
+// forward must leave the report at the landed head a key of its own. So the same report
 // sent again is the same fact, answered HANDOFF_ALREADY_RECORDED where its run stays open once the
 // workflow took it, as an implementer step taken with no pull request recorded does. The verdict
 // and returnTo are in it as they are in a worker's completion's key (answerCompletion): the
 // workflow records a refusal it commits as processed, so a report corrected in either is a fact of
 // its own. The summary is not: a report that only rewords it is the same report.
-func ownerReportFactID(issue record.Issue, req CompleteStepRequest, named record.TaskPlace, role claim.Role, recordBacked bool) string {
+func ownerReportFactID(issue record.Issue, treeGeneration uint64, req CompleteStepRequest, named record.TaskPlace, role claim.Role, recordBacked bool) string {
 	reported := req.Commit
 	if recordBacked {
-		reported = fmt.Sprintf("%s@%d", req.HandoffID, req.HandoffVersion)
+		reported = fmt.Sprintf("%s@%d@%s", req.HandoffID, req.HandoffVersion, req.Commit)
 	}
-	id := fmt.Sprintf("steps/complete:%s:%d:%s:%s-%d:%d:%s:%s:%s", issue.Key, issue.Generation, req.Task, named.Kind, named.Position, *req.Run,
+	id := fmt.Sprintf("steps/complete:%s:%d:%d:%s:%s-%d:%d:%s:%s:%s", issue.Key, treeGeneration, issue.Generation, req.Task, named.Kind, named.Position, *req.Run,
 		role, reported, req.Verdict)
 	if req.ReturnTo != nil {
 		id += fmt.Sprintf(":%d", *req.ReturnTo)
@@ -339,18 +358,7 @@ func ownerReportFactID(issue record.Issue, req CompleteStepRequest, named record
 // already took is answered 409 HANDOFF_ALREADY_RECORDED, naming it by received, and changes
 // nothing; a failed apply is FACT_APPLY_FAILED, and a refusal is written as the workflow gave it.
 func (s *server) applyCompletion(w http.ResponseWriter, r *http.Request, eventID, received string, completion intake.HandoffComplete) {
-	result, err := s.apply(r.Context(), "api", eventID, completion)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact")
-		return
-	}
-	if result.Duplicate {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
-			"the report of %s was already received; this call changed nothing", received))
-		return
-	}
-	if result.Refusal != nil {
-		s.writeRefusal(w, r, result.Refusal)
+	if !s.reportTaken(w, r, eventID, completion, "the report of "+received) {
 		return
 	}
 	if s.handoffCompleted != nil {
@@ -404,19 +412,9 @@ func (s *server) ownersRetroReport(w http.ResponseWriter, r *http.Request, req C
 			"%s names a handoff record, and a retro ends with none: send it again without handoffId and handoffVersion; this report changed nothing", what))
 		return
 	}
-	result, err := s.apply(r.Context(), "api", retroAfterCloseEvent(issue.Key, retro.Generation), intake.RetroReport{Issue: issue.Key,
-		Claim: retro.Agent, Generation: retro.Generation, PlanRating: *rating})
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact")
-		return
-	}
-	if result.Duplicate {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
-			"the report of the retro after the close of %s run %d was already received; this call changed nothing", issue.Key, retro.Generation))
-		return
-	}
-	if result.Refusal != nil {
-		s.writeRefusal(w, r, result.Refusal)
+	if !s.reportTaken(w, r, retroAfterCloseEvent(issue.Key, retro.Generation), intake.RetroReport{Issue: issue.Key,
+		Claim: retro.Agent, Generation: retro.Generation, PlanRating: *rating},
+		fmt.Sprintf("the report of the retro after the close of %s run %d", issue.Key, retro.Generation)) {
 		return
 	}
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, CompleteStepResponse{})

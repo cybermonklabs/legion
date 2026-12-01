@@ -736,6 +736,74 @@ func TestARepeatOfTheOwnersTakenReportIsAlreadyRecorded(t *testing.T) {
 	}
 }
 
+// A report the owner corrects in its commit, or sends again after its tree's generation moved, is a
+// report of its own, which the workflow judges, never one answered HANDOFF_ALREADY_RECORDED: on
+// `implementer:owner reviewer`, with GitHub's list of the branch's open pull requests failing, the
+// owner's report of step 1 is taken with no pull request recorded, so run 1 of step 1 stays open.
+//
+//  1. The same record at the same version with another commit is taken, and only that report sent
+//     again is answered HANDOFF_ALREADY_RECORDED.
+//  2. On a child, the same report sent again after its root's generation rose, as a re-admission
+//     raises it while the child keeps its own, is taken.
+//
+// The controls: the key without the commit fails row 1 at the corrected report, and the key without
+// the tree's generation fails row 2 at the report after the rise.
+func TestACorrectedOwnersReportIsAReportOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const other = "c0de0000000000000000000000000000000000aa"
+	answered := func(t *testing.T, recorder *httptest.ResponseRecorder) {
+		t.Helper()
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("the report = %d: %s, want 200", recorder.Code, recorder.Body)
+		}
+	}
+	t.Run("1 another commit", func(t *testing.T) {
+		t.Parallel()
+		const key = "LEGION-208"
+		github := newHandoffGitHub(t)
+		github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusInternalServerError })
+		h := newWorkflowHandoffHarness(t, github, io.Discard)
+		seedIssueAt(t, h, key, phase.Implementing)
+		seedOwnerPlan(t, h, key, "implementer:owner reviewer", stepAt(1))
+		startRuns(t, h, key, taskStep("a", 1), 1)
+		owner := newLiveClaim(t, h, key, claim.RoleArchitect)
+		handoff := owner.writeHandoff("implement", 1)
+		report := func(commit string) map[string]any {
+			return map[string]any{"grantId": owner.grant(t), "issue": key, "step": 1, "task": "a", "run": 1, "summary": "built it",
+				"commit": commit, "handoffId": handoff, "handoffVersion": 1}
+		}
+		answered(t, completeStep(h, report(headSHA)))
+		assertRunOpen(t, h, key, taskStep("a", 1), 1)
+		answered(t, completeStep(h, report(other)))
+		refused(t, completeStep(h, report(other)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+		assertRunOpen(t, h, key, taskStep("a", 1), 1)
+	})
+	t.Run("2 the tree's generation rose", func(t *testing.T) {
+		t.Parallel()
+		const root, child = "LEGION-207", "LEGION-208"
+		github := newHandoffGitHub(t)
+		github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusInternalServerError })
+		h := newWorkflowHandoffHarness(t, github, io.Discard)
+		seedTree(t, h, root, child)
+		for _, issue := range []string{root, child} {
+			setIssue(t, h, issue, func(issue *record.Issue) { issue.Phase, issue.Generation = phase.Implementing, 1 })
+		}
+		seedOwnerPlan(t, h, child, "implementer:owner reviewer", stepAt(1))
+		startRuns(t, h, child, taskStep("a", 1), 1)
+		owner := newLiveClaimIn(t, h, root, child, claim.RoleArchitect)
+		handoff := owner.writeHandoff("implement", 1)
+		report := func() map[string]any {
+			return map[string]any{"grantId": owner.grant(t), "issue": child, "step": 1, "task": "a", "run": 1, "summary": "built it",
+				"commit": headSHA, "handoffId": handoff, "handoffVersion": 1}
+		}
+		answered(t, completeStep(h, report()))
+		assertRunOpen(t, h, child, taskStep("a", 1), 1)
+		setIssue(t, h, root, func(issue *record.Issue) { issue.Generation = 2 })
+		answered(t, completeStep(h, report()))
+		assertRunOpen(t, h, child, taskStep("a", 1), 1)
+	})
+}
+
 // stopsOnce is a handler that runs ahead of the workflow in a fact's own transaction and, at the
 // first owner's report it sees, stops task a of its issue there through engine, as the owner's
 // stop_task would: the run of the report's step ends after the route read GitHub and before the

@@ -373,6 +373,27 @@ func (s *server) factTaken(w http.ResponseWriter, r *http.Request, eventID strin
 	return true
 }
 
+// reportTaken applies one report fact of a completion route under eventID and says whether the
+// workflow took it, or writes why not and answers false: FACT_APPLY_FAILED for a failed apply, 409
+// HANDOFF_ALREADY_RECORDED naming what for a report whose key the workflow took already, which
+// changes nothing, and the refusal the workflow committed.
+func (s *server) reportTaken(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact, what string) bool {
+	result, err := s.apply(r.Context(), "api", eventID, fact)
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact")
+		return false
+	}
+	if result.Duplicate {
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", what+" was already received; this call changed nothing")
+		return false
+	}
+	if result.Refusal != nil {
+		s.writeRefusal(w, r, result.Refusal)
+		return false
+	}
+	return true
+}
+
 func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 	var req GateRegisterRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -1605,7 +1626,8 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 // shape than GitHub's spelling of a head, 40 lower-case hexadecimal characters (reviewround.IsHead),
 // the empty string among them, is refused 400 INVALID_COMMIT, recording nothing, and namedCommit
 // answers false: the workflow holds the commit to the heads the record's merge forwards name, and a
-// commit spelled otherwise names none.
+// commit spelled otherwise names none. complete_step decodes its commit as a plain string, so it
+// reads an empty commit as none and passes namedCommit only a commit it names.
 func (s *server) namedCommit(w http.ResponseWriter, r *http.Request, commit *string) (string, bool) {
 	if commit == nil {
 		return "", true
