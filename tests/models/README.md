@@ -190,6 +190,7 @@ The runner applies each fault patch with `-p1` in a separate scratch tree.
 A fault runs only in the stage that decides its named property.
 A fault counts as caught only if the checker refutes that property.
 A witness fault needs TLC to establish that no reachable state satisfies the witness.
+A witness with a fault cannot be bound to `simulate`, and its fault cannot name `simulate`; validation refuses these combinations even when exhaustive bounds are present.
 A fault that names `simulate` is judged by the simulator alone: a completed search that misses its counterexample fails the fault check.
 An unstaged fault lets TLC decide a sampled miss when both stages check the property.
 For a Lean property checked by Go, the runner uses `go-tests` and does not fuzz.

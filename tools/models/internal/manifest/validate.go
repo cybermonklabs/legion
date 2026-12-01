@@ -643,14 +643,20 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 		if !eligible[name] {
 			return nil, nil, v.error(field+".violates", "must name a hold or witness property of this model")
 		}
+		p := props[slices.IndexFunc(props, func(p property) bool { return p.name == name })]
+		if p.kind == "witness" && p.stage == "simulate" {
+			return nil, nil, v.error(field+".violates", "witness fault "+f.text("name")+" requires exhaustive, but property "+name+" permits only simulate")
+		}
 		if f.has("stage") {
 			stage := f.text("stage")
 			if !slices.Contains(searchStages, stage) || m.text("kind") != "quint" {
 				return nil, nil, v.error(field+".stage", "expected simulate or exhaustive, on a Quint model")
 			}
-			p := props[slices.IndexFunc(props, func(p property) bool { return p.name == name })]
 			if p.goTest {
 				return nil, nil, v.error(field+".stage", "a Go property runs in go-tests, not simulate or exhaustive")
+			}
+			if p.kind == "witness" && stage == "simulate" {
+				return nil, nil, v.error(field+".stage", "witness fault "+f.text("name")+" requires exhaustive to establish that "+name+" is unreachable; simulate cannot decide it")
 			}
 			bound := p.stage
 			if p.temporal {

@@ -351,7 +351,7 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 		}
 		p := props[i]
 		var eligible []faultSearch
-		if sim != nil && p.ChecksStage("simulate") && f.Stage != "exhaustive" && (p.Kind != "witness" || f.Stage == "simulate") {
+		if sim != nil && p.ChecksStage("simulate") && f.Stage != "exhaustive" && p.Kind != "witness" {
 			eligible = append(eligible, faultSearch{sim.forProperty(p), simulated[p.Name].Verdict})
 		}
 		if tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {
