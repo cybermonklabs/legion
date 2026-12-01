@@ -1,0 +1,31 @@
+kind: Added
+body: |-
+  Dispatch records the results of a CI-results run itself, with its own GitHub App. Each job of
+  `ci-results.yaml` uploads its test report as the artifact `spec-report--<job id>`, and Dispatch
+  reads a completed push run of `ci-results-push.yaml`, whose one job calls main's
+  `ci-results.yaml`, or a scheduled run of `ci-results.yaml` on `main`, of a project's default
+  repository: the run, a push run's caller file, the spec files at the run's commit, the attempt's
+  jobs and each reporting job's artifact, whose bytes must be its digest. It writes a result for
+  each check of the report at the run's commit, naming the run, its job and its attempt, and
+  `GET /api/v1/projects/{key}/results` lists them with the results CI jobs write. A run that fails
+  a condition of the read gets no result, and its refusal is recorded with its code (the eight
+  codes of the read, and the results route's `REPOSITORY_NOT_THE_PROJECTS`, `SPEC_FILES_REFUSED`,
+  `CHECK_NOT_IN_FILES` and `CHECK_NOT_THIS_JOBS`).
+  The listener now publishes a `workflow_run` of `ci-results-push.yaml` or `ci-results.yaml` that
+  names pull requests, as it publishes every such run that names none: a push run of a branch that
+  an open pull request of the repository has as its head names that pull request. A session that
+  follows `notifications.github.<owner>.<repo>.workflow.ci-results-push_yaml.*` or
+  `notifications.github.<owner>.<repo>.workflow.ci-results_yaml.*` now gets those runs too. The
+  GitHub intake hands each completed run of either workflow of a project's default repository to
+  the reader, whether or not the deployment has delivery settings, and logs a recorded or refused
+  read at INFO, `dispatch delivery: read a CI-results run`.
+
+  Limits: Dispatch reads a run's latest attempt alone, and refuses a run whose report GitHub no
+  longer keeps, 7 days after the run, as `ARTIFACT_EXPIRED`. It refuses the runs of a repository
+  two projects default to (`REPOSITORY_NOT_THE_PROJECTS`, naming both) until one of them defaults
+  to another. A refused attempt stays refused: only a re-run, a new attempt, is read again. Until
+  the listener of this release runs, a push run of a branch with an open pull request does not
+  reach the intake.
+time: 2026-12-01T17:12:03Z
+custom:
+    Issue: pr6719
