@@ -3369,11 +3369,12 @@ to one area's code can run that area's legs:
   preloads pg_stat_statements, started by the job on port 5433 for them; envoy-go-skips, the skip
   counter's own test, the store-form count and the two vets; and envoy-go-natslive, the
   container-backed matrix, the integration suite and the callout check.
-- envoy-go-race's step in six legs: the listener's tests in two, a group each
+- envoy-go-race's step in seven legs: the listener's tests in two, a group each
   (`.github/go-legs/packages/envoy/cmd/listener.yaml`, written by `.github/scripts/go_legs_groups.py`
   as the daemon's are), the bus with the registry store, the session cache, kvwatch, the NATS
-  credentials and the test NATS servers, Dispatch's delivery with the NATS auth service and the
-  sign-in code flow, and the
+  credentials, the test NATS servers, the NATS auth service, the sign-in code flow and the
+  packages under Dispatch's delivery and store, Dispatch's delivery in two more, a group each
+  (`.github/go-legs/packages/envoy/internal/dispatch/delivery.yaml`), and the
   Dispatch store's tests in two more, a group each
   (`.github/go-legs/packages/envoy/internal/dispatch/store.yaml`), the last of which also runs the
   forced-order steps.
@@ -3553,8 +3554,9 @@ say why the document service runs alone.
 api sits apart, on a runner of its own, because isolation is what made it fast: sharing a
 runner, the race binaries contended for the four vCPUs, and alone api fell from 1099.487 s to
 746.718 s. The packages left in envoy-go-race shared one runner until their sum, about 4,000 s
-of package time over four slots, set that job's 20 minutes; they now run in six legs, a runner
-each, the listener's tests split over two of them and the Dispatch store's over two more
+of package time over four slots, set that job's 20 minutes; they now run in seven legs, a runner
+each, the listener's tests split over two of them, Dispatch's delivery's over two more and the
+Dispatch store's over two more
 ([why](#why-envoys-go-tests-run-in-legs)). Running a heavy package apart also reads its seconds
 as its own job's, and leaves the others' numbers standing when one is red.
 
