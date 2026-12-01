@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -245,10 +244,13 @@ func (s *server) idleBound() time.Duration {
 // instants: the caller's write-request bound, docs.WriteRequestBound after its request arrived
 // (store.CallerWriteDeadline, which holdWriteLimit reads off the request's context), and
 // bodyDrainLimit, the drain's own minute, from the first read. Every row's request carries the
-// caller's mark (routeContext) and is read no earlier than it arrived, so its bound always comes
-// first, and an upload of the 26 MiB its route takes (routeBody) arrives whole inside it only over
-// a link of about 610 KB/s or more; the minute is the ceiling of a body whose request carries no
-// mark. A bound already past at the first read cuts that read at once.
+// caller's mark (routeContext) and is read no earlier than it arrived, so on the deployment's body
+// clock, the wall clock, its bound always comes first, and an upload of the 26 MiB its route takes
+// (routeBody) arrives whole inside it only over a link of about 610 KB/s or more; the minute is the
+// ceiling of a body whose request carries no mark. The bound is marked on the wall clock
+// (docs.WithCallerRequest) and the minute is counted on the body's clock, so under a test's fake
+// body clock standing months before now the bound lies past the fake's minute, and the minute is
+// the ceiling. A bound already past at the first read cuts that read at once.
 //
 // The ceiling is the caller's bound because a write whose body is still arriving then has no time
 // left for what that bound ends from its request's start, whatever its body did: the owner locks
@@ -291,8 +293,7 @@ type deadlinedBody struct {
 	// writer answers the request, and the connection beneath it is what carries the deadline. A
 	// writer with no connection of its own (a test's recorder) bounds nothing.
 	writer http.ResponseWriter
-	// clock is what each deadline is set past: the server's bodyClock, and clock.Real() where it
-	// is nil.
+	// clock is what each deadline is set past: the server's bodyClock.
 	clock clock.Clock
 	idle  time.Duration
 	whole time.Duration
@@ -300,9 +301,6 @@ type deadlinedBody struct {
 	// wherever it comes before whole from the first read; the zero time for a request that carries
 	// no caller's mark, whose ceiling is whole from the first read.
 	bound time.Time
-	// deadlineSet is called with the moment each deadline this body computes is set past and that
-	// deadline, which a test that builds the body sets to read them; nil calls nothing.
-	deadlineSet func(began, deadline time.Time)
 
 	mu       sync.Mutex
 	deadline readDeadline
@@ -322,7 +320,7 @@ func (b *deadlinedBody) Read(p []byte) (int, error) {
 	if !b.begun {
 		b.begun = true
 		b.deadline = newReadDeadline(b.writer)
-		now := b.now()
+		now := b.clock.Now()
 		b.ceiling = now.Add(b.whole)
 		if !b.bound.IsZero() && b.bound.Before(b.ceiling) {
 			b.ceiling, b.ceilingIsBound = b.bound, true
@@ -340,7 +338,7 @@ func (b *deadlinedBody) Read(p []byte) (int, error) {
 			b.deadline.lift()
 		}
 	case err == nil && n > 0 && b.bounded && !b.atCeiling:
-		b.rearm(b.now())
+		b.rearm(b.clock.Now())
 	case errors.Is(err, os.ErrDeadlineExceeded) && b.cut == nil:
 		switch {
 		case b.atCeiling && b.ceilingIsBound:
@@ -357,11 +355,6 @@ func (b *deadlinedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// now is the body's clock's now, which each deadline it sets is set past.
-func (b *deadlinedBody) now() time.Time {
-	return cmp.Or[clock.Clock](b.clock, clock.Real()).Now()
-}
-
 // rearm bounds the next read at the idle deadline, or at the ceiling where the idle deadline
 // would run past it, and remembers which of the two it set, since that is what the refusal names.
 func (b *deadlinedBody) rearm(now time.Time) {
@@ -369,9 +362,6 @@ func (b *deadlinedBody) rearm(now time.Time) {
 	b.atCeiling = !at.Before(b.ceiling)
 	if b.atCeiling {
 		at = b.ceiling
-	}
-	if b.deadlineSet != nil {
-		b.deadlineSet(now, at)
 	}
 	b.bounded = b.deadline.set(at)
 }

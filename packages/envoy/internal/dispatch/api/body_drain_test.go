@@ -159,12 +159,13 @@ func (l *deadlineListener) of(t *testing.T, local net.Addr) *deadlineConn {
 var netHTTPAbort = time.Unix(1, 0)
 
 // deadlineConn is a server connection whose read deadlines the test decides. The server computes
-// each from the drain's clock (Deps.BodyDrainClock), a fake that stands at the moment the test
-// judges the deadline from, while a socket judges a deadline on the wall clock, which no test
-// moves: so the connection keeps every deadline the server sets off the socket, which reads with
-// none, until the test says the drain's clock has reached it (reach), and from then puts each on
-// the socket as one already passed. No deadline, and net/http's abort of a read (netHTTPAbort), go
-// on the socket as they are set.
+// each from the body's clock (Deps.BodyDrainClock), which every read of a request's body takes its
+// deadlines from, the drain's (readFor) and a handler's (deadlinedBody): a fake that stands at the
+// moment the test judges the deadline from, while a socket judges a deadline on the wall clock,
+// which no test moves. So the connection keeps every deadline the server sets off the socket, which
+// reads with none, until the test says the body's clock has reached it (reach), and from then puts
+// each on the socket as one already passed. No deadline, and net/http's abort of a read
+// (netHTTPAbort), go on the socket as they are set.
 //
 // It records the deadline in effect each time a read ends at its deadline - whatever was set
 // before the read, and whatever replaced it before the read ended, the deadline that ended the
@@ -244,7 +245,7 @@ func (c *deadlineConn) onSocketLocked() time.Time {
 	}
 }
 
-// reach is the drain's clock reaching the read deadline in effect: the socket takes it as one
+// reach is the body's clock reaching the read deadline in effect: the socket takes it as one
 // already passed, so a read waiting at it ends at once, as does every later read under a deadline
 // the server sets.
 func (c *deadlineConn) reach() {
@@ -817,7 +818,9 @@ func TestAKeyedPostBegunPastItsBoundEndsAtOnce(t *testing.T) {
 // put one, as it does for every caller it resolves. Both read their deadlines off the body's clock
 // (Deps.BodyDrainClock), and here the idle deadline is a minute (readIdleLimit), so it stands at
 // the ceiling, bodyDrainLimit past the first read, and every read of a row is bounded at the one
-// deadline a drain sets.
+// deadline a drain sets. The ceiling is that minute and not the caller's write-request bound, which
+// every row's request carries: the bound is marked on the wall clock (docs.WithCallerRequest), and
+// under the body's clock, a fake standing months before now, it lies past the fake's minute.
 //
 // The drain's deadline stays on the connection once a drain ends short of the body's end, whether
 // its read failed or the body ran past the route's limit: net/http itself reads on after the

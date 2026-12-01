@@ -87,19 +87,16 @@ func TestAnUnkeyedCloseWhoseSettlementWaitsOnItsOwnersLockIsAnsweredAtTheWriteRe
 //
 // One row each for a call with no Idempotency-Key and a call sent through the keyed layer with
 // one, each on a server of its own, its status-change route's handler run on the request's
-// context marked near its bound (markedSince). The call puts the issue back on the backlog, no
-// close, so no ask sweep follows it. left is the time the call's planning and its two steps have
-// to commit inside the bound before finish waits.
+// context marked near its bound (answeredWithACutFinish). The call puts the issue back on the
+// backlog, no close, so no ask sweep follows it.
 func TestAStatusChangeWhoseFinishTheBoundEndsIsAnsweredWithWhatWasStored(t *testing.T) {
 	t.Parallel()
-	const left = 10 * time.Second
 	for _, row := range []struct {
 		name string
 		key  string
-		want []any
 	}{
-		{"with no key", "", []any{string(partComment)}},
-		{"under a key", "finish-cut", []any{string(partComment), string(partRecoveryMark)}},
+		{"with no key", ""},
+		{"under a key", "finish-cut"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -112,37 +109,8 @@ func TestAStatusChangeWhoseFinishTheBoundEndsIsAnsweredWithWhatWasStored(t *test
 			want := wantAnswer(rootStep, wantChange{child, "backlog", root, seq[child], seq[child] + 2}, rootStep)
 			childComment := optionComment(child, fmt.Sprintf(
 				"Dispatch moved this issue from `in_progress` to `backlog` with %s, because alice's status change of %s passed `include_children`.", root, root))
-			holding := holdAfterLastStep(t, rig, root)
-			changes := keyedRouteServed(t, rig.served, statusChangeRoute, markedSince(docs.WriteRequestBound-left))
-
 			write := statusChangeOf(root, map[string]any{"status": "backlog", "include_children": true})
-			sent := newDispatchRequest(t, write.method, write.path, write.body, "alice")
-			if row.key != "" {
-				sent.Header.Set(contracts.IdempotencyKeyHeader, row.key)
-			}
-			responses := make(chan *httptest.ResponseRecorder, 1)
-			marking := time.Now()
-			serveInBackground(t, changes, sent, responses)
-			holder := testwait.Until(t, "the call's last step to commit and the root's owner lock to be taken", func() (pgx.Tx, bool) {
-				select {
-				case early := <-responses:
-					t.Fatalf("the status change was answered %d %s before its last step committed", early.Code, early.Body.String())
-				case held := <-holding:
-					return held, true
-				default:
-				}
-				return nil, false
-			})
-			if holder == nil {
-				t.FailNow()
-			}
-			defer holder.Rollback(context.Background())
-			response := answerWhileTheLockIsHeld(t, rig.database, "the status change's finish", responses, marking, left)
-			want["unwritten"] = row.want
-			requireStatusChange(t, write.String()+" whose finish the bound ended", response, http.StatusOK, want)
-			if err := holder.Rollback(context.Background()); err != nil {
-				t.Fatalf("let go of %s's owner lock: %v", root, err)
-			}
+			answeredWithACutFinish(t, rig, write, row.key, root, want)
 
 			// The steps committed before finish began: both issues are on the backlog, and the
 			// child has its step's comment. The root has no comment: finish's transaction, the one
@@ -156,20 +124,11 @@ func TestAStatusChangeWhoseFinishTheBoundEndsIsAnsweredWithWhatWasStored(t *test
 
 			// The repeat takes the key over and finishes the call, answering what the steps
 			// stored: the comment on the root once, and the mark that every step ran.
-			delete(want, "unwritten")
 			again := rig.keyedStatusChange(t, write, row.key)
 			requireStatusChange(t, write.String()+" again under its key", again, http.StatusOK, want)
 			requireComments(t, rig.database, []string{root, child}, childComment,
 				namedComment(root, "alice", "`include_children`", movedLine(child, "in_progress", "backlog", optionIncludeChildren)))
-			var finished bool
-			if err := rig.database.Pool.QueryRow(context.Background(), `
-				select coalesce((recovery->>'`+pointFinished+`')::boolean, false) from request_keys where idempotency_key = $1
-			`, row.key).Scan(&finished); err != nil {
-				t.Fatalf("read the key's recovery point: %v", err)
-			}
-			if !finished {
-				t.Errorf("the repeat left the key's recovery point without its mark")
-			}
+			requireStoredOKAndMarked(t, rig, row.key)
 		})
 	}
 }
@@ -198,15 +157,8 @@ func TestAKeyedRepeatOfACutFinishWritesOnlyWhatTheFinishLeftOut(t *testing.T) {
 	t.Run("a foreign event on the named issue after the 200", func(t *testing.T) {
 		t.Parallel()
 		rig := newStatusChangeRig(t, true)
-		root := rig.file(t, "Root put back on the backlog", "in_progress", "")
-		child := rig.file(t, "Child in work", "in_progress", root)
-		seq := issueLastSeqs(t, rig.database, root, child)
-		// The child's step comes first and appends its child.status on the root too.
-		rootStep := wantChange{root, "backlog", "", seq[root] + 1, seq[root] + 2}
-		want := wantAnswer(rootStep, wantChange{child, "backlog", root, seq[child], seq[child] + 2}, rootStep)
-		write := statusChangeOf(root, map[string]any{"status": "backlog", "include_children": true, "expected_sequence": seq[root]})
 		const key = "cut-finish-retitled"
-		answeredWithACutFinish(t, rig, write, key, root, want)
+		root, child, write, want := backlogCallWithACutFinish(t, rig, key)
 
 		if retitled := rig.send(t, patchOf(root, map[string]any{"title": "Root retitled after the 200"})); retitled.Code != http.StatusOK {
 			t.Fatalf("retitle %s: status=%d body=%s", root, retitled.Code, retitled.Body.String())
@@ -218,7 +170,7 @@ func TestAKeyedRepeatOfACutFinishWritesOnlyWhatTheFinishLeftOut(t *testing.T) {
 		}
 		requireComments(t, rig.database, []string{root, child}, movedComment(child, "in_progress", "backlog", root),
 			namedComment(root, "alice", "`include_children`", movedLine(child, "in_progress", "backlog", optionIncludeChildren)))
-		requireStoredOKAndMarked(t, rig.database, key)
+		requireStoredOKAndMarked(t, rig, key)
 	})
 
 	// The call starts its issue and the child under it, and once it is answered a new child on
@@ -247,13 +199,13 @@ func TestAKeyedRepeatOfACutFinishWritesOnlyWhatTheFinishLeftOut(t *testing.T) {
 		rig.requireIssue(t, late, "backlog", root)
 		requireComments(t, rig.database, []string{root, child, late}, movedComment(child, "backlog", "in_progress", root),
 			namedComment(root, "alice", "`include_children`", movedLine(child, "backlog", "in_progress", optionIncludeChildren)))
-		requireStoredOKAndMarked(t, rig.database, key)
+		requireStoredOKAndMarked(t, rig, key)
 	})
 
 	// The call puts its issue and the child under it back on the backlog, fenced by
 	// expected_sequence, and once it is answered a first repeat takes the key over, and its finish
 	// fails on an error that is no bound's: the comment on the named issue is refused
-	// (refuseComments). It is answered 500, and the key is released with no answer and its point
+	// (refuseInserts). It is answered 500, and the key is released with no answer and its point
 	// still unfinished. Then another writer retitles the issue, and a later repeat takes the key
 	// over from that holder, which answered nothing. The row proves the later repeat plans nothing
 	// either: it is answered the first 200, writes the comment once and the mark, and leaves a 200
@@ -262,24 +214,17 @@ func TestAKeyedRepeatOfACutFinishWritesOnlyWhatTheFinishLeftOut(t *testing.T) {
 	t.Run("a take-over that failed before it finished", func(t *testing.T) {
 		t.Parallel()
 		rig := newStatusChangeRig(t, true)
-		root := rig.file(t, "Root put back on the backlog", "in_progress", "")
-		child := rig.file(t, "Child in work", "in_progress", root)
-		seq := issueLastSeqs(t, rig.database, root, child)
-		// The child's step comes first and appends its child.status on the root too.
-		rootStep := wantChange{root, "backlog", "", seq[root] + 1, seq[root] + 2}
-		want := wantAnswer(rootStep, wantChange{child, "backlog", root, seq[child], seq[child] + 2}, rootStep)
-		write := statusChangeOf(root, map[string]any{"status": "backlog", "include_children": true, "expected_sequence": seq[root]})
 		const key = "cut-finish-take-over-failed"
-		answeredWithACutFinish(t, rig, write, key, root, want)
+		root, child, write, want := backlogCallWithACutFinish(t, rig, key)
 
-		allow := refuseComments(t, rig.database)
+		allow := refuseInserts(t, rig.database, "comments", "")
 		failed := rig.keyedStatusChange(t, write, key)
 		allow()
 		if failed.Code != http.StatusInternalServerError {
 			t.Fatalf("the first repeat, whose comment was refused, answered %d %s, want 500", failed.Code, failed.Body.String())
 		}
-		if status, _ := keyStatusAndMark(t, rig.database, key); status != 0 {
-			t.Fatalf("after the 500 the key %s stores the status %d, want none", key, status)
+		if held := rig.keyRow(t, key); held.status != nil {
+			t.Fatalf("after the 500 the key %s stores the status %d, want none", key, *held.status)
 		}
 		if retitled := rig.send(t, patchOf(root, map[string]any{"title": "Root retitled after the 500"})); retitled.Code != http.StatusOK {
 			t.Fatalf("retitle %s: status=%d body=%s", root, retitled.Code, retitled.Body.String())
@@ -288,25 +233,47 @@ func TestAKeyedRepeatOfACutFinishWritesOnlyWhatTheFinishLeftOut(t *testing.T) {
 		requireStatusChange(t, write.String()+" again under its key, after a failed repeat and a retitle", again, http.StatusOK, want)
 		requireComments(t, rig.database, []string{root, child}, movedComment(child, "in_progress", "backlog", root),
 			namedComment(root, "alice", "`include_children`", movedLine(child, "in_progress", "backlog", optionIncludeChildren)))
-		requireStoredOKAndMarked(t, rig.database, key)
+		requireStoredOKAndMarked(t, rig, key)
 	})
 }
 
-// answeredWithACutFinish sends write as alice under key, its status-change route's handler run on
-// the request's context marked near its bound (markedSince), while another writer takes named's
-// owner lock once the call's last step has committed (holdAfterLastStep), as
-// TestAStatusChangeWhoseFinishTheBoundEndsIsAnsweredWithWhatWasStored does: the call's finish waits
-// on that lock until the bound ends it. It fails t unless the call is answered want with the
-// comment and the mark unwritten, then lets go of the lock, so the key keeps that 200 beside a
-// point with no mark. left is the time the call's planning and its two steps have to commit inside
-// the bound before its finish waits.
+// backlogCallWithACutFinish files an issue in work on rig with a child in work under it, and
+// sends under key the call that puts both back on the backlog, fenced by expected_sequence, whose
+// finish the bound ends (answeredWithACutFinish). It answers the two issues, the call and the 200
+// it was answered, without what it names unwritten.
+func backlogCallWithACutFinish(t *testing.T, rig statusChangeRig, key string) (root, child string, write ruleWrite, want map[string]any) {
+	t.Helper()
+	root = rig.file(t, "Root put back on the backlog", "in_progress", "")
+	child = rig.file(t, "Child in work", "in_progress", root)
+	seq := issueLastSeqs(t, rig.database, root, child)
+	// The child's step comes first and appends its child.status on the root too.
+	rootStep := wantChange{root, "backlog", "", seq[root] + 1, seq[root] + 2}
+	want = wantAnswer(rootStep, wantChange{child, "backlog", root, seq[child], seq[child] + 2}, rootStep)
+	write = statusChangeOf(root, map[string]any{"status": "backlog", "include_children": true, "expected_sequence": seq[root]})
+	answeredWithACutFinish(t, rig, write, key, root, want)
+	return root, child, write, want
+}
+
+// answeredWithACutFinish sends write as alice, under key where key is not empty, its
+// status-change route's handler run on the request's context marked near its bound
+// (markedSince), while another writer takes named's owner lock once the call's last step has
+// committed (holdAfterLastStep): the call's finish waits on that lock until the bound ends it. It
+// fails t unless the call is answered want while that lock is still held, no earlier than the
+// bound, naming what the finish did not write unwritten: the comment, and under a key the mark.
+// Then it lets go of the lock, so a key keeps that 200 beside a point with no mark. left is the
+// time the call's planning and its two steps have to commit inside the bound before its finish
+// waits.
 func answeredWithACutFinish(t *testing.T, rig statusChangeRig, write ruleWrite, key, named string, want map[string]any) {
 	t.Helper()
 	const left = 10 * time.Second
 	holding := holdAfterLastStep(t, rig, named)
 	changes := keyedRouteServed(t, rig.served, statusChangeRoute, markedSince(docs.WriteRequestBound-left))
 	sent := newDispatchRequest(t, write.method, write.path, write.body, "alice")
-	sent.Header.Set(contracts.IdempotencyKeyHeader, key)
+	unwritten := []any{string(partComment)}
+	if key != "" {
+		sent.Header.Set(contracts.IdempotencyKeyHeader, key)
+		unwritten = append(unwritten, string(partRecoveryMark))
+	}
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	marking := time.Now()
 	serveInBackground(t, changes, sent, responses)
@@ -326,7 +293,7 @@ func answeredWithACutFinish(t *testing.T, rig statusChangeRig, write ruleWrite, 
 	defer holder.Rollback(context.Background())
 	response := answerWhileTheLockIsHeld(t, rig.database, "the status change's finish", responses, marking, left)
 	cut := maps.Clone(want)
-	cut["unwritten"] = []any{string(partComment), string(partRecoveryMark)}
+	cut["unwritten"] = unwritten
 	requireStatusChange(t, write.String()+" whose finish the bound ended", response, http.StatusOK, cut)
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("let go of %s's owner lock: %v", named, err)
@@ -335,49 +302,15 @@ func answeredWithACutFinish(t *testing.T, rig statusChangeRig, write ruleWrite, 
 
 // requireStoredOKAndMarked fails t unless key stores a 200 beside a recovery point that carries
 // the mark.
-func requireStoredOKAndMarked(t *testing.T, database *store.Store, key string) {
+func requireStoredOKAndMarked(t *testing.T, rig statusChangeRig, key string) {
 	t.Helper()
-	if status, finished := keyStatusAndMark(t, database, key); status != http.StatusOK || !finished {
-		t.Errorf("the key %s stores the status %d (0 for none) beside a point marked %t, want a stored 200 and the mark", key, status, finished)
+	held := rig.keyRow(t, key)
+	status := 0
+	if held.status != nil {
+		status = *held.status
 	}
-}
-
-// keyStatusAndMark reads the status key stores, 0 for none, and whether its recovery point carries
-// the mark.
-func keyStatusAndMark(t *testing.T, database *store.Store, key string) (status int, finished bool) {
-	t.Helper()
-	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(status, 0), coalesce((recovery->>'`+pointFinished+`')::boolean, false) from request_keys where idempotency_key = $1
-	`, key).Scan(&status, &finished); err != nil {
-		t.Fatalf("read the key %s: %v", key, err)
-	}
-	return status, finished
-}
-
-// refuseComments has database refuse every comment's insert, with an error of the database's that
-// is no bound's, until the test calls the allow it answers. Every insert is refused while the
-// refusal stands, so a test calls it on a database of its own, around the one write it fails.
-func refuseComments(t *testing.T, database *store.Store) (allow func()) {
-	t.Helper()
-	for _, statement := range []string{
-		`create function refuse_comment() returns trigger language plpgsql as $$
-		begin
-			raise exception 'the test refuses this comment';
-		end
-		$$`,
-		`create trigger refuse_comment before insert on comments for each row execute function refuse_comment()`,
-	} {
-		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("refuse every comment's insert: %v", err)
-		}
-	}
-	return func() {
-		t.Helper()
-		for _, statement := range []string{`drop trigger refuse_comment on comments`, `drop function refuse_comment()`} {
-			if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-				t.Fatalf("take the refusal of comments off: %v", err)
-			}
-		}
+	if status != http.StatusOK || held.point == nil || !held.point.Finished {
+		t.Errorf("the key %s stores the status %d (0 for none) beside the point %+v, want a stored 200 and the mark", key, status, held.point)
 	}
 }
 

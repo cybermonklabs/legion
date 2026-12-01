@@ -2137,7 +2137,7 @@ type statusChangeKeyRow struct {
 	point    *statusChangeRecovery
 }
 
-func (rig repeatRig) keyRow(t *testing.T, key string) statusChangeKeyRow {
+func (rig statusChangeRig) keyRow(t *testing.T, key string) statusChangeKeyRow {
 	t.Helper()
 	var row statusChangeKeyRow
 	var recovery []byte

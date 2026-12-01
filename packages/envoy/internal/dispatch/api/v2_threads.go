@@ -863,9 +863,7 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false
 	}
-	read, err := scanMessageDelivery(s.deps.Store.Pool.QueryRow(r.Context(), `
-		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
-	`, messageID, attempt))
+	read, err := loadMessageDelivery(r.Context(), s.deps.Store.Pool, messageID, attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false

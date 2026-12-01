@@ -1305,10 +1305,11 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 // after the attempt committed - recording its resolution, re-holding its claim, awaiting a role
 // holder, or waiting for the owner lock in completeCommentDelivery - answers 201 with the attempt
 // as the store holds it, still pending, and logs one WARN line naming the comment and the attempt
-// and nothing of the error, as storedMessageSendCut does; the delivery sweep (delivery_sweep.go,
-// resumeOwedDeliveries, owedCommentAttempt / model.OwedMentionAttemptSQL) sends that pending
-// attempt once its claim lapses within model.MentionSweepWindow, or settles it superseded if a
-// later attempt delivers the comment first.
+// and nothing of the error, as storedMessageSendCut does (answerCommittedAttemptCut); the delivery
+// sweep (delivery_sweep.go, resumeOwedDeliveries, owedCommentAttempt /
+// model.OwedMentionAttemptSQL) sends that pending attempt once its claim lapses within
+// model.MentionSweepWindow, or settles it superseded if a later attempt delivers the comment
+// first.
 func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
 	if !validDelivery(input.Delivery) {
 		writeError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")
@@ -1385,18 +1386,12 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		sending, comment, created, resolved, actor, attemptClaim{}, s.newTakeoverRetry(),
 	)
 	if err != nil {
-		if attemptNumber, ok := s.committedAttemptCut(r.Context(), err); ok {
-			stored, loadErr := loadCommentDelivery(sending, s.deps.Store.Pool, comment.ID, target, attemptNumber)
-			if loadErr != nil {
-				s.writeHandlerError(w, r, loadErr)
-				return
-			}
-			slog.Warn("dispatch: a bound of the server's ended a comment mention retry after its attempt committed; the delivery sweep sends its attempt",
-				"comment", comment.ID, "attempt", stored.Attempt)
-			WriteJSON(w, http.StatusCreated, stored)
-			return
+		load := func(number int) (model.CommentDelivery, error) {
+			return loadCommentDelivery(sending, s.deps.Store.Pool, comment.ID, target, number)
 		}
-		s.writeHandlerError(w, r, err)
+		if !answerCommittedAttemptCut(s, w, r, err, "a comment mention retry", slog.String("comment", comment.ID), load) {
+			s.writeHandlerError(w, r, err)
+		}
 		return
 	}
 	if held != nil {

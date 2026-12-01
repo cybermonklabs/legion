@@ -2094,10 +2094,7 @@ func TestASupersededAttemptIsNotSettledAgainByItsOriginalSender(t *testing.T) {
 
 func readMessageDelivery(t *testing.T, database *store.Store, messageID string, attempt int) model.MessageDelivery {
 	t.Helper()
-	row, err := scanMessageDelivery(database.Pool.QueryRow(context.Background(),
-		`select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2`,
-		messageID, attempt,
-	))
+	row, err := loadMessageDelivery(context.Background(), database.Pool, messageID, attempt)
 	if err != nil {
 		t.Fatalf("read attempt %d: %v", attempt, err)
 	}

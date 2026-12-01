@@ -19,8 +19,9 @@ const handlerFailedLine = "dispatch: API handler failed"
 const testRowRefusal = "the test database refuses this row"
 
 // refuseInserts makes the database refuse every insert into table for which when holds (every
-// insert when it is empty), raising testRowRefusal, as a step whose write the database refused.
-func refuseInserts(t *testing.T, database *store.Store, table, when string) {
+// insert when it is empty), raising testRowRefusal, as a step whose write the database refused,
+// until the test calls the allow it answers, which drops the refusal's trigger and function.
+func refuseInserts(t *testing.T, database *store.Store, table, when string) (allow func()) {
 	t.Helper()
 	condition := ""
 	if when != "" {
@@ -34,6 +35,14 @@ func refuseInserts(t *testing.T, database *store.Store, table, when string) {
 	} {
 		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("make the database refuse %s's rows: %v", table, err)
+		}
+	}
+	return func() {
+		t.Helper()
+		for _, statement := range []string{`drop trigger refuse_test_row on ` + table, `drop function refuse_test_row()`} {
+			if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+				t.Fatalf("let the database take %s's rows again: %v", table, err)
+			}
 		}
 	}
 }

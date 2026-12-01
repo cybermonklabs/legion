@@ -160,41 +160,11 @@ func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *t
 
 	t.Run("retryMessageDelivery: a Retry whose settle the bound ends after its attempt was sent", func(t *testing.T) {
 		t.Parallel()
-		var armed atomic.Bool
-		sending := make(chan struct{}, 1)
-		locked, lock := heldUntilReleased(t)
-		listener, sent := newBroadcastListener(t, agentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
-			if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && armed.CompareAndSwap(true, false) {
-				sending <- struct{}{}
-				<-locked
-			}
-			return false
-		})
-		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
-		issue := createTestIssue(t, handler, "SEND", "A message Retry whose settle the bound ends")
-		message := createIssueMessage(t, handler, issue, send, "alice")
-		retries := routeServed(t, served, "POST /api/v1/messages/{id}/deliveries", markedSince(docs.WriteRequestBound-left))
-		awaitNoSettlementOwed(t, database)
-		awaitBackgroundWrites(t, served)
-
-		armed.Store(true)
-		responses := make(chan *httptest.ResponseRecorder, 1)
-		marking := time.Now()
-		serveInBackground(t, retries, newDispatchRequest(t, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"), responses)
-		testwait.Until(t, "the message Retry's send to reach the listener once its attempt committed", func() (struct{}, bool) {
-			select {
-			case early := <-responses:
-				t.Fatalf("the message Retry was answered %d %s before its send reached the listener", early.Code, early.Body.String())
-			case <-sending:
-				return struct{}{}, true
-			default:
-			}
-			return struct{}{}, false
-		})
-		holder := holdIssueOwnerLock(t, database, issue)
-		lock()
-
-		response := answerWhileTheLockIsHeld(t, database, "the message Retry's settle", responses, marking, left)
+		rig := newHeldSendRig(t)
+		issue := createTestIssue(t, rig.handler, "SEND", "A message Retry whose settle the bound ends")
+		message := createIssueMessage(t, rig.handler, issue, send, "alice")
+		response, holder := rig.answerCutSettle(t, "the message Retry", "POST /api/v1/messages/{id}/deliveries", issue, left,
+			newDispatchRequest(t, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"))
 		if response.Code != http.StatusCreated {
 			t.Fatalf("the message Retry whose settle the bound ended answered status=%d body=%s, want 201 with the pending attempt", response.Code, response.Body.String())
 		}
@@ -202,64 +172,31 @@ func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *t
 		if attempt.MessageID != message.ID || attempt.Attempt != 2 || attempt.State != "pending" {
 			t.Errorf("the message Retry answered %+v, want message %s attempt 2 pending", attempt, message.ID)
 		}
-		stored, err := loadMessageDelivery(context.Background(), database.Pool, message.ID, 2)
-		if err != nil {
-			t.Fatalf("read stored message attempt 2: %v", err)
-		}
+		stored := readMessageDelivery(t, rig.database, message.ID, 2)
 		if stored.State != "pending" || stored.Attempt != attempt.Attempt || stored.Delivery != attempt.Delivery {
 			t.Errorf("stored attempt 2 is %+v, answered %+v", stored, attempt)
 		}
 		if err := holder.Rollback(context.Background()); err != nil {
 			t.Fatalf("let go of %s's owner lock: %v", issue, err)
 		}
-		if want := []string{"s1", "s1"}; !slices.Equal(sent.targets(), want) {
-			t.Errorf("listener sends = %q, want %q (initial send and Retry send)", sent.targets(), want)
+		if want := []string{"s1", "s1"}; !slices.Equal(rig.sent.targets(), want) {
+			t.Errorf("listener sends = %q, want %q (initial send and Retry send)", rig.sent.targets(), want)
 		}
-		requireIssueMessageAttempts(t, database, issue, []string{message.ID + " 1 sent", message.ID + " 2 pending"})
+		requireIssueMessageAttempts(t, rig.database, issue, []string{message.ID + " 1 sent", message.ID + " 2 pending"})
 	})
 
 	t.Run("retryCommentMention: a Retry whose settle the bound ends after its attempt was sent", func(t *testing.T) {
 		t.Parallel()
-		var armed atomic.Bool
-		sending := make(chan struct{}, 1)
-		locked, lock := heldUntilReleased(t)
-		listener, sent := newBroadcastListener(t, agentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
-			if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && armed.CompareAndSwap(true, false) {
-				sending <- struct{}{}
-				<-locked
-			}
-			return false
-		})
-		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
-		issue := createTestIssue(t, handler, "SEND", "A mention Retry whose settle the bound ends")
-		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue, map[string]any{
+		rig := newHeldSendRig(t)
+		issue := createTestIssue(t, rig.handler, "SEND", "A mention Retry whose settle the bound ends")
+		comment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, issue, map[string]any{
 			"body": "@s1 look", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
 		}))
-		settledCommentDeliveries(t, database, comment.ID)
-		retries := routeServed(t, served, "POST /api/v1/comments/{id}/deliveries", markedSince(docs.WriteRequestBound-left))
-		awaitNoSettlementOwed(t, database)
-		awaitBackgroundWrites(t, served)
-
-		armed.Store(true)
-		responses := make(chan *httptest.ResponseRecorder, 1)
-		marking := time.Now()
-		serveInBackground(t, retries, newDispatchRequest(t, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
-			"target": "session:s1", "delivery": "steer",
-		}, "alice"), responses)
-		testwait.Until(t, "the mention Retry's send to reach the listener once its attempt committed", func() (struct{}, bool) {
-			select {
-			case early := <-responses:
-				t.Fatalf("the mention Retry was answered %d %s before its send reached the listener", early.Code, early.Body.String())
-			case <-sending:
-				return struct{}{}, true
-			default:
-			}
-			return struct{}{}, false
-		})
-		holder := holdIssueOwnerLock(t, database, issue)
-		lock()
-
-		response := answerWhileTheLockIsHeld(t, database, "the comment mention Retry's settle", responses, marking, left)
+		settledCommentDeliveries(t, rig.database, comment.ID)
+		response, holder := rig.answerCutSettle(t, "the comment mention Retry", "POST /api/v1/comments/{id}/deliveries", issue, left,
+			newDispatchRequest(t, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
+				"target": "session:s1", "delivery": "steer",
+			}, "alice"))
 		if response.Code != http.StatusCreated {
 			t.Fatalf("the mention Retry whose settle the bound ended answered status=%d body=%s, want 201 with the pending attempt", response.Code, response.Body.String())
 		}
@@ -267,7 +204,7 @@ func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *t
 		if attempt.CommentID != comment.ID || attempt.Target != "session:s1" || attempt.Attempt != 2 || attempt.State != "pending" {
 			t.Errorf("the mention Retry answered %+v, want comment %s target session:s1 attempt 2 pending", attempt, comment.ID)
 		}
-		stored, err := loadCommentDelivery(context.Background(), database.Pool, comment.ID, "session:s1", 2)
+		stored, err := loadCommentDelivery(context.Background(), rig.database.Pool, comment.ID, "session:s1", 2)
 		if err != nil {
 			t.Fatalf("read stored comment attempt 2: %v", err)
 		}
@@ -277,11 +214,75 @@ func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *t
 		if err := holder.Rollback(context.Background()); err != nil {
 			t.Fatalf("let go of %s's owner lock: %v", issue, err)
 		}
-		if want := []string{"s1", "s1"}; !slices.Equal(sent.targets(), want) {
-			t.Errorf("listener sends = %q, want %q (initial send and Retry send)", sent.targets(), want)
+		if want := []string{"s1", "s1"}; !slices.Equal(rig.sent.targets(), want) {
+			t.Errorf("listener sends = %q, want %q (initial send and Retry send)", rig.sent.targets(), want)
 		}
-		requireIssueCommentAttempts(t, database, issue, []string{comment.ID + " session:s1 1 sent", comment.ID + " session:s1 2 pending"})
+		requireIssueCommentAttempts(t, rig.database, issue, []string{comment.ID + " session:s1 1 sent", comment.ID + " session:s1 2 pending"})
 	})
+}
+
+// heldSendRig is a server whose listener stub holds the one send to a session it is armed for
+// until the test lets it go (answerCutSettle), and records every send (sent).
+type heldSendRig struct {
+	handler  http.Handler
+	database *store.Store
+	served   *server
+	sent     *broadcastListener
+	// armed holds the next send to a session, sending is told of it as it reaches the listener,
+	// and lock lets it go.
+	armed   atomic.Bool
+	sending chan struct{}
+	lock    func()
+}
+
+func newHeldSendRig(t *testing.T) *heldSendRig {
+	t.Helper()
+	rig := &heldSendRig{sending: make(chan struct{}, 1)}
+	locked, lock := heldUntilReleased(t)
+	rig.lock = lock
+	listener, sent := newBroadcastListener(t, agentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && rig.armed.CompareAndSwap(true, false) {
+			rig.sending <- struct{}{}
+			<-locked
+		}
+		return false
+	})
+	rig.sent = sent
+	rig.handler, rig.database, _, rig.served = newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	return rig
+}
+
+// answerCutSettle serves retry, what on issue, through route alone, its request marked as begun
+// the bound less left ago (markedSince), and holds the Retry's send at the listener once its
+// attempt has committed. It then takes issue's owner lock and lets the send go, so the Retry's
+// settle waits on that lock until the bound ends it, and answers what the Retry is answered while
+// the lock is still held, no earlier than the bound (answerWhileTheLockIsHeld), with the
+// transaction that holds the lock.
+func (rig *heldSendRig) answerCutSettle(
+	t *testing.T, what, route, issue string, left time.Duration, retry *http.Request,
+) (*httptest.ResponseRecorder, pgx.Tx) {
+	t.Helper()
+	retries := routeServed(t, rig.served, route, markedSince(docs.WriteRequestBound-left))
+	awaitNoSettlementOwed(t, rig.database)
+	awaitBackgroundWrites(t, rig.served)
+
+	rig.armed.Store(true)
+	responses := make(chan *httptest.ResponseRecorder, 1)
+	marking := time.Now()
+	serveInBackground(t, retries, retry, responses)
+	testwait.Until(t, what+"'s send to reach the listener once its attempt committed", func() (struct{}, bool) {
+		select {
+		case early := <-responses:
+			t.Fatalf("%s was answered %d %s before its send reached the listener", what, early.Code, early.Body.String())
+		case <-rig.sending:
+			return struct{}{}, true
+		default:
+		}
+		return struct{}{}, false
+	})
+	holder := holdIssueOwnerLock(t, rig.database, issue)
+	rig.lock()
+	return answerWhileTheLockIsHeld(t, rig.database, what+"'s settle", responses, marking, left), holder
 }
 
 // serveInBackground serves request on handler from a goroutine of its own, on a context of the

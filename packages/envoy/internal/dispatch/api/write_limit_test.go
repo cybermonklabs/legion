@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -66,8 +67,8 @@ func TestASecondTransactionTakesAFreeSlotPastTheRequestsWaitBound(t *testing.T) 
 // The deadline a body is read under is an idle one: a body that is slow but
 // always arriving is read to its end, however long the whole of it takes, while a body that stops
 // arriving is cut. One absolute deadline at the first read would cut this write - 41 bytes, three
-// at a time every 150 ms, 2.0 s in all against a 1 s drain bound - and answer it 400 INVALID_JSON,
-// blaming the caller's JSON for a read the server ended.
+// at a time every 150 ms, 2.0 s in all against an idle deadline of 1 s - and answer it 400
+// INVALID_JSON, blaming the caller's JSON for a read the server ended.
 func TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd(t *testing.T) {
 	// Not parallel: a wall-clock bound, each 150 ms pause between parts held well inside the
 	// readIdleLimit of a second, which a machine loaded by the package's parallel tests can miss.
@@ -421,19 +422,6 @@ func (stoppedBody) Read([]byte) (int, error) {
 
 func (stoppedBody) Close() error { return nil }
 
-// bodyDeadlines records each deadline a deadlinedBody sets, with the moment it set it past
-// (deadlinedBody.deadlineSet), which the body calls under its own lock.
-type bodyDeadlines struct {
-	computed []computedDeadline
-}
-
-// computedDeadline is one deadline a body set and the moment it set it past.
-type computedDeadline struct{ began, deadline time.Time }
-
-func (d *bodyDeadlines) set(began, deadline time.Time) {
-	d.computed = append(d.computed, computedDeadline{began: began, deadline: deadline})
-}
-
 // A body read is bounded by two deadlines - the idle one, idleBound after the last bytes to
 // arrive, and the ceiling over it, the earlier of bodyDrainLimit after the first read and the
 // caller's write-request bound where the request carries one - and the refusal names the one that
@@ -442,9 +430,11 @@ func (d *bodyDeadlines) set(began, deadline time.Time) {
 // deadline is the first a read meets: an idle deadline short of the ceiling, and ones past it,
 // which the ceiling stands in for - at the minute for a request with no bound or with one past the
 // minute, and at the bound where that comes first, a bound already past at the first read
-// included, which cuts that read at once however short the idle deadline. Each case also reads the
-// deadline the first read set (deadlineSet): a ceiling that ignored the bound, or took the later
-// of the two, sets another.
+// included, which cuts that read at once however short the idle deadline. Each case's body takes
+// its deadlines off a fake clock standing at the test's now, and each case reads the deadline its
+// first read set on the connection (deadlineRecorder) and wants that instant exactly: the idle
+// deadline or the minute past that now, or the bound where the bound cuts. A ceiling that ignored
+// the bound, or took the later of the two, sets another.
 func TestABodyCutByADeadlineNamesWhichOfTheTwoEndedIt(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -473,8 +463,8 @@ func TestABodyCutByADeadlineNamesWhichOfTheTwoEndedIt(t *testing.T) {
 	} {
 		t.Run(cut.name, func(t *testing.T) {
 			t.Parallel()
-			set := &bodyDeadlines{}
-			body := &deadlinedBody{ReadCloser: stoppedBody{}, writer: httptest.NewRecorder(), idle: cut.idle, whole: cut.whole, bound: cut.bound, deadlineSet: set.set}
+			writer := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+			body := &deadlinedBody{ReadCloser: stoppedBody{}, writer: writer, clock: clocktest.New(now), idle: cut.idle, whole: cut.whole, bound: cut.bound}
 			if _, err := body.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
 				t.Fatalf("the read answered %v, want net's own deadline error", err)
 			}
@@ -488,15 +478,15 @@ func TestABodyCutByADeadlineNamesWhichOfTheTwoEndedIt(t *testing.T) {
 			if !strings.Contains(refusal.message, cut.names) || strings.Contains(refusal.message, "after the request arrived") != cut.byBound {
 				t.Fatalf("the refusal says %q, want it to name %s and the caller's write-request bound only where that bound cut the body (%t)", refusal.message, cut.names, cut.byBound)
 			}
-			if len(set.computed) != 1 {
-				t.Fatalf("the read set %d deadlines, want the one its first read sets", len(set.computed))
+			if len(writer.set) != 1 {
+				t.Fatalf("the read set %d deadlines, want the one its first read sets", len(writer.set))
 			}
-			want := set.computed[0].began.Add(cut.ahead)
+			want := now.Add(cut.ahead)
 			if cut.byBound {
 				want = cut.bound
 			}
-			if got := set.computed[0].deadline; !got.Equal(want) {
-				t.Fatalf("the first read set its deadline %s past its start, want %s", got.Sub(set.computed[0].began), want.Sub(set.computed[0].began))
+			if got := writer.set[0]; !got.Equal(want) {
+				t.Fatalf("the first read set its deadline %s past its start, want %s", got.Sub(now), want.Sub(now))
 			}
 		})
 	}

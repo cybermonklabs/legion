@@ -245,7 +245,9 @@ type Deps struct {
 	// clock. Nil is clock.Real(), as a deployment leaves it; only a test sets another, a clocktest
 	// fake that stands at the moment the test judges the deadline from. It is not Clock, so a test
 	// whose server's clock stands at a fixed date still has each body read bounded past the wall
-	// clock's now.
+	// clock's now. The caller's write-request bound in a handler's ceiling is marked on the wall
+	// clock (docs.WithCallerRequest), not on this one, so under a fake standing months before now
+	// the bound lies past the fake's bodyDrainLimit and that minute is the ceiling.
 	BodyDrainClock clock.Clock
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks

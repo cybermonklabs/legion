@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -574,4 +576,30 @@ func (s *server) committedAttemptCut(call context.Context, err error) (int, bool
 		return 0, false
 	}
 	return committed.attempt, true
+}
+
+// answerCommittedAttemptCut answers a Retry that err ended after its attempt committed
+// (committedAttemptCut), and reports whether it answered: it reads that attempt back by its
+// number (load), logs one WARN line naming the Retry's item (id) and the attempt and nothing of
+// the error, and answers 201 with the attempt as the store holds it, still pending, which the
+// delivery sweep sends once its claim lapses. A read that fails is answered as every other
+// failure of a handler is (writeHandlerError). For any other err it writes nothing and answers
+// false, and the caller refuses the Retry. retry names the Retry in the WARN line.
+func answerCommittedAttemptCut[T any](
+	s *server, w http.ResponseWriter, r *http.Request, err error,
+	retry string, id slog.Attr, load func(attempt int) (T, error),
+) bool {
+	attempt, cut := s.committedAttemptCut(r.Context(), err)
+	if !cut {
+		return false
+	}
+	stored, loadErr := load(attempt)
+	if loadErr != nil {
+		s.writeHandlerError(w, r, loadErr)
+		return true
+	}
+	slog.Warn("dispatch: a bound of the server's ended "+retry+" after its attempt committed; the delivery sweep sends its attempt",
+		id, "attempt", attempt)
+	WriteJSON(w, http.StatusCreated, stored)
+	return true
 }

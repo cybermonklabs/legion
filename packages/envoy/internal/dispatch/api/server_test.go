@@ -258,9 +258,10 @@ type testServerOptions struct {
 	// wait between two reads of its run runs on: nil is clock.Real(), and a test that drives a
 	// stream's polls passes a fake it moves to each poll the stream has armed.
 	goingStreamPollClock clock.Clock
-	// bodyDrainClock is the server's Deps.BodyDrainClock, which a drain of a request's body reads
-	// its read deadline from: nil is clock.Real(), and a test that judges a drain's deadline passes
-	// a fake standing at the moment it judges it from.
+	// bodyDrainClock is the server's Deps.BodyDrainClock, the body's clock, which every read of a
+	// request's body takes its deadlines from, the drain's (readFor) and a handler's
+	// (deadlinedBody): nil is clock.Real(), and a test that judges a body's deadline passes a fake
+	// standing at the moment it judges it from.
 	bodyDrainClock clock.Clock
 	// liveKinds adds view kinds to the ones a live socket serves beside the delivery views, or
 	// replaces them, before any socket opens.

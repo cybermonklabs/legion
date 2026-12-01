@@ -58,9 +58,9 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 // after the attempt committed - renewing or re-holding its claim, awaiting a role holder, or
 // waiting for the owner lock in completeMessageDelivery - answers 201 with the attempt as the
 // store holds it, still pending, and logs one WARN line naming the message and the attempt and
-// nothing of the error, as storedMessageSendCut does; the delivery sweep (delivery_sweep.go,
-// resumeOwedDeliveries, owedMessageAttempt) sends that pending attempt once its claim lapses
-// within contracts.DeliveryDuplicateWindow.
+// nothing of the error, as storedMessageSendCut does (answerCommittedAttemptCut); the delivery
+// sweep (delivery_sweep.go, resumeOwedDeliveries, owedMessageAttempt) sends that pending attempt
+// once its claim lapses within contracts.DeliveryDuplicateWindow.
 func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
 	if !validDelivery(delivery) {
 		writeError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")
@@ -85,18 +85,12 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 	sending := context.WithoutCancel(r.Context())
 	attempt, err := s.deliverMessage(sending, message, delivery, actor, nil)
 	if err != nil {
-		if attemptNumber, ok := s.committedAttemptCut(r.Context(), err); ok {
-			stored, loadErr := loadMessageDelivery(sending, s.deps.Store.Pool, message.ID, attemptNumber)
-			if loadErr != nil {
-				s.writeHandlerError(w, r, loadErr)
-				return
-			}
-			slog.Warn("dispatch: a bound of the server's ended a message delivery retry after its attempt committed; the delivery sweep sends its attempt",
-				"message", message.ID, "attempt", stored.Attempt)
-			WriteJSON(w, http.StatusCreated, stored)
-			return
+		load := func(number int) (model.MessageDelivery, error) {
+			return loadMessageDelivery(sending, s.deps.Store.Pool, message.ID, number)
 		}
-		s.writeHandlerError(w, r, err)
+		if !answerCommittedAttemptCut(s, w, r, err, "a message delivery retry", slog.String("message", message.ID), load) {
+			s.writeHandlerError(w, r, err)
+		}
 		return
 	}
 	WriteJSON(w, http.StatusCreated, attempt)
