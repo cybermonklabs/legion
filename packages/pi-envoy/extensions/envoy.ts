@@ -5552,7 +5552,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const aged = cardAges.annotate(
         event.messages,
         () => context.sessionManager.getBranch?.() ?? [],
-        id
+        id,
+        "model" in context ? context.model : undefined
       );
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
       const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);

@@ -910,11 +910,13 @@ describe("the card age on the request's model", () => {
     const placed = card("evt-branch", SENT, LATE - 60_000);
     const logged = card("evt-ledger", SENT, LATE);
     // An older release left the cards and the ledger, but no card age entries.
-    session.branch().push(
-      cardEntry(placed, LATE - 60_000),
-      cardEntry(logged, LATE),
-      ledgerRecord("evt-ledger", LATE + 2_000)
-    );
+    session
+      .branch()
+      .push(
+        cardEntry(placed, LATE - 60_000),
+        cardEntry(logged, LATE),
+        ledgerRecord("evt-ledger", LATE + 2_000)
+      );
     const first = session.resume();
     const firstRequest = first.request(responses, placed, logged);
     const before = textOf(firstRequest, "evt-branch");
