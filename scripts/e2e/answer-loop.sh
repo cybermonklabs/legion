@@ -1524,6 +1524,29 @@ produce_pre_change() {
   note "the base daemon ran the Oh My Pi reviewer ${agent[$store:pre_change.session]} and stopped"
   conversation_holds pre_change SBOM-ZINC-512 ||
     fail "the base reviewer's original session is absent from the $store store"
+  if [ "$store" = files ]; then carry_pre_change_session; fi
+}
+
+# carry_pre_change_session moves the pre-change reviewer's session file to where an upgrade in place
+# leaves it. A deployment that moves to a new release keeps its HOME and its Oh My Pi profile, so
+# its panes' sessions directory holds the sessions the release before wrote. The rig runs the base
+# release in a profile of its own only so that profile holds the base release's plugins
+# (install_plugins). Under the files store the file therefore moves to the same place under the
+# branch profile's sessions directory. There the branch daemon's backfill reads the panes'
+# sessions (internal/daemon's newConversationHistory: backfill.Files over ompdirs.SessionsDir), and
+# a resume of the claim's recorded path finds the file by its name in the pane's own sessions
+# directory (internal/runtime/tmux's Resume). The file moves rather than being copied, so one file
+# holds the session. Under postgres the shared session table holds it already.
+carry_pre_change_session() {
+  local file=${agent[$store:pre_change.file]} from=$base_home/.omp/profiles/$base_profile/agent/sessions/ rel to
+  rel=${file#"$from"}
+  { [ "$rel" != "$file" ] && [ -f "$file" ]; } ||
+    fail "the pre-change reviewer's session $file is not a file under the base profile's sessions directory $from"
+  to=$branch_home/.omp/profiles/$branch_profile/agent/sessions/$rel
+  mkdir -p -- "$(dirname -- "$to")"
+  mv -- "$file" "$to"
+  agent[$store:pre_change.file]=$to
+  note "moved the pre-change reviewer's session to the branch profile's sessions directory, as an upgrade in place keeps it: $to"
 }
 
 # ask_instruction ISSUE WHAT prints the sentence that ends a task whose agent opens one Dispatch
