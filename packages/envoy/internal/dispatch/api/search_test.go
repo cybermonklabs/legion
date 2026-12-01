@@ -19,7 +19,7 @@ import (
 
 // searchRequestOn is one search sent to one of the two paths the search handler serves
 // (their route files): GET /api/v1/search, which declares the four members every build has read,
-// and GET /api/v1/search/results, which declares all ten.
+// and GET /api/v1/search/results, which declares all eleven.
 func searchRequestOn(t *testing.T, handler http.Handler, path, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodGet, path+"?"+query, nil, "alice")
@@ -28,6 +28,16 @@ func searchRequestOn(t *testing.T, handler http.Handler, path, query string) *ht
 func searchRequest(t *testing.T, handler http.Handler, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	return searchRequestOn(t, handler, "/api/v1/search", query)
+}
+
+// counted is a search answer's total or reachable as a number, and -1 where the answer carries
+// none (count=none): a search that names no count reads both as numbers, so -1 fails every
+// comparison with the count a test wants, and prints as no count a search could make.
+func counted(count *int) int {
+	if count == nil {
+		return -1
+	}
+	return *count
 }
 
 type searchCorpus struct {
@@ -430,8 +440,8 @@ func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	if keys := searchIssueKeys(body); !slices.Equal(slices.Sorted(slices.Values(keys)), slices.Sorted(slices.Values(crowded))) {
 		t.Fatalf("issue results = %v, want the three title hits %v", keys, crowded)
 	}
-	if body.Total != 4 || body.Reachable != 4 {
-		t.Fatalf("total=%d reachable=%d, want 4 and 4", body.Total, body.Reachable)
+	if counted(body.Total) != 4 || counted(body.Reachable) != 4 {
+		t.Fatalf("total=%d reachable=%d, want 4 and 4", counted(body.Total), counted(body.Reachable))
 	}
 	// 0.5 is ts_rank_cd's length-normalised rank of a lexeme at weight A (raw 1, divided by
 	// itself plus one); 0.1/1.1 is the same for one at weight D, which a comment's body carries.
@@ -651,10 +661,10 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	page := func(offset int) model.SearchResponse {
 		t.Helper()
 		body := searchResponse(t, handler, fmt.Sprintf("q=sextant&limit=50&offset=%d", offset))
-		if body.Total != contracts.SearchKindDepth+1 || body.Reachable != contracts.SearchKindDepth ||
+		if counted(body.Total) != contracts.SearchKindDepth+1 || counted(body.Reachable) != contracts.SearchKindDepth ||
 			body.Limit != 50 || body.Offset != offset {
 			t.Fatalf("offset %d: total=%d reachable=%d limit=%d offset=%d, want %d, %d, 50, %d",
-				offset, body.Total, body.Reachable, body.Limit, body.Offset,
+				offset, counted(body.Total), counted(body.Reachable), body.Limit, body.Offset,
 				contracts.SearchKindDepth+1, contracts.SearchKindDepth, offset)
 		}
 		return body

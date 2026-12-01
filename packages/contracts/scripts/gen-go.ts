@@ -93,6 +93,7 @@ import {
   PLANNED_STEP_STATES,
   PROJECT_KEY_PATTERN,
   PROJECT_KEY_RULE,
+  SEARCH_COUNT_CAP,
   SEARCH_KIND_DEPTH,
   SEARCH_QUERY_HINT,
   SEARCH_QUERY_MAX,
@@ -495,6 +496,12 @@ const ProjectKeyPattern = ${JSON.stringify(PROJECT_KEY_PATTERN.source)}
 // returns them. Generated from SEARCH_KIND_DEPTH in packages/contracts so the server's cut and the
 // \`dispatch search\` command's account of it cannot drift apart.
 const SearchKindDepth = ${SEARCH_KIND_DEPTH}
+
+// SearchCountCap is how many matches GET /api/v1/search's answer counts: total is the matches up
+// to this many, and total_capped is true when more match. Generated from SEARCH_COUNT_CAP in
+// packages/contracts so the server's cap and the \`dispatch_search\` tool's account of it cannot
+// drift apart.
+const SearchCountCap = ${SEARCH_COUNT_CAP}
 
 // SearchDegradedEmbedderUnavailable is GET /api/v1/search's SearchResponse.degraded value when
 // meaning search could not run for this request and search fell back to keyword-only ranking.

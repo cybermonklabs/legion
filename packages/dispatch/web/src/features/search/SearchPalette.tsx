@@ -643,6 +643,9 @@ function PaletteDialog({
   // neither, so the bar marks no operator and says nothing about meaning search.
   const operators = searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
+  // How many the search matched, for the note under the list. The keystroke's search asks for no
+  // count (`useTieredSearch`), and an answer with none says nothing about how many matched.
+  const total = search.data?.total;
   const groups = groupResults(results);
   // An action whose label the query starts (every action, while the query is empty) is the one
   // the reader is typing, and it heads the list. One that holds the query further in (`issue` in
@@ -1076,11 +1079,14 @@ function PaletteDialog({
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
               No results for &quot;{searchText}&quot;
             </p>
-          ) : search.data?.total !== undefined && search.data.total > results.length ? (
+          ) : typeof total === "number" && total > results.length ? (
             // The bar lists one page of hits, so a query matching more says so rather than
-            // looking complete.
+            // looking complete; a count Dispatch stopped at (`total_capped`) reads as the cap
+            // and more.
             <p className={barNoteClassName}>
-              Showing the best {results.length} of {search.data.total} matches
+              Showing the best {results.length} of{" "}
+              {search.data?.total_capped === true ? `${total.toLocaleString("en-US")}+` : total}{" "}
+              matches
             </p>
           ) : projects.isError && needle !== "" ? (
             // Projects are rows of this list too, so a query that found none has to say

@@ -48,7 +48,9 @@ import (
 // embedding call, whatever embedder the deployment configured (runSearch). trees is whether the
 // caller reads display trees (wantsDisplayTrees), which each hit's snippet is cut and marked into
 // beside its text (scanSearchRows); the answerer's own search reads a hit's title and href alone
-// and asks for none.
+// and asks for none. countNone is the request's own ?count=none: its answer carries no count
+// (searchParameters.countAnswer), which the bar's keystroke request asks for; false, the zero
+// value, is ?count=capped, which a request that names no count reads.
 //
 // who is the credential the search acts for, which every statement binds last
 // (searchQueryArguments) so that no read answers a node that credential may not see
@@ -83,6 +85,7 @@ type searchParameters struct {
 	offset        int
 	keywordsOnly  bool
 	trees         bool
+	countNone     bool
 	ownKeys       []string
 	stopWordsOnly bool
 	broaden       []string

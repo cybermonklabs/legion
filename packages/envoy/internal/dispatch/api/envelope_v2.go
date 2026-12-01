@@ -29,7 +29,10 @@ type page[T any] struct {
 // the global event log, GET /api/v2/events, which a log read forward by id would count whole on
 // every page, about ten times the page for a reader near the oldest event, and the caller's
 // dismissed threads, GET /api/v2/me/threads?state=dismissed, every thread they have ever
-// dismissed (listMyThreadsV2), whose other states answer their exact total in it.
+// dismissed (listMyThreadsV2), whose other states answer their exact total in it. A search's
+// page, GET /api/v2/search-results, answers it too: its total is null for a request that asked for
+// no count (count=none), the search bar's keystroke, and the matches up to
+// contracts.SearchCountCap otherwise (searchResultsV2).
 type logPage[T any] struct {
 	Items  []T  `json:"items"`
 	Total  *int `json:"total"`

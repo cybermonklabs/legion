@@ -151,9 +151,9 @@ func TestSearchListsAnIssueItsKeyAndItsWordsBothMatchOnce(t *testing.T) {
 	if len(body.Results) != 2 || body.Results[0].ID != named || body.Results[1].ID != citing {
 		t.Fatalf("results = %#v, want %s then %s and nothing else", body.Results, named, citing)
 	}
-	if body.Total != 2 {
+	if counted(body.Total) != 2 {
 		t.Fatalf("total = %d, want 2: the issue the query names and the issue citing it, each counted once",
-			body.Total)
+			counted(body.Total))
 	}
 }
 
@@ -196,8 +196,8 @@ func TestSearchAnswersTheIssueAKeyNamesWhenItsWordsMatchNothing(t *testing.T) {
 	if len(body.Results) != 1 || body.Results[0].Kind != "issue" || body.Results[0].ID != named {
 		t.Fatalf("results = %#v, want %s alone", body.Results, named)
 	}
-	if body.Total != 1 {
-		t.Fatalf("total = %d, want 1", body.Total)
+	if counted(body.Total) != 1 {
+		t.Fatalf("total = %d, want 1", counted(body.Total))
 	}
 }
 
@@ -490,8 +490,8 @@ func TestSearchNarrowsEveryLegByStatusAuthorAndDate(t *testing.T) {
 		if len(mine.Results) != 1 || mine.Results[0].Kind != "comment" || mine.Results[0].ID != late {
 			t.Fatalf("results = %#v, want bob's one comment %s alone", mine.Results, late)
 		}
-		if mine.Total != 1 {
-			t.Fatalf("total = %d, want 1: the filter narrows the search, so it counts what the search matched", mine.Total)
+		if counted(mine.Total) != 1 {
+			t.Fatalf("total = %d, want 1: the filter narrows the search, so it counts what the search matched", counted(mine.Total))
 		}
 		// A document's author is whoever created it, the one actor its row names.
 		hers := searchResponse(t, handler, url.Values{"q": {"astrolabe"}, "author": {"alice"}}.Encode())
@@ -829,9 +829,9 @@ func TestSearchFiltersNarrowEachLegRatherThanThePage(t *testing.T) {
 		page := searchResponse(t, handler, url.Values{
 			"q": {"astrolabe"}, "limit": {"50"}, "offset": {strconv.Itoa(offset)},
 		}.Encode())
-		if page.Reachable != contracts.SearchKindDepth+1 {
+		if counted(page.Reachable) != contracts.SearchKindDepth+1 {
 			t.Fatalf("reachable = %d, want %d: one comment must be past the depth its kind is read to",
-				page.Reachable, contracts.SearchKindDepth+1)
+				counted(page.Reachable), contracts.SearchKindDepth+1)
 		}
 		if searchResultOf(page, "comment", weakest) != nil {
 			t.Fatalf("unfiltered page at offset %d holds bob's comment %s, so the filter below proves nothing",

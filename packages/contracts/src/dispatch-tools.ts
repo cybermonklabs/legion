@@ -1344,6 +1344,13 @@ export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not
  */
 export const SEARCH_KIND_DEPTH = 100;
 
+/**
+ * How many matches a search's answer counts: `total` is the matches up to this many, and
+ * `total_capped` is true when more match, which `dispatch search` and the search bar show as
+ * `10,000+`. Generated into Go as `contracts.SearchCountCap`, where the server caps the count.
+ */
+export const SEARCH_COUNT_CAP = 10_000;
+
 /** One value of the repeated `kind` parameter, read off the route table itself rather than
  *  written out a second time: the parameter is optional, so both the parameter object and
  *  `kind` are unwrapped before the array's element is taken. It is read from
@@ -3160,7 +3167,8 @@ export const dispatchToolSpecs = [
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
       "shows the last answer it had. " +
-      `The answer names how many results match; offset pages through them, and each kind lists at most its best ${SEARCH_KIND_DEPTH}, ` +
+      `The answer counts the results that match up to ${SEARCH_COUNT_CAP.toLocaleString("en-US")}, and prints ${SEARCH_COUNT_CAP.toLocaleString("en-US")}+ where more match (its details then carry total_capped); ` +
+      `offset pages through them, and each kind lists at most its best ${SEARCH_KIND_DEPTH}, ` +
       "so narrow the query or name a project to reach the rest. Paging is exact only while the " +
       "corpus holds still: content added, changed, or removed between two offsets can shift rows " +
       "across a page boundary, so one hit can come back twice and another never. " +

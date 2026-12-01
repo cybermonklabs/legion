@@ -851,9 +851,9 @@ func TestSearchEmbedsItsQueryWithoutOperators(t *testing.T) {
 	if got := embeddedBy(func() { excluding = searchResponse(t, handler, url.Values{"q": {"-beta"}}.Encode()) }); len(got) != 0 {
 		t.Errorf("the full search for -beta embedded %q, want nothing", got)
 	}
-	if len(excluding.Results) != 0 || excluding.Total != 0 || excluding.Degraded != "" || excluding.Query.Broadened {
+	if len(excluding.Results) != 0 || counted(excluding.Total) != 0 || excluding.Degraded != "" || excluding.Query.Broadened {
 		t.Errorf("the full search for -beta answered %v (total %d, degraded %q, broadened %t), want no result, neither degraded nor broadened",
-			searchRowsOf(excluding), excluding.Total, excluding.Degraded, excluding.Query.Broadened)
+			searchRowsOf(excluding), counted(excluding.Total), excluding.Degraded, excluding.Query.Broadened)
 	}
 
 	// (6) At a cut after the issues were written, the search embeds the same words.
@@ -878,9 +878,9 @@ func TestSearchEmbedsItsQueryWithoutOperators(t *testing.T) {
 		t.Errorf("the search at the cut for -beta answers %v, want the issue %s that lacks beta and not %s",
 			searchRowsOf(atCut.SearchResponse), lacking.Key, holding)
 	}
-	if rows, want := searchRowsOf(atCut.SearchResponse), searchRowsOf(keyword.SearchResponse); !slices.Equal(rows, want) || atCut.Total != keyword.Total {
+	if rows, want := searchRowsOf(atCut.SearchResponse), searchRowsOf(keyword.SearchResponse); !slices.Equal(rows, want) || counted(atCut.Total) != counted(keyword.Total) {
 		t.Errorf("the search at the cut for -beta answers %v (total %d), want the keyword statement's %v (total %d)",
-			rows, atCut.Total, want, keyword.Total)
+			rows, counted(atCut.Total), want, counted(keyword.Total))
 	}
 	if atCut.Degraded != "" {
 		t.Errorf("the search at the cut for -beta answered degraded %q, want none: nothing was asked of the embedder", atCut.Degraded)

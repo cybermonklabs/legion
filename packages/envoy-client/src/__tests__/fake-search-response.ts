@@ -12,8 +12,9 @@ import type {
  * compiles): without project-wide `exactOptionalPropertyTypes`, TypeScript always widens an
  * optional property to admit an explicit `undefined` regardless of its declared type, so `never`
  * closes out a concrete value but not that one. `fakeSearchResponse` below catches that residual
- * gap at runtime instead. */
-type SearchResponseOverrides = { readonly took_ms?: number } & (
+ * gap at runtime instead. `total_capped` rides beside them: false, an exact count, unless a test
+ * about a capped count names it. */
+type SearchResponseOverrides = { readonly took_ms?: number; readonly total_capped?: boolean } & (
   | SearchResultsPageAbsentAs<never>
   | SearchResultsPage
 );
@@ -49,6 +50,8 @@ export function fakeSearchResponse(
     // out would be a shape Dispatch never answers.
     filters: {},
     query: { operators: [], broadened: false },
+    // A count under the cap: Dispatch counted every match, as a page of the hits in hand says.
+    total_capped: false,
   };
   const merged = {
     ...body,

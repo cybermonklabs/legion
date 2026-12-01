@@ -40,3 +40,39 @@ test("the keystroke tier asks for the results path, and an unnarrowed pause tier
     client.clear();
   }
 });
+
+// The keystroke's tier asks for no count (`useTieredSearch`, `count: "none"`): the note under the
+// list that reads one waits for the pause's answer. The pause's tier sends no `count`, so it
+// reads the count every request that names none reads.
+test("the keystroke tier sends count=none, and the pause tier sends no count", async () => {
+  // What each tier sent, in the order they were asked: its keywords_only and every count it
+  // named. Each is answered an empty page, which is all the hook needs to resolve.
+  const sent: { keywords_only: string | null; count: string[] }[] = [];
+  const record = ({ request }: { request: Request }): Response => {
+    const query = new URL(request.url).searchParams;
+    sent.push({ keywords_only: query.get("keywords_only"), count: query.getAll("count") });
+    return Response.json({ results: [], took_ms: 1 });
+  };
+  answerRequests(http.get("/api/v1/search/results", record), http.get("/api/v1/search", record));
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }): ReactNode => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const hook = renderHook(
+    () => useTieredSearch({ enabled: true, request: {}, words: "astrolabe" }),
+    { wrapper }
+  );
+
+  try {
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { keywords_only: "true", count: ["none"] },
+        { keywords_only: null, count: [] },
+      ])
+    );
+  } finally {
+    hook.unmount();
+    client.clear();
+  }
+});

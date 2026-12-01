@@ -45,9 +45,9 @@ func requireTheSameAnswer(t *testing.T, query string, results, old model.SearchR
 		t.Fatalf("GET /api/v1/search?%s answered %v, want %v, the rows GET /api/v1/search/results answered",
 			query, got, want)
 	}
-	if old.Total != results.Total || old.Reachable != results.Reachable || old.Filters != results.Filters {
+	if counted(old.Total) != counted(results.Total) || counted(old.Reachable) != counted(results.Reachable) || old.Filters != results.Filters {
 		t.Fatalf("GET /api/v1/search?%s answered total=%d reachable=%d filters=%#v, want %d, %d and %#v",
-			query, old.Total, old.Reachable, old.Filters, results.Total, results.Reachable, results.Filters)
+			query, counted(old.Total), counted(old.Reachable), old.Filters, counted(results.Total), counted(results.Reachable), results.Filters)
 	}
 }
 

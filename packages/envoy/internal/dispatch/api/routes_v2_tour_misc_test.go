@@ -310,8 +310,8 @@ func TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames(t *testing.T) {
 	}
 	earlier := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
 	before := search(url.Values{"q": {"zebraquill"}, "to": {earlier}})
-	if before.Total != 0 || len(before.Items) != 0 || before.Filters.To == "" {
-		t.Fatalf("a search of a window ending an hour ago answered %d of %d, filters %+v; want none", len(before.Items), before.Total, before.Filters)
+	if counted(before.Total) != 0 || len(before.Items) != 0 || before.Filters.To == "" {
+		t.Fatalf("a search of a window ending an hour ago answered %d of %d, filters %+v; want none", len(before.Items), counted(before.Total), before.Filters)
 	}
 	within := search(url.Values{"q": {"zebraquill"}, "from": {earlier}, "to": {time.Now().Add(time.Minute).UTC().Format(time.RFC3339)}})
 	if got := searchedIssues(within.Items); !slices.Equal(got, keys) {

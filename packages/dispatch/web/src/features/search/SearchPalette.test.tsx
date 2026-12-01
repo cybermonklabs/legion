@@ -272,6 +272,51 @@ test("says how many matches a query has when the page holds fewer", async () => 
   }
 });
 
+// Dispatch counts the matches up to 10,000 and marks a count it stopped at (`total_capped`), so
+// the note reads that count as the cap and more.
+test("says the count is 10,000+ where Dispatch stopped counting", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    reachable: 300,
+    total: 10_000,
+    total_capped: true,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByText("Showing the best 3 of 10,000+ matches")).toBeDefined();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// The keystroke's search asks for no count (count=none), and its answer carries none: the list
+// shows its hits and the note says nothing about how many matched.
+test("says nothing of how many match where the answer carries no count", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    reachable: null,
+    total: null,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.queryByText(/^Showing the best/)).not.toBeInTheDocument();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 // A comment or a message hit prints the post, so one its author edited says so beside its kind,
 // as its byline does; one nobody edited carries no mark.
 test("an edited post's hit carries the edited mark, and a post nobody edited does not", async () => {
@@ -670,7 +715,7 @@ test("names the limit instead of querying over it, and queries at it", async () 
     await waitFor(() =>
       expect(search).toHaveBeenCalledWith(
         "x".repeat(SEARCH_QUERY_MAX),
-        { keywords_only: true },
+        { count: "none", keywords_only: true },
         aborts
       )
     );
@@ -932,7 +977,7 @@ test("a pause searches by meaning too, and its order re-ranks the list under the
     expect(optionIds()).toEqual([optionId(first), optionId(second)]);
     expect(input).toHaveAttribute("aria-activedescendant", optionId(first));
     expect(search.mock.calls).toHaveLength(1);
-    expect(search.mock.calls[0]?.[1]).toEqual({ keywords_only: true });
+    expect(search.mock.calls[0]?.[1]).toEqual({ count: "none", keywords_only: true });
 
     // The pause asks the same query again, without the flag, and the fused order it answers
     // replaces the list. The highlighted row is still in that list, so it keeps the highlight
@@ -1009,7 +1054,11 @@ test("a background refresh that fails keeps the hits the query has, and the high
     });
     await waitFor(() =>
       expect(
-        view.queryClient.getQueryState(["search", "astrolabe", { keywords_only: true }])?.status
+        view.queryClient.getQueryState([
+          "search",
+          "astrolabe",
+          { count: "none", keywords_only: true },
+        ])?.status
       ).toBe("error")
     );
     expect(screen.getAllByRole("option")).toHaveLength(2);
@@ -2016,7 +2065,11 @@ test("a chip narrows the search, reads back in the person's words, and comes off
 
   try {
     await searchFor(user, "astrolabe");
-    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+    expect(search).toHaveBeenLastCalledWith(
+      "astrolabe",
+      { count: "none", keywords_only: true },
+      aborts
+    );
 
     await openFilters(user);
     await user.click(screen.getByRole("button", { name: "Status" }));
@@ -2024,7 +2077,7 @@ test("a chip narrows the search, reads back in the person's words, and comes off
     await waitFor(() =>
       expect(search).toHaveBeenLastCalledWith(
         "astrolabe",
-        { keywords_only: true, status: "in_progress" },
+        { count: "none", keywords_only: true, status: "in_progress" },
         aborts
       )
     );
@@ -2101,7 +2154,7 @@ test("a project picked in the panel narrows the search and reads back as its chi
     await waitFor(() =>
       expect(search).toHaveBeenLastCalledWith(
         "astrolabe",
-        { keywords_only: true, project: "INFRA" },
+        { count: "none", keywords_only: true, project: "INFRA" },
         aborts
       )
     );
@@ -2262,14 +2315,18 @@ test("an author typed in the panel is taken on Enter, narrows the search, and co
     const author = screen.getByRole("searchbox", { name: "Author" });
     await user.click(author);
     await user.paste("ali");
-    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+    expect(search).toHaveBeenLastCalledWith(
+      "astrolabe",
+      { count: "none", keywords_only: true },
+      aborts
+    );
 
     await user.paste("ce");
     await user.keyboard("{Enter}");
     await waitFor(() =>
       expect(search).toHaveBeenLastCalledWith(
         "astrolabe",
-        { author: "alice", keywords_only: true },
+        { author: "alice", count: "none", keywords_only: true },
         aborts
       )
     );
@@ -2279,7 +2336,11 @@ test("an author typed in the panel is taken on Enter, narrows the search, and co
 
     await user.click(chip);
     await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts)
+      expect(search).toHaveBeenLastCalledWith(
+        "astrolabe",
+        { count: "none", keywords_only: true },
+        aborts
+      )
     );
   } finally {
     search.mockRestore();
@@ -2305,7 +2366,7 @@ test("an author left in the box is taken when the panel shuts", async () => {
     await waitFor(() =>
       expect(search).toHaveBeenLastCalledWith(
         "astrolabe",
-        { author: "alice", keywords_only: true },
+        { author: "alice", count: "none", keywords_only: true },
         aborts
       )
     );
@@ -2337,7 +2398,11 @@ test("Escape in the Author box drops the typed author, and Enter takes one", asy
       screen.queryByRole("button", { name: "Remove Author ali filter" }),
       "Escape took the author"
     ).toBeNull();
-    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+    expect(search).toHaveBeenLastCalledWith(
+      "astrolabe",
+      { count: "none", keywords_only: true },
+      aborts
+    );
 
     await openFilters(user);
     const author = screen.getByRole("searchbox", { name: "Author" });
@@ -2349,7 +2414,7 @@ test("Escape in the Author box drops the typed author, and Enter takes one", asy
     await waitFor(() =>
       expect(search).toHaveBeenLastCalledWith(
         "astrolabe",
-        { author: "alice", keywords_only: true },
+        { author: "alice", count: "none", keywords_only: true },
         aborts
       )
     );
@@ -2432,7 +2497,7 @@ test("the page's project is the search's context, not a chip narrowing it", asyn
 
     expect(search).toHaveBeenLastCalledWith(
       "astrolabe",
-      { keywords_only: true, number_project: "LEGION" },
+      { count: "none", keywords_only: true, number_project: "LEGION" },
       aborts
     );
     expect(screen.queryByRole("button", { name: /^Remove Project/ })).toBeNull();

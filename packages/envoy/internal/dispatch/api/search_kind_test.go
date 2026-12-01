@@ -86,9 +86,9 @@ func TestSearchByKindRanksAndCountsThatKindAlone(t *testing.T) {
 		t.Fatalf("Degraded = %q, want %q: no embedder is configured", every.Degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
 	wantEvery := []string{"ask", "comment", "document", "issue", "message"}
-	if !slices.Equal(kindsPresent(every.Results), wantEvery) || every.Total != 5 || every.Reachable != 5 {
+	if !slices.Equal(kindsPresent(every.Results), wantEvery) || counted(every.Total) != 5 || counted(every.Reachable) != 5 {
 		t.Fatalf("no kind: kinds=%v total=%d reachable=%d, want %v, 5 and 5",
-			kindsPresent(every.Results), every.Total, every.Reachable, wantEvery)
+			kindsPresent(every.Results), counted(every.Total), counted(every.Reachable), wantEvery)
 	}
 
 	for kind, id := range kindOf(corpus) {
@@ -97,9 +97,9 @@ func TestSearchByKindRanksAndCountsThatKindAlone(t *testing.T) {
 			if len(body.Results) != 1 || body.Results[0].Kind != kind || body.Results[0].ID != id {
 				t.Fatalf("results = %v, want the one %s %s", resultKinds(body.Results), kind, id)
 			}
-			if body.Total != 1 || body.Reachable != 1 || body.Limit != searchDefaultLimit || body.Offset != 0 {
+			if counted(body.Total) != 1 || counted(body.Reachable) != 1 || body.Limit != searchDefaultLimit || body.Offset != 0 {
 				t.Fatalf("total=%d reachable=%d limit=%d offset=%d, want 1, 1, %d and 0",
-					body.Total, body.Reachable, body.Limit, body.Offset, searchDefaultLimit)
+					counted(body.Total), counted(body.Reachable), body.Limit, body.Offset, searchDefaultLimit)
 			}
 		})
 	}
@@ -114,9 +114,9 @@ func TestSearchByTwoKindsRanksBothAndNoOther(t *testing.T) {
 
 	body := searchResponse(t, handler, "q=astrolabe&kind=issue&kind=message")
 	want := []string{"issue", "message"}
-	if !slices.Equal(resultKinds(body.Results), want) || body.Total != 2 || body.Reachable != 2 {
+	if !slices.Equal(resultKinds(body.Results), want) || counted(body.Total) != 2 || counted(body.Reachable) != 2 {
 		t.Fatalf("kinds=%v total=%d reachable=%d, want %v, 2 and 2",
-			resultKinds(body.Results), body.Total, body.Reachable, want)
+			resultKinds(body.Results), counted(body.Total), counted(body.Reachable), want)
 	}
 	if body.Results[0].ID != corpus.issueKey || body.Results[1].ID != corpus.messageID {
 		t.Fatalf("results = %s then %s, want the issue %s then the message %s",
@@ -135,15 +135,15 @@ func TestSearchByKindKeepsTheProjectLimitAndOffsetRules(t *testing.T) {
 	second := seedKindSearchCorpus(t, handler, "OTHER", "Astrolabe census")
 
 	both := searchResponse(t, handler, "q=astrolabe&kind=issue")
-	if len(both.Results) != 2 || both.Total != 2 || both.Reachable != 2 {
+	if len(both.Results) != 2 || counted(both.Total) != 2 || counted(both.Reachable) != 2 {
 		t.Fatalf("kind=issue over both projects: results=%d total=%d reachable=%d, want 2, 2 and 2",
-			len(both.Results), both.Total, both.Reachable)
+			len(both.Results), counted(both.Total), counted(both.Reachable))
 	}
 
 	scoped := searchResponse(t, handler, "q=astrolabe&kind=issue&project=KIND")
-	if len(scoped.Results) != 1 || scoped.Results[0].ID != first.issueKey || scoped.Total != 1 {
+	if len(scoped.Results) != 1 || scoped.Results[0].ID != first.issueKey || counted(scoped.Total) != 1 {
 		t.Fatalf("kind=issue&project=KIND: results=%v total=%d, want only the issue %s",
-			resultKinds(scoped.Results), scoped.Total, first.issueKey)
+			resultKinds(scoped.Results), counted(scoped.Total), first.issueKey)
 	}
 	if scoped.Results[0].Owner.Key != first.issueKey {
 		t.Fatalf("scoped hit owner = %#v, want %s", scoped.Results[0].Owner, first.issueKey)
@@ -152,9 +152,9 @@ func TestSearchByKindKeepsTheProjectLimitAndOffsetRules(t *testing.T) {
 	page := func(offset int) model.SearchResponse {
 		t.Helper()
 		body := searchResponse(t, handler, fmt.Sprintf("q=astrolabe&kind=issue&limit=1&offset=%d", offset))
-		if len(body.Results) != 1 || body.Total != 2 || body.Reachable != 2 || body.Limit != 1 || body.Offset != offset {
+		if len(body.Results) != 1 || counted(body.Total) != 2 || counted(body.Reachable) != 2 || body.Limit != 1 || body.Offset != offset {
 			t.Fatalf("offset %d: results=%d total=%d reachable=%d limit=%d offset=%d, want 1, 2, 2, 1 and %d",
-				offset, len(body.Results), body.Total, body.Reachable, body.Limit, body.Offset, offset)
+				offset, len(body.Results), counted(body.Total), counted(body.Reachable), body.Limit, body.Offset, offset)
 		}
 		return body
 	}
@@ -165,8 +165,8 @@ func TestSearchByKindKeepsTheProjectLimitAndOffsetRules(t *testing.T) {
 	if !slices.Equal(walked, wantWalked) {
 		t.Fatalf("the two pages list %v, want the two issues %v", walked, wantWalked)
 	}
-	if past := searchResponse(t, handler, "q=astrolabe&kind=issue&limit=1&offset=2"); len(past.Results) != 0 || past.Total != 2 {
-		t.Fatalf("offset past the kind's rows: results=%d total=%d, want none and 2", len(past.Results), past.Total)
+	if past := searchResponse(t, handler, "q=astrolabe&kind=issue&limit=1&offset=2"); len(past.Results) != 0 || counted(past.Total) != 2 {
+		t.Fatalf("offset past the kind's rows: results=%d total=%d, want none and 2", len(past.Results), counted(past.Total))
 	}
 }
 
@@ -197,9 +197,9 @@ func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", every.Degraded)
 	}
 	wantEvery := []string{"comment", "issue"}
-	if !slices.Equal(kindsPresent(every.Results), wantEvery) || every.Total != 2 || every.Reachable != 2 {
+	if !slices.Equal(kindsPresent(every.Results), wantEvery) || counted(every.Total) != 2 || counted(every.Reachable) != 2 {
 		t.Fatalf("no kind: kinds=%v total=%d reachable=%d, want %v, 2 and 2",
-			kindsPresent(every.Results), every.Total, every.Reachable, wantEvery)
+			kindsPresent(every.Results), counted(every.Total), counted(every.Reachable), wantEvery)
 	}
 
 	only := searchResponse(t, handler, "q=wibbleflorp&kind=comment")
@@ -209,9 +209,9 @@ func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 	if len(only.Results) != 1 || only.Results[0].Kind != "comment" || only.Results[0].ID != commentID {
 		t.Fatalf("kind=comment results = %#v, want the one comment %s", only.Results, commentID)
 	}
-	if only.Total != 1 || only.Reachable != 1 {
+	if counted(only.Total) != 1 || counted(only.Reachable) != 1 {
 		t.Fatalf("kind=comment total=%d reachable=%d, want 1 and 1: the issue the query matches is left out",
-			only.Total, only.Reachable)
+			counted(only.Total), counted(only.Reachable))
 	}
 }
 

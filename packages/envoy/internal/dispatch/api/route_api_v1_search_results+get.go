@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/search/results",
 	Auth:        authAny,
-	Description: searchDescription(searchDeclaresTen),
+	Description: searchDescription(searchDeclaresEleven),
 	Handler:     (*server).search,
 	Successor:   successorIs(http.MethodGet, "/search-results"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfSearchAtACut},

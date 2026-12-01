@@ -300,6 +300,7 @@ FOREIGN_CHILD_OPEN 409 # #4884, an acceptance write waits for an open child of a
 FORWARDED_FOR_INVALID 400 # #5550, a request from a trusted proxy whose X-Forwarded-For that proxy could not have written is refused before any route runs
 INVALID_AS_OF 400 # #4639, read routes answer as they stood at a past time
 INVALID_COMMENT 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
+INVALID_COUNT 400 # #6544, a search's answer counts its matches up to 10,000, and count=none counts none
 INVALID_REPOSITORY 400 # #4457, each project has an optional default repository, and Dispatch writes no repository mapping
 INVALID_ROLE_HOLDER 400 # #4228, the Legion daemon publishes the session of each role of an issue
 LEGION_NOT_CONFIGURED 404 # #2731, a project's Legion board from its daemon's recorded state

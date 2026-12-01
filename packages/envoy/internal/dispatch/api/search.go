@@ -1517,9 +1517,10 @@ const searchRequestKeyHex = 16
 // searchRequestKeyHex hex characters of HMAC-SHA256 under the server's searchLogKey over the
 // normalized request, one JSON array of q as the handler holds it after trimming, project,
 // number_project, status, author, updated_since in RFC 3339 UTC with nanoseconds or "", kinds
-// (the normalized kind set), limit, offset, keywords_only, trees, and as_of, the cut of a search
+// (the normalized kind set), limit, offset, keywords_only, trees, as_of, the cut of a search
 // at a past time (searchParameters.versions) in RFC 3339 UTC with nanoseconds or "" for a search
-// of the present. Two requests that differ in any of them carry two keys, and one request sent
+// of the present, and whether the request asked for no count (?count=none), whose answer holds no
+// total. Two requests that differ in any of them carry two keys, and one request sent
 // again carries one, so the log counts repeats of a search without holding its text. The caller
 // is not in it: the line names the caller already, and a key that callers share counts the
 // repeats across them. The key is the server's own and is written nowhere, so neither the hash
@@ -1536,7 +1537,7 @@ func (s *server) searchRequestKey(parameters searchParameters) string {
 	// Strings, integers and booleans, which json.Marshal always encodes.
 	normalized, _ := json.Marshal([]any{parameters.text, parameters.project, parameters.numberProject,
 		parameters.status, parameters.author, since, parameters.kinds, parameters.limit,
-		parameters.offset, parameters.keywordsOnly, parameters.trees, asOf})
+		parameters.offset, parameters.keywordsOnly, parameters.trees, asOf, parameters.countNone})
 	mac := hmac.New(sha256.New, s.searchLogKey)
 	mac.Write(normalized)
 	return hex.EncodeToString(mac.Sum(nil)[:searchRequestKeyHex/2])
@@ -1596,6 +1597,15 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		}
 		keywordsOnly = parsed
 	}
+	// count is what the answer counts (RB6): capped, the default, counts the matches up to
+	// contracts.SearchCountCap, and none counts nothing, which the bar's keystroke request sends.
+	// It is read as keywords_only is, one value and nothing else, and refused under a code of its
+	// own (parseSearchCount).
+	countNone, ok := parseSearchCount(query)
+	if !ok {
+		writeError(w, r, apicode.InvalidCount, "count must be capped or none")
+		return
+	}
 	status, author, since, ok := parseSearchFilters(w, r, query)
 	if !ok {
 		return
@@ -1629,7 +1639,8 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	reading := readSearchQuery(searchText)
 	parameters := searchParameters{text: searchText, project: project, numberProject: numberProject,
 		status: status, author: author, since: since, kinds: kinds, limit: limit, offset: offset,
-		keywordsOnly: keywordsOnly, trees: wantsDisplayTrees(r), reading: &reading, who: who}
+		keywordsOnly: keywordsOnly, countNone: countNone, trees: wantsDisplayTrees(r), reading: &reading,
+		who: who}
 	// At a cut the search reads the keyword table at the cut, which the fill must have reached
 	// (decision 7). The reach is read with no cut on the context: the fill's row and the open
 	// transactions decide whether the cut can be answered, and are no content of it. A search at a
@@ -1679,6 +1690,64 @@ func searchTextProblem(searchText string) *apiError {
 	return nil
 }
 
+// The values of a search's ?count= (RB6): searchCountCapped, the default, counts the matches up
+// to contracts.SearchCountCap, and searchCountNone counts none of them.
+const (
+	searchCountCapped = "capped"
+	searchCountNone   = "none"
+)
+
+// parseSearchCount reads GET /api/v1/search's ?count= as search reads its ?keywords_only=
+// (parseQueryBool): its one value, trimmed, is capped or none, and a request that leaves it out
+// reads capped. none is true for count=none. ok is false for any other value, a blank one and
+// the parameter repeated, which the handler refuses 400 INVALID_COUNT.
+func parseSearchCount(query url.Values) (none, ok bool) {
+	values, present := query["count"]
+	if !present {
+		return false, true
+	}
+	if len(values) != 1 {
+		return false, false
+	}
+	switch strings.TrimSpace(values[0]) {
+	case searchCountCapped:
+		return false, true
+	case searchCountNone:
+		return true, true
+	}
+	return false, false
+}
+
+// countAnswer applies the count the request asked for (?count=, RB6) to response, whose Total and
+// Reachable are still the statement's own count (runSearch). count=none answers both null. A
+// search at a past time answers its exact count, as it did before ?count= existed: it runs the
+// statements it has always run (searchAsOfQuery, searchAsOfMeaningQuery), and its answer stays
+// theirs. Any other search answers a count past contracts.SearchCountCap as the cap, with
+// TotalCapped true. Reachable keeps its value: it counts the rows the pages can return, which
+// each kind's contracts.SearchKindDepth bounds far below the cap.
+//
+// The statements still count every match, as they did before ?count= existed, and the cap and
+// count=none are applied here, after the statement has run, so neither saves the statement any
+// work yet. The keyword legs' move to the search table (INFRA-5537) makes the statement itself
+// stop at the match past the cap, and read no count at all for count=none.
+func (p searchParameters) countAnswer(response *model.SearchResponse) {
+	switch {
+	case p.countNone:
+		response.Total, response.Reachable = nil, nil
+	case p.versions == nil && *response.Total > contracts.SearchCountCap:
+		capped := contracts.SearchCountCap
+		response.Total, response.TotalCapped = &capped, true
+	}
+}
+
+// noSearchMatches is the answer of a search whose query can match nothing, which runs no
+// statement (runSearch): no results, and a count of 0.
+func noSearchMatches(parameters searchParameters) model.SearchResponse {
+	total, reachable := 0, 0
+	return model.SearchResponse{Results: []model.SearchResult{}, Total: &total, Reachable: &reachable,
+		Limit: parameters.limit, Offset: parameters.offset}
+}
+
 // searchAnswer is what both versions of the search route answer for parameters, once each has
 // read its own query into them.
 // Each version writes it in its own shape, with the filters it narrowed by as
@@ -1696,6 +1765,7 @@ func (s *server) searchAnswer(r *http.Request, parameters searchParameters) (mod
 	if err != nil {
 		return model.SearchResponse{}, err
 	}
+	parameters.countAnswer(&response)
 	if err := s.searchAsksAtTheCut(r.Context(), response.Results, parameters.trees); err != nil {
 		return model.SearchResponse{}, err
 	}
@@ -1771,13 +1841,17 @@ func (s *server) searchAnswer(r *http.Request, parameters searchParameters) (mod
 // The query as typed is what it runs, however many words that query holds: one statement, and
 // for every query matching anything the only search statement a search runs, so the common path
 // costs what it cost before there was a fallback at all. A query that matches nothing - no row of
-// any kind, which is what the answer's own total says - is run a second time over its rarest
+// any kind, which is what the statement's own count says - is run a second time over its rarest
 // words (searchRarestWords, searchBroadenWords), and that second answer alone is stamped
-// broadened. An issue the query names by key is a match like any other and counted in that total,
-// so a query that names an issue that exists, and that its filters keep, is never broadened:
-// `SRCH-12 quokka`, where no item holds quokka, answers SRCH-12, which is what the person asked
-// for, and not the rows the rarest of its words match. A key that names no issue, or one the
-// filters leave out, adds nothing to the total, and such a query is broadened as any other is.
+// broadened. That count is the statement's whatever ?count= the request names, since the count
+// the request asked for is applied to the answer after runSearch (searchParameters.countAnswer):
+// the bar's keystroke request, which asks for no count, broadens such a query as every other
+// search of the present does. An issue the query names by key is a match like any other and is
+// in that count, so a query that names an issue that exists, and that its filters keep, is never
+// broadened: `SRCH-12 quokka`, where no item holds quokka, answers SRCH-12, which is what the
+// person asked for, and not the rows the rarest of its words match. A key that names no issue,
+// or one the filters leave out, adds nothing to the count, and such a query is broadened as any
+// other is.
 // The query's embedding is taken once and both runs share it, so a broadened search
 // still costs one model-service call. A search at a cut (parameters.versions) is never broadened:
 // the fallback picks its words by counts of the present text (search_term_stats), which keep no
@@ -1788,7 +1862,7 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 	reading := parameters.queryReading()
 	if len(reading.words) == 0 && !parameters.keywordsOnly && parameters.versions == nil {
 		parameters.noteShape(ctx, searchShapeNone)
-		return model.SearchResponse{Results: []model.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
+		return noSearchMatches(parameters), nil
 	}
 	keys, err := s.searchOwnIssueKeys(ctx, parameters)
 	if err != nil {
@@ -1812,7 +1886,7 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 		}
 		if nodes == 0 {
 			parameters.noteShape(ctx, searchShapeNone)
-			return model.SearchResponse{Results: []model.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
+			return noSearchMatches(parameters), nil
 		}
 	}
 	run := s.runKeywordOnlyDegraded
@@ -1835,7 +1909,8 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 	if err != nil {
 		return model.SearchResponse{}, searchFailed(ctx, err)
 	}
-	if response.Total == 0 && parameters.versions == nil {
+	// The statement's own count, never the request's: scanSearchRows always sets it.
+	if *response.Total == 0 && parameters.versions == nil {
 		words, err := s.searchRarestWords(ctx, parameters)
 		if err != nil {
 			return model.SearchResponse{}, err
@@ -2242,9 +2317,13 @@ const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key
 
 // scanSearchRows reads searchQuery's and searchQueryMeaning's shared column shape - every column
 // through the headline and the text it was cut from - into a SearchResponse. q is the original
-// query text, for each result's href (searchHref's own query-string echo).
+// query text, for each result's href (searchHref's own query-string echo). Its Total and
+// Reachable are the statement's own count, 0 where it answered no row, and always set: runSearch
+// decides by that count whether to broaden, and the search route applies the count the request
+// asked for to it afterwards (searchParameters.countAnswer).
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (model.SearchResponse, error) {
 	response := model.SearchResponse{Results: []model.SearchResult{}, Limit: limit, Offset: offset}
+	var total, reachable int
 	for rows.Next() {
 		var result model.SearchResult
 		var kind, ownerKind, id, headline, source *string
@@ -2254,8 +2333,8 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 		var matchBlockID *string
 		var rank *float64
 		if err := rows.Scan(
-			&response.Total,
-			&response.Reachable,
+			&total,
+			&reachable,
 			&kind,
 			&ownerKind,
 			&ownerKey,
@@ -2327,6 +2406,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 	if err := rows.Err(); err != nil {
 		return model.SearchResponse{}, err
 	}
+	response.Total, response.Reachable = &total, &reachable
 	return response, nil
 }
 

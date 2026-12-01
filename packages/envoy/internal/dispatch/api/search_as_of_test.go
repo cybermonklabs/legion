@@ -252,7 +252,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 			t.Fatalf("the present search for %q misses the %s %s that holds it now", word, item[0], item[1])
 		}
 		at := w.searchAt(t, keywords(word), cut)
-		if len(at.Results) != 0 || at.Total != 0 {
+		if len(at.Results) != 0 || counted(at.Total) != 0 {
 			t.Errorf("the search at the cut for %q, which only text written after the cut holds, answers %+v", word, at.Results)
 		}
 	}
@@ -281,8 +281,8 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 			requireNoWord(t, at, later, "the search at the cut for "+row.word)
 		}
 	}
-	if gone := w.searchAt(t, keywords("ferry"), cut); w.searchNow(t, keywords("ferry")).Total != 0 || gone.Total == 0 {
-		t.Errorf("the comment's old word answers %d hits at the cut; the present must answer none and the cut one", gone.Total)
+	if gone := w.searchAt(t, keywords("ferry"), cut); counted(w.searchNow(t, keywords("ferry")).Total) != 0 || counted(gone.Total) == 0 {
+		t.Errorf("the comment's old word answers %d hits at the cut; the present must answer none and the cut one", counted(gone.Total))
 	}
 
 	// Each row is a search that reads the matches whole, and whether it finds the post at the cut
@@ -433,8 +433,8 @@ func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 		}
 	}
 	// The refusal is the fill's: a cut it has reached is answered.
-	if at := w.searchAt(t, keywords("lighthouse"), before); at.Total != 1 {
-		t.Errorf("the search at a cut the fill reached answers %d results, want the comment written before it", at.Total)
+	if at := w.searchAt(t, keywords("lighthouse"), before); counted(at.Total) != 1 {
+		t.Errorf("the search at a cut the fill reached answers %d results, want the comment written before it", counted(at.Total))
 	}
 }
 
@@ -596,8 +596,8 @@ func TestAPastTimeSearchDoesNotBroaden(t *testing.T) {
 
 	for _, q := range []url.Values{keywords("lighthouse marmalade"), meaning("lighthouse marmalade")} {
 		at := w.searchAt(t, q, cut)
-		if len(at.Results) != 0 || at.Total != 0 || at.Reachable != 0 {
-			t.Errorf("the search at the cut for %q answers %+v (total %d): a query that matched nothing at the cut answers no result", q.Encode(), at.Results, at.Total)
+		if len(at.Results) != 0 || counted(at.Total) != 0 || counted(at.Reachable) != 0 {
+			t.Errorf("the search at the cut for %q answers %+v (total %d): a query that matched nothing at the cut answers no result", q.Encode(), at.Results, counted(at.Total))
 		}
 		query, _ := at.raw["query"].(map[string]any)
 		if broadened, given := query["broadened"]; given {

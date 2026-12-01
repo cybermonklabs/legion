@@ -108,6 +108,59 @@ describe("searchAnswer: degraded wording", () => {
   });
 });
 
+describe("searchAnswer: the count", () => {
+  const hitLine =
+    "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2";
+
+  // Dispatch counts the matches up to 10,000 and says in total_capped that more match, so the
+  // count it answers is the cap and the text says there are more: 10,000+ wherever it prints the
+  // count, and the details say the count stopped there.
+  test("a total of 10,000 that total_capped marks prints as 10,000+", () => {
+    const capped = { total: 10_000, reachable: 100, limit: 20, total_capped: true, took_ms: 9 };
+    const page = searchAnswer(
+      fakeSearchResponse([hit], { ...capped, offset: 0 }),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test"
+    );
+    const cut =
+      "Each kind lists only its best 100 matches, so 100 of the 10,000+ can be paged to; narrow the query or name a project to reach the rest.";
+    expect(page.text.split("\n")).toEqual([
+      '1 result for "astrolabe" (showing 1-1 of 10,000+, 9 ms)',
+      cut,
+      hitLine,
+      "Next page: offset 1.",
+    ]);
+    expect(page.details).toMatchObject({ total: 10_000, reachable: 100, total_capped: true });
+
+    const past = searchAnswer(
+      fakeSearchResponse([], { ...capped, offset: 100 }),
+      "astrolabe",
+      100,
+      "http://dispatch.test"
+    );
+    expect(past.text.split("\n")).toEqual([
+      'No results for "astrolabe" at offset 100: it matches 10,000+, and the pages reach the first 100.',
+      cut,
+    ]);
+  });
+
+  test("a total of 50 that total_capped does not mark prints as 50", () => {
+    const { text, details } = searchAnswer(
+      fakeSearchResponse([hit], { total: 50, reachable: 50, limit: 20, offset: 0, took_ms: 9 }),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test"
+    );
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (showing 1-1 of 50, 9 ms)',
+      hitLine,
+      "Next page: offset 1.",
+    ]);
+    expect(details).not.toHaveProperty("total_capped");
+  });
+});
+
 /** An ask hit on LEGION-3 standing as `ask` says; no `ask` at all is a Dispatch that predates it. */
 function askHit(ask?: SearchAsk): SearchResult {
   return {

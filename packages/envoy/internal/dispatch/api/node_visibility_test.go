@@ -197,9 +197,9 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	}) {
 		t.Errorf("the author's search does not answer her private comment: %+v", searches["alice"].Results)
 	}
-	if never := searchCount(t, absent, searchTarget, "bob"); searches["bob"].Total != never {
+	if never := searchCount(t, absent, searchTarget, "bob"); counted(searches["bob"].Total) != never {
 		t.Errorf("the second person's search counts %d matches, and %d where the private nodes were never written",
-			searches["bob"].Total, never)
+			counted(searches["bob"].Total), never)
 	}
 
 	// 3. The tuples of each public neighbour, in both directions, through the route a
@@ -647,7 +647,7 @@ func searchCount(t *testing.T, fixture privateNodeFixture, target, login string)
 	if response.Code != http.StatusOK {
 		t.Fatalf("search as %s: status=%d body=%s", login, response.Code, response.Body.String())
 	}
-	return decodeBody[model.SearchResponse](t, response).Total
+	return counted(decodeBody[model.SearchResponse](t, response).Total)
 }
 
 // namesPrivateBlock reports whether a search hit names the private block as the block it matched,

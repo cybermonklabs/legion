@@ -18,8 +18,9 @@ import { leftOutWords } from "./dispatch-commands/as-of";
 import { linkFor } from "./dispatch-commands/links";
 import { dispatchDocumentRef } from "./dispatch-owner";
 
-/** The "showing a-b of N" phrasing a paged tool result builds from its offset, row count, and total. */
-export function pageSummaryText(offset: number, count: number, total: number): string {
+/** The "showing a-b of N" phrasing a paged tool result builds from its offset, row count, and
+ *  total, the total as the result prints it: a count, or a search's capped count (`10,000+`). */
+export function pageSummaryText(offset: number, count: number, total: number | string): string {
   return `showing ${offset + 1}-${offset + count} of ${total}`;
 }
 
@@ -133,11 +134,13 @@ function searchResultLine(
 
 /** What this client reads from `GET /api/v1/search`: the route table's answer, which always
  *  carries the four paging fields, the reading of the words and the filters the search applied,
- *  or a Dispatch older than search paging, which carries none of them — paging, `query` and
- *  `filters` all arrived after it, so the legacy arm omits all three. */
+ *  or a Dispatch older than search paging, which carries none of them — paging, `query`,
+ *  `filters` and `total_capped` all arrived after it, so the legacy arm omits them all. A
+ *  Dispatch that pages but was released before the count's cap answers no `total_capped` either,
+ *  and `searchAnswer` reads its count as exact, which it is. */
 export type SearchAnswerRead =
   | SearchResponse
-  | (Omit<SearchResponse, keyof SearchResultsPage | "query" | "filters"> &
+  | (Omit<SearchResponse, keyof SearchResultsPage | "query" | "filters" | "total_capped"> &
       SearchResultsPageAbsentAs<undefined>);
 
 const searchDegradationNotice = new Map<string, string>([
@@ -170,8 +173,10 @@ export function searchAnswer(
   const noResults = `No results for "${query}".`;
   const degraded = searchDegradationNotice.get(search.degraded ?? "");
   // A Dispatch from before search paging answers no total and serves its first page whatever
-  // the offset, so a later page from it would silently repeat the first.
-  if (typeof search.total !== "number") {
+  // the offset, so a later page from it would silently repeat the first. A Dispatch that pages
+  // answers both counts as numbers to this command, which sends no `count`: only a request that
+  // sends `count=none`, as the search bar's keystroke does, reads them null.
+  if (typeof search.total !== "number" || typeof search.reachable !== "number") {
     if (offset !== undefined && offset > 0) {
       throw new Error(
         `Dispatch answered without a total: it predates search paging and ignored offset ${offset}, so this would be its first page again.`
@@ -189,11 +194,18 @@ export function searchAnswer(
       details: { query, results, ...(degraded === undefined ? {} : { degraded: search.degraded }) },
     };
   }
-  const { total, reachable, offset: pageOffset } = search;
+  const total = search.total;
+  const reachable = search.reachable;
+  const pageOffset = search.offset;
+  // Dispatch counts the matches up to SEARCH_COUNT_CAP and says so in `total_capped` where more
+  // match, so a capped count prints as the cap and more. A Dispatch released before the cap
+  // answers no `total_capped`; it counted every match, and its count prints as it stands.
+  const capped = search.total_capped === true;
+  const totalText = capped ? `${total.toLocaleString("en-US")}+` : String(total);
   const end = pageOffset + count;
   const cut =
     reachable < total
-      ? `Each kind lists only its best ${SEARCH_KIND_DEPTH} matches, so ${reachable} of the ${total} can be paged to; narrow the query or name a project to reach the rest.`
+      ? `Each kind lists only its best ${SEARCH_KIND_DEPTH} matches, so ${reachable} of the ${totalText} can be paged to; narrow the query or name a project to reach the rest.`
       : undefined;
   const details = {
     query,
@@ -202,6 +214,7 @@ export function searchAnswer(
     reachable,
     offset: pageOffset,
     limit: search.limit,
+    ...(capped ? { total_capped: true } : {}),
     ...(degraded === undefined ? {} : { degraded: search.degraded }),
   };
   if (count === 0) {
@@ -210,7 +223,7 @@ export function searchAnswer(
         total === 0
           ? [noResults, ...(degraded === undefined ? [] : [degraded])].join("\n")
           : [
-              `No results for "${query}" at offset ${pageOffset}: it matches ${total}, and the pages reach the first ${reachable}.`,
+              `No results for "${query}" at offset ${pageOffset}: it matches ${totalText}, and the pages reach the first ${reachable}.`,
               ...(degraded === undefined ? [] : [degraded]),
               ...(cut === undefined ? [] : [cut]),
             ].join("\n"),
@@ -218,7 +231,7 @@ export function searchAnswer(
     };
   }
   const showing =
-    pageOffset === 0 && count === total ? "" : `${pageSummaryText(pageOffset, count, total)}, `;
+    pageOffset === 0 && count === total ? "" : `${pageSummaryText(pageOffset, count, totalText)}, `;
   return {
     text: [
       `${count} ${noun} for "${query}" (${showing}${search.took_ms} ms)`,

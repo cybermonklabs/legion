@@ -185,16 +185,16 @@ func TestTheOldestBestMatchLeadsEveryKindUnderEachFilter(t *testing.T) {
 					if answer.Degraded != tier.degraded {
 						t.Errorf("degraded = %q, want %q: the search did not run %s", answer.Degraded, tier.degraded, tier.name)
 					}
-					if answer.Total <= contracts.SearchKindDepth {
+					if counted(answer.Total) <= contracts.SearchKindDepth {
 						t.Errorf("total = %d, not more than contracts.SearchKindDepth (%d): the filter keeps too few matches for a list to choose "+
-							"among them", answer.Total, contracts.SearchKindDepth)
+							"among them", counted(answer.Total), contracts.SearchKindDepth)
 					}
 					if len(answer.Results) == 0 || answer.Results[0].Kind != kind.kind || answer.Results[0].ID != oldest {
 						place := slices.IndexFunc(answer.Results, func(result model.SearchResult) bool {
 							return result.Kind == kind.kind && result.ID == oldest
 						})
 						t.Errorf("the page leads with %v, want the oldest %s %s, the best match (its place on the page: %d, -1 for none) of %d matches",
-							searchRowsOf(answer), kind.kind, oldest, place, answer.Total)
+							searchRowsOf(answer), kind.kind, oldest, place, counted(answer.Total))
 					}
 				})
 			}

@@ -34,10 +34,11 @@ export interface TieredSearch {
  * The bar's search in two tiers, which answer as one. The keystroke's tier asks the route for
  * the keyword leg alone (`keywords_only`), which embeds nothing: an embedding behind each
  * keystroke is a second of waiting on a deployment whose embedder is live, and the words answer
- * in tens of milliseconds. The pause's tier is made once the reader stops typing, and asks for
- * the whole search - meaning as well as words - whose fused order then replaces the list the
- * keystrokes painted. Every keystroke starts both waits again, so a reader still typing pays
- * for no embedding.
+ * in tens of milliseconds. It asks for no count either (`count=none`), since the note under the
+ * list that reads one waits for the pause's answer. The pause's tier is made once the reader
+ * stops typing, and asks for the whole search - meaning as well as words, and the count - whose
+ * fused order then replaces the list the keystrokes painted. Every keystroke starts both waits
+ * again, so a reader still typing pays for no embedding.
  *
  * Each tier is its own answer under its own key. Keeping them apart is what lets the keyword
  * list stay painted while the meaning search is still out, and what keeps an answer the reader
@@ -78,7 +79,7 @@ export function useTieredSearch({
     };
   }, [words]);
 
-  const keywordRequest: SearchRequest = { ...request, keywords_only: true };
+  const keywordRequest: SearchRequest = { ...request, keywords_only: true, count: "none" };
   const keywords = useQuery({
     enabled: debouncedQuery.length >= 2 && debouncedQuery.length <= SEARCH_QUERY_MAX,
     queryFn: ({ signal }) => api.search(debouncedQuery, keywordRequest, { signal }),

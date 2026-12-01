@@ -547,6 +547,7 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 		{member: "trees", set: func(url.Values) {}, trees: true},
 		{member: "as_of", set: func(query url.Values) { query.Set(asOfParameter, later.String()) }},
 		{member: "as_of, at an earlier cut", set: func(query url.Values) { query.Set(asOfParameter, earlier.String()) }},
+		{member: "count", set: func(query url.Values) { query.Set("count", "none") }},
 	} {
 		t.Run(row.member, func(t *testing.T) {
 			query := base()

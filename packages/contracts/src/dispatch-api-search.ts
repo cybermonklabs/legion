@@ -42,9 +42,11 @@ export function everyBuildReadsSearch(request: object): boolean {
 }
 
 /** The four paging fields a Dispatch that supports search paging always answers together:
- *  `total` is every match of every kind, and `reachable` is how many of `total` the pages can
- *  return — each kind lists only its best `SEARCH_KIND_DEPTH` (`dispatch-tools.ts`), so an
- *  offset at or past it returns no results. */
+ *  `total` counts the matches of every kind up to `SEARCH_COUNT_CAP` (`dispatch-tools.ts`), with
+ *  the answer's `total_capped` true where more match, and `reachable` is how many of them the
+ *  pages can return — each kind lists only its best `SEARCH_KIND_DEPTH`, so an offset at or past
+ *  it returns no results. Both are null for a request that sends `count=none`, which only the
+ *  search bar's keystroke sends; a request that sends no `count` reads both as numbers. */
 export type SearchResultsPage = Readonly<
   Pick<SearchResponse, "total" | "reachable" | "limit" | "offset">
 >;

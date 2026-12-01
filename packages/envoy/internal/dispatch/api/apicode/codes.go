@@ -258,6 +258,7 @@ var (
 	InvalidClosedSince   = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
 	InvalidClosedWindow  = both("INVALID_CLOSED_WINDOW", http.StatusBadRequest)
 	InvalidComment       = both("INVALID_COMMENT", http.StatusBadRequest)
+	InvalidCount         = both("INVALID_COUNT", http.StatusBadRequest)
 	InvalidDecision      = both("INVALID_DECISION", http.StatusBadRequest)
 	InvalidIssue         = both("INVALID_ISSUE", http.StatusBadRequest)
 	InvalidIssueRef      = both("INVALID_ISSUE_REF", http.StatusBadRequest)

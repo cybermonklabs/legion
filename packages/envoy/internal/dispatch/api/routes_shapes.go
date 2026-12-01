@@ -444,8 +444,8 @@ type myRepliesQuery struct {
 
 // searchRouteQuery is GET /api/v1/search's query. The name carries `route` because search.go
 // already has a searchQuery of its own, the parsed query a search runs on. It names the four
-// members every build of the server has served. The handler still reads the other five on this
-// route, for a page served by a release before this one, and those five are declared on
+// members every build of the server has served. The handler still reads the other seven on this
+// route, for a page served by a release before this one, and those seven are declared on
 // GET /api/v1/search/results (searchResultsRouteQuery), the path a caller asks them of. It does
 // not name as_of, for the same reason: the handler reads a cut on this route too (asOfGate), and
 // a caller sends a search at a cut to GET /api/v1/search/results.
@@ -461,8 +461,8 @@ type searchRouteQuery struct {
 	Offset int `query:"offset"`
 }
 
-// searchResultsRouteQuery is GET /api/v1/search/results's query, all ten members and as_of: the
-// four searchRouteQuery names, the six a build released before them does not serve, which is why
+// searchResultsRouteQuery is GET /api/v1/search/results's query, all eleven members and as_of: the
+// four searchRouteQuery names, the seven a build released before them does not serve, which is why
 // that path exists, and the cut. The members are written out rather than embedded because the
 // emitter reads a query struct's own fields and refuses one carrying no query tag (openapi.go,
 // queryParameters).
@@ -494,6 +494,10 @@ type searchResultsRouteQuery struct {
 	// with none named every kind the index holds is searched. A kind outside the five is
 	// 400 INVALID_QUERY (searchIndexedKinds, parseSearchKinds).
 	Kind []string `query:"kind" enum:"issue,document,comment,ask,message"`
+	// Count is what the answer counts: capped, the default, counts the matches up to
+	// contracts.SearchCountCap and says in total_capped whether more match, and none counts
+	// nothing, answering total and reachable null. Any other value is 400 INVALID_COUNT.
+	Count string `query:"count" enum:"capped,none"`
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`
 }

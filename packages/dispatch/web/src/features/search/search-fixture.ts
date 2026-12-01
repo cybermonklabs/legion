@@ -39,5 +39,7 @@ export function searchAnswer(hits: SearchResult[]): SearchResponse & SearchResul
     results: read,
     took_ms: 1,
     total: hits.length,
+    // Every match counted: a whole page of hits is far under the count's cap.
+    total_capped: false,
   };
 }
