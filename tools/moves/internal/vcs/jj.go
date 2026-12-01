@@ -22,6 +22,7 @@ import (
 type jjCheckout struct {
 	root, target, head string
 	repo               *gitx.Repo
+	colocated          bool
 	made               []string
 }
 
@@ -48,10 +49,17 @@ func (j *jjCheckout) one(ctx context.Context, revset, template string) (string, 
 
 func (j *jjCheckout) quotedRoot() string { return shellQuoted(j.root) }
 
-// Refuse refuses a working-copy commit with a conflict, one that is a merge already, one that
-// holds changes of its own (jj keeps no uncommitted state: every change is in @, so a working
-// copy nobody touched is an empty @), and a branch head with a conflict.
+// Refuse refuses, in a colocated workspace, a git operation in progress, checked before any jj
+// command that loads the workspace (jj's own snapshot can clear git's rebase state); then a
+// working-copy commit with a conflict, one that is a merge already, one that holds changes of its
+// own (jj keeps no uncommitted state: every change is in @, so a working copy nobody touched is an
+// empty @), and a branch head with a conflict.
 func (j *jjCheckout) Refuse(ctx context.Context) error {
+	if j.colocated {
+		if err := (&gitCheckout{root: j.root, repo: j.repo}).inProgress(ctx); err != nil {
+			return err
+		}
+	}
 	root := j.quotedRoot()
 	state, err := j.one(ctx, "@", `conflict ++ " " ++ empty ++ " " ++ parents.len() ++ " " ++ parents.map(|c| c.commit_id()).join(",")`)
 	if err != nil {
@@ -150,11 +158,13 @@ func (j *jjCheckout) visible(ctx context.Context, commits ...string) error {
 
 // cleanup abandons the helper commits, deletes every bookmark the run made and exports that to
 // git, which deletes the refs. It never deletes a ref with git and imports: jj would then abandon
-// every commit only that ref reached, the branch and the target among them, and rebase @.
+// every commit only that ref reached, the branch and the target among them, and rebase @. The
+// helpers are the carry's own commits, so their abandon ignores the person's immutable_heads():
+// a configuration that makes every commit without a session's trailer immutable covers them.
 func (j *jjCheckout) cleanup(ctx context.Context, helpers []string) error {
 	var errs []error
 	if len(helpers) > 0 {
-		if _, err := j.jj(ctx, append([]string{"abandon"}, helpers...)...); err != nil {
+		if _, err := j.jj(ctx, append([]string{"abandon", "--ignore-immutable"}, helpers...)...); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -187,17 +197,38 @@ func (j *jjCheckout) cleanup(ctx context.Context, helpers []string) error {
 			}
 		}
 		if len(left) > 0 {
-			errs = append(errs, fmt.Errorf("the carry's refs are left after jj git export: %s (delete each with `jj -R %s bookmark delete <name>` and `jj -R %s git export`)", strings.Join(left, ", "), j.quotedRoot(), j.quotedRoot()))
+			errs = append(errs, fmt.Errorf("the carry's refs are left after jj git export: %s", strings.Join(left, ", ")))
 		}
 		j.made = nil
 	}
 	return errors.Join(errs...)
 }
 
+// failed is an error after the carry's first write into the workspace (a ref, an import, a
+// commit jj sees): it removes what the carry made, commits among them, and returns a Failure
+// (exit 3) whose Next names what is left and how to remove it, never an exit that says nothing
+// was written.
+func (j *jjCheckout) failed(ctx context.Context, what string, err error, commits []string) error {
+	made := slices.Clone(j.made)
+	cleanupErr := j.cleanup(ctx, commits)
+	next := "the carry removed the commits and refs it made, and nothing else in the workspace changed: fix the cause above and run legion-carry again"
+	if cleanupErr != nil {
+		root := j.quotedRoot()
+		var names []string
+		for _, ref := range made {
+			names = append(names, strings.TrimPrefix(ref, "refs/heads/"))
+		}
+		next = fmt.Sprintf("remove what the carry made: `jj -R %s abandon --ignore-immutable %s`, `jj -R %s bookmark delete %s` and `jj -R %s git export`, then run legion-carry again",
+			root, strings.Join(commits, " "), root, strings.Join(names, " "), root)
+	}
+	return &refuse.Failure{What: what, Err: errors.Join(err, cleanupErr), Next: next}
+}
+
 // leave is how to return the workspace after a failure once @ moved to the carry's merge: the
-// carry began on an empty commit on the branch head.
+// carry began on an empty commit on the branch head. The merge is the carry's own commit, so its
+// abandon ignores the person's immutable_heads().
 func (j *jjCheckout) leave(merge string) string {
-	return fmt.Sprintf("`jj -R %s abandon %s`, then `jj -R %s new %s`", j.quotedRoot(), short(merge), j.quotedRoot(), short(j.head))
+	return fmt.Sprintf("`jj -R %s abandon --ignore-immutable %s`, then `jj -R %s new %s`", j.quotedRoot(), short(merge), j.quotedRoot(), short(j.head))
 }
 
 func (j *jjCheckout) sameHead(ctx context.Context, head string) error {
@@ -236,14 +267,14 @@ func (j *jjCheckout) WriteTree(ctx context.Context, tree string) error {
 		return err
 	}
 	if err := j.visible(ctx, helper); err != nil {
-		return errors.Join(err, j.cleanup(ctx, nil))
+		return j.failed(ctx, "show the applied tree to jj", err, []string{helper})
 	}
 	if _, err := j.jj(ctx, "restore", "--from", helper, "--into", "@"); err != nil {
-		return &refuse.Failure{What: "restore the tree into @", Err: errors.Join(err, j.cleanup(ctx, []string{helper})),
-			Next: fmt.Sprintf("`jj -R %s restore --from @- --into @` empties @ again", j.quotedRoot())}
+		return j.failed(ctx, "restore the tree into @", err, []string{helper})
 	}
 	if err := j.cleanup(ctx, []string{helper}); err != nil {
-		return &refuse.Failure{What: "remove the carry's helper commit and refs", Err: err, Next: "the tree is in @; remove what the error names"}
+		return &refuse.Failure{What: "remove the carry's helper commit and refs", Err: err,
+			Next: fmt.Sprintf("the tree is in @; remove the helper with `jj -R %s abandon --ignore-immutable %s`, and each bookmark the error names with `jj -R %s bookmark delete <name>` and `jj -R %s git export`", j.quotedRoot(), helper, j.quotedRoot(), j.quotedRoot())}
 	}
 	return nil
 }
@@ -263,17 +294,19 @@ func (j *jjCheckout) WriteClean(ctx context.Context, tree, head, upstream string
 		return err
 	}
 	if err := j.visible(ctx, merge); err != nil {
-		return errors.Join(err, j.cleanup(ctx, []string{merge}))
+		return j.failed(ctx, "show the merge to jj", err, []string{merge})
 	}
+	// The merge is the carry's own commit: editing it ignores the person's immutable_heads().
 	move := []string{"new", merge}
 	if noCommit {
-		move = []string{"edit", merge}
+		move = []string{"edit", "--ignore-immutable", merge}
 	}
 	if _, err := j.jj(ctx, move...); err != nil {
-		return &refuse.Failure{What: "move the workspace onto the merge", Err: errors.Join(err, j.cleanup(ctx, nil)), Next: j.leave(merge)}
+		return j.failed(ctx, "move the workspace onto the merge", err, []string{merge})
 	}
 	if err := j.cleanup(ctx, nil); err != nil {
-		return &refuse.Failure{What: "remove the carry's refs", Err: err, Next: "the merge is made; remove what the error names"}
+		return &refuse.Failure{What: "remove the carry's refs", Err: err,
+			Next: fmt.Sprintf("the merge is made; remove each bookmark the error names with `jj -R %s bookmark delete <name>` and `jj -R %s git export`", j.quotedRoot(), j.quotedRoot())}
 	}
 	return nil
 }
@@ -283,26 +316,27 @@ func filesetPath(p string) string {
 	return `root-file:"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(p) + `"`
 }
 
-// WriteConflict makes jj hold each path merge-tree left conflicted. Helper commits b, h (parent
-// b) and u (parent b) hold merge-tree's tree with each conflicted path at its stage-1, stage-3 and
-// stage-2 version (absent where merge-tree reported none): git's own three versions at the path
-// git put the conflict, which a rename can make a path the base or a side never held. `jj new h u`
-// merges them. The carry's merge, parents [H, U], is merge-tree's tree with each conflicted path
-// at the branch's version, so no commit holding marker text exists at any point; @ moves onto it,
-// and each conflicted path is restored from jj's merge: a jj conflict where jj conflicts too, and
-// jj's merged content where it does not.
-//
-// A path jj merges clean that no move reads or writes is the ordinary merge there, and takes jj's
-// merge, as `jj new H U` would. One that a move reads or writes is refused before @ moves: jj cannot hold the
-// conflict git found inside a move. Where jj merges every path clean, the merge is written as
-// WriteClean writes it: a new empty @ on it, or with c.NoCommit the merge itself as @.
-func (j *jjCheckout) WriteConflict(ctx context.Context, c Conflict) ([]string, error) {
+// WriteConflict makes jj hold exactly the paths merge-tree left conflicted, and lets jj's merge
+// decide no path's content. Helper commits b, h (parent b) and u (parent b) hold merge-tree's tree
+// with each conflicted path at a side's version: b the base (merge-tree's stage 1), h the branch
+// (stage 3, since the merge runs U then T(H)) and u the target (stage 2), a missing stage a
+// missing file: git's own versions at the path git put the conflict, which a rename can make a
+// path the base or a side never held. `jj new h u` merges them. Where that merge comes out clean
+// on a conflicted path (one side alone holds the file, as for a file-location entry with one
+// stage, or jj's merge of the three versions resolves what git would not), that path's base is
+// rebuilt as a sentinel file whose content differs from both sides', so jj records an add/add or
+// modify/delete conflict between git's two sides; an empty base would equal an empty side and lose
+// it. The carry's merge, parents [H, U], is merge-tree's tree with each conflicted path at the
+// branch's version, so no commit holding marker text exists at any point; @ moves onto it, each
+// conflicted path is restored from jj's merge, which carries the conflict into @, and @'s
+// conflicted paths must then be exactly merge-tree's.
+func (j *jjCheckout) WriteConflict(ctx context.Context, c Conflict) error {
 	if err := j.sameHead(ctx, c.Head); err != nil {
-		return nil, err
+		return err
 	}
 	env, err := j.identity(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var paths []string
 	versions := map[string]*[3]*gitx.Stage{}
@@ -314,102 +348,143 @@ func (j *jjCheckout) WriteConflict(ctx context.Context, c Conflict) ([]string, e
 		}
 		versions[s.Path][s.Number-1] = s
 	}
-	// treeAt is merge-tree's tree with each conflicted path at its version of stage n.
-	treeAt := func(n int) (string, error) {
+	sentinels := map[string]string{}
+	// sentinel is a blob for p's forced base whose object differs from both sides' objects.
+	sentinel := func(p string) (string, error) {
+		if oid, ok := sentinels[p]; ok {
+			return oid, nil
+		}
+		for n := 0; ; n++ {
+			oid, err := j.repo.HashBlob(ctx, fmt.Appendf(nil, "legion-carry: no common base for %s (%d)\n", p, n))
+			if err != nil {
+				return "", err
+			}
+			if !slices.ContainsFunc(versions[p][1:], func(s *gitx.Stage) bool { return s != nil && s.OID == oid }) {
+				sentinels[p] = oid
+				return oid, nil
+			}
+		}
+	}
+	// treeAt is merge-tree's tree with each conflicted path at its version of stage n, and each
+	// path of forced at its sentinel where n is the base.
+	treeAt := func(n int, forced []string) (string, error) {
 		var edits []gitx.Edit
 		for _, p := range paths {
-			if s := versions[p][n-1]; s != nil {
+			switch s := versions[p][n-1]; {
+			case n == 1 && slices.Contains(forced, p):
+				oid, err := sentinel(p)
+				if err != nil {
+					return "", err
+				}
+				edits = append(edits, gitx.Edit{Path: p, Mode: "100644", OID: oid})
+			case s != nil:
 				edits = append(edits, gitx.Edit{Path: p, Mode: s.Mode, OID: s.OID})
-			} else {
+			default:
 				edits = append(edits, gitx.Edit{Path: p, Delete: true})
 			}
 		}
 		return j.repo.EditTree(ctx, c.Tree, edits)
 	}
-	var trees [3]string
-	for n := 1; n <= 3; n++ {
-		if trees[n-1], err = treeAt(n); err != nil {
-			return nil, err
+	branchTree, err := treeAt(3, nil)
+	if err != nil {
+		return err
+	}
+	merge, err := j.repo.CommitTree(ctx, env, branchTree, []string{c.Head, c.Upstream}, j.message(c.Upstream))
+	if err != nil {
+		return err
+	}
+	var helpers []string
+	// merged makes the helper commits over a base whose paths of forced are sentinels, has jj
+	// merge them, and returns jj's merge and the conflicted paths jj merged clean.
+	merged := func(forced []string) (string, []string, error) {
+		var commits [3]string
+		for i, n := range []int{1, 3, 2} {
+			tree, err := treeAt(n, forced)
+			if err != nil {
+				return "", nil, err
+			}
+			parents, message := []string{commits[0]}, []string{"legion-carry: the merge base with the moves applied", branchLabel, j.targetLabel()}[i]
+			if i == 0 {
+				parents = nil
+			}
+			if commits[i], err = j.repo.CommitTree(ctx, env, tree, parents, message+"\n"); err != nil {
+				return "", nil, err
+			}
 		}
-	}
-	b, err := j.repo.CommitTree(ctx, env, trees[0], nil, "legion-carry: the conflicts' base versions\n")
-	if err != nil {
-		return nil, err
-	}
-	h, err := j.repo.CommitTree(ctx, env, trees[2], []string{b}, "legion-carry: the conflicts' branch versions\n")
-	if err != nil {
-		return nil, err
-	}
-	u, err := j.repo.CommitTree(ctx, env, trees[1], []string{b}, "legion-carry: the conflicts' target versions\n")
-	if err != nil {
-		return nil, err
-	}
-	merge, err := j.repo.CommitTree(ctx, env, trees[2], []string{c.Head, c.Upstream}, j.message(c.Upstream))
-	if err != nil {
-		return nil, err
-	}
-	helpers := []string{b, h, u}
-	if err := j.visible(ctx, b, h, u, merge); err != nil {
-		return nil, errors.Join(err, j.cleanup(ctx, append(helpers, merge)))
-	}
-	if _, err := j.jj(ctx, "new", "--no-edit", h, u); err != nil {
-		return nil, errors.Join(err, j.cleanup(ctx, append(helpers, merge)))
-	}
-	jjMerge, err := j.one(ctx, "children("+h+") & children("+u+")", "commit_id")
-	if err != nil {
-		return nil, errors.Join(err, j.cleanup(ctx, append(helpers, merge)))
-	}
-	helpers = append(helpers, jjMerge)
-	listed, err := j.jj(ctx, "file", "list", "-r", jjMerge, "-T", `if(conflict, path ++ "\n")`)
-	if err != nil {
-		return nil, errors.Join(err, j.cleanup(ctx, append(helpers, merge)))
-	}
-	jjConflicts := strings.Split(strings.TrimRight(listed, "\n"), "\n")
-	var remaining, refused []string
-	for _, p := range paths {
-		switch {
-		case slices.Contains(jjConflicts, p):
-			remaining = append(remaining, p)
-		case c.Moved != nil && c.Moved(p):
-			refused = append(refused, p)
+		helpers = append(helpers, commits[:]...)
+		if err := j.visible(ctx, commits[:]...); err != nil {
+			return "", nil, err
 		}
-	}
-	if len(refused) > 0 {
-		if err := j.cleanup(ctx, append(helpers, merge)); err != nil {
-			return nil, err
+		if _, err := j.jj(ctx, "new", "--no-edit", commits[1], commits[2]); err != nil {
+			return "", nil, err
 		}
-		return nil, &refuse.Refusal{Kind: "jj-merges-clean", Subject: strings.Join(refused, ", "),
-			Reason: "a move reads or writes these paths, git's merge-tree left them conflicted and jj's merge of the same three versions merges them clean, so jj cannot hold the conflict git found inside the move",
-			Next: fmt.Sprintf("carry this branch in a git worktree outside this workspace: "+
-				"`git --git-dir=%[1]s worktree add -b legion-carry-merge <dir> %[2]s`, then `legion-carry -C <dir> %[3]s`; "+
-				"resolve the conflicts it leaves, `git -C <dir> add` each path and `git -C <dir> commit --no-edit`; "+
-				"then `git --git-dir=%[1]s worktree remove <dir>`, `jj -R %[4]s git import`, `jj -R %[4]s new legion-carry-merge`, "+
-				"`jj -R %[4]s bookmark delete legion-carry-merge` and `jj -R %[4]s git export`",
-				shellQuoted(j.repo.GitDir), c.Head, c.Upstream, j.quotedRoot())}
+		jjMerge, err := j.one(ctx, "children("+commits[1]+") & children("+commits[2]+")", "commit_id")
+		if err != nil {
+			return "", nil, err
+		}
+		helpers = append(helpers, jjMerge)
+		jjConflicts, err := j.conflicted(ctx, jjMerge)
+		if err != nil {
+			return "", nil, err
+		}
+		var clean []string
+		for _, p := range paths {
+			if !slices.Contains(jjConflicts, p) {
+				clean = append(clean, p)
+			}
+		}
+		return jjMerge, clean, nil
 	}
-	if _, err := j.jj(ctx, "edit", merge); err != nil {
-		return nil, &refuse.Failure{What: "move the workspace onto the merge", Err: errors.Join(err, j.cleanup(ctx, helpers)), Next: j.leave(merge)}
+	if err := j.visible(ctx, merge); err != nil {
+		return j.failed(ctx, "show the merge to jj", err, []string{merge})
 	}
-	restore := []string{"restore", "--from", jjMerge, "--into", "@"}
+	jjMerge, clean, err := merged(nil)
+	if err == nil && len(clean) > 0 {
+		jjMerge, clean, err = merged(clean)
+	}
+	if err == nil && len(clean) > 0 {
+		err = fmt.Errorf("jj merges %s clean even over a base that differs from both sides, so it cannot hold the conflict git found there: carry this branch in a git checkout of the same store", strings.Join(clean, ", "))
+	}
+	if err != nil {
+		return j.failed(ctx, "hold merge-tree's conflicts in jj", err, append(helpers, merge))
+	}
+	// The merge is the carry's own commit: editing it, and restoring into it as @, ignore the
+	// person's immutable_heads().
+	if _, err := j.jj(ctx, "edit", "--ignore-immutable", merge); err != nil {
+		return j.failed(ctx, "move the workspace onto the merge", err, append(helpers, merge))
+	}
+	restore := []string{"restore", "--ignore-immutable", "--from", jjMerge, "--into", "@"}
 	for _, p := range paths {
 		restore = append(restore, filesetPath(p))
 	}
 	if _, err := j.jj(ctx, restore...); err != nil {
-		return nil, &refuse.Failure{What: "carry jj's merge of the conflicted paths into @", Err: errors.Join(err, j.cleanup(ctx, helpers)), Next: j.leave(merge)}
+		return &refuse.Failure{What: "carry jj's conflicts into @", Err: errors.Join(err, j.cleanup(ctx, helpers)), Next: j.leave(merge)}
 	}
 	if err := j.cleanup(ctx, helpers); err != nil {
-		return nil, &refuse.Failure{What: "remove the carry's helper commits and refs", Err: err, Next: "the merge is @; remove what the error names"}
+		return &refuse.Failure{What: "remove the carry's helper commits and refs", Err: err,
+			Next: fmt.Sprintf("the conflicted merge is @; remove the helpers with `jj -R %s abandon --ignore-immutable %s`, and each bookmark the error names with `jj -R %s bookmark delete <name>` and `jj -R %s git export`", j.quotedRoot(), strings.Join(helpers, " "), j.quotedRoot(), j.quotedRoot())}
 	}
-	conflicted, err := j.one(ctx, "@", "conflict")
-	if want := strconv.FormatBool(len(remaining) > 0); err != nil || conflicted != want {
-		return nil, &refuse.Failure{What: "check @'s conflict state", Err: fmt.Errorf("jj reads @'s conflict as %q (%v), and %d path(s) were left conflicted", conflicted, err, len(remaining)), Next: j.leave(merge)}
+	held, err := j.conflicted(ctx, "@")
+	if want := slices.Sorted(slices.Values(paths)); err != nil || !slices.Equal(held, want) {
+		return &refuse.Failure{What: "check that @ holds exactly merge-tree's conflicts", Err: fmt.Errorf("@ holds jj conflicts at %v and merge-tree conflicted at %v: %v", held, want, err), Next: j.leave(merge)}
 	}
-	if len(remaining) == 0 && !c.NoCommit {
-		if _, err := j.jj(ctx, "new"); err != nil {
-			return nil, &refuse.Failure{What: "start a new empty @ on the merge", Err: err, Next: fmt.Sprintf("the merge is @: run `jj -R %s new`", j.quotedRoot())}
+	return nil
+}
+
+// conflicted lists the paths jj holds conflicted in revision rev, sorted.
+func (j *jjCheckout) conflicted(ctx context.Context, rev string) ([]string, error) {
+	listed, err := j.jj(ctx, "file", "list", "-r", rev, "-T", `if(conflict, path ++ "\n")`)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for line := range strings.Lines(listed) {
+		if p := strings.TrimRight(line, "\n"); p != "" {
+			paths = append(paths, p)
 		}
 	}
-	return remaining, nil
+	slices.Sort(paths)
+	return paths, nil
 }
 
 func (j *jjCheckout) Next(o Outcome, paths []string) string {
@@ -424,10 +499,20 @@ func (j *jjCheckout) Next(o Outcome, paths []string) string {
 		for i, p := range paths {
 			quoted[i] = strconv.Quote(p)
 		}
-		return fmt.Sprintf("@ is the merge, with jj conflicts in %s: resolve them (`jj -R %s resolve --list`), then `jj -R %s new`; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon @` and `jj -R %s new %s`",
-			strings.Join(quoted, ", "), root, root, root, root, short(j.head))
+		return fmt.Sprintf("@ is the merge, with jj conflicts in %s; in jj's markers the target is the side labelled %q (jj shows it as a %%%%%%%%%%%%%% diff from the base), and your branch with the moves applied is the snapshot side (+++++++) labelled with @'s own description; resolve them (`jj -R %s resolve --list`), then `jj -R %s new`; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon --ignore-immutable @` and `jj -R %s new %s`",
+			strings.Join(quoted, ", "), j.targetLabel(), root, root, root, root, short(j.head))
 	case Applied:
 		return fmt.Sprintf("review the moved files in @, then `jj -R %s describe -m <message>` and `jj -R %s new`", root, root)
 	}
 	return ""
+}
+
+// branchLabel describes the helper commit holding the branch's side of each conflict. Once the
+// conflict is restored into @, jj labels that side by @'s own description instead.
+const branchLabel = "legion-carry: your branch with the moves applied"
+
+// targetLabel describes the helper commit holding the target's side: jj keeps it as that side's
+// label in the markers of the conflict restored into @.
+func (j *jjCheckout) targetLabel() string {
+	return "legion-carry: the target, " + j.target
 }

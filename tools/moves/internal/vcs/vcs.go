@@ -8,8 +8,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -50,12 +52,9 @@ type Checkout interface {
 	// WriteClean makes the merge of head and upstream whose tree is tree, parents [head,
 	// upstream]: committed, or with noCommit left for the author to commit.
 	WriteClean(ctx context.Context, tree, head, upstream string, noCommit bool) error
-	// WriteConflict leaves c's merge in the checkout with its conflicts for the author to
-	// resolve: nothing commits or pushes until they do. It returns the paths it left conflicted:
-	// under git every path merge-tree conflicted on; under jj those its own merge of git's three
-	// versions conflicts on too, the others taking jj's merge where c.Moved says no move reads or writes
-	// them. Where it returns none, the merge is written as WriteClean writes it, with c.NoCommit.
-	WriteConflict(ctx context.Context, c Conflict) ([]string, error)
+	// WriteConflict leaves c's merge in the checkout with exactly the paths merge-tree left
+	// conflicted, for the author to resolve: nothing commits or pushes until they do.
+	WriteConflict(ctx context.Context, c Conflict) error
 	// Next is the command line that tells the author what to do after outcome o; paths are the
 	// conflicted paths for Conflicted.
 	Next(o Outcome, paths []string) string
@@ -72,17 +71,10 @@ type Conflict struct {
 	// Stages is every unmerged entry merge-tree reported, in its numbering: 1 the base, 2 U,
 	// 3 the branch.
 	Stages []gitx.Stage
-	// Moved reports whether a path is inside the reads or writes of a map the carry applied. A
-	// path no move reads or writes is the ordinary merge there, so a jj workspace takes jj's own
-	// merge of it; a path a move reads or writes keeps git's conflict, or is refused where jj
-	// cannot hold it. Nil is a carry with no map.
-	Moved func(path string) bool
-	// NoCommit leaves the merge for the author to commit where no conflict is left.
-	NoCommit bool
 }
 
-// Detect finds the checkout that holds dir: the jj workspace when `jj root` answers for dir,
-// else the git checkout.
+// Detect finds the innermost checkout that holds dir (gitx.Open): a jj workspace, colocated or
+// not, or a git checkout, a git worktree nested in a jj workspace included.
 func Detect(ctx context.Context, dir string) (Checkout, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -92,17 +84,28 @@ func Detect(ctx context.Context, dir string) (Checkout, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := run(ctx, abs, "jj", "root"); err == nil {
-		return &jjCheckout{root: repo.Dir, repo: repo}, nil
+	if repo.JJ {
+		colocated := filepath.Dir(repo.GitDir) == repo.Dir && filepath.Base(repo.GitDir) == ".git"
+		return &jjCheckout{root: repo.Dir, repo: repo, colocated: colocated}, nil
 	}
 	return &gitCheckout{root: repo.Dir, repo: repo}, nil
 }
 
+// pointing are the caller's GIT_* variables that would point a command at another store, work
+// tree or index than the checkout's: run drops them.
+var pointing = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
+
 // run runs a program in dir with the caller's own environment, as the person would run it: their
-// identity, their hooks and their filters apply. It returns standard output.
+// identity, their hooks and their filters apply; only the variables of pointing are dropped. It
+// returns standard output.
 func run(ctx context.Context, dir string, program string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Dir = dir
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); !slices.Contains(pointing, name) {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

@@ -146,6 +146,41 @@ func TestLocalCarryStackedParentFirst(t *testing.T) {
 	if !strings.Contains(strings.Join(testrepo.Paths(t, dir, "HEAD"), "\n"), newDir+"/child.go") {
 		t.Fatalf("the child's new file is not at %s/child.go", newDir)
 	}
+
+	// main moves lib/a to lib/b, then lib/b to lib/c, the second map's ID the earlier one. The
+	// parent's carry merge brings both maps at once, and the child, which adds a caller of
+	// lib/a, carries over it with the maps in main's order.
+	t.Run("two dependent maps that one carry merge brings", func(t *testing.T) {
+		dir := testrepo.Init(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", "lib/a/x.go": "package a\n\n// X is a value.\nconst X = 1\n"})
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		testrepo.Git(t, dir, "checkout", "-q", "-b", "parent")
+		testrepo.Commit(t, dir, map[string]string{"p.txt": "p\n"}, nil, "parent work")
+		testrepo.Git(t, dir, "checkout", "-q", "-b", "child")
+		testrepo.Commit(t, dir, map[string]string{"api/n.go": "package api\n\nimport \"example.com/m/lib/a\"\n\nvar N = a.X\n"}, nil, "child adds a caller of lib/a")
+		first := manifest.Manifest{ID: "20261201130000-b", Kind: manifest.FileRename, Sources: []string{"lib/a"}, Destinations: []string{"lib/b"}, Writes: []string{"lib", "api"}}
+		second := manifest.Manifest{ID: "20261201120000-a", Kind: manifest.FileRename, Sources: []string{"lib/b"}, Destinations: []string{"lib/c"}, Writes: []string{"lib", "api"}}
+		r := repoOf(t, dir)
+		upstream := testrepo.MoveCommit(t, r, testrepo.MoveCommit(t, r, base, first), second)
+		testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
+
+		testrepo.Git(t, dir, "checkout", "-q", "parent")
+		if out := legionCarry("-C", dir, "main"); out.code != 0 {
+			t.Fatalf("the parent did not carry clean:\n%s", out)
+		}
+		testrepo.Git(t, dir, "checkout", "-q", "child")
+		out := legionCarry("-C", dir, "parent")
+		if out.code != 0 || !strings.Contains(out.stdout, "20261201130000-b, 20261201120000-a") {
+			t.Fatalf("the child did not carry clean over both maps in main's order:\n%s", out)
+		}
+		if n := testrepo.Show(t, dir, "HEAD", "api/n.go"); !strings.Contains(n, `"example.com/m/lib/c"`) {
+			t.Fatalf("the child's caller is not on lib/c, where both moves put lib/a:\n%s", n)
+		}
+		for _, p := range testrepo.Paths(t, dir, "HEAD") {
+			if strings.HasPrefix(p, "lib/a/") || strings.HasPrefix(p, "lib/b/") {
+				t.Fatalf("%s is left on a moved path", p)
+			}
+		}
+	})
 }
 
 // After the parent squash-merged into main and main edited the parent's lines, the child carries
@@ -183,6 +218,31 @@ func TestLocalCarrySquashedParentExplicitBase(t *testing.T) {
 	a := testrepo.Show(t, dir, "HEAD", newDir+"/a.go")
 	if !strings.Contains(a, "edited on main") || !strings.Contains(a, "by the child") || strings.Count(a, "// one") != 1 {
 		t.Fatalf("%s/a.go is not main's edit with the child's:\n%s", newDir, a)
+	}
+	if !strings.Contains(out.stdout, "treated as already in main") || !strings.Contains(out.stdout, "parent work") {
+		t.Fatalf("the report does not list the parent's commits the run treats as already in main:\n%s", out)
+	}
+}
+
+// A --base that holds every commit of the branch's own first-parent history would merge nothing of
+// the branch: refused before anything is written, so the branch's work is never dropped.
+func TestLocalCarryRefusesABaseThatHoldsTheBranch(t *testing.T) {
+	testrepo.Isolate(t)
+	dir := testrepo.Init(t, baseFiles())
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	upstream := testrepo.MoveCommit(t, repoOf(t, dir), base, asksMap())
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch")
+	testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
+	head := testrepo.Commit(t, dir, map[string]string{"README.md": "readme, by the branch\n", "api/n.go": "package api\n"}, nil, "branch work")
+	out := legionCarry("-C", dir, "--base", "HEAD", "main")
+	if out.code != 1 || !strings.Contains(out.stderr, "REFUSED [base-holds-branch]") || !strings.Contains(out.stderr, "\nNext: ") {
+		t.Fatalf("want a base-holds-branch refusal:\n%s", out)
+	}
+	if got := testrepo.Git(t, dir, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("HEAD moved from %s to %s", head, got)
+	}
+	if status := testrepo.Git(t, dir, "status", "--porcelain"); status != "" {
+		t.Fatalf("the refusal changed the tree: %s", status)
 	}
 }
 

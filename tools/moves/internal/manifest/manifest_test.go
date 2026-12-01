@@ -2,12 +2,14 @@ package manifest_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
@@ -146,6 +148,37 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	none, err := manifest.Enumerate(ctx, r, target, target)
 	if err != nil || len(none) != 0 {
 		t.Fatalf("Enumerate(target, target) = %v, %v; want nothing", none, err)
+	}
+
+	// A stacked parent's carried head: one merge [the parent, main] brings both maps at once,
+	// and the child carries over the parent's old head. The two maps keep main's order, map b
+	// then map a, though one first-parent commit adds both and map a's ID sorts first.
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "parent", base)
+	parentOld := testrepo.Commit(t, dir, map[string]string{"p.txt": "p\n"}, nil, "parent work")
+	testrepo.Git(t, dir, "merge", "-q", "--no-ff", "-m", "the parent carries main", target)
+	parentNew := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	stacked, err := manifest.Enumerate(ctx, r, parentOld, parentNew)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids = nil
+	for _, l := range stacked {
+		ids = append(ids, l.ID)
+	}
+	if !slices.Equal(ids, []string{"20261201130000-b", "20261201120000-a"}) {
+		t.Fatalf("over the parent's carried head Enumerate listed %v, want main's order [20261201130000-b 20261201120000-a]", ids)
+	}
+
+	// One commit that is no merge and adds two maps gives no order between them: refused.
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "both", base)
+	both := testrepo.Commit(t, dir, map[string]string{
+		registry("20261201150000-c"): mapJSON("20261201150000-c", "dst-c"),
+		registry("20261201160000-d"): mapJSON("20261201160000-d", "dst-d"),
+	}, nil, "two maps in one commit")
+	_, err = manifest.Enumerate(ctx, r, base, both)
+	var refusal *refuse.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind != "unordered-move-map" || !strings.Contains(refusal.Reason, both) {
+		t.Fatalf("Enumerate over one commit adding two maps = %v, want an unordered-move-map refusal naming %s", err, both)
 	}
 }
 

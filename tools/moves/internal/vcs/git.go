@@ -53,10 +53,31 @@ func (g *gitCheckout) gitPath(ctx context.Context, name string) (string, error) 
 	return p, nil
 }
 
-// Refuse refuses a rebase in progress (ci-router-carry's rebasing(): a rebase-merge or
-// rebase-apply directory, or REBASE_HEAD), a merge, cherry-pick or revert in progress, and any
-// change of the tree, an untracked file included.
+// Refuse refuses a git operation in progress (inProgress) and any change of the tree, an
+// untracked file included.
 func (g *gitCheckout) Refuse(ctx context.Context) error {
+	if err := g.inProgress(ctx); err != nil {
+		return err
+	}
+	status, err := g.git(ctx, "status", "--porcelain=v1", "--untracked-files=all")
+	if err != nil {
+		return err
+	}
+	if status = strings.TrimRight(status, "\n"); status != "" {
+		return &refuse.Refusal{
+			Kind:    "dirty-tree",
+			Subject: g.root,
+			Reason:  "the tree holds changes, and the carry starts from a tree nobody has touched:\n" + status,
+			Next:    fmt.Sprintf("commit them, or stash them with `git -C %s stash -u`, then run legion-carry again", g.quotedRoot()),
+		}
+	}
+	return nil
+}
+
+// inProgress refuses a rebase in progress (ci-router-carry's rebasing(): a rebase-merge or
+// rebase-apply directory, or REBASE_HEAD), and a merge, cherry-pick or revert in progress. A
+// colocated jj workspace runs it too, before its first jj command.
+func (g *gitCheckout) inProgress(ctx context.Context) error {
 	root := g.quotedRoot()
 	rebasing := &refuse.Refusal{
 		Kind:    "rebase-in-progress",
@@ -88,18 +109,6 @@ func (g *gitCheckout) Refuse(ctx context.Context) error {
 		}
 		if in {
 			return &refuse.Refusal{Kind: op.kind, Subject: g.root, Reason: op.reason, Next: op.next}
-		}
-	}
-	status, err := g.git(ctx, "status", "--porcelain=v1", "--untracked-files=all")
-	if err != nil {
-		return err
-	}
-	if status = strings.TrimRight(status, "\n"); status != "" {
-		return &refuse.Refusal{
-			Kind:    "dirty-tree",
-			Subject: g.root,
-			Reason:  "the tree holds changes, and the carry starts from a tree nobody has touched:\n" + status,
-			Next:    fmt.Sprintf("commit them, or stash them with `git -C %s stash -u`, then run legion-carry again", root),
 		}
 	}
 	return nil
@@ -215,14 +224,13 @@ func (g *gitCheckout) WriteClean(ctx context.Context, tree, head, upstream strin
 // unmerged entries merge-tree reported. merge-tree took U first, so its stage 2 is U and its
 // stage 3 the branch; the index takes git's own order for a merge into the branch, stage 2 the
 // branch (what `git checkout --ours` reads) and stage 3 U. git commit then refuses until the
-// author resolves each path and adds it. Every path merge-tree conflicted on stays conflicted: it
-// is what git itself would leave.
-func (g *gitCheckout) WriteConflict(ctx context.Context, c Conflict) ([]string, error) {
+// author resolves each path and adds it.
+func (g *gitCheckout) WriteConflict(ctx context.Context, c Conflict) error {
 	if err := g.sameHead(ctx, c.Head); err != nil {
-		return nil, err
+		return err
 	}
 	if err := g.checkout(ctx, c.Tree); err != nil {
-		return nil, &refuse.Failure{What: "write the merged tree into the index and the work tree", Err: err, Next: g.undo()}
+		return &refuse.Failure{What: "write the merged tree into the index and the work tree", Err: err, Next: g.undo()}
 	}
 	var paths []string
 	for _, s := range c.Stages {
@@ -246,12 +254,12 @@ func (g *gitCheckout) WriteConflict(ctx context.Context, c Conflict) ([]string, 
 		fmt.Fprintf(&info, "%s %s %d\t%s\x00", s.Mode, s.OID, number, s.Path)
 	}
 	if _, err := g.repo.Run(ctx, info.Bytes(), "update-index", "-z", "--index-info"); err != nil {
-		return nil, &refuse.Failure{What: "stage the conflicted paths", Err: err, Next: g.undo()}
+		return &refuse.Failure{What: "stage the conflicted paths", Err: err, Next: g.undo()}
 	}
 	if err := g.mergeState(ctx, c.Upstream, paths); err != nil {
-		return nil, &refuse.Failure{What: "record the merge", Err: err, Next: g.undo()}
+		return &refuse.Failure{What: "record the merge", Err: err, Next: g.undo()}
 	}
-	return paths, nil
+	return nil
 }
 
 func (g *gitCheckout) Next(o Outcome, paths []string) string {
@@ -262,8 +270,8 @@ func (g *gitCheckout) Next(o Outcome, paths []string) string {
 	case Staged:
 		return fmt.Sprintf("the merge is staged: commit it with `git -C %s commit --no-edit`", root)
 	case Conflicted:
-		return fmt.Sprintf("resolve the conflict markers in %s (stage 2 is your branch with the moves applied, stage 3 is %s), `git -C %s add` each path, then `git -C %s commit --no-edit`; to drop the carry, `git -C %s merge --abort`",
-			strings.Join(paths, ", "), g.target, root, root, root)
+		return fmt.Sprintf("in each file's markers the first side (<<<<<<<) is %s, the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied (in the index, stage 2 is your branch and stage 3 is %s); resolve the markers in %s, `git -C %s add` each path, then `git -C %s commit --no-edit`; to drop the carry, `git -C %s merge --abort`",
+			g.target, g.target, strings.Join(paths, ", "), root, root, root)
 	case Applied:
 		return fmt.Sprintf("review the moved files, then commit them with `git -C %s commit`", root)
 	}
