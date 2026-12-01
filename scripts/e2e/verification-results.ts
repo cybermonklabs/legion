@@ -427,11 +427,13 @@ async function runDispatch(
     cwd,
     host = "omp",
     token,
+    legionIssue,
   }: {
     readonly stdin?: string;
     readonly cwd?: string;
     readonly host?: "omp" | "claude" | "codex";
     readonly token?: string;
+    readonly legionIssue?: string;
   } = {}
 ): Promise<DispatchRun> {
   const home = mkdtempSync(join(tmpdir(), "verification-results-cli-"));
@@ -446,6 +448,7 @@ async function runDispatch(
         DISPATCH_TOKEN: token ?? agentToken,
         DISPATCH_URL: dispatchUrl,
         HOME: home,
+        LEGION_ISSUE: legionIssue,
         PATH: process.env.PATH ?? "",
       },
       stderr: "pipe",
@@ -889,10 +892,10 @@ The result read back under this check is the one that was recorded.
 async function compareResultsJSON(
   argv: string[],
   wire: unknown,
-  host?: "claude" | "codex"
+  options: NonNullable<Parameters<typeof runDispatch>[1]> = {}
 ): Promise<string | undefined> {
-  const run = await runDispatch(argv, host === undefined ? {} : { host });
-  const label = host ?? "omp";
+  const run = await runDispatch(argv, options);
+  const label = options.host ?? "omp";
   if (run.code !== 0) {
     const firstLine = (run.stderr || run.stdout).split("\n")[0];
     return `${label}: ${commandText(argv)} exited ${run.code}, want 0: ${firstLine}`;
@@ -949,9 +952,14 @@ The full reading remains available when it stands at another commit.
   ) {
     return "the same result reading was not shortened in brief text output";
   }
-  const argv = [...args, "--json", "--brief"];
   const failures = await Promise.all(
-    (["claude", "codex"] as const).map((host) => compareResultsJSON(argv, wire, host))
+    (["claude", "codex"] as const).flatMap((host) => [
+      compareResultsJSON([...args, "--json", "--brief"], wire, { host }),
+      compareResultsJSON(["results", "--at", at, "--json", "--brief"], wire, {
+        host,
+        legionIssue: issue,
+      }),
+    ])
   );
   return failures.filter(Boolean).join("; ") || undefined;
 });

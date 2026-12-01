@@ -743,11 +743,11 @@ function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): st
   );
 }
 
-/** True when the CLI must print one complete JSON document and send its notices to stderr. */
+/** True when the CLI must print one complete JSON document, before or after issue inference. */
 export function printsJson(tool: string, args: Readonly<Record<string, unknown>>): boolean {
   return (
     args["json"] === true &&
-    (tool === "dispatch_issues" || (tool === "dispatch_results" && args["issue"] !== undefined))
+    (tool === "dispatch_issues" || (tool === "dispatch_results" && args["project"] === undefined))
   );
 }
 
