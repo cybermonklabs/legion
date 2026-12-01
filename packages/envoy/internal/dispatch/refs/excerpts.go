@@ -268,32 +268,6 @@ type ExcerptDrift struct {
 	BackedOff bool
 }
 
-// driftedExcerptsQuery lists, in id order, the documents some of whose mentions hold no excerpt
-// version (excerpt_version is null), through the partial index refs_excerpt_drift, which holds
-// exactly those rows: once the reconciliation has caught up, the index is empty and the query reads
-// nothing else. A document whose backoff row names its latest version and is not yet due is left
-// out, so the limit is spent on documents a batch can still record; a row naming an older version
-// is a failure of a version the document has since replaced, and holds nothing back. The
-// exclusion is an anti-join inside the limited distinct, so the plan stays the ordered walk of
-// refs_excerpt_drift that stops after limit documents, whatever the visibility map says; the
-// backoff table holds only failing documents and is read whole once.
-const driftedExcerptsQuery = `
-	select d.from_id,
-	       (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = d.from_id::uuid),
-	       exists (select 1 from reference_excerpt_backoff b where b.artifact_id = d.from_id::uuid)
-	from (
-		select distinct r.from_id from refs r
-		where r.from_kind = 'artifact' and r.excerpt_version is null
-		  and not exists (
-			select 1 from reference_excerpt_backoff b
-			where b.artifact_id = r.from_id::uuid and b.next_attempt_at > now()
-			  and b.version = (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = b.artifact_id)
-		  )
-		order by r.from_id
-		limit $1
-	) d
-	order by d.from_id`
-
 // driftedExcerptsAtQuery lists, in id order, the documents some of whose mentions hold no excerpt
 // version (excerpt_version is null), through the partial index refs_excerpt_drift, which holds
 // exactly those rows: once the reconciliation has caught up, the index is empty and the query reads
@@ -321,41 +295,16 @@ const driftedExcerptsAtQuery = `
 	) d
 	order by d.from_id`
 
-// DriftedExcerpts lists, in id order and at most limit, the documents some of whose mentions are
-// owed an excerpt and that are not waiting out a backoff (DeferExcerpts): every mention indexed
-// before migration 0092, each one rebuild-refs inserts, one a version write could not cut
-// (ClearExcerpts), and one MarkStaleExcerpts found behind. A caller moved to a moment calls
-// DriftedExcerptsAt; this form and its query, driftedExcerptsQuery, go with its last caller.
-func DriftedExcerpts(ctx context.Context, q Queryer, limit int) ([]ExcerptDrift, error) {
-	rows, err := q.Query(ctx, driftedExcerptsQuery, limit)
-	if err != nil {
-		return nil, fmt.Errorf("list drifted reference excerpts: %w", err)
-	}
-	defer rows.Close()
-	drifted := []ExcerptDrift{}
-	for rows.Next() {
-		var document ExcerptDrift
-		if err := rows.Scan(&document.FromID, &document.Version, &document.BackedOff); err != nil {
-			return nil, fmt.Errorf("scan drifted reference excerpt: %w", err)
-		}
-		drifted = append(drifted, document)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list drifted reference excerpts: %w", err)
-	}
-	return drifted, nil
-}
-
 // DriftedExcerptsAt lists, in id order and at most limit, the documents some of whose mentions
 // are owed an excerpt and that are not waiting out a backoff (DeferExcerptsAt): every mention
 // indexed before migration 0092, each one rebuild-refs inserts, one a version write could not cut
 // (ClearExcerpts), and one MarkStaleExcerpts found behind.
 //
-// at is the moment a backoff is judged due by: nil is the database's own now(), which the
-// reference-excerpt reconciliation passes once the docs piece moves it onto this form, the clock DeferExcerptsAt stamps a retry by where it is given no
-// moment, so every next_attempt_at is written and judged on one clock and no process's clock,
-// however far it is off the database's, moves a retry. A test passes a fake's reading, which it
-// also defers with, so a row written base ahead of a moment is due exactly base later.
+// at is the moment a backoff is judged due by: nil, as the reference-excerpt reconciliation passes
+// in production, is the database's own now(), the clock DeferExcerptsAt stamps a retry by where it
+// is given no moment, so every next_attempt_at is written and judged on one clock and no process's
+// clock, however far it is off the database's, moves a retry. A test passes a fake's reading,
+// which it also defers with, so a row written base ahead of a moment is due exactly base later.
 func DriftedExcerptsAt(ctx context.Context, q Queryer, limit int, at *time.Time) ([]ExcerptDrift, error) {
 	rows, err := q.Query(ctx, driftedExcerptsAtQuery, limit, at)
 	if err != nil {
@@ -374,18 +323,6 @@ func DriftedExcerptsAt(ctx context.Context, q Queryer, limit int, at *time.Time)
 		return nil, fmt.Errorf("list drifted reference excerpts: %w", err)
 	}
 	return drifted, nil
-}
-
-// DeferExcerpts records that the reconciliation could not read or record the document fromID at
-// version, so DriftedExcerpts leaves it out until its next attempt: base after its first failure
-// at that version, doubling with each failure after, never more than ceiling, plus up to a fifth
-// again of random jitter so documents that failed together are not retried together. A row of an
-// older version is replaced and counts from one again: the document has a version that has not
-// failed yet. The exponent is held at 30, past which every delay a caller passes is the ceiling,
-// so the doubling never leaves double precision. It is DeferExcerptsAt at the database's now(),
-// which a caller moved to a moment calls; this form goes with its last caller.
-func DeferExcerpts(ctx context.Context, q Execer, fromID string, version int, base, ceiling time.Duration) error {
-	return DeferExcerptsAt(ctx, q, fromID, version, base, ceiling, nil)
 }
 
 // DeferExcerptsAt records that the reconciliation could not read or record the document fromID at
@@ -427,15 +364,16 @@ func ClearExcerptBackoff(ctx context.Context, q Execer, fromID string) error {
 	return nil
 }
 
-// NextExcerptRetry is when the earliest document the reconciliation deferred (DeferExcerpts) and
-// still owes falls due, and the zero time when none does: the one timer the reconciliation holds
-// while it waits for no write. A backoff row of an older version than the document's latest does
-// not count: that document is listed now, and the batch that just ran either took it or was full.
-// It first deletes the rows of documents that owe nothing any more - a later version write cut
-// their excerpts, or the document is gone - which no success of the reconciliation's own would
-// reach; the table holds only documents that failed, so both statements read a few rows. A
-// caller moved to a moment calls NextExcerptRetryAt, which answers the wait from that moment
-// rather than a time; this form goes with its last caller.
+// NextExcerptRetry is when the earliest document the reconciliation deferred (DeferExcerptsAt)
+// and still owes falls due, and the zero time when none does: the one timer the reconciliation
+// holds while it waits for no write. A backoff row of an older version than the document's latest
+// does not count: that document is listed now, and the batch that just ran either took it or was
+// full. It first deletes the rows of documents that owe nothing any more - a later version write
+// cut their excerpts, or the document is gone - which no success of the reconciliation's own would
+// reach; the table holds only documents that failed, so both statements read a few rows. The
+// reconciliation reads it where it stamps and judges every retry on the database's now(), as in
+// production; where it judges by a moment of its own, a test's fake's, it reads NextExcerptRetryAt,
+// which answers the wait from that moment rather than a time.
 func NextExcerptRetry(ctx context.Context, q Queryer) (time.Time, error) {
 	var next *time.Time
 	if err := q.QueryRow(ctx, `
@@ -464,12 +402,11 @@ func NextExcerptRetry(ctx context.Context, q Queryer) (time.Time, error) {
 // NextExcerptRetryAt is how long from at until the earliest document the reconciliation deferred
 // (DeferExcerptsAt) and still owes falls due, and whether one does: the one timer the
 // reconciliation holds while it waits for no write. The wait is measured on the clock the retry
-// was stamped by, at, or the database's now() where at is nil, as the reconciliation will pass it
-// once the docs piece moves it onto this form, so the caller
-// adds it to its own clock and no skew between the two moves the timer; a retry already due is a
-// wait of zero or less. A backoff row of an older version than the document's latest does not
-// count: that document is listed now, and the batch that just ran either took it or was full. It
-// first deletes the rows of documents that owe nothing any more - a later version write cut their
+// was stamped by, at, or the database's now() where at is nil, so the caller adds it to its own
+// clock and no skew between the two moves the timer; a retry already due is a wait of zero or
+// less. A backoff row of an older version than the document's latest does not count: that
+// document is listed now, and the batch that just ran either took it or was full. It first
+// deletes the rows of documents that owe nothing any more - a later version write cut their
 // excerpts, or the document is gone - which no success of the reconciliation's own would reach;
 // the table holds only documents that failed, so both statements read a few rows.
 func NextExcerptRetryAt(ctx context.Context, q Queryer, at *time.Time) (wait time.Duration, owed bool, err error) {
@@ -515,8 +452,7 @@ func ClearExcerpts(b *store.WriteBatch, fromID string) {
 // version, and returns how many it marked. Every version write stores its own mentions' excerpts,
 // so only a version a binary predating migration 0092 wrote leaves one behind, and StoredExcerpts
 // serves that older excerpt until this marks it. No index supports it: it reads every artifact
-// mention holding an excerpt (7,537 rows on the 2026-10-10 production dump, 26 ms), so the
-// reconciliation runs it once per process, in its first pass.
+// mention holding an excerpt, so the reconciliation runs it once per process, in its first pass.
 func MarkStaleExcerpts(ctx context.Context, q Execer) (int64, error) {
 	tag, err := q.Exec(ctx, `
 		update refs r set excerpt_version = null
