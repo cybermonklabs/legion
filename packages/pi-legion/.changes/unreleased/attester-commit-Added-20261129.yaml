@@ -6,8 +6,9 @@ body: |-
   the scorer writes a run's `judge-input.md`, reads the judge's `judgment.json`, and counts a run with no
   judgment as pending, in a new `pending` column of the `score.ts runs` table of every scenario.
   `rig.sh install-omp <dir>` installs the release archive `.omp-pin` names, held to `ARG OMP_SHA256`;
-  an attester-commit batch or run refuses an `SKILL_SCENARIOS_OMP` that is not such an install, and each
-  label's `built-from` names the sha256 of the binary its runs start (`omp-sha256`).
+  an attester-commit batch or run refuses to start with no `SKILL_SCENARIOS_OMP`, which the rig holds to
+  the pinned build as it does for every scenario, and each label's `built-from` names the sha256 of the
+  binary its runs start (`omp-sha256`).
 time: 2026-11-29T00:00:00Z
 custom:
     Issue: INFRA-6538
