@@ -12693,6 +12693,81 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v1/projects/{key}/delivery-rank": {
+      "post": {
+        "description": "Read the delivery rank of up to 2000 issues of this project from one snapshot. Both arrays are required. Each issue key must be valid and occur only once. Within a band, returned keys keep their request order and precede starting keys. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.",
+        "operationId": "postApiV1ProjectsByKeyDeliveryRank",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryRankRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/DeliveryRankDecision"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DeliveryRankUnread"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project"
+      }
+    },
     "/api/v1/projects/{key}/gated-steps": {
       "put": {
         "description": "Publish the design-gate steps the Legion deployment that serves this project gates {steps}: a list of decisions, criteria and spec, in the order it gates them, or [] for a deployment that gates none. The deployment's daemon writes it at every boot; a publish of the list the row already holds changes nothing and appends no event. A body without steps, or one naming anything else, is 400 INVALID_PROJECT, and an unknown project 404 PROJECT_NOT_FOUND. It declares no personal scope: the credential the deployment configured writes it, as it does the issue PATCH.",
@@ -17933,6 +18008,39 @@
         ],
         "type": "object"
       },
+      "BandEntries": {
+        "properties": {
+          "band": {
+            "enum": [
+              "P0",
+              "P1",
+              "P2",
+              "P3",
+              "none",
+              "all"
+            ],
+            "type": "string"
+          },
+          "returned": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "starting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "band",
+          "returned",
+          "starting"
+        ],
+        "type": "object"
+      },
       "BasisLearnedAt": {
         "properties": {
           "at": {
@@ -21842,6 +21950,86 @@
           "opened_to_merge",
           "targets",
           "freshness"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankDecision": {
+        "properties": {
+          "bands": {
+            "items": {
+              "$ref": "#/components/schemas/BandEntries"
+            },
+            "type": "array"
+          },
+          "hidden_inputs": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": "string"
+          },
+          "rank_order": {
+            "enum": [
+              "priority_first",
+              "board_rank_alone"
+            ],
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "read_set": {
+            "$ref": "#/components/schemas/ReadSet"
+          }
+        },
+        "required": [
+          "project",
+          "rank_order",
+          "bands",
+          "read_set",
+          "hidden_inputs",
+          "read_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankRequest": {
+        "properties": {
+          "returned": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "starting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "returned",
+          "starting"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankUnread": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "unread": {
+            "$ref": "#/components/schemas/Unread"
+          }
+        },
+        "required": [
+          "project",
+          "unread",
+          "read_at"
         ],
         "type": "object"
       },
@@ -30090,6 +30278,35 @@
         ],
         "type": "object"
       },
+      "QueryKeyUnknownBody": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "declared": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "error": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "key",
+          "declared"
+        ],
+        "type": "object"
+      },
       "QueuedMessage": {
         "properties": {
           "dedupe_key": {
@@ -30138,6 +30355,29 @@
         },
         "required": [
           "queued"
+        ],
+        "type": "object"
+      },
+      "ReadSet": {
+        "properties": {
+          "issues": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "projects": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "issues",
+          "projects"
         ],
         "type": "object"
       },
@@ -33440,6 +33680,25 @@
         "required": [
           "count",
           "examples"
+        ],
+        "type": "object"
+      },
+      "Unread": {
+        "properties": {
+          "code": {
+            "enum": [
+              "RANK_BOUND",
+              "RANK_INPUT_MISSING"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "reason"
         ],
         "type": "object"
       },

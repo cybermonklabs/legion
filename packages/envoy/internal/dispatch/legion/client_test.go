@@ -1,6 +1,7 @@
 package legion
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -298,6 +299,7 @@ const newFieldsState = `{
     "active": ["INFRA-1", "INFRA-2"],
     "waiting": ["INFRA-3"],
     "trees": ["INFRA-1"],
+    "rank": ` + readAdmissionRank + `,
     "blocked": [{"issue": "INFRA-1", "waitingOn": ["INFRA-2"], "kind": "children"}]
   },
   "issues": {
@@ -333,6 +335,7 @@ func TestAStateWithTheNewAdmissionFieldsParses(t *testing.T) {
 	if int64(bytes) != int64(len(newFieldsState)) {
 		t.Errorf("bytes = %d, want the %d the daemon sent", bytes, len(newFieldsState))
 	}
+	assertAdmissionRankJSON(t, encodeValue(state.Admission.Rank), json.RawMessage(readAdmissionRank))
 	if len(state.Issues) != 2 {
 		t.Fatalf("issues = %v, want both", state.Issues)
 	}

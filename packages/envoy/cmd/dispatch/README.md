@@ -6324,6 +6324,17 @@ Each item below names a path with its method and identity, then its purpose.
   The default belongs to the deployment, so a project-scoped credential is refused it with `403 PROJECT_SCOPE_DEPLOYMENT`, the project this path names included.
   It needs no `person` scope: the credential the deployment configured writes it, and so does a person.
 
+- `/api/v2/projects/{key}/delivery-rank` and `/api/v1/projects/{key}/delivery-rank` (POST; cookie, trusted header, or bearer)
+
+  Read the delivery rank for the exact `returned` and `starting` issue keys from one snapshot.
+  Both arrays are required, and a key can appear only once across them.
+  More than 2,000 keys answers `400 CAP_EXCEEDED`.
+  The answer gives the setting, ordered bands, the visible issues and project sequences read, `hidden_inputs`, and `read_at`.
+  Returned issues keep the caller's order and precede starting issues in their band.
+  An incomplete read answers `200` with `unread` (`RANK_BOUND` or `RANK_INPUT_MISSING`) instead of a partial decision.
+  A project-scoped credential that requests another project gets `403 PROJECT_SCOPE`.
+  The route does not store a decision, append an event, or use `Idempotency-Key`.
+
 - `/api/v1/projects/{key}/legion/daemon` (GET, PUT, DELETE; cookie, trusted header, or bearer)
 
   The Legion daemon this project's state is read from: GET reads it, with the actor that first named it and when it was last written, or `null` when the project names none; PUT names it, `{state_url}`, and, when Dispatch has NATS, has the Legion state intake take a starting point from that daemon by a whole read of its state, at the time [The Legion state intake](#the-legion-state-intake) gives; DELETE stops reading it, what Dispatch already recorded staying.
@@ -6338,6 +6349,13 @@ Each item below names a path with its method and identity, then its purpose.
   Thirteen columns (`queue`, `design`, `planning`, `implementing`, `testing`, `reviewing`, `step`, `accepting`, `retro`, `merging`, `awaiting_children`, `awaiting_person`, `held`), each card naming its issue's key, title, own priority, the priority it resolves to and the issue that priority comes from (`priority`, `resolved_priority`, `priority_from`), phase and when that phase began, the slot it holds, the roles in a turn now, the issues a blocker link holds it on (for a parent in `awaiting_children`, the open children the daemon lists it as blocked on, not blocker links), what it waits on from a person, its tree root and the children of its tree that have not started; and a header with the slots in use, the slot cap, the queue's length and the last read of the daemon with its failure.
   The `step` column holds an issue at a step of a role the Legion deployment defines.
   `404 LEGION_NOT_CONFIGURED` when the project names no daemon, `400 INVALID_PROJECT` for a key that is not a project key, `404 PROJECT_NOT_FOUND` for a project that does not exist.
+
+- `/api/v2/legion/admission-blocks` (GET; cookie, trusted header, or bearer)
+
+  List the projects that name a Legion daemon, by project key, as `{projects: [{project, admission, observed_at}]}`.
+  Each entry holds the newest admission block Dispatch stored and its observation time, or `null` for both where it has no block.
+  If the daemon supplied a `rank`, the block includes it.
+  A project-scoped credential gets `403 PROJECT_SCOPE`.
 
 - `/api/v1/issues/{key}/legion` (GET; cookie, trusted header, or bearer)
 

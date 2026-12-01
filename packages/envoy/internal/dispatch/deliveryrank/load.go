@@ -27,7 +27,7 @@ const (
 
 // Unread is why a complete rank decision could not be read.
 type Unread struct {
-	Code   string `json:"code"`
+	Code   string `json:"code" enum:"RANK_BOUND,RANK_INPUT_MISSING"`
 	Reason string `json:"reason"`
 }
 

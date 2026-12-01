@@ -14,3 +14,5 @@ What Dispatch records of each Legion daemon's own state, so the Legion board and
 It also answers whether Dispatch saw the issue's phase start (`PhaseStartSeen`): whether `legion_observations` holds an older `phase` row of the issue whose value is not the newest one's, read through the index `legion_observations_point`.
 `GetSettings` takes a `RowQueryer`, so the issue's read takes the setting, `ReadIssue` and the rest in one transaction, and its `configured` and its state answer one moment.
 The announcement on `dispatch_legion_state` moves an open `/ws/live` `legion_issue` view of each of the project's issues too, beside the project's `legion` view.
+
+`Admission.Rank` keeps the daemon's delivery rank in both a whole read and an admission state event through `admissionValue`. An older daemon that omits `rank` leaves it absent. `GET /api/v2/legion/admission-blocks` reads each configured project and its current admission block through `ListAdmissionBlocks`, with the observation's timestamp. The read does not contact the daemons and refuses project-scoped credentials.

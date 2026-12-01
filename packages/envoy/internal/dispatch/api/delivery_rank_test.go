@@ -1,0 +1,178 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func TestDeliveryRankRouteOrdersBandsWithoutWriting(t *testing.T) {
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	key := brokerTestProject
+	p1 := rig.issue(t, key, "Earlier starting issue", map[string]any{"priority": 1})
+	p3 := rig.issue(t, key, "Later starting issue", map[string]any{"priority": 3})
+	older := rig.issue(t, key, "Older returned issue", map[string]any{"priority": 3})
+	newer := rig.issue(t, key, "Newer returned issue", map[string]any{"priority": 3})
+	request := deliveryRankRequest{Returned: []string{newer, older}, Starting: []string{p3, p1}}
+	beforeSeq := func() deliveryrank.ReadSet {
+		issues := map[string]int64{}
+		for _, issue := range []string{p1, p3, older, newer} {
+			issues[issue] = int64(issueLastSeq(t, rig.database, issue))
+		}
+		return deliveryrank.ReadSet{Issues: issues, Projects: map[string]int64{key: rankProjectSeq(t, rig.database, key)}}
+	}
+	before := beforeSeq()
+	var eventCount int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events`).Scan(&eventCount); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/projects/" + key + "/delivery-rank"
+			call := rig.caller.presenting(t, http.MethodPost, path, scopedToken, request)
+			call.Header.Set("Idempotency-Key", "rank-"+version)
+			response := rig.serve(call)
+			answer := requireDeliveryRank(t, response, key, deliveryrank.PriorityFirst, []deliveryrank.BandEntries{
+				{Band: "P1", Returned: []string{}, Starting: []string{p1}},
+				{Band: "P3", Returned: []string{newer, older}, Starting: []string{p3}},
+			})
+			if !reflect.DeepEqual(answer.ReadSet, before) || answer.HiddenInputs {
+				t.Fatalf("rank inputs = %+v, hidden = %v, want %+v and no hidden inputs", answer.ReadSet, answer.HiddenInputs, before)
+			}
+		})
+	}
+	if after := beforeSeq(); !reflect.DeepEqual(before, after) {
+		t.Fatalf("sequences changed: before %+v, after %+v", before, after)
+	}
+	var afterEvents, requestKeys int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select (select count(*) from events), (select count(*) from request_keys)`).Scan(&afterEvents, &requestKeys); err != nil {
+		t.Fatal(err)
+	}
+	if afterEvents != eventCount || requestKeys != 0 {
+		t.Fatalf("delivery rank changed the event count from %d to %d or stored request keys (%d)", eventCount, afterEvents, requestKeys)
+	}
+
+	seedExec(t, rig.database, "board rank alone", `update projects set rank_order = 'board_rank_alone' where key = $1`, key)
+	var order []string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select array(select key from issues where key = any($1) order by rank collate "C")`, request.Starting).Scan(&order); err != nil {
+		t.Fatal(err)
+	}
+	requireDeliveryRank(t, rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+key+"/delivery-rank", request), key, deliveryrank.BoardRankAlone,
+		[]deliveryrank.BandEntries{{Band: "all", Returned: request.Returned, Starting: order}})
+}
+
+func TestDeliveryRankRouteUsesButDoesNotExposePrivateInputs(t *testing.T) {
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	key := brokerTestProject
+	path := "/api/v2/projects/" + key + "/delivery-rank"
+	candidate := rig.issue(t, key, "Prerequisite", map[string]any{"priority": 3})
+	lender := rig.issue(t, privateTestProject, "Dependency lending its priority", map[string]any{
+		"priority": 1, "blocked_by": []string{candidate},
+	})
+	// Use distinct sequences so the raw-byte check can distinguish a leak from visible inputs.
+	seedExec(t, rig.database, "lender sequence", `update issues set last_seq = 800001123 where key = $1`, lender)
+	publicProjectSeq := rankProjectSeq(t, rig.database, privateTestProject)
+
+	read := func() *httptest.ResponseRecorder {
+		return rig.send(t, scopedToken, http.MethodPost, path, deliveryRankRequest{Returned: []string{}, Starting: []string{candidate}})
+	}
+	want := []deliveryrank.BandEntries{{Band: "P1", Returned: []string{}, Starting: []string{candidate}}}
+	public := requireDeliveryRank(t, read(), key, deliveryrank.PriorityFirst, want)
+	if public.HiddenInputs || public.ReadSet.Issues[lender] != 800001123 || public.ReadSet.Projects[privateTestProject] != publicProjectSeq {
+		t.Fatalf("public lender was not reported: %+v", public)
+	}
+	rig.makePrivate(t)
+	seedExec(t, rig.database, "private lender project sequence", `update projects set last_seq = 800002123 where key = $1`, privateTestProject)
+	response := read()
+	private := requireDeliveryRank(t, response, key, deliveryrank.PriorityFirst, want)
+	if !private.HiddenInputs || len(private.ReadSet.Projects) != 1 || len(private.ReadSet.Issues) != 1 {
+		t.Fatalf("private lender was not redacted: %+v", private)
+	}
+	for _, hidden := range []string{lender, privateTestProject, "800001123", "800002123"} {
+		if bytes.Contains(response.Body.Bytes(), []byte(hidden)) {
+			t.Errorf("rank answer exposes %q: %s", hidden, response.Body.String())
+		}
+	}
+}
+
+func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	key := brokerTestProject
+	issue := rig.issue(t, key, "A candidate", nil)
+	foreign := rig.issue(t, privateTestProject, "Candidate of another project", nil)
+	tooMany := make([]string, deliveryrank.MaxCandidates+1)
+	for i := range tooMany {
+		tooMany[i] = key + "-" + strconv.Itoa(i+1)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/projects/" + key + "/delivery-rank"
+		for _, test := range []struct {
+			name, body, code string
+		}{
+			{"malformed JSON", `{"returned":[`, "INVALID_JSON"},
+			{"omitted array", `{"returned":[]}`, "INVALID_BODY"},
+			{"null array", `{"returned":[],"starting":null}`, "INVALID_BODY"},
+			{"non-array", `{"returned":{},"starting":[]}`, "INVALID_JSON"},
+			{"bad key", `{"returned":["no key"],"starting":[]}`, "INVALID_BODY"},
+			{"within one part", fmt.Sprintf(`{"returned":[%q,%q],"starting":[]}`, issue, issue), "INVALID_BODY"},
+			{"across parts", fmt.Sprintf(`{"returned":[%q],"starting":[%q]}`, issue, issue), "INVALID_BODY"},
+		} {
+			t.Run(version+"/"+test.name, func(t *testing.T) {
+				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(test.body))
+				request.Header.Set("Content-Type", "application/json")
+				assertRankRouteRefusal(t, rig.serve(withPerson(request, brokerTestPerson)), http.StatusBadRequest, test.code)
+			})
+		}
+		valid := deliveryRankRequest{Returned: []string{issue}, Starting: []string{}}
+		assertRankRouteRefusal(t, rig.serve(brokerRequest(t, http.MethodPost, path, valid, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
+		assertRankRouteRefusal(t, rig.send(t, namingToken, http.MethodPost, path, valid), http.StatusForbidden, "PROJECT_SCOPE")
+		assertRankRouteRefusal(t, rig.asPerson(t, http.MethodPost, "/api/"+version+"/projects/NONE/delivery-rank", valid), http.StatusNotFound, "PROJECT_NOT_FOUND")
+		assertRankRouteRefusal(t, rig.asPerson(t, http.MethodPost, path, deliveryRankRequest{Returned: []string{}, Starting: tooMany}), http.StatusBadRequest, "CAP_EXCEEDED")
+		unread := rig.asPerson(t, http.MethodPost, path, deliveryRankRequest{Returned: []string{foreign}, Starting: []string{issue}})
+		if unread.Code != http.StatusOK {
+			t.Fatalf("foreign candidate: %d %s", unread.Code, unread.Body.String())
+		}
+		out := decodeStrict[deliveryRankUnread](t, unread)
+		if out.Project != key || out.Unread.Code != deliveryrank.RankInputMissing || out.Unread.Reason == "" || out.ReadAt.IsZero() {
+			t.Fatalf("foreign candidate: %s", unread.Body.String())
+		}
+	}
+}
+
+func rankProjectSeq(t *testing.T, db *store.Store, project string) int64 {
+	t.Helper()
+	var seq int64
+	if err := db.Pool.QueryRow(t.Context(), `select last_seq from projects where key = $1`, project).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	return seq
+}
+
+func requireDeliveryRank(t *testing.T, response *httptest.ResponseRecorder, project string, setting deliveryrank.Setting, bands []deliveryrank.BandEntries) deliveryRankDecision {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("rank decision: %d %s", response.Code, response.Body.String())
+	}
+	answer := decodeStrict[deliveryRankDecision](t, response)
+	if answer.Project != project || answer.Setting != setting || answer.ReadAt.IsZero() || !reflect.DeepEqual(answer.Bands, bands) {
+		t.Fatalf("rank answer %s, want project %s, setting %s, bands %+v and snapshot time", response.Body.String(), project, setting, bands)
+	}
+	return answer
+}
+
+func assertRankRouteRefusal(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	var refusal struct{ Code string }
+	if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil || response.Code != status || refusal.Code != code {
+		t.Fatalf("refusal: %d %s, want %d %s", response.Code, response.Body.String(), status, code)
+	}
+}

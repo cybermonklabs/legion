@@ -2,15 +2,15 @@ package deliveryrank
 
 // BandEntries gives the two ordered parts of a non-empty band.
 type BandEntries struct {
-	Band     Band     `json:"band"`
-	Returned []string `json:"returned"`
-	Starting []string `json:"starting"`
+	Band     Band     `json:"band" enum:"P0,P1,P2,P3,none,all"`
+	Returned []string `json:"returned" nullable:"false"`
+	Starting []string `json:"starting" nullable:"false"`
 }
 
 // ReadSet records the sequences read for visible issues and project settings.
 type ReadSet struct {
-	Issues   map[string]int64 `json:"issues"`
-	Projects map[string]int64 `json:"projects"`
+	Issues   map[string]int64 `json:"issues" nullable:"false"`
+	Projects map[string]int64 `json:"projects" nullable:"false"`
 }
 
 // Answer holds the rank decision or an unread result, never both.

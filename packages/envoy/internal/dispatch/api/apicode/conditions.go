@@ -135,7 +135,9 @@ var (
 // The conditions of a request body's members.
 var (
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
-	ValuePastBound = Condition{"value past its bound"}
+	ValuePastBound          = Condition{"value past its bound"}
+	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
+	AdmissionBlocksScoped   = Condition{"admission blocks requested under a project scope"}
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
 	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply
