@@ -1555,7 +1555,7 @@ func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.I
 // the hold's first notice was routed in the tree the root was handed over from, where it reached
 // an architect above the root unless the root's own architect held its role then.
 func HeldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (record.Notice, error) {
-	role, err := heldStepRole(ctx, s, tx, issue, issue.Hold.From)
+	role, err := heldStepRole(ctx, s, tx, issue)
 	return record.Notice{Kind: "held", Role: role, Phase: issue.Hold.From, Reason: string(issue.Hold.Reason)}, err
 }
 

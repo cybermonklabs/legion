@@ -348,8 +348,7 @@ type Issue struct {
 	MembersOwed bool
 	// Running is the issue's running steps (RunningStep), read with the issue from its run's plan
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
-	// PutIssue writes nothing of it, and workflow's moveTask and retryPhase read it again on the
-	// issue each moves.
+	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
 	Running []RunningStep
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release

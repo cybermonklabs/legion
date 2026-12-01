@@ -74,8 +74,6 @@ var runningStepsReaders = map[roleForSite]inventoryReader{
 		"TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"}},
 	{file: "internal/workflow/catch_up.go", fn: "readyStep"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted"}},
-	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}: {calls: 1, tests: []string{
-		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"}},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 1, tests: []string{
 		"TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened"}},
@@ -99,7 +97,7 @@ var runningStepsReaders = map[roleForSite]inventoryReader{
 		"TestEachResumePathReachesEachRunningStep", "TestControllerTickNamesTheSilentIssues"}},
 	{file: "internal/workflow/wake.go", fn: "OpenStepsOf"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestAnArchitectGetsNoBackstop",
-		"TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameTheBasesOpenRole"}},
+		"TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole"}},
 	{file: "internal/workflow/wake.go", fn: "OpenWorkers"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestAnArchitectGetsNoBackstop"}},
 }

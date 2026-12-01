@@ -886,8 +886,8 @@ var (
 
 // RunningSteps is the running steps of issue as a fresh read of it would answer them
 // (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone and with
-// issue's own phase and hold (RunningOf): the read of an issue whose task or hold the caller has
-// just changed (workflow's moveTask and retryPhase), before its write of the issue.
+// issue's own phase and hold (RunningOf): the read of an issue whose task the caller has just
+// changed (workflow's moveTask), before its write of the issue.
 func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error) {
 	rows, planned, err := readStepRows(ctx, tx, runningStepsSQL, "the running steps", issue)
 	if err != nil {

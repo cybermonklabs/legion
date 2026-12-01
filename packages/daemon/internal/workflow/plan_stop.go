@@ -88,15 +88,16 @@ func StoppedStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue recor
 	return stopped.Role, nil
 }
 
-// heldStepRole is the role of the step issue's hold keeps at its phase from: the first of the roles
-// that work issue there (record.WorkingRoles: its running step held there, or the step its stopped
+// heldStepRole is the role of the step that works issue at the phase it works
+// (record.Issue.WorkingPhase: the phase its hold is from while it is held): the first of the roles
+// that work issue there (record.WorkingRoles: its running step there, or the step its stopped
 // task's stop ended), and where no step stands there, the role of that phase (RoleFor). It is the
-// role a held issue's notice names (HeldNotice) and a retry of its hold starts again
-// (retryOrEscalate, retryPhase).
-func heldStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue, from phase.Phase) (claim.Role, error) {
-	roles, err := record.WorkingRoles(ctx, s, tx, issue, from)
+// role a held issue's notice names (HeldNotice) and a retry starts again (retryPhase).
+func heldStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, error) {
+	at := issue.WorkingPhase()
+	roles, err := record.WorkingRoles(ctx, s, tx, issue, at)
 	if err != nil || len(roles) == 0 {
-		return RoleFor(from), err
+		return RoleFor(at), err
 	}
 	return roles[0], nil
 }
