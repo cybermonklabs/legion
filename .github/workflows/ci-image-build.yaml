@@ -59,9 +59,6 @@ concurrency:
   group: ci-image-build-${{ inputs.dockerfile }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-
 permissions:
   contents: read
 
@@ -71,6 +68,15 @@ jobs:
     # The old job allowed 2 minutes outside the build. Use that allowance for checkout,
     # crane setup and the recipe lookup; this job has not been measured separately.
     timeout-minutes: 2
+    # The commit each job checks out: the PR head on a pull request (github.sha would be the
+    # ephemeral merge commit there), the triggering commit on every other event, where no
+    # pull_request payload exists. Each job that checks out names it itself, as worker-image.yaml's
+    # build job does: held at workflow level, CodeQL's actions/cache-poisoning/poisonable-step
+    # query read it as a checkout of a pull request's code in workflow_dispatch's default-branch
+    # context (alerts 406 to 408 on cybermonklabs/legion#6677), which it never is, since a dispatch
+    # carries no pull_request payload and takes github.sha.
+    env:
+      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     outputs:
       publish: ${{ steps.decide.outputs.publish }}
       registry: ${{ steps.row.outputs.registry }}
@@ -132,6 +138,8 @@ jobs:
     # C compilation and a PostgreSQL startup check, plus 2 minutes for the other steps.
     # The pgvector-textsearch budget, including the native arm64 leg, is not yet measured.
     timeout-minutes: 10
+    env:
+      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }} # prepare says why
     permissions:
       contents: read
       packages: write
@@ -203,6 +211,8 @@ jobs:
     runs-on: ubuntu-24.04
     # Provisional: download tiny digest artifacts and write the index and its tag, not layers.
     timeout-minutes: 3
+    env:
+      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }} # prepare says why
     permissions:
       contents: read
       packages: write
