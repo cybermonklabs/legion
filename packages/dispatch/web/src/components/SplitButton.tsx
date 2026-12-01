@@ -74,7 +74,7 @@ const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
 /**
  * One control for what a host does: its action and, on the same button, a chevron that opens
  * every other action of the host in one menu, each with its key. It is a split button: two halves
- * of one shape with a thin light rule between them. The ask card draws it (`ask-body/AskBody.tsx`,
+ * of one shape with a thin light rule between them. The ask card draws it (`ask-body/useAskCardMenu.tsx`,
  * INFRA-3231's R7): its action is Answer, or Ask back while the reader asks a question back.
  * While the action cannot be pressed the control is an outline with the action disabled, in the
  * disabled shade, and the chevron live, since the menu's actions do not wait on an answer; it

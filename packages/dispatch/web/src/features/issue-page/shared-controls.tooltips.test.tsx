@@ -2251,7 +2251,9 @@ const ON_PAGE_FILES = [
   "components/MultiSelect.tsx",
   "components/PeoplePicker.tsx",
   "components/SplitButton.tsx",
+  "features/ask-body/AskAsker.tsx",
   "features/ask-body/AskBody.tsx",
+  "features/ask-body/AskTurnLine.tsx",
   "features/doc/ApprovalChip.tsx",
   // The card's Answer, which the split button draws, and the card's children a press draws. The
   // card's own article draws no words of the page's palette since INFRA-3231's R7 moved the

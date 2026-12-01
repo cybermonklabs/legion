@@ -22,7 +22,7 @@ const NO_LIST: AskHandOnLive = () => {};
  * own components - `ReadingPane` -> `DocumentPane` (which lives in `PaneDocument.tsx`) ->
  * `ProofDocument` -> `AskBlockCard` - which carry no prop of the Inbox's, and threading one
  * through them would leave the next host free to omit it exactly as that path did. The card's
- * hand-on (`useAskHandOn` in `ask-body/AskBody.tsx`) reads the registration from here instead,
+ * hand-on (`useAskHandOn` in `ask-body/useAskCardMenu.tsx`) reads the registration from here instead,
  * so every card under an Inbox has it and no host can be written without it. The same reasoning
  * put the
  * reader's outstanding answer in `outstanding-answers.ts`. `SnoozeControl` and `AssignToMe`

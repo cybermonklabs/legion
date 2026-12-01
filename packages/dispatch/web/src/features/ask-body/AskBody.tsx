@@ -1,43 +1,25 @@
 import { dispatchWritingBox } from "@legion/contracts";
-import { hashKey, type MutationKey, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  type ReactNode,
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type MutationKey, useQuery } from "@tanstack/react-query";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { ArtifactOwner, DeclineAskInput, WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask, AskRewriteAnswer, TextRewrite } from "../../api/types";
-import { CopyButton } from "../../components/CopyButton";
-import { ChevronIcon } from "../../components/DisclosureToggle";
+import type { Ask, AskRewriteAnswer } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
-import { PanelTrigger } from "../../components/PanelTrigger";
-import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { Dot, KindBullet } from "../../components/RowMarks";
-import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import {
   askQuestionProse,
   borderDefault,
-  card,
   cardHoverBorder,
   focusBorder,
   growingField,
   inlineWarningText,
   linkHoverText,
   linkText,
-  menuRule,
-  pageHairBg,
   pageHairBorder,
   pageInkFill,
   pageInkText,
@@ -51,7 +33,6 @@ import {
   primaryButtonBg,
   primaryButtonDisabled,
   primaryButtonEnabledHoverBg,
-  textMutedHoverToSecondary,
   textMutedOnSurface,
   textPrimaryOnSurface,
   textSecondaryOnSurface,
@@ -59,75 +40,42 @@ import {
 import { DraftUploadStatus } from "../artifacts/ArtifactUpload";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
-import { AskRecipients } from "../inbox/AskRecipients";
 import { UnsentBox } from "../inbox/AskThread";
-import {
-  type AskCardActions,
-  askCardLeadKeys,
-  registerAskCard,
-  useAskCardKeys,
-} from "../inbox/ask-card-keys";
 import type { OwnedAsk } from "../inbox/ask-name";
-import { newerRewrite, originalOption, originalWording } from "../inbox/ask-rewrite";
+import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { askUrgency } from "../inbox/ask-urgency";
 import { useBlockQuestion } from "../inbox/block-question";
-import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
-import { AskHandOnLiveContext } from "../inbox/hand-on-live";
-import { askWaitingOnPerson } from "../inbox/list-row";
-import type { AskPress } from "../inbox/outstanding-answers";
-import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { RewriteBadge } from "../inbox/RewriteBadge";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
-import { useAskHandOn } from "../inbox/useAskHandOn";
-import { AgentName, useAgentText } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { appKeymap } from "../shell/keymap";
 import type { DwellRef } from "../shell/useDwell";
-import {
-  type QuoteRef,
-  useFieldTextarea,
-  useQuoteIntake,
-  useQuotePlacement,
-  useQuoteTarget,
-  withQuote,
-} from "../threads/quote-reply";
-import { stepAsideFromSelection } from "../threads/SelectionBar";
+import type { QuoteRef } from "../threads/quote-reply";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote, useKeyedWrite, useLiveRegistration } from "../writes/useKeyedWrite";
+import { stoppedNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
+import { AskAsker } from "./AskAsker";
 import { AskBlockLink } from "./AskBlockLink";
 import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCompletionCard";
 import { AskChoiceRow } from "./AskOptionRow";
-import { AskAgent } from "./ask-agent";
+import { AskTurnLine } from "./AskTurnLine";
 import {
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
   ASK_FORM_WORDS,
-  ASK_HAND_ON_WORDS,
   ASK_LINE_WORDS,
-  ASK_MENU_WORDS,
 } from "./ask-body-words";
-import {
-  type AskPalette,
-  type AskTextRenderer,
-  authored,
-  ownPart,
-  ownWords,
-  type TextMarks,
-} from "./ask-text";
+import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { DeclineControl } from "./DeclineControl";
 import { EarlierApproval } from "./EarlierApproval";
-
-/** One press of Rewrite: the ask it rewrites (`AskPress`), and its question as the write's label
- *  names it (`AskAnswerForm.questionLabel`). */
-interface RewritePress extends AskPress {
-  readonly questionWords: string;
-}
+import { useAnswerQuote } from "./useAnswerQuote";
+import { useAskCardMenu } from "./useAskCardMenu";
+import { useAskCardScope } from "./useAskCardScope";
+import { useAskRewrite } from "./useAskRewrite";
 
 /**
  * Each colour the body's own elements draw inside `NoTooltips`, the new issue page's, by the
@@ -136,9 +84,9 @@ interface RewritePress extends AskPress {
  * page's warning, its waiting orange; the answer box is the page's field, which keeps `main`'s
  * focus rule, the application's one focus indicator; Ask back instead is filled with the ink, as
  * the page's one filled control is, and the other actions are its header control's rule and
- * muted words. The asker's control is the quiet grey a reader acts on, and the popover it opens
- * the page's paper inside its hairline rule, a hairline between its parts. What the body's
- * children draw is theirs: the split button, the options, the earlier approval, the anchor,
+ * muted words. Who asked and its popover (`AskAsker`) and whose turn the ask is (`AskTurnLine`)
+ * draw by the same rule from tables of their own. What the body's other children draw is
+ * theirs: the split button, the options, the earlier approval, the anchor,
  * Decline to answer and the record in the palette the host hands them
  * (`AskBodyProps.palette`), the unsent answer's box (`UnsentBox`) in its own, and the card's
  * frame is the card's own (`inbox/AskCard.tsx`).
@@ -153,15 +101,12 @@ const ON_PAGE = {
   action: `${pageLineBorder} ${pageMutedText}`,
   field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
   filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
-  frame: `${pageHairBorder} ${pagePaperBg}`,
   ink: pageInkText,
   link: pageInkText,
   muted: pageMutedText,
   prose:
     "[&_p]:my-0 [&_p+p]:mt-2 [&_p:not(:first-child)]:text-sm [&_p:not(:first-child)]:leading-6 [&_p:not(:first-child)]:font-normal [&_p:not(:first-child)]:text-page-muted",
   quiet: pageQuietText,
-  quietAct: `${pageQuietText} hover:text-page-muted`,
-  rule: pageHairBg,
   warning: pageStateText.waiting,
 } as const;
 
@@ -358,7 +303,6 @@ export function AskBody({
     formRefusal,
     isApproval,
     mutation,
-    nothingToAskBack,
     otherSelected,
     questionLabel,
     reasonFieldShownBefore,
@@ -443,34 +387,6 @@ export function AskBody({
     [formRef]
   );
   const submitHintId = `${answerFieldId}-hint`;
-  const agentText = useAgentText();
-  // The asker as its name's tooltip: a block ask the server indexed with no pending author has
-  // an empty label and reads as "asked". A session's tooltip also carries its full id, since
-  // the innermost title is the one a browser shows, and an untitled session's name is the short
-  // form `session:<8>…` that sessions started in the same minute share.
-  const sessionAuthor = displayedAsk.author.kind === "session" ? displayedAsk.author : undefined;
-  const askerTitle =
-    displayedAsk.author.id === ""
-      ? ASK_LINE_WORDS.asked
-      : sessionAuthor === undefined
-        ? agentText.label(displayedAsk.author)
-        : `${agentText.label(sessionAuthor)} · ${sessionAuthor.id}`;
-  // The asker's name, cut with its tooltip where one is drawn, and never cut to nothing: beside
-  // the words the first line's end leaves it little room. In a narrow body, where that end stands
-  // under the words and the name shares its line with the time (`firstLineEnd`), it wraps onto a
-  // second line before it is cut, so a name two lines hold stays whole. Inside `NoTooltips`,
-  // where no tooltip gives back what an ellipsis cut, it is a value that breaks anywhere instead.
-  const askerName = (name: ReactNode) =>
-    tooltips ? (
-      <TruncatedText
-        className="min-w-8 @max-[32rem]/ask-body:line-clamp-2 @max-[32rem]/ask-body:whitespace-normal @max-[32rem]/ask-body:[overflow-wrap:anywhere]"
-        title={askerTitle}
-      >
-        {name}
-      </TruncatedText>
-    ) : (
-      <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
-    );
   const urgency = askUrgency(displayedAsk.urgency);
   // The urgency word a caller asked for stands beside the kind, where no card's coloured edge
   // keeps it: for an ask so urgent it carries one.
@@ -479,245 +395,50 @@ export function AskBody({
       ? ASK_LINE_WORDS.urgency[urgency]
       : undefined;
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
-  const queryClient = useQueryClient();
   const viewer = useQuery(whoAmIQuery()).data?.login;
   // The root while the body draws an ask to answer: the element the card's actions are kept by
   // (`registerAskCard`), inside the card around it where one stands, which its keys act in.
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  // The split button, under which Hand this question to… opens its picker.
-  const actionsRef = useRef<HTMLDivElement>(null);
   // The asker's chevron opens a popover: the session's handles and whom the answer reaches.
   const [askerOpen, setAskerOpen] = useState(false);
-  // The card's other actions, behind the split button's chevron and on the card's keys: Rewrite,
-  // Ask back, Hand this question to, Decline to answer and Define (INFRA-3231's R7).
-  const [menuOpen, setMenuOpen] = useState(false);
-  // Define reads the words selected when the menu opened: the menu's own focus may draw the
-  // selection as inactive, and a press on an item must still find it.
-  const [menuSelection, setMenuSelection] = useState<SelectedWords | null>(null);
-  const [handOnOpen, setHandOnOpen] = useState(false);
-  const [declineOpen, setDeclineOpen] = useState(false);
-  const [askingBack, setAskingBack] = useState(false);
-  const [showingOriginal, setShowingOriginal] = useState(false);
-  const [definition, setDefinition] = useState<SelectedWords | null>(null);
-  // The hand-on write of an open ask, which the menu's Hand this question to… makes: the list
-  // drawing the body holds the ask while that write is live (pending or failed), through the
-  // context it provides (`hand-on-live.ts`), since the optimistic `waiting_on_person` takes the
-  // row out of the Inbox's own list as the write starts. A body drawn where no list can drop it
-  // registers with nobody.
-  const handOn = useAskHandOn(displayedAsk);
-  const onHandOnLive = useContext(AskHandOnLiveContext);
-  useLiveRegistration(handOn.liveAskId, onHandOnLive);
-  // The reader's Rewrite: the route answers at once with the rewrite running, and the body then
-  // follows the ask's own read, which the rewrite's quiet events (`ask.rewriting`, `ask.edited`,
-  // `ask.rewrite_failed`) refresh on the live socket. The badge says how a refused press went,
-  // so the write is inline. Each press carries the ask it rewrites (`AskPress`), as an answer's
-  // does (`useAskAnswerForm`): what its landing reads again is that ask's, whichever ask a host
-  // draws this body for by then.
-  const rewriting = useKeyedWrite({
-    inline: true,
-    label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
-    method: "POST",
-    write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds),
-    onSettled: (_answer, _error, press) => {
-      invalidateOwnerReads(queryClient, press.ask);
-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-    },
+  // The reader's Rewrite, the rewrite the body shows, and which wording it shows.
+  const rewriting = useAskRewrite({
+    ask: displayedAsk,
+    inBlock,
+    isApproval,
+    questionLabel,
+    rewrite,
+    root,
   });
-  // The press's state is the body's only while the press is of the ask on screen: a host draws
-  // one card for one ask after another, and a rewrite of the ask drawn before is that ask's.
-  const rewriteOfShown = rewriting.variables?.ask.id === displayedAsk.id;
-  const rewritePending = rewriteOfShown && rewriting.isPending;
-  // The rewrite the body shows: the newer of what the press landed with - Dispatch's answer, or a
-  // failed press at the instant it was sent - and what the ask's read carries, since the read is
-  // refreshed behind the answer or by a live event.
-  const pressRewrite: TextRewrite | undefined = !rewriteOfShown
-    ? undefined
-    : rewriting.isError
-      ? {
-          at: new Date(rewriting.submittedAt).toISOString(),
-          by: "person",
-          original: { body: displayedAsk.question },
-          reason: rewriting.error.message,
-          state: "failed",
-        }
-      : (rewriting.data?.rewrite ?? undefined);
-  const shownRewrite = newerRewrite(pressRewrite, displayedAsk.rewrite);
-  const rewriteRunning = rewritePending || shownRewrite?.state === "rewriting";
-  const original = originalWording(shownRewrite, showingOriginal);
+  const { original } = rewriting;
   // A decision block's question as its document holds it, with the marks the ask's own plain
   // question leaves out; the body draws it wherever it is not the block itself.
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
-  // In a decision block the agent's wording stands in place of the document's text: the block's
-  // frame is marked while it does, and its content hole hides (`styles.css`). The mark is on the
-  // frame, outside the editor's content, so the editor reads nothing of it.
-  const showsOriginalInBlock = inBlock && original !== undefined;
-  useLayoutEffect(() => {
-    const frameElement = root?.closest('[data-proof-block-type="ask"]');
-    if (!showsOriginalInBlock || frameElement == null) return undefined;
-    frameElement.setAttribute("data-ask-original", "");
-    return () => frameElement.removeAttribute("data-ask-original");
-  }, [root, showsOriginalInBlock]);
-  const isOpen = displayedAsk.state === "open";
-  const declinable = isOpen && displayedAsk.kind === "question";
-  const startRewrite = () => {
-    if (!isOpen || isApproval || rewriteRunning) return;
-    setShowingOriginal(false);
-    rewriting.mutate({ ask: displayedAsk, questionWords: questionLabel() });
-  };
-  const startAskBack = () => {
-    setQuestionChoice(false);
-    setAskingBack(true);
-  };
-  const stopAskingBack = () => {
-    if (!askingBack) return false;
-    setAskingBack(false);
-    return true;
-  };
-  useEffect(() => {
-    if (askingBack) answerFieldRef.current?.textarea()?.focus();
-  }, [askingBack]);
-  useEffect(() => {
-    if (clarification.isSuccess) setAskingBack(false);
-  }, [clarification.isSuccess]);
-  // Whether the action sends a question back, read as the form's held values are (`held` in
-  // `useAskAnswerForm`): while the form refuses, as the press found it, recorded while rendering
-  // in the first render that refuses. A question back that lands turns the action back into
-  // Answer, which stays refused rather than `disabled` until the form stops refusing.
-  const [heldAskingBack, setHeldAskingBack] = useState<boolean | null>(null);
-  const pressAskedBack = refusedWhileOut ? (heldAskingBack ?? askingBack) : null;
-  if (pressAskedBack !== heldAskingBack) setHeldAskingBack(pressAskedBack);
-  const sendsQuestionBack = pressAskedBack ?? askingBack;
-  /** The words the reader selected in the body's question or options, outside any field. */
-  const selectionInCard = () => {
-    const active = document.activeElement;
-    if (
-      (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) &&
-      active.type !== "radio" &&
-      active.type !== "checkbox"
-    ) {
-      return null;
-    }
-    return selectedWordsIn(root);
-  };
-  const openDefine = (picked: SelectedWords | null) => {
-    if (picked === null) return false;
-    setDefinition(picked);
-    // The answer beside the words is the one thing drawn over them.
-    stepAsideFromSelection();
-    return true;
-  };
-  // Quote reply (`threads/quote-reply.ts`): the selected words go into the answer box, and the
-  // cursor waits on the empty line under them once the box holds them (`useQuotePlacement`).
-  // The button that sends the answer comes into view with the box, where the page has room.
-  const placeQuote = useQuotePlacement(useFieldTextarea(answerFieldRef), answerText, () =>
-    actionsRef.current?.scrollIntoView({ block: "nearest" })
-  );
-  const quoteIntoAnswer = (blocks: readonly string[]) => {
-    const quoted = withQuote(answerText, blocks);
-    if (quoted === null) return;
-    setQuestionChoice(false);
-    setAnswerText(quoted.text);
-    placeQuote(quoted);
-  };
-  // The body that holds an answer box - an open question's, and an answered one's while the
-  // reader changes the answer - quotes into that box, from the question and the options, but not
-  // while its answer or question back is out; a decision block's body, like every other text
-  // inside a document, offers no Quote reply. Define is the question's and the options' alone.
-  const takesAnswer = answerTakesQuote(form, frame);
-  const rootRef = useMemo(() => ({ current: root }), [root]);
-  useQuoteTarget(
-    rootRef,
-    takesAnswer ? { define: () => openDefine(selectionInCard()), quote: quoteIntoAnswer } : null
-  );
-  // A quote of a text the caller draws around the body - a reply in its thread - is handed to the
-  // answer box by name: at once where it is mounted, or as it mounts.
-  const answerQuoteName = quote === undefined ? undefined : hashKey(quote.answer);
-  useQuoteIntake(answerQuoteName, (blocks) => {
-    if (takesAnswer) quoteIntoAnswer(blocks);
+  // The split button, and the card's other actions behind its chevron and on the card's keys:
+  // Rewrite, Ask back, Hand this question to, Decline to answer and Define.
+  const menu = useAskCardMenu({
+    answerFieldRef,
+    assignee: ask.issue?.assignee ?? null,
+    form,
+    formRef,
+    marks,
+    rewriting,
+    root,
+    submitHintId,
+    uploading,
   });
-  const changeMenuOpen = (open: boolean) => {
-    if (open) setMenuSelection(selectionInCard());
-    setMenuOpen(open);
-  };
-  // Registered again on every commit, so the keys always reach this render's state. While the
-  // reader changes a recorded answer the body takes Define, `w` and the save alone.
-  useLayoutEffect(() => {
-    if (root === null || (!isOpen && !changing)) return undefined;
-    const actions: AskCardActions = {
-      askBack: isOpen ? startAskBack : undefined,
-      decline: declinable ? () => setDeclineOpen(true) : undefined,
-      define: () => openDefine(selectionInCard()),
-      handOn: isOpen ? () => setHandOnOpen(true) : undefined,
-      hasSelection: () => selectionInCard() !== null,
-      rewrite: isApproval || !isOpen ? undefined : startRewrite,
-      // An answer sent before a pasted picture lands would go without it, so the card's key
-      // waits for the upload, as Answer and the answer box's own modified Enter do.
-      send: () => {
-        if (!uploading) formRef.current?.requestSubmit();
-      },
-      stopAskingBack,
-      toggleOriginal:
-        shownRewrite?.state === "rewritten"
-          ? () => setShowingOriginal((shown) => !shown)
-          : undefined,
-    };
-    return registerAskCard(root, actions);
+  // Quote reply into the answer box: of the question and the options, and of the texts the
+  // caller draws around the body (`AskBodyProps.quote`).
+  useAnswerQuote({
+    actionsRef: menu.actionsRef,
+    answerFieldRef,
+    define: menu.define,
+    form,
+    name: quote?.answer,
+    root,
+    takesAnswer: answerTakesQuote(form, frame),
   });
-  // The card in hand is the one holding the focus: its keys act while it does, under the `ask`
-  // scope it pushes above the page's, read from the focus itself as well as the record of it,
-  // since a focused control the card stops drawing leaves without a blur. The card is the
-  // `AskCard` around the body where one stands, whose thread and copy handles are the card's
-  // too, else the body itself (Dashboard's). The record is the scope's release, kept in a ref and
-  // pushed by the card's own focus events: the focus entering or leaving the card changes nothing
-  // it draws, so it renders nothing.
-  const askScope = useRef<(() => void) | null>(null);
-  const keyRoot = root?.closest<HTMLElement>("[data-ask-card]") ?? root;
-  useEffect(() => {
-    if (keyRoot === null) return undefined;
-    const enter = () => {
-      askScope.current ??= appKeymap.pushScope("ask");
-    };
-    const leave = (event: FocusEvent) => {
-      if (event.relatedTarget instanceof Node && keyRoot.contains(event.relatedTarget)) return;
-      askScope.current?.();
-      askScope.current = null;
-    };
-    keyRoot.addEventListener("focusin", enter);
-    keyRoot.addEventListener("focusout", leave);
-    return () => {
-      keyRoot.removeEventListener("focusin", enter);
-      keyRoot.removeEventListener("focusout", leave);
-      askScope.current?.();
-      askScope.current = null;
-    };
-  }, [keyRoot]);
-  const cardInHand = () =>
-    askScope.current !== null && keyRoot?.contains(document.activeElement) === true
-      ? keyRoot
-      : null;
-  useAskCardKeys(cardInHand, askCardLeadKeys(cardInHand));
-  // Whose turn it is, named only where it is not the reader's own (R7): an agent's, or that of
-  // a person the reader's question waits on who is not the reader, and "Handing on…" while a
-  // hand-on is out. Who last handed the question on, and when, stands beside it: the stored
-  // pair, which a hand-on back to the issue's assignee writes too.
-  const waitingOnPerson = askWaitingOnPerson(displayedAsk) ?? "";
-  const turnLabel: ReactNode =
-    turnHolder === null ? null : handOn.pending ? (
-      ASK_HAND_ON_WORDS.handing_on
-    ) : turnHolder !== "you" ? (
-      <>
-        {`${ASK_LINE_WORDS.waiting_on} `}
-        <AskAgent actor={turnHolder} agentNames={agentNames} inline marks={marks} />
-      </>
-    ) : waitingOnPerson === "" || waitingOnPerson === viewer ? null : (
-      <>
-        {`${ASK_LINE_WORDS.waiting_on} `}
-        {authored(marks, waitingOnPerson)}
-      </>
-    );
-  const handedOnBy = isOpen ? (displayedAsk.asked_of_by ?? "") : "";
-  const handedOnAt = displayedAsk.asked_of_at ?? "";
-  const handedOn = handedOnBy !== "" && handedOnAt !== "" && !handOn.pending;
+  const keyRoot = useAskCardScope(root, menu.actions);
 
   // Inside `NoTooltips` the actions are the page's (`ON_PAGE`): filled with the ink, or its
   // header control's rule and muted words.
@@ -739,7 +460,7 @@ export function AskBody({
           Answer stays on the screen. */}
       <MentionField
         askAnswer={true}
-        askingBack={askingBack}
+        askingBack={menu.askingBack}
         body={answerText}
         className={`font-normal ${growingField}`}
         disabled={disabledWhileOut}
@@ -768,9 +489,9 @@ export function AskBody({
         }
         onKeyDown={(event) => {
           // Escape takes a box asking back to answering again (the card's `stop-asking-back`).
-          if (event.key === "Escape" && askingBack) {
+          if (event.key === "Escape" && menu.askingBack) {
             event.preventDefault();
-            stopAskingBack();
+            menu.stopAskingBack();
             return;
           }
           submitOnModifiedEnter(event, { disabled: uploading || refusing });
@@ -783,7 +504,7 @@ export function AskBody({
               }
         }
         pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
-        placeholder={askingBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
+        placeholder={menu.askingBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
         project={askDocumentProject(ask, displayedAsk, owner)}
         readOnly={holdsFocus && refusing}
         rows={2}
@@ -792,59 +513,6 @@ export function AskBody({
       <DraftUploadStatus upload={upload} />
     </>
   );
-  // The menu in the shortcut help's order: what the reader does with the question, the way out
-  // of it, and last Define, which acts on words they select. An approval request is not
-  // rewritten and cannot be declined.
-  const menuGroups: SplitButtonItem[][] = !isOpen
-    ? []
-    : [
-        [
-          ...(isApproval
-            ? []
-            : [
-                {
-                  hotkey: "r",
-                  id: "rewrite",
-                  label: ASK_MENU_WORDS.rewrite,
-                  refused: rewriteRunning ? ASK_MENU_WORDS.rewrite_refused : undefined,
-                  run: startRewrite,
-                },
-              ]),
-          askingBack
-            ? {
-                hotkey: "Esc",
-                id: "ask-back",
-                label: ASK_MENU_WORDS.answer_instead,
-                run: stopAskingBack,
-              }
-            : { hotkey: "b", id: "ask-back", label: ASK_MENU_WORDS.ask_back, run: startAskBack },
-          {
-            hotkey: "a",
-            id: "hand-on",
-            label: ASK_MENU_WORDS.hand_on,
-            run: () => setHandOnOpen(true),
-          },
-        ],
-        declinable
-          ? [
-              {
-                hotkey: "n",
-                id: "decline",
-                label: ASK_MENU_WORDS.decline,
-                run: () => setDeclineOpen(true),
-              },
-            ]
-          : [],
-        [
-          {
-            hotkey: "d",
-            id: "define",
-            label: ASK_MENU_WORDS.define,
-            refused: menuSelection === null ? ASK_MENU_WORDS.define_refused : undefined,
-            run: () => openDefine(menuSelection),
-          },
-        ],
-      ];
   // A change of a recorded answer is saved with Save answer alone, as on the Answers page: a
   // Rewrite of an answered ask is refused, and the card's other actions are an open ask's. An
   // open ask's action is the split button's, Answer, or Ask back while the reader asks a
@@ -864,31 +532,7 @@ export function AskBody({
       {mutation.isPending ? ASK_FORM_WORDS.saving : ASK_FORM_WORDS.save_answer}
     </button>
   ) : (
-    <div className="inline-flex" ref={actionsRef} {...marks?.pageChrome}>
-      <SplitButton
-        action={
-          askingBack
-            ? clarification.isPending
-              ? ASK_FORM_WORDS.sending
-              : ASK_FORM_WORDS.ask_back
-            : mutation.isPending
-              ? ASK_FORM_WORDS.answering
-              : ASK_FORM_WORDS.answer
-        }
-        actionDescribedBy={submitHint === undefined ? undefined : submitHintId}
-        // While nothing can be sent - no pick, no text to ask back, an upload out - the action
-        // is `disabled` alone, on both sides of `NoTooltips`; while the body refuses, that is
-        // read from the form as the refusal found it (`held`).
-        actionRefused={
-          (sendsQuestionBack ? nothingToAskBack : cannotAnswer) || disabledWhileOut || uploading
-        }
-        actionRefusedHoldingFocus={refusedWhileOut}
-        actionTitle={submitHint}
-        groups={menuGroups}
-        menuOpen={menuOpen}
-        onMenuOpenChange={changeMenuOpen}
-      />
-    </div>
+    menu.splitButton
   );
   const submitHintNode =
     submitHint === undefined ? null : (
@@ -997,83 +641,16 @@ export function AskBody({
     );
   }
 
-  // Who asked: a control that opens the asker's popover (the session's copy handles and every
-  // session the answer reaches), which keeps the asker's name; a session's live link sits beside
-  // it, outside the control. `whitespace-pre` keeps the space before an attribution suffix,
-  // which a flex item would drop; inside `NoTooltips` `whitespace-pre-wrap` keeps it too, and
-  // lets the name wrap. A block ask the server indexed with no author says "asked" alone.
-  const askerButton = (name: ReactNode) => (
-    <PanelTrigger
-      label={
-        <>
-          {askerName(name)}
-          <ChevronIcon expanded={askerOpen} />
-        </>
-      }
+  // Who asked, and the popover its control opens (`AskAsker`), which the body keeps open or shut.
+  const asker = (
+    <AskAsker
+      agentNames={agentNames}
+      ask={displayedAsk}
+      marks={marks}
       onOpenChange={setAskerOpen}
       open={askerOpen}
-      panelClassName={`z-50 flex w-80 flex-col gap-3 rounded-lg border p-3 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
-      // Inside `NoTooltips` the popover is named by the asker's name as the body draws it, so a
-      // session nothing names is An agent there too; its id is the copy's own name.
-      panelLabel={tooltips ? askerTitle : agentText.author(displayedAsk.author)}
-      triggerClassName={`flex min-w-0 items-center gap-1 ${tooltips ? textMutedHoverToSecondary : ON_PAGE.quietAct}`}
-    >
-      {() => askerPanel}
-    </PanelTrigger>
-  );
-  const asker =
-    displayedAsk.author.id === "" ? (
-      askerName(ownWords(marks, ASK_LINE_WORDS.asked))
-    ) : agentNames === "live" ? (
-      <AgentName
-        actor={displayedAsk.author}
-        className={`flex min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
-        control={askerButton}
-        kind="control"
-      />
-    ) : (
-      askerButton(<AskAgent actor={displayedAsk.author} agentNames={agentNames} marks={marks} />)
-    );
-  // The copy handles' values: the title the session stamped, as the clipboard has always had it.
-  const sessionTitle = sessionAuthor?.origin?.session_title?.trim();
-  const tmuxTarget = sessionAuthor?.origin?.tmux;
-  // What a reader wants perhaps once a week, one click away behind the asker's chevron: the
-  // session's own handles - its ID, its title, its tmux target - and every session a person's
-  // answer and replies reach, each of which the reader can take off the ask.
-  const askerPanel = (
-    <>
-      {sessionAuthor === undefined ? null : (
-        <div
-          className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
-        >
-          <CopyButton value={sessionAuthor.id} what={ASK_CARD_WORDS.copy_id_what}>
-            {ASK_CARD_WORDS.copy_id}
-          </CopyButton>
-          {sessionTitle === undefined || sessionTitle === "" ? null : (
-            <CopyButton value={sessionTitle} what={ASK_CARD_WORDS.copy_title_what}>
-              {ASK_CARD_WORDS.copy_title}
-            </CopyButton>
-          )}
-          {tmuxTarget === undefined ? null : (
-            <CopyButton value={tmuxTarget} what={ASK_CARD_WORDS.copy_tmux_what}>
-              {tmuxTarget}
-            </CopyButton>
-          )}
-        </div>
-      )}
-      {sessionAuthor === undefined ? null : (
-        <div aria-hidden="true" className={`h-px ${tooltips ? menuRule : ON_PAGE.rule}`} />
-      )}
-      <AskRecipients
-        askId={displayedAsk.id}
-        claimant={threadQuery.data?.claimant ?? null}
-        followers={threadQuery.data?.followers ?? []}
-        owner={displayedAsk}
-        route={threadQuery.data?.route ?? null}
-        routeHolder={threadQuery.data?.route_holder ?? null}
-        routeStatus={threadQuery.data?.route_status ?? null}
-      />
-    </>
+      thread={threadQuery.data}
+    />
   );
   // What stands at the right end of the first line: an approval request's mark and the urgency
   // word a caller asked for beside the kind, the kind in its colour (the new page's tag,
@@ -1097,10 +674,10 @@ export function AskBody({
   // and a time, so a body of 32rem still leaves the words a column of some 270 px. Who asked and
   // when are one part, narrow and wide: the time never opens a line of its own. Outside
   // `NoTooltips` the time is held whole and the asker's name gives up the width the time needs
-  // (`askerName` says how); inside, the time is a value that breaks anywhere as the name does,
-  // and the part's one flex line keeps the two together. Each word of the body's on it, and each
-  // dot between two parts, carries the mark of the body's words on its own element
-  // (`AskBodyProps.marks`); the line itself carries none.
+  // (`askerName` in `AskAsker.tsx` says how); inside, the time is a value that breaks anywhere
+  // as the name does, and the part's one flex line keeps the two together. Each word of the
+  // body's on it, and each dot between two parts, carries the mark of the body's words on its own
+  // element (`AskBodyProps.marks`); the line itself carries none.
   const dot = ownPart(marks, <Dot />);
   const askedBy = (
     <span className="flex min-w-0 items-center gap-x-1.5">
@@ -1109,16 +686,7 @@ export function AskBody({
       <Timestamp at={displayedAsk.created_at} className={tooltips ? "shrink-0" : undefined} />
     </span>
   );
-  const badge = isApproval ? null : (
-    <RewriteBadge
-      onRetry={isOpen ? startRewrite : undefined}
-      onToggle={() => setShowingOriginal((shown) => !shown)}
-      rewrite={shownRewrite}
-      running={rewritePending}
-      showingOriginal={original !== undefined}
-      toggleKey="w"
-    />
-  );
+  const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
   const inHeader = inBlock && provenanceSlot !== undefined;
   const firstLineEnd = inHeader ? (
     provenanceSlot === null ? null : (
@@ -1235,45 +803,16 @@ export function AskBody({
           palette={palette}
         />
       )}
-      {/* Whose turn it is where it is not the reader's own, and who last handed the question on,
-          the one part of the ask's provenance a reader acts on, on its own line under the
-          question. An agent's name is what gives up width; a person's name and the hand-on stay
-          whole, and read as one phrase: "Waiting on bruno, handed on by dana 20 minutes ago". */}
-      {turnLabel === null && !handedOn ? null : (
-        <p
-          className={`mt-1.5 flex min-w-0 items-center gap-x-1.5 text-xs ${tooltips ? `whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
-        >
-          {turnLabel === null ? null : (
-            <span
-              className={`${tooltips ? (turnHolder === "you" ? "shrink-0" : "min-w-0 truncate") : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
-              data-testid={`turn-${displayedAsk.id}`}
-              {...marks?.pageChrome}
-            >
-              {turnLabel}
-              {handedOn ? "," : null}
-            </span>
-          )}
-          {handedOn ? (
-            <span
-              className={tooltips ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"}
-              data-ask-handed-on=""
-              {...marks?.pageChrome}
-            >
-              {`${ASK_HAND_ON_WORDS.handed_on_by} `}
-              {authored(marks, handedOnBy)} <Timestamp at={handedOnAt} />
-            </span>
-          ) : null}
-        </p>
-      )}
-      {handOn.failed ? (
-        <div className="mt-1.5" {...marks?.authorText}>
-          <QueryError
-            message={handOn.error ?? ASK_HAND_ON_WORDS.failed}
-            onRetry={handOn.retry}
-            retrying={handOn.pending}
-          />
-        </div>
-      ) : null}
+      {/* Whose turn it is where it is not the reader's own, and who last handed the question on
+          (`AskTurnLine`). */}
+      <AskTurnLine
+        agentNames={agentNames}
+        ask={displayedAsk}
+        handOn={menu.handOn}
+        marks={marks}
+        turnHolder={turnHolder}
+        viewer={viewer}
+      />
       {askChanged ? (
         <p
           className={`mt-3 text-sm font-medium ${tooltips ? inlineWarningText : ON_PAGE.warning}`}
@@ -1291,7 +830,7 @@ export function AskBody({
         onSubmit={(event) => {
           if (refusing) {
             event.preventDefault();
-          } else if (askingBack) {
+          } else if (menu.askingBack) {
             event.preventDefault();
             sendClarification();
           } else {
@@ -1374,37 +913,18 @@ export function AskBody({
       </form>
       {/* The person's way out of a question they will not answer, which the menu and `n` open.
           An approval request has none: it is answered with Approve or Request changes. */}
-      {declinable ? (
+      {displayedAsk.state === "open" && displayedAsk.kind === "question" ? (
         <DeclineControl
           ask={displayedAsk}
           decline={decline}
           marks={marks}
           onDeclined={onAnswered}
-          onOpenChange={setDeclineOpen}
-          open={declineOpen}
+          onOpenChange={menu.setDeclineOpen}
+          open={menu.declineOpen}
           palette={palette}
         />
       ) : null}
-      {handOnOpen ? (
-        <PeoplePicker
-          anchorRef={actionsRef}
-          assignee={ask.issue?.assignee ?? null}
-          label={ASK_HAND_ON_WORDS.hand_to}
-          onClose={() => setHandOnOpen(false)}
-          onPick={handOn.submit}
-          waitingOn={waitingOnPerson}
-        />
-      ) : null}
-      {definition === null ? null : (
-        <DefinePopover
-          column={definition.column}
-          onClose={() => setDefinition(null)}
-          place={{ ask_id: displayedAsk.id }}
-          rect={definition.rect}
-          retryKey="d"
-          words={definition.words}
-        />
-      )}
+      {menu.overlays}
     </>
   );
 

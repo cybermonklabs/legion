@@ -202,7 +202,7 @@ type Confirming =
 
 /**
  * Every session the server routes this ask's answer and replies to, under a `Reaches N` heading,
- * in the popover the asker's chevron opens on the card (`ask-body/AskBody.tsx`), so the list is
+ * in the popover the asker's chevron opens on the card (`ask-body/AskAsker.tsx`), so the list is
  * one click away and takes no line of the card itself: the
  * ask's followers (every session that wrote to the ask, minus any that unfollowed); then the
  * session holding the issue's claim, under `via claim`, and the session the issue's route reaches,

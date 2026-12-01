@@ -43,7 +43,7 @@ const ON_PAGE = {
  * everyone who has signed in (`usersQuery`, read when the picker opens and kept for the session),
  * with `assignee` first, and the person `waitingOn` names ticked. Typing narrows the list; Enter
  * picks the first person left. The ask card's **Hand this question to…** opens it under its
- * split button (`ask-body/AskBody.tsx`, INFRA-3231's R7), with the assignee of the ask's own
+ * split button (`ask-body/useAskCardMenu.tsx`, INFRA-3231's R7), with the assignee of the ask's own
  * issue first, since handing it back to them is what lets the ask follow its issue again. Inside
  * `NoTooltips` it draws in the page's colours (`ON_PAGE`), and a login, a value, breaks anywhere
  * rather than be cut short, since no tooltip there gives back what an ellipsis cut.
