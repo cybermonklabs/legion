@@ -145,10 +145,11 @@ type recomposedCatchUp struct {
 // disagree with the fields beside it. The notice is a copy, since the row's own payload keeps what
 // the row claimed, which the settling reads and the copy a receipt timeout re-holds is built from
 // (noticeAnswered, over Notice.Published). A copy re-held from a listener's exception report
-// decodes the notice as it was published instead (exceptionNotice), so it carries the decisions as
-// they were told here, narrowed, and the sentence alone or no reason. A row that names no kept
-// decisions is told with its fields as it holds them, and so is every notice that is no catch-up,
-// for which c is nil.
+// decodes the notice as it was published instead (exceptionNotice), so it carries the decisions
+// as they were told here, narrowed, and the sentence as its reason, which exceptionNotice puts
+// back into the key too, so that told gives the sentence again; a catch-up published with no
+// reason stays with none. A row that names no kept decisions is told with its fields as it holds
+// them, and so is every notice that is no catch-up, for which c is nil.
 func (c *recomposedCatchUp) told(notice record.Notice) record.Notice {
 	if c == nil || notice.CatchUp == nil {
 		return notice

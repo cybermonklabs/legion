@@ -72,11 +72,12 @@ function sessionMessage(text: string): string {
 }
 
 // What the text in front of a card holds of tags is found from the run of a tag name's
-// characters ([A-Za-z0-9_]) after each `<` (`HeldTags`, ../hooks/words-in-front.ts), which was
-// kept as a trie with a node for each character of each run: once, four cards and one
-// more through TextInFront took 9.9 s and 891 MB of heap. A run goes down the trie only as far
-// as a block's name shares its characters. The heap is read once more right after the prompt is
-// drawn, with no collection between, so it counts what the draw built.
+// characters ([A-Za-z0-9_]) after each `<` (`HeldTags`, ../hooks/words-in-front.ts). A run goes
+// down the trie of the runs' characters only as far as a block's name shares its characters, so
+// a run of 800,000 characters costs time and heap linear in its length: four cards and one more
+// through TextInFront draw in under a second and grow the heap by under 64 MiB. The heap is read
+// once more right after the prompt is drawn, with no collection between, so it counts what the
+// draw built.
 test("the prompt at unread rows draws a long run of a tag name's characters in time and heap linear in its length", () => {
   const words = `x\n<${"Q".repeat(800_000)}`
   const message = renderInbound(sessionMessage(words), reader).content

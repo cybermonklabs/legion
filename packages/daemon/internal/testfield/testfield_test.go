@@ -58,11 +58,12 @@ func TestOfGivesTheValueOfAFieldAsTheEncoderWroteIt(t *testing.T) {
 func TestFieldsGivesEveryFieldByItsKeyAsOfGivesIt(t *testing.T) {
 	t.Parallel()
 	text := "kind: worker-died\nissue: LEGION-1\nwhy: \"it said \\\"no\\\"\\nand left\"\nempty: \nother: x: y\n" +
-		"steps[2]: \"a b\",c\nissue: LEGION-2\nno colon in this line\n"
+		"steps[2]: \"a b\",c\nissue: LEGION-2\nno colon in this line\n" +
+		"reported[2]{by,note}:\n  tester,\"a: b\"\n  planner,c\nkept[1]:\n  - nested: x\n"
 	want := map[string]string{"kind": "worker-died", "issue": "LEGION-1", "why": "it said \"no\"\nand left", "empty": "",
 		"other": "x: y", "steps[2]": "\"a b\",c"}
 	if got := Fields(text); !maps.Equal(got, want) {
-		t.Errorf("Fields = %q, want %q: each key's first line, a quoted string unquoted, an inline list that opens a quote as written, and no entry for a line with no field", got, want)
+		t.Errorf("Fields = %q, want %q: each key's first line, a quoted string unquoted, an inline list that opens a quote as written, and no entry for a line with no field or a line that begins with a space", got, want)
 	}
 	for key := range want {
 		if _, failed := failureOf(text, key); !failed && Of(t, text, key) != Fields(text)[key] {

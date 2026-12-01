@@ -166,7 +166,31 @@ func Carry(text string, limit int, more bool) Words {
 // (workflow's withTaskTextBlock), and Render draws the blocks of a text together (drawBlocks),
 // since the tag of each is chosen against the lines before them and the words of them all.
 func BlockUnder(tag string, w Words) string {
-	return drawBlock(tag, w)
+	var b strings.Builder
+	b.Grow(len(tag)*2 + len(w.Text) + 64)
+	b.WriteString("<")
+	b.WriteString(tag)
+	if w.By != "" {
+		writeAttribute(&b, "by", w.By)
+	}
+	if !w.At.IsZero() {
+		writeAttribute(&b, "at", formatTime(w.At))
+	}
+	if w.Field != "" {
+		writeAttribute(&b, "field", w.Field)
+	}
+	if w.Rest > 0 {
+		writeAttribute(&b, "rest", strconv.Itoa(w.Rest))
+	}
+	if w.More {
+		writeAttribute(&b, "more", "true")
+	}
+	b.WriteString(">\n")
+	b.WriteString(w.Text)
+	b.WriteString("\n</")
+	b.WriteString(tag)
+	b.WriteString(">")
+	return b.String()
 }
 
 // BlockTag is the tag a block of w named name takes in a text whose other parts are rest, the
@@ -188,7 +212,7 @@ func drawBlocks(before []string, blocks []block) []string {
 	tags := blockTags(before, blocks)
 	drawn := make([]string, len(blocks))
 	for i, b := range blocks {
-		drawn[i] = drawBlock(tags[i], b.words)
+		drawn[i] = BlockUnder(tags[i], b.words)
 	}
 	return drawn
 }
@@ -358,7 +382,7 @@ func joinParts(parts []string, drawn func(part int) bool) string {
 		from := 0
 		for _, d := range found[i] {
 			b.WriteString(part[from:d.start])
-			// The block as drawBlock draws it, its opening tag's attributes as that tag wrote them.
+			// A block as BlockUnder draws it, its opening tag's attributes as that tag wrote them.
 			b.WriteString("<")
 			b.WriteString(tags[0])
 			b.WriteString(d.attributes)
@@ -375,11 +399,11 @@ func joinParts(parts []string, drawn func(part int) bool) string {
 	return b.String()
 }
 
-// drawnOpening is the opening tag of a block as drawBlock draws it, a line of its own: the tag,
+// drawnOpening is the opening tag of a block as BlockUnder draws it, a line of its own: the tag,
 // then each attribute as writeAttribute writes it, whose value holds no double quote and no angle
 // bracket, since writeAttribute escapes all three. It is the TypeScript reader's rule too
-// (OPENING, packages/envoy-client/src/words-block.ts), and testdata/in-front.json holds the two
-// to one output: a line whose value holds a raw <, > or " opens no block for either.
+// (OPENING, packages/envoy-client/src/words-block.ts), and testdata/in-front.json holds the two to
+// one output: a line whose value holds a raw <, > or " opens no block for either.
 var drawnOpening = regexp.MustCompile(`^<([A-Za-z_][A-Za-z0-9_]*(?:-[1-9][0-9]*)?)((?: [a-z]+="[^"<>]*")*)>$`)
 
 // drawnBlock is one block of a drawn text: where its opening line starts and where its closing
@@ -506,35 +530,6 @@ func FirstRecord(text string) (fields int, blocks []Span) {
 		blocks = append(blocks, Span{Start: d.start, End: d.end, Tag: d.tag, Words: d.words})
 	}
 	return at, blocks
-}
-
-// drawBlock draws w under tag.
-func drawBlock(tag string, w Words) string {
-	var b strings.Builder
-	b.Grow(len(tag)*2 + len(w.Text) + 64)
-	b.WriteString("<")
-	b.WriteString(tag)
-	if w.By != "" {
-		writeAttribute(&b, "by", w.By)
-	}
-	if !w.At.IsZero() {
-		writeAttribute(&b, "at", formatTime(w.At))
-	}
-	if w.Field != "" {
-		writeAttribute(&b, "field", w.Field)
-	}
-	if w.Rest > 0 {
-		writeAttribute(&b, "rest", strconv.Itoa(w.Rest))
-	}
-	if w.More {
-		writeAttribute(&b, "more", "true")
-	}
-	b.WriteString(">\n")
-	b.WriteString(w.Text)
-	b.WriteString("\n</")
-	b.WriteString(tag)
-	b.WriteString(">")
-	return b.String()
 }
 
 // Empty says whether w carries nothing at all: no words, no cut and no mark that more follows. It

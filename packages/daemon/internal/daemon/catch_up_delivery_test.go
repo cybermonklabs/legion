@@ -362,6 +362,64 @@ func TestACatchUpRowMainQueuedWithNoRelaunchSentenceIsPublishedWithNoReason(t *t
 	}
 }
 
+// The copy that the listener's report of a failed forward re-holds (exceptionNotice) decodes the
+// catch-up as it was published: the relaunch sentence as its reason alone, and catch_up.relaunch
+// cleared. The copy's own delivery tells that sentence again, once and as the reason alone, and
+// none of the prose of the tree that the row of main's release was queued with, as the row's own
+// delivery did.
+func TestTheCopyOfACatchUpRowMainQueuedWithItsRelaunchSentenceTellsTheSentenceOnce(t *testing.T) {
+	t.Parallel()
+	const sentence = "Your previous process ended because the process died: gone."
+	const prose = "the spec of LEGION-1 stands at version 7"
+	ctx := context.Background()
+	d := newCatchUpDelivery(t)
+	queueMainsCatchUp(t, d, sentence+"\n\n"+prose, sentence)
+	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
+	if err := d.runner.notice(ctx, leased, queued); err != nil {
+		t.Fatalf("deliver main's catch-up: %v", err)
+	}
+	// The lane finishes the row after the run, and the listener reports the failed forward only
+	// after that.
+	d.write(t, "finish main's catch-up", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken)
+	})
+	first := d.publisher.published()
+	if len(first) != 1 {
+		t.Fatalf("the delivery published %d notices, want the one catch-up", len(first))
+	}
+	report := laneReport{"evt-exception", "receipt_timeout", architectTopic(t, "LEGION-1"), "catch-up on LEGION-1", first[0].payload, record.OutboxKey(leased.ID), "ses_stopped"}
+	if err := d.runner.rehold(ctx, report.envelope(t)); err != nil {
+		t.Fatalf("re-hold the published catch-up: %v", err)
+	}
+	held := catchUpRows(t, d.pool, "LEGION-1")
+	if len(held) != 1 {
+		t.Fatalf("%d catch-ups of LEGION-1 in the outbox after the re-hold, want the copy alone", len(held))
+	}
+	copyRow, copied := leaseCatchUpRow(t, d.pool, d.records, "LEGION-1", held[0].ID, d.now)
+	if copied.ResendOf != leased.ID {
+		t.Fatalf("the re-held copy is %+v, want a copy of row %d", copied, leased.ID)
+	}
+	if err := d.runner.notice(ctx, copyRow, copied); err != nil {
+		t.Fatalf("deliver the copy: %v", err)
+	}
+	published := d.publisher.published()
+	if len(published) != 2 {
+		t.Fatalf("the two deliveries published %d notices, want the catch-up and its copy", len(published))
+	}
+	again := published[1].payload.(record.Notice)
+	told, err := json.Marshal(again)
+	if err != nil {
+		t.Fatalf("encode the published copy: %v", err)
+	}
+	if again.Reason != sentence || again.CatchUp.Relaunch != "" || strings.Count(string(told), sentence) != 1 {
+		t.Fatalf("the published copy carries the sentence %d times (reason %q, catch_up.relaunch %q), want once, as the reason alone",
+			strings.Count(string(told), sentence), again.Reason, again.CatchUp.Relaunch)
+	}
+	if strings.Contains(string(told), prose) {
+		t.Fatalf("the published copy carries %q, the prose of the tree the row was queued with, want the fields alone to state the tree", prose)
+	}
+}
+
 // queueMainsCatchUp queues the catch-up of LEGION-1 as main's queueCatchUp wrote it: reason as the
 // payload's reason, relaunch (where there is one) in catch_up.relaunch, no relaunch facts beside
 // it, and no gate or issue, which the delivery states as it reads them. It returns the row.

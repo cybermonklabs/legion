@@ -80,21 +80,21 @@ func TestAnEditOfAReplyWaitsForTheMentionOfACreditNoLongerThanTheBound(t *testin
 	}
 }
 
-// R6 of dispatch://INFRA-3686: the wait of the copy of
-// a reply's edit bound for a session a document credits alone ends at unnamedForwardBound, the
-// bound of the mention's own wait, and past it the edit goes to the session that got, or is owed,
-// the reply's copy by the failed-mention rule, and to no other credit
-// (mentionDeliveries.editCreditCopyOf). The person's reply in B's thread (B live) names C, whose
-// mention failed, and @role:R, whose listener lookup went unanswered, so that attempt names no
-// session; its sender is alive and holds its lane, so the attempt stays pending past the bound
-// (agedUnnamedAttempts). The outbox cannot read R's claim, or reads it as A's: either way A, which
-// the issue's primary document credits, gets the reply by a credit's row alone, should the sender
-// pin the attempt to A and the send fail (creditHeldAsARow), so A's mention of the reply is still
-// unsettled. C gets the reply under its failed mention's key, in this pass where the outbox read
-// R as A's and by a row of C's own key where it could not read R. The person's edit of the reply,
-// as the API writes it (mentions []), is read past the bound: it waits for neither A's row nor
-// A's attempt, and is published in this pass, to C and not to A. A gets the edit from its row
-// should that row later send it the reply (creditRowEdits,
+// R6 of dispatch://INFRA-3686 and the architect's ruling on it: the wait of the copy of a reply's
+// edit bound for a session a document credits alone ends at unnamedForwardBound, the bound of the
+// mention's own wait, and past it the edit goes to the session that got, or is owed, the reply's
+// copy by the failed-mention rule, and to no other credit (mentionDeliveries.editCreditCopyOf).
+// The person's reply in B's thread (B live) names C, whose mention failed, and @role:R, whose
+// listener lookup went unanswered, so that attempt names no session; its sender is alive and
+// holds its lane, so the attempt stays pending past the bound (agedUnnamedAttempts). The outbox
+// cannot read R's claim, or reads it as A's: either way A, which the issue's primary document
+// credits, gets the reply by a credit's row alone, should the sender pin the attempt to A and the
+// send fail (creditHeldAsARow), so A's mention of the reply is still unsettled. C gets the reply
+// under its failed mention's key, in this pass where the outbox read R as A's and by a row of C's
+// own key where it could not read R. The person's edit of the reply, as the API writes it
+// (mentions []), is read past the bound: it waits for neither A's row nor A's attempt, and is
+// published in this pass, to C and not to A. A gets the edit from its row should that row later
+// send it the reply (creditRowEdits,
 // TestAnEditOfAReplyWhoseLateRoleMentionOfACreditFailsReachesIt).
 func TestAnEditPastTheBoundGoesToTheCreditThatGotTheReplyWithoutWaitingForAnotherCreditsMention(t *testing.T) {
 	for _, tc := range []struct {

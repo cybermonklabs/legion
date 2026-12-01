@@ -32,15 +32,17 @@ func Of(t testing.TB, text, key string) string {
 }
 
 // Fields is every field of text by its key, for a test that compares the fields of a text as a
-// whole or reads one that may be absent (the map gives "" for it): each line `key: value`, cut at
-// its first `: `, with the first line of a key standing for it and its value as Of gives it. A
-// value that opens a quote and is no quoted string as a whole, as an inline list whose first item
-// is quoted is, stays as the encoder wrote it.
+// whole or reads one that may be absent (the map gives "" for it): each line `key: value` that
+// does not begin with a space, cut at its first `: `, with the first line of a key standing for it
+// and its value as Of gives it. A line that begins with a space is a row of a table or a field
+// nested in the line above it, not a field of the text, so it gives no key. A value that opens a
+// quote and is no quoted string as a whole, as an inline list whose first item is quoted is,
+// stays as the encoder wrote it.
 func Fields(text string) map[string]string {
 	fields := map[string]string{}
 	for line := range strings.SplitSeq(text, "\n") {
 		key, value, ok := strings.Cut(line, ": ")
-		if _, seen := fields[key]; !ok || seen {
+		if _, seen := fields[key]; !ok || seen || strings.HasPrefix(line, " ") {
 			continue
 		}
 		if unquoted, err := unquote(value); err == nil {

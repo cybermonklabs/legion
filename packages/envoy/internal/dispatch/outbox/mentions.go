@@ -484,19 +484,19 @@ func (d mentionDeliveries) resolvedAlonePastItsLease(sessionID string) bool {
 // is held, and a row waits for that attempt, so no such wait ends by itself. The edit follows its
 // reply, so the same bound ends its wait: past the bound the edit goes to the session that got, or
 // is owed, the comment's copy by the failed-mention rule, and to no other credit. Past it the edit
-// is decided by what the attempts say then. A session whose mention failed is kept, the row's copy of the
-// comment possibly coming after the edit. A session the comment names by an attempt of its own
-// still owed is kept, the comment reaching it by that mention or by its row: should the mention
-// land, the session holds the edit beside it, one copy more than the rule gives, and should it
-// fail, the edit can reach the session before the row's copy of the comment. A session that only
-// an attempt naming no session yet may name - one this read could name no holder for, or one it
-// resolved to that session (resolvedAlonePastItsLease) - gets the comment by a credit's row
-// alone, should the sender pin the attempt to it and the send fail (creditHeldAsARow), and is
-// left out of the edit's own list. Its edit then rides on that row instead: the settle that
-// publishes the row sends it every edit the outbox published before then, right after the
-// comment's copy, so it never keeps the comment's first words, and a row that settles with
-// nothing sent sends it neither (decideFallbackCopy, creditRowEdits). The ruling is that the
-// edit follows the comment for whoever gets it, and that no wait of the edit's holds anything.
+// is decided by what the attempts say then. A session whose mention failed is kept, the row's copy
+// of the comment possibly coming after the edit. A session the comment names by an attempt of its
+// own still owed is kept, the comment reaching it by that mention or by its row: should the
+// mention land, the session holds the edit beside it, one copy more than the rule gives, and
+// should it fail, the edit can reach the session before the row's copy of the comment. A session
+// that only an attempt naming no session yet may name - one this read could name no holder for, or
+// one it resolved to that session (resolvedAlonePastItsLease) - gets the comment by a credit's row
+// alone, should the sender pin the attempt to it and the send fail (creditHeldAsARow), and is left
+// out of the edit's own list. Its edit then rides on that row instead: the settle that publishes
+// the row sends it every edit the outbox published before then, right after the comment's copy, so
+// it never keeps the comment's first words, and a row that settles with nothing sent sends it
+// neither (decideFallbackCopy, creditRowEdits). The ruling is that the edit follows the comment
+// for whoever gets it, and that no wait of the edit's holds anything.
 //
 // A copy that waits holds nothing of the issue: it is no destination of the edit's list and the
 // edit owes it nothing (destinations.waitForCredits), so no later event of the owner waits behind

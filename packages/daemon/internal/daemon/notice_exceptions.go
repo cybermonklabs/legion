@@ -525,6 +525,13 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 	if entry, onList := texts.Lookup(kind); !onList || entry.Form != texts.Notice {
 		return reportedNotice{}, false
 	}
+	// A catch-up is published with a reason only as its relaunch sentence, and with the key that
+	// held the sentence cleared (recomposedCatchUp.told). The copy queued from it takes the
+	// sentence back into the key, which is where its own delivery reads the sentence from; a
+	// catch-up published with no reason has none to take back.
+	if catchUp := notice.CatchUp; catchUp != nil && catchUp.Relaunch == "" {
+		catchUp.Relaunch = notice.Reason
+	}
 	return reportedNotice{issue: issue, notice: notice, row: row, architect: claim.Token(token)}, true
 }
 

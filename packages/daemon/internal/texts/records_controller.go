@@ -227,8 +227,8 @@ type UpdateWaiting struct {
 // dispatch://INFRA-2560's R5 has the notice tell the controller to read the tree and decide, and
 // main's notice says it ("Read the tree and decide what it needs. You can ask a role what it waits
 // on. You can park the tree."), and names no move of an issue back a phase: no operation of the
-// controller's `legion` tool makes that move. R8 of
-// dispatch://INFRA-3686 keeps that step as fields: the read in First, the decision in Decide.
+// controller's `legion` tool makes that move. R8 of dispatch://INFRA-3686 keeps that step as
+// fields: the read in First, the decision in Decide.
 type TreeStalledRecord struct {
 	NoticeHead
 	QuietFor string       `json:"quiet_for"`

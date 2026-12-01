@@ -71,8 +71,7 @@ type replyOrderCase struct {
 // pinned to C and the Retry to A, and once with both pinned to A. A pin that comes after the
 // failure pins nothing: the first attempt then failed with no holder, as in
 // TestARetriedRoleMentionPinnedToACreditThatFailsStillReachesIt. The Retry is one event, as there:
-// it opens an attempt pinned to the session the role
-// re-resolves to, and that send fails.
+// it opens an attempt pinned to the session the role re-resolves to, and that send fails.
 func TestEveryOrderOfAReplysEventsLeavesACopyExactlyWhereR6Says(t *testing.T) {
 	for _, c := range append(replyOrderNamedCases(), replyOrderGeneratedCases()...) {
 		t.Run(c.name, func(t *testing.T) { runReplyOrder(t, c) })

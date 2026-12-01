@@ -58,11 +58,8 @@ func (r goldenRendering) at(minutes int) time.Time {
 // random is the source of label's values in this rendering: the same values at every run.
 func (r goldenRendering) random(label string) *rand.Rand {
 	h := fnv.New64a()
-	// A hash's Write never fails (hash.Hash), so an error here is the standard library breaking
-	// its contract, which no sample is worth drawing after.
-	if _, err := fmt.Fprintf(h, "%d/%s", r.n, label); err != nil {
-		panic(fmt.Sprintf("hash the label %q of rendering %d: %v", label, r.n, err))
-	}
+	// A hash's Write never fails (hash.Hash), so the write has no error to check.
+	_, _ = fmt.Fprintf(h, "%d/%s", r.n, label)
 	seed := h.Sum64()
 	return rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
 }
