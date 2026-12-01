@@ -1411,7 +1411,7 @@ type plan struct {
 	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
 	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
 	// tree closes.
-	phaseHolds           func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error)
+	phaseHolds           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
