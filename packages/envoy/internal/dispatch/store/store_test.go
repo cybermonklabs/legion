@@ -1216,7 +1216,9 @@ func execOnAdmin(admin url.URL, statement string) error {
 const storeTestParallelism = 8
 
 // TestMain sets the package's default -parallel, runs its tests, then drops every template
-// openMigratedTestStore built.
+// openMigratedTestStore built. A drop that fails fails the run, with a line that starts with
+// `TestMain check failed: `, which keeps a merge group's retry (.github/scripts/go-test.sh) from
+// rerunning a failed test alone.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
@@ -1228,13 +1230,18 @@ func TestMain(m *testing.M) {
 	if len(made) > 0 {
 		if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 			admin.Path = "/postgres"
+			dropFailed := false
 			for _, name := range made {
 				if err := execOnAdmin(*admin, "drop database if exists "+name+" with (force)"); err != nil {
 					fmt.Fprintf(os.Stderr, "drop template database %s: %v\n", name, err)
+					dropFailed = true
 					if code == 0 {
 						code = 1
 					}
 				}
+			}
+			if dropFailed {
+				fmt.Fprintln(os.Stderr, "TestMain check failed: a template database's drop failed")
 			}
 		}
 	}
