@@ -5321,7 +5321,7 @@
     },
     "/api/v2/asks/{id}/state": {
       "put": {
-        "description": "Move an ask to a state, its body by state. state: answered answers it, which needs the person scope, and the approve scope for an approval request: expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 ASK_REVISION_REQUIRED, one the ask has moved past 409 ASK_EDITED), and a change of the current answer by the person who gave it names that answer's at in expected_answer_at (another person's change is 403 NOT_ANSWERER, one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). state: resolved or retracted closes it without an answer, for any caller, a bearer naming its session in actor. state: declined declines it, which needs the person scope: the reason stands beside the words Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. A block ask's block records the state too. A body equal to the ask's present state and fields, from the caller who set them, answers 200 and writes nothing; any other first answer to an answered ask, and a resolve, a retraction or a decline of one, is 409 ASK_ANSWERED, and a resolved ask 409 ASK_RESOLVED. An approve-only token (the secrets broker's proxy for a person's approvals) may send state answered of an approval request and no other declared state: its answer of any other ask, a saved answer under an Idempotency-Key and a repeat of the person's own answer included, and each other state this route declares (resolved, retracted, declined) are 403 APPROVE_ONLY_TOKEN. Answers the ask as GET /api/v2/asks/{id} reads it; an Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule; 400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. On an issue Legion runs, a retraction or a resolution of a block ask whose block, or a copy of it, is in its spec or Verification document, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
+        "description": "Move an ask to a state, its body by state. state: answered answers it, which needs the person scope, and the approve scope for an approval request: expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 ASK_REVISION_REQUIRED, one the ask has moved past 409 ASK_EDITED), and a change of the current answer by the person who gave it names that answer's at in expected_answer_at (another person's change is 403 NOT_ANSWERER, one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). The answer's ask.answered event also reaches each agent and role its text names, recorded on the event as named_targets: a reference inside code names nobody, a named person is not told, and nothing the text names refuses the answer; an approve-only token's answer names nobody. state: resolved or retracted closes it without an answer, for any caller, a bearer naming its session in actor. state: declined declines it, which needs the person scope: the reason stands beside the words Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. A block ask's block records the state too. A body equal to the ask's present state and fields, from the caller who set them, answers 200 and writes nothing; any other first answer to an answered ask, and a resolve, a retraction or a decline of one, is 409 ASK_ANSWERED, and a resolved ask 409 ASK_RESOLVED. An approve-only token (the secrets broker's proxy for a person's approvals) may send state answered of an approval request and no other declared state: its answer of any other ask, a saved answer under an Idempotency-Key and a repeat of the person's own answer included, and each other state this route declares (resolved, retracted, declined) are 403 APPROVE_ONLY_TOKEN. Answers the ask as GET /api/v2/asks/{id} reads it; an Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule; 400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. On an issue Legion runs, a retraction or a resolution of a block ask whose block, or a copy of it, is in its spec or Verification document, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
         "operationId": "putApiV2AsksByIdState",
         "parameters": [
           {
@@ -11036,7 +11036,7 @@
     },
     "/api/v2/issues/{key}/checks": {
       "get": {
-        "description": "The checks of the issue's Verification document in document order, each with its attributes, serves (the references of the statements its block's serves attribute names, each as the block writes it, in the block's order; absent where the block names none), its text - a link's text, never its target, and each dispatch:// address as written - the version its words last changed in and their digest, and results, the results recorded against it from any issue, newest first by when the recording transaction began. Each check carries compared_with, the commits and branches its results are compared with: for a before_merge check the pull request heads Dispatch holds for the check's issue, merged true on a merged pull request's final head: the open and merged pull requests attributed to the issue, and those its external links name (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) in a repository it does not resolve to, a linked one's head carrying that repository as repo (owner/name); for an after_merge check, merge_commit where Dispatch holds the work's merge on that branch, for the branch the issue's newest merged pull request merged into and the repository's default branch unless Dispatch knows the work has not reached it (with no merged pull request in that repository, its default branch alone; where Dispatch cannot tell which merged last, the merged ones' branches and the default branch); for a default_branch check the repository's default branch; a repository in which the issue links a merged pull request adds its own such branches after them, each carrying repo. Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), read_failed (a read Dispatch makes did not answer) or not_merged (an after_merge check whose issue Dispatch holds no merge of, in its own repository or through a linked pull request). Each check carries pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A before_merge check compared with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull request of the issue, or with none open the final head of the newest merged one, the one that merged last; its state from the results at its own commit alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check stands only where one stands at each subject; where Dispatch cannot tell which merged pull request merged last, it names no subject and answers unknown for read_failed. Each result carries commit_stands (at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked repository is decided by that repository: a before_merge one by the pull request heads compared with, and an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged linked pull request merged into, then its default branch unless Dispatch knows the work has not reached it). A basis in a linked repository carries it as repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can tell it from the issue's own repository, which carries none. Each result also carries check_words_moved, and retracted where a retraction stands against it, which makes it no evidence. A check CI proves carries ci, read from that check run at the head of each open pull request of the issue, each in that pull request's own repository, or with none open at the final head of the newest merged one: ci is the read of the open pull request of the highest number, each subject carries the read at its own head, and a result is derived from the run at each head on every read, standing at the head it was read at. at=\u003ccommit\u003e compares the checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY otherwise). limit 1 to 200 (default 50) and offset; an issue with no Verification document answers no checks. A caller that sent Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, links and references kept, and each result's observed_tree, the tree its observed text is shown as. 404 ISSUE_NOT_FOUND. At a cut the route reads the checks of the Verification document's newest version at the cut, with the results and the retractions recorded by then, paged by limit and offset as now. It reads nothing from GitHub and writes nothing, so it leaves out what each check is compared with and whether a pass of it stands, where each result's commit stands, and what CI said of a check CI proves, and it derives no result from CI. An issue made after the cut is 404 ISSUE_NOT_FOUND. At a cut a query that names at is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/compared_with, /items/*/compared_nothing, /items/*/pass_stands, /items/*/ci, /items/*/results/*/commit_stands, /items/*/results/*/currency, /items/*/results/*/not_counted, /items/*/version, /items/*/sha256, /items/*/results/*/check_words_moved. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+        "description": "The checks of the issue's Verification document in document order, each with its attributes, serves (the references of the statements its block's serves attribute names, each as the block writes it, in the block's order; absent where the block names none), its text - a link's text, never its target, and each dispatch:// address as written - the version its words last changed in and their digest, and results, the results recorded against it from any issue, newest first by when the recording transaction began. Each check carries compared_with, the commits and branches its results are compared with: for a before_merge check the pull request heads Dispatch holds for the check's issue, merged true on a merged pull request's final head: the open and merged pull requests attributed to the issue, and those its external links name (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) in a repository it does not resolve to, a linked one's head carrying that repository as repo (owner/name); for an after_merge check, merge_commit where Dispatch holds the work's merge on that branch, for the branch the issue's newest merged pull request merged into and the repository's default branch unless Dispatch knows the work has not reached it (with no merged pull request in that repository, its default branch alone; where Dispatch cannot tell which merged last, the merged ones' branches and the default branch); for a default_branch check the repository's default branch; a repository in which the issue links a merged pull request adds its own such branches after them, each carrying repo. Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), read_failed (a read Dispatch makes did not answer) or not_merged (an after_merge check whose issue Dispatch holds no merge of, in its own repository or through a linked pull request). Each check carries pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A before_merge check compared with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull request of the issue, or with none open the final head of the newest merged one, the one that merged last; its state from the results at its own commit alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check stands only where one stands at each subject; where Dispatch cannot tell which merged pull request merged last, it names no subject and answers unknown for read_failed. Each result carries commit_stands (at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked repository is decided by that repository: a before_merge one by the pull request heads compared with, and an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged linked pull request merged into, then its default branch unless Dispatch knows the work has not reached it). A basis in a linked repository carries it as repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can tell it from the issue's own repository, which carries none. Each result also carries check_words_moved, and retracted where a retraction stands against it, which makes it no evidence. A check CI proves carries ci, read from that check run at the head of each open pull request of the issue, each in that pull request's own repository, or with none open at the final head of the newest merged one: ci is the read of the open pull request of the highest number, each subject carries the read at its own head, and a result is derived from the run at each head on every read, standing at the head it was read at. at=\u003ccommit\u003e compares the checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY otherwise), and a check CI proves then carries as ci the read at the head that commit is, or where it is none of them no_result for the case not_derived_at, whose commit is that commit and whose detail names each head the check is derived at. limit 1 to 200 (default 50) and offset; an issue with no Verification document answers no checks. A caller that sent Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, links and references kept, and each result's observed_tree, the tree its observed text is shown as. 404 ISSUE_NOT_FOUND. At a cut the route reads the checks of the Verification document's newest version at the cut, with the results and the retractions recorded by then, paged by limit and offset as now. It reads nothing from GitHub and writes nothing, so it leaves out what each check is compared with and whether a pass of it stands, where each result's commit stands, and what CI said of a check CI proves, and it derives no result from CI. An issue made after the cut is 404 ISSUE_NOT_FOUND. At a cut a query that names at is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/compared_with, /items/*/compared_nothing, /items/*/pass_stands, /items/*/ci, /items/*/results/*/commit_stands, /items/*/results/*/currency, /items/*/results/*/not_counted, /items/*/version, /items/*/sha256, /items/*/results/*/check_words_moved. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2IssuesByKeyChecks",
         "parameters": [
           {
@@ -39720,25 +39720,13 @@
       "PassCounts": {
         "additionalProperties": false,
         "properties": {
-          "graphql_points": {
-            "type": "integer"
-          },
-          "graphql_queries": {
-            "type": "integer"
-          },
           "heads": {
             "type": "integer"
           },
           "heads_known": {
             "type": "integer"
           },
-          "heads_over_rest": {
-            "type": "integer"
-          },
           "records": {
-            "type": "integer"
-          },
-          "rest_not_modified": {
             "type": "integer"
           },
           "rest_requests": {
@@ -39746,44 +39734,10 @@
           }
         },
         "required": [
-          "graphql_queries",
-          "graphql_points",
           "rest_requests",
-          "rest_not_modified",
-          "heads_over_rest",
           "records",
           "heads",
           "heads_known"
-        ],
-        "type": "object"
-      },
-      "PassCursor": {
-        "additionalProperties": false,
-        "properties": {
-          "counted": {
-            "type": "boolean"
-          },
-          "from": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "number": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "repository": {
-            "type": "string"
-          },
-          "rest": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "repository",
-          "from",
-          "number",
-          "rest",
-          "counted"
         ],
         "type": "object"
       },
@@ -39794,16 +39748,6 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/PassCounts"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "cursor": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PassCursor"
               },
               {
                 "type": "null"
@@ -39838,8 +39782,7 @@
           "started_at",
           "ended_at",
           "state",
-          "counts",
-          "cursor"
+          "counts"
         ],
         "type": "object"
       },
