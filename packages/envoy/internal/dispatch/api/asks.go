@@ -781,7 +781,10 @@ func (document *askDocument) deletedError() error {
 	case !document.found:
 		return errorf(apicode.ArtifactNotFound, "artifact not found")
 	}
-	artifact := model.Artifact{Slug: *document.slug, Name: *document.name}
+	// A block ask's document and an approval request's are documents: no file holds a block, and
+	// an approval request of a file is refused NOT_DOCUMENT. The mark read is the row's own, a
+	// deleted document's, which artifactDeletedError refuses for a row of kind doc alone.
+	artifact := model.Artifact{Slug: *document.slug, Name: *document.name, Kind: "doc"}
 	var err error
 	if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(document.deletedAt, document.deletedBy); err != nil {
 		return fmt.Errorf("decode the actor that deleted the artifact: %w", err)

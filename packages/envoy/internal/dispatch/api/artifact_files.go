@@ -105,6 +105,9 @@ func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifac
 	created := false
 	switch {
 	case err == nil:
+		// A deleted document is refused; a deleted file is not: artifactDeletedError refuses a
+		// row of kind doc alone, and an upload under a deleted file's name is its next version,
+		// which makes the file live again (deleteFileAs).
 		if refusal := artifactDeletedError(artifact); refusal != nil {
 			return "", refusal
 		}

@@ -74,11 +74,12 @@ const oweRemovals = `
 
 // OweRemovals owes, in tx, the removal of the object of each hash in hashes: the removal pass
 // deletes a hash's object once no row of artifact_versions holds the hash. The delete of a file
-// calls it in the transaction that writes its tombstones, for each hash they cleared, so the
-// pass, which waits for that commit on the hash's owed row, reads the tombstones committed; the
-// backfill calls it for a row a delete took since its read, once it has tried to put the row's
-// object, whether or not the store says the Put worked (BackfillRows). A hash a pass already
-// removed is owed again, since the object may have been written back since.
+// owes the hashes its tombstones cleared in the transaction that writes them, queued in its
+// write phase after them (QueueOweRemovals), so the pass, which waits for that commit on the
+// hash's owed row, reads the tombstones committed; the backfill calls it for a row a delete took
+// since its read, once it has tried to put the row's object, whether or not the store says the
+// Put worked (BackfillRows). A hash a pass already removed is owed again, since the object may
+// have been written back since.
 //
 // It takes no hash lock, and takes the owed rows in sha256 order, whatever order hashes is in, so
 // two deletes that owe the same hashes wait for each other in no cycle (LockHash, "Lock order").
@@ -92,6 +93,19 @@ func OweRemovals(ctx context.Context, tx pgx.Tx, hashes []string) error {
 		return fmt.Errorf("owe the removal of %d files' objects: %w", len(hashes), err)
 	}
 	return nil
+}
+
+// QueueOweRemovals is OweRemovals for a transaction that runs in two phases, whose read phase
+// writes nothing: it hands queue the statement OweRemovals sends, with hashes, for the write
+// phase, as KeepForUpload hands its own. The delete of a file or of one version (the api
+// package's deleteFileAs and removeArtifactVersion) queues it on its ledger (queueExec) after its
+// tombstones, so the owed rows are taken after the versions' rows, in sha256 order, as the lock
+// order says (LockHash). It queues nothing for no hash, and calls queue at most once.
+func QueueOweRemovals(hashes []string, queue func(sql string, args ...any) error) error {
+	if len(hashes) == 0 {
+		return nil
+	}
+	return queue(oweRemovals, hashes)
 }
 
 // removalStands reads whether a removal of the hash $1 stands, owed or removed. KeepForUpload

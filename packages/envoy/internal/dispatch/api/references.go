@@ -606,8 +606,10 @@ func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who mod
 	}
 	questions, read, err := refs.QuestionMap(r.Context(), s.deps.Store.Pool, who, document)
 	if err == nil {
+		// The mark the map's statement reads is the document row's own (refs.QuestionDocument),
+		// which no file's row carries: a file's mark is its newest version's.
 		err = artifactDeletedError(model.Artifact{
-			Slug: read.Slug, Name: read.Name, DeletedAt: read.DeletedAt, DeletedBy: read.DeletedBy,
+			Slug: read.Slug, Name: read.Name, Kind: "doc", DeletedAt: read.DeletedAt, DeletedBy: read.DeletedBy,
 		})
 	}
 	if err != nil {
@@ -1323,7 +1325,7 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	authorsByJSON := map[string][]model.Actor{}
 	for rows.Next() {
 		var artifact model.Artifact
-		var createdBy, authors, deletedBy []byte
+		var createdBy, authors, deletedBy, versionDeletedBy []byte
 		var deletedAt *time.Time
 		var version model.Version
 		if err := rows.Scan(
@@ -1348,15 +1350,20 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 			&version.Size,
 			&version.MIME,
 			&version.SHA256,
+			&version.DeletedAt,
+			&versionDeletedBy,
 		); err != nil {
 			return nil, err
+		}
+		var err error
+		if version.DeletedAt, version.DeletedBy, err = model.DeletedPostMark(version.DeletedAt, versionDeletedBy); err != nil {
+			return nil, fmt.Errorf("decode the deleted mark of version %d of %s: %w", version.Number, artifact.ID, err)
 		}
 		current, found := artifacts[artifact.RefKey]
 		if !found {
 			if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 				return nil, fmt.Errorf("decode artifact author: %w", err)
 			}
-			var err error
 			if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 				return nil, fmt.Errorf("decode the deleted mark of document %s: %w", artifact.ID, err)
 			}

@@ -209,11 +209,11 @@ func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted delet
 		}
 		return &status, open, nil
 	}
-	var slug, name string
+	var slug, name, kind string
 	var deletedAt *time.Time
 	var deletedBy []byte
 	if err := refuseMissingArtifact(read(ctx, store.ArtifactOwner(*owner.ArtifactID), unlinkedArtifactRead,
-		[]any{*owner.ArtifactID}, &slug, &name, &deletedAt, &deletedBy)); err != nil {
+		[]any{*owner.ArtifactID}, &slug, &name, &kind, &deletedAt, &deletedBy)); err != nil {
 		return nil, false, err
 	}
 	if deleted == refusesDeleted {
@@ -221,15 +221,23 @@ func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted delet
 		if err != nil {
 			return nil, false, fmt.Errorf("decode deleted mark of artifact %s: %w", *owner.ArtifactID, err)
 		}
-		if refusal := artifactDeletedError(model.Artifact{Slug: slug, Name: name, DeletedAt: at, DeletedBy: by}); refusal != nil {
+		// The mark is the row's own, a deleted document's alone: a project file's is its newest
+		// version's (docs.ArtifactColumnsOf), which this read does not take, and its row never
+		// carries one. So a project document its delete marked is refused here as it always was,
+		// and a deleted project file is not: an upload under its name makes its next version
+		// (storeArtifact), and a write keyed by an ask or a comment that already hangs on it
+		// (an answer, a decline, a reword, a resolution, a reply) is taken, since its delete
+		// changes no record that links to it.
+		if refusal := artifactDeletedError(model.Artifact{Slug: slug, Name: name, Kind: kind, DeletedAt: at, DeletedBy: by}); refusal != nil {
 			return nil, false, refusal
 		}
 	}
 	return nil, true, nil
 }
 
-// unlinkedArtifactRead reads the row and the deleted mark of a document no issue owns.
-const unlinkedArtifactRead = `select slug, name, deleted_at, deleted_by from artifacts where id = $1 and issue_key is null`
+// unlinkedArtifactRead reads the row, the kind and the row's own deleted mark of an artifact no
+// issue owns: a project document's mark, which a project file's row never carries.
+const unlinkedArtifactRead = `select slug, name, kind, deleted_at, deleted_by from artifacts where id = $1 and issue_key is null`
 
 // refuseMissingArtifact is the refusal of unlinkedArtifactRead's answer err: a document that does
 // not exist is ARTIFACT_NOT_FOUND, any other failure err itself.

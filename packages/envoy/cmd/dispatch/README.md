@@ -3334,7 +3334,7 @@ a `references` makes the census size the table it points at, and when this migra
 Today the census still sizes the table a `references` points at, and it holds that table to the limit unless the migration is exempt ("Pre-deploy census" below), which needs the census to admit every statement of the migration.
 Nothing is lost by leaving it out, because every reader joins `artifacts` on `a.kind = 'doc'`, so a row whose document no longer exists cannot surface.
 No trigger deletes a row of it.
-This build deletes no artifact and no version: the delete of a document marks its row and keeps the rest (`DELETE /api/v1/artifacts/{id}`, Routes below).
+This build deletes no row of `artifacts` or of `artifact_versions`: the delete of a document marks its row and keeps the rest, and the delete of a file, or of one version of it, keeps each version's row as a tombstone that holds no bytes, and writes no document's version, so this table has nothing to follow (`DELETE /api/v1/artifacts/{id}` and `DELETE /api/v1/artifacts/{id}/versions/{number}`, Routes below).
 The removal of a document that an earlier build serves deletes the document's row of this table itself, in the removal's own transaction.
 Both statements lock only the table this same migration creates, which no other session can reach before the commit, so the transaction holds nothing of `artifacts` or `artifact_versions` and takes milliseconds.
 Its census answers `0`: the table is new and holds no row, and the migration reads no other table.
@@ -7650,13 +7650,19 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/artifacts/{id}` (DELETE; cookie, trusted header, or bearer)
 
-  Delete a document of an issue or of a project, on an open or a closed issue, written in or not, with an optional body `{actor?}`.
-  Any credential that may write the document's project deletes it: a read-only token is `403 READ_ONLY_TOKEN`, and a token that does not cover a private project is `403 PROJECT_SCOPE`.
+  Delete a document, a file or an image of an issue or of a project, on an open or a closed issue, a document written in or not, with an optional body `{actor?}`.
+  Any credential that may write the artifact's project deletes it: a read-only token is `403 READ_ONLY_TOKEN`, and a token that does not cover a private project is `403 PROJECT_SCOPE`.
   A session names itself in `actor` where its credential proves none, and a person's own credential (a browser cookie, or a personal token) is that person and names nothing.
-  Dispatch keeps every row of the document: its versions, comments, asks, reviews, check results and links.
-  It marks the document deleted with who deleted it and when (`artifacts.deleted_at` and `deleted_by`), answers `204` with no body, and appends `artifact.removed` to the issue's history, or to a project document's own events.
-  A second delete of a deleted document answers `204` and appends nothing.
-  The issue's primary document and a document that plays a role are `409 ARTIFACT_NOT_DELETABLE`, which says which, and a file, an image and a file of an agent's conversation are `400 ARTIFACT_KIND_MISMATCH`.
+  It answers `204` with no body, and appends `artifact.removed` with `{artifact}`, the artifact as it stood, to the issue's history, or to a project artifact's own events.
+  Dispatch keeps every row of a document: its versions, comments, asks, reviews, check results and links.
+  It marks the document deleted with who deleted it and when (`artifacts.deleted_at` and `deleted_by`).
+  A file or an image is deleted with every version, and its delete cannot be undone (`deleteFileAs`).
+  Each live version becomes a tombstone in one transaction: it keeps its row, its number, its size and its type, with who deleted it and when (`artifact_versions.deleted_at` and `deleted_by`), and holds no bytes and no hash.
+  The same transaction owes the removal of each hash those versions held (`artifact_object_removals`), whether or not a process has a file store, and the removal pass deletes the object once no live version holds the hash.
+  The file's own row keeps no mark: a file reads deleted while its newest version is deleted, and an upload under its name makes its next version, live, and the file with it.
+  The delete changes no record that links to the file.
+  A second delete of a deleted document or file answers `204` and appends nothing.
+  The issue's primary document and a document that plays a role are `409 ARTIFACT_NOT_DELETABLE`, which says which, and a file of an agent's conversation is `400 ARTIFACT_AGENT_OWNED`.
   Its `/api/v2` successor is `DELETE /api/v2/artifacts/{id}`, the same delete (`deleteArtifactAs`).
 
   - While the document is deleted, every route keyed by it answers `410 ARTIFACT_DELETED` (Document errors below), but for its events, comments, asks, reviews and references, which answer as for a live document.
@@ -7670,6 +7676,16 @@ Each item below names a path with its method and identity, then its purpose.
     While the release rolls, a process of the build before that publishes such an event from the outbox marks its envelope `quiet: false` and sends it to the ask's followers, since it does not know the mark, and the stored `notify` false still wakes no route, claimant or author; a Legion daemon of the build before reads it as a person's close of an ask it already holds closed.
     The issue's reopen and the ask repair open no `document_deleted` ask.
     The delete marks owed the settlement of each other document that shows a copy of an open block ask of the deleted document, and that settlement opens an ask of its own for the copy.
+
+- `/api/v1/artifacts/{id}/versions/{number}` (DELETE; cookie, trusted header, or bearer)
+
+  Delete one version of a file or an image of an issue or of a project, on an open or a closed issue, while a later version of it is live, with an optional body `{actor?}`.
+  It takes the credentials of the delete of a whole file (`DELETE /api/v1/artifacts/{id}`, above).
+  The version becomes a tombstone as the whole delete's versions do, the removal of its hash is owed, and the other versions do not change.
+  It answers `204` with no body, and appends `artifact.removed` with `{artifact, version}`, the file as it stood and the number of the version, to the issue's history, or to a project file's own events.
+  Its delete cannot be undone, and a second delete of a deleted version answers `204` and appends nothing.
+  The refusals come in this order, after the owner's lock: a file of an agent's conversation is `400 ARTIFACT_AGENT_OWNED`; a document's version, live or deleted, is `409 ARTIFACT_VERSION_DOCUMENT`, decided by the artifact's kind; a `{number}` that is no whole number from 1 to 2147483647 is `400 INVALID_VERSION`; a number the file has no version of is `404 VERSION_NOT_FOUND`; the latest live version is `409 ARTIFACT_VERSION_LATEST`, which says to upload a new version first or to delete the whole file.
+  `DELETE /api/v2/artifacts/{id}/versions/{number}` is the same row (`removeArtifactVersion`).
 
 - `/api/v1/artifacts/{id}/restores` (POST; cookie, trusted header, or bearer)
 
@@ -8571,6 +8587,19 @@ Each item below names a status and code, then its meaning.
   Every route keyed by the document answers it, but for its events, comments, asks, reviews and references, and so does an upload under its name or its slug.
   The body carries `deleted_at` and `deleted_by` beside `code` and `error`, and the message names the document, who deleted it and when, and says that `dispatch artifact-restore` brings it back.
   The answer carries `Cache-Control: no-store`: a browser may keep a `410` that carries no cache header, and would then read a restored document as deleted.
+  A refusal of a deleted file or image, or of a deleted version of one (`DELETE /api/v1/artifacts/{id}` and `DELETE /api/v1/artifacts/{id}/versions/{number}`, Routes above), carries the same body, with `version` beside it where the refusal is of one version.
+  Its message is `<name> was deleted by <actor> at <time>.`, or for a version `Version <N> of <name> was deleted by <actor> at <time>.`, the actor its kind and id and the time RFC 3339 in UTC, and names no way back: the delete of a file or a version cannot be undone.
+
+- `409 ARTIFACT_VERSION_LATEST`
+
+  The delete of one version (`DELETE /api/v1/artifacts/{id}/versions/{number}`, Routes above) named the file's latest live version, which only the delete of the whole file takes, so a file always shows a live latest version or reads as deleted.
+  The message says to upload a new version first, or to delete the whole file.
+  Nothing was written.
+
+- `409 ARTIFACT_VERSION_DOCUMENT`
+
+  The delete of one version named a version of a document, live or deleted, decided by the artifact's kind: a document's versions are its history, and only a file's or an image's version is deleted alone.
+  Nothing was written.
 
 ## Comment errors
 

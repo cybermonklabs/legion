@@ -21,15 +21,42 @@ import (
 // with the document service (Join). They queue writes on the ledger, which Commit sends as one
 // batch in the write phase.
 
-// ArtifactColumns is the canonical artifact column list ScanArtifact reads. role is read through
-// coalesce because model.Artifact carries it as "" when the document plays no role. deleted_at and
-// deleted_by are a deleted document's mark (migration 20261130142332_artifacts_deleted), so every
-// read of an artifact row carries it, and a write that reads the row first sees whether its
-// document is deleted.
-const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, deleted_at, deleted_by`
+// ArtifactColumnsOf is the canonical artifact column list ScanArtifact reads, over the artifacts
+// row the statement names alias: every column is read off that row by its alias, so the list
+// reads alike beside a join, and the deleted mark's read below names the row it is correlated
+// with. A statement that names the table by its own name reads ArtifactColumns. role is read
+// through coalesce because model.Artifact carries it as "" when the document plays no role.
+//
+// The last two columns are the artifact's deleted mark, deleted_at and deleted_by, so every read
+// of an artifact row carries it, and a write that reads the row first sees whether its artifact
+// is deleted. A document's mark is its own row's (migration 20261130142332_artifacts_deleted),
+// which its delete and its restore write. A file's or an image's is its newest version's (the row
+// of artifact_versions with the highest number, read through the unique index on (artifact_id,
+// number); migration 20261201174845_artifact_versions_deleted): a file is deleted when its newest
+// version is, since the delete of one version never takes the latest live one, so the newest
+// version deleted and no version live are the same state, and an upload under its name, from any
+// build, makes it live again with a live newest version. No write sets artifacts.deleted_at on a
+// row that is no document, which the upload of the release before refuses under, so a file's own
+// row never carries a mark this list would read. The case reads the versions only for a row that
+// is no document.
+func ArtifactColumnsOf(alias string) string {
+	mark := func(column string) string {
+		return `case when ` + alias + `.kind = 'doc' then ` + alias + `.` + column +
+			` else (select newest.` + column + ` from artifact_versions newest where newest.artifact_id = ` + alias +
+			`.id order by newest.number desc limit 1) end`
+	}
+	return alias + `.id::text, ` + alias + `.issue_key, ` + alias + `.project_key, ` + alias + `.session_id, ` +
+		alias + `.ref_key, ` + alias + `.slug, ` + alias + `.name, ` + alias + `.kind, ` + alias + `.is_primary, ` +
+		`coalesce(` + alias + `.role, ''), ` + alias + `.created_by, ` + alias + `.created_at, ` +
+		mark("deleted_at") + `, ` + mark("deleted_by")
+}
 
-// ScanArtifact reads ArtifactColumns; extra receives the columns a row carries after them. A
-// session-owned artifact's project is "".
+// ArtifactColumns is ArtifactColumnsOf over a statement that names the artifacts table by its own
+// name, as every reader of one artifact row and every list of them does.
+var ArtifactColumns = ArtifactColumnsOf("artifacts")
+
+// ScanArtifact reads the list ArtifactColumnsOf makes, under any alias; extra receives the columns
+// a row carries after them. A session-owned artifact's project is "".
 func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	var artifact model.Artifact
 	var project *string

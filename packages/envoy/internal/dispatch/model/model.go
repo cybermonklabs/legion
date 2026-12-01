@@ -1681,10 +1681,12 @@ type Artifact struct {
 	Role      string    `json:"role,omitempty"`
 	CreatedBy Actor     `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
-	// DeletedAt and DeletedBy mark a document its delete marked (DELETE /api/v1/artifacts/{id}):
-	// when, and the actor that deleted it. Both are set together and cleared together by its
-	// restore (artifacts_deleted_together), and a live document carries neither, so its JSON is
-	// what it was before documents were deleted.
+	// DeletedAt and DeletedBy mark a deleted artifact (DELETE /api/v1/artifacts/{id}): when, and
+	// the actor that deleted it. A document's are its own row's, set together and cleared together
+	// by its restore (artifacts_deleted_together). A file's or an image's are its newest version's
+	// (Version.DeletedAt, read by docs.ArtifactColumnsOf), set by the delete that took every
+	// version and cleared by the next upload under its name, which adds a live newest version. A
+	// live artifact carries neither, so its JSON is what it was before artifacts were deleted.
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 	Versions  []Version  `json:"versions"`
@@ -2578,6 +2580,14 @@ type Version struct {
 	// carries none here, since a document's token is its live tree's (GET
 	// /api/v1/artifacts/{id}/text, GET /api/v2/artifacts/{id}?include=text).
 	Token *string `json:"token,omitempty"`
+	// DeletedAt and DeletedBy mark a version of a file or an image a delete took (DELETE
+	// /api/v1/artifacts/{id}/versions/{number}, or the delete of the whole file): when, and the
+	// actor that deleted it, set together (artifact_versions_deleted_together). The version keeps
+	// its number, its size and its type, and holds no bytes and no hash, so it carries no SHA256
+	// and no Token. A live version carries neither, so its JSON is what it was before versions
+	// were deleted, and a client of the release before reads it as it did.
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 }
 
 // FileVersionToken is the token of a file's or an image's version whose bytes have the SHA-256

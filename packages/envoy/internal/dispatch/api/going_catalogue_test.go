@@ -31,7 +31,14 @@ import (
 // TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
 // named here or in goingToolRoutes and never silently missing.
 var goingMutatingRoutesWithNoTool = []string{
+	// The delete of an artifact and of one version of a file, which dispatch_artifact_delete
+	// performs. goingToolRoutes gives neither a row on purpose: the tool deletes a file too, whose
+	// delete cannot be undone, and the loop that proposes operations on Dispatch's graph must never
+	// propose that. Keep both here; never give either a row.
+	"DELETE /api/v1/artifacts/{id}",
 	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
+	// The delete of one version, kept here for the reason the delete above is.
+	"DELETE /api/v1/artifacts/{id}/versions/{number}",
 	"DELETE /api/v1/delivery/session-groups/{id}",
 	"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
 	"DELETE /api/v1/me/agent-tokens/{id}",

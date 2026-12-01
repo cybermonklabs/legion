@@ -799,7 +799,7 @@
         "x-auth": "any"
       },
       "delete": {
-        "description": "Delete a document of an issue or of a project {actor?}, on an open or a closed issue, written in or not. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token - is that person and names nothing. Dispatch keeps every row of it - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when; it answers 204 and no body, and appends artifact.removed to the issue's history, or to a project document's own events. The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. A second delete of a deleted document answers 204 and appends nothing. Every read and write of a deleted document then answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, reviews and references, which answer as for a live document; POST /api/v1/artifacts/{id}/restores brings it back, and a restore of a live document answers it and changes nothing. The issue's primary document and a document that plays a role are 409 ARTIFACT_NOT_DELETABLE, saying which; a file, an image and a file of an agent's conversation 400 ARTIFACT_KIND_MISMATCH; a read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
+        "description": "Delete a document, a file or an image of an issue or of a project {actor?}, on an open or a closed issue, a document written in or not. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token - is that person and names nothing. It answers 204 and no body, and appends artifact.removed {artifact} to the issue's history, or to a project artifact's own events. Dispatch keeps every row of a document - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when. The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. Every read and write of a deleted document then answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, reviews and references, which answer as for a live document; POST /api/v1/artifacts/{id}/restores brings it back, and a restore of a live document answers it and changes nothing. A file or an image is deleted with every version, which cannot be undone: each version keeps its row, its number, its size and its type, with who deleted it and when, and holds no bytes and no hash, and the object of each hash is removed from the file store once no live version holds it; every record that links to the file stays as it is, and an upload under its name makes its next version, live. DELETE /api/v1/artifacts/{id}/versions/{number} deletes one earlier version of a file. A second delete of a deleted document or file answers 204 and appends nothing. The issue's primary document and a document that plays a role are 409 ARTIFACT_NOT_DELETABLE, saying which; a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; a read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
         "operationId": "deleteApiV1ArtifactsById",
         "parameters": [
           {
@@ -2787,6 +2787,72 @@
           }
         },
         "x-auth": "any"
+      },
+      "delete": {
+        "description": "Delete one version of a file or an image of an issue or of a project {actor?}, on an open or a closed issue, while a later version of it is live. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token - is that person and names nothing. The version keeps its row, its number, its size and its type, with who deleted it and when, and holds no bytes and no hash; the object of its hash is removed from the file store once no live version holds it, and the other versions do not change. It answers 204 and no body, and appends artifact.removed {artifact, version}, the file and the number of the version, to the issue's history, or to a project file's own events. It cannot be undone. A second delete of a deleted version answers 204 and appends nothing. The latest live version is 409 ARTIFACT_VERSION_LATEST: upload a new version first, or delete the whole file. A document's version, live or deleted, is 409 ARTIFACT_VERSION_DOCUMENT: a document's versions are its history; a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; a {number} that is no whole number from 1 to 2147483647 400 INVALID_VERSION; a number the file has no version of 404 VERSION_NOT_FOUND; a read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
+        "operationId": "deleteApiV1ArtifactsByIdVersionsByNumber",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActorInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project"
       }
     },
     "/api/v1/artifacts/{id}/versions/{number}/reviews": {
@@ -5718,7 +5784,7 @@
     },
     "/api/v1/going/catalogue": {
       "get": {
-        "description": "The catalogue of operations an agent may propose on Dispatch's graph: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_project_update and dispatch_spec_source, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves them out on purpose: a review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), and the loop that proposes operations must never propose any of them. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "The catalogue of operations an agent may propose on Dispatch's graph: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_project_update, dispatch_spec_source and dispatch_artifact_delete, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves them out on purpose: a review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), dispatch_artifact_delete deletes a file, whose delete cannot be undone, and the loop that proposes operations must never propose any of them. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1GoingCatalogue",
         "parameters": [
           {
@@ -16845,6 +16911,13 @@
           "created_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "deleted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deleted_by": {
+            "$ref": "#/components/schemas/Actor"
           },
           "markdown": {
             "type": "string"
@@ -34015,6 +34088,13 @@
           "created_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "deleted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deleted_by": {
+            "$ref": "#/components/schemas/Actor"
           },
           "mime": {
             "type": "string"

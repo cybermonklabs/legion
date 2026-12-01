@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -11,10 +12,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// removeArtifact answers DELETE /api/v1/artifacts/{id}: the delete of a document
+// removeArtifact answers DELETE /api/v1/artifacts/{id}: the delete of a document or of a file
 // (deleteArtifactAs), by the caller correctionActor resolves from the body's actor, a body the
 // request may leave out, which this /api/v1 route reads itself (decodeOptionalJSON).
 func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
@@ -31,11 +33,12 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 	s.deleteArtifactAs(w, r, v2Body[actorInput](r).Actor)
 }
 
-// deleteArtifactAs deletes the document the path's {id} names, a document of an issue, open or
-// closed, or of a project, written in or not, and answers 204 and no body. Dispatch keeps every
-// row of it - its versions, its edits, its comments, asks, reviews, check results and links - and
-// marks the document's own row deleted, with the time and the actor that deleted it
-// (artifacts.deleted_at and deleted_by), so a restore brings the document back whole
+// deleteArtifactAs deletes the artifact the path's {id} names and answers 204 and no body: a
+// document of an issue, open or closed, or of a project, written in or not, or a file or an image
+// of an issue, open or closed, or of a project, whose delete is deleteFileAs'. Dispatch keeps
+// every row of a document - its versions, its edits, its comments, asks, reviews, check results
+// and links - and marks the document's own row deleted, with the time and the actor that deleted
+// it (artifacts.deleted_at and deleted_by), so a restore brings the document back whole
 // (restoreArtifact).
 //
 // The caller is the correction's (correctionActor): the session the credential proves or the body
@@ -52,10 +55,14 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 //
 // The refusals read the row beginDocumentMarkWrite re-read under the owner's lock, before the
 // room's lock, so a delete it refuses waits for no lock a room's batch, a compaction or a snapshot
-// holds: a file, an image and a file of an agent's conversation, which are no document
-// (deletedNotDocumentRefusal), and the issue's primary document and a document that plays a role
-// (documentNotDeletableRefusal). A document already deleted is answered 204 there too, with
-// nothing written and no event appended: the first delete's mark and event stand.
+// holds: a file of an agent's conversation, which names neither an issue nor a project and is
+// never deleted, 400 ARTIFACT_AGENT_OWNED (conversationFileRefusal), and the issue's primary
+// document and a document that plays a role (documentNotDeletableRefusal). A file or an image of
+// an issue or a project goes to its own delete there (deleteFileAs), before any of a document's
+// steps: it takes no room's lock, withdraws no ask, writes no mark on its own row, announces
+// nothing and closes no room, since a file has no room and no block ask. A document already
+// deleted is answered 204 there too, with nothing written and no event appended: the first
+// delete's mark and event stand.
 //
 // Under both locks, and before the mark, the delete withdraws the document's asks: each open block
 // ask and each open approval request of it is resolved document_deleted with an ask.resolved, and
@@ -90,8 +97,12 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	defer tx.Rollback(ctx)
-	if refusal := deletedNotDocumentRefusal(artifact, "deleted"); refusal != nil {
+	if refusal := conversationFileRefusal(artifact); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
+		return
+	}
+	if artifact.Kind != "doc" {
+		s.deleteFileAs(w, r, tx, artifact, actor)
 		return
 	}
 	if refusal := documentNotDeletableRefusal(artifact); refusal != nil {
@@ -150,16 +161,189 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// deleteFileAs is deleteArtifactAs for a file or an image of an issue, open or closed, or of a
+// project: the delete of every live version of it, in tx, the transaction beginDocumentMarkWrite
+// opened under the owner's lock (the issue's for an issue file; the project's upload lock and then
+// the file's own for a project file), the lock every upload of the file takes too, so no version
+// is added while it runs. A file is deleted while its newest version is (docs.ArtifactColumnsOf),
+// so a file already deleted is answered 204 with nothing written and no event appended, as a
+// second delete of a document is: the first delete's tombstones and event stand.
+//
+// Each live version becomes a tombstone in one statement (queueFileTombstones): its bytes and its
+// hash are cleared, and it keeps its number, its size and its type, with the time and the actor
+// of the delete. The file's own row is left as it was: no write sets artifacts.deleted_at on a
+// file, which the upload of the release before refuses under, so an upload under the file's name
+// from any build makes its next version, live, and the file with it. Each distinct hash the
+// tombstones cleared is owed a removal from the file store in the same transaction
+// (files.QueueOweRemovals), whether or not this process has a store: `backfill-files --restore`
+// leaves the objects in the bucket, and an owed removal waits for a process with a store, which
+// alone runs the removal pass (files.RemovalPass). The hashes are read in the read phase, under
+// the owner's lock, which every writer of a version's hash takes too.
+//
+// It runs in two phases as the document's delete does (Docs.Join): the reads first, holding no
+// transaction id, then one batch of the tombstones, the owed removals and the artifact.removed
+// event, and the commit, which publishes the event. The event is appended to the owner
+// ownerForArtifact names - the issue's history for an issue file, the file's own events for a
+// project file, whose row stays - and its payload is {artifact}, the file as it stood before the
+// delete, as a document's delete writes it; its actor and its time are who deleted it and when.
+func (s *server) deleteFileAs(w http.ResponseWriter, r *http.Request, tx pgx.Tx, artifact model.Artifact, actor model.Actor) {
+	ctx := r.Context()
+	if artifact.DeletedAt != nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	rows, err := tx.Query(ctx, `
+		select sha256 from artifact_versions where artifact_id = $1 and deleted_at is null and sha256 is not null
+	`, artifact.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the hashes of the live versions of %s: %w", artifact.ID, err))
+		return
+	}
+	hashes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the hashes of the live versions of %s: %w", artifact.ID, err))
+		return
+	}
+	s.queueFileTombstones(w, r, tx, artifact, actor, 0, hashes, map[string]any{"artifact": artifact})
+}
+
+// removeArtifactVersion answers DELETE /api/v1/artifacts/{id}/versions/{number} and DELETE
+// /api/v2/artifacts/{id}/versions/{number}, one row the decoder reads the body {actor?} of at
+// both: the delete of one version of a file or an image of an issue, open or closed, or of a
+// project, which answers 204 and no body. The caller is the delete's (correctionActor, scopeProject
+// on its row), and so are the owner's lock and the transaction (beginDocumentMarkWrite), under
+// which the file and its version are read.
+//
+// The refusals, in this order, read the row under that lock: a file of an agent's conversation 400
+// ARTIFACT_AGENT_OWNED (conversationFileRefusal); a document's version, live or deleted, 409
+// ARTIFACT_VERSION_DOCUMENT, decided by the artifact's kind, so a document whose earlier versions
+// hold a file's bytes is refused too; a {number} that is no whole number from 1 to 2147483647 400
+// INVALID_VERSION (parseVersionNumber); a number the file has no version of 404
+// VERSION_NOT_FOUND. A version already deleted is answered 204 with nothing written and no event
+// appended, the latest version of a deleted file among them. The latest live version of the file
+// is 409 ARTIFACT_VERSION_LATEST, which says to upload a new version first or to delete the whole
+// file: a file always shows a live latest version or reads as deleted, and only the whole delete
+// (deleteFileAs) deletes it. Any other version becomes a tombstone as the whole delete's do, its
+// hash is owed a removal, and one artifact.removed is appended, its payload {artifact, version},
+// the file as it stood and the number of the version deleted (queueFileTombstones).
+func (s *server) removeArtifactVersion(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	tx, artifact, _, ok := s.beginDocumentMarkWrite(w, r)
+	if !ok {
+		return
+	}
+	defer tx.Rollback(ctx)
+	if refusal := conversationFileRefusal(artifact); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return
+	}
+	if artifact.Kind == "doc" {
+		writeError(w, r, apicode.ArtifactVersionDocument, fmt.Sprintf(
+			"artifact %s (%s) is a document, whose versions are its history: only a version of a file or an image is deleted alone",
+			artifact.Slug, artifact.Name))
+		return
+	}
+	number, valid := parseVersionNumber(r.PathValue("number"))
+	if !valid {
+		writeError(w, r, apicode.InvalidVersion, fmt.Sprintf("version number must be from 1 to %d", maxIntegerColumn))
+		return
+	}
+	var deleted, latest bool
+	var sha *string
+	err := tx.QueryRow(ctx, versionDeleteRead, artifact.ID, number).Scan(&deleted, &latest, &sha)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		writeError(w, r, apicode.VersionNotFound, fmt.Sprintf("%s has no version %d", artifact.Name, number))
+		return
+	case err != nil:
+		s.writeHandlerError(w, r, fmt.Errorf("read version %d of %s: %w", number, artifact.ID, err))
+		return
+	case deleted:
+		w.WriteHeader(http.StatusNoContent)
+		return
+	case latest:
+		writeError(w, r, apicode.ArtifactVersionLatest, fmt.Sprintf(
+			"version %d is the latest live version of %s: upload a new version first, or delete the whole file", number, artifact.Name))
+		return
+	}
+	var hashes []string
+	if sha != nil {
+		hashes = []string{*sha}
+	}
+	s.queueFileTombstones(w, r, tx, artifact, actor, number, hashes, map[string]any{"artifact": artifact, "version": number})
+}
+
+// versionDeleteRead reads version $2 of the file $1 under the owner's lock: whether a delete took
+// it, whether it is the file's latest live version (no live version with a higher number), and
+// the hash its bytes are stored under, null for a deleted version and for one stored before
+// versions recorded their hash.
+const versionDeleteRead = `
+	select v.deleted_at is not null,
+	       not exists (select from artifact_versions later
+	                   where later.artifact_id = v.artifact_id and later.number > v.number and later.deleted_at is null),
+	       v.sha256
+	from artifact_versions v where v.artifact_id = $1 and v.number = $2`
+
+// queueFileTombstones is the write phase of the delete of a file (number 0: every live version
+// of it) or of one version (number), and its answer: in tx, which holds the owner's lock, joined
+// to a ledger, the tombstone of each version it deletes, the owed removal of each hash in hashes,
+// the hashes those versions held (files.QueueOweRemovals), and the artifact.removed event with
+// payload, appended to the file's owner; then the commit, the event's publication and 204.
+func (s *server) queueFileTombstones(
+	w http.ResponseWriter, r *http.Request, tx pgx.Tx, artifact model.Artifact, actor model.Actor, number int,
+	hashes []string, payload map[string]any,
+) {
+	ctx := r.Context()
+	_, ledger := s.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	deletedBy, err := encodeJSON(actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The two checks of migration 20261201174845_artifact_versions_deleted hold the row to this
+	// shape: the mark set together, and no bytes and no hash beside it.
+	if err := queueExec(ledger, `
+		update artifact_versions set content = null, sha256 = null, deleted_at = now(), deleted_by = $2
+		where artifact_id = $1 and ($3 = 0 or number = $3) and deleted_at is null
+	`, artifact.ID, deletedBy, number); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("delete the versions of the file %s: %w", artifact.ID, err))
+		return
+	}
+	if err := files.QueueOweRemovals(hashes, func(sql string, args ...any) error {
+		return queueExec(ledger, sql, args...)
+	}); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("owe the removal of the objects of the file %s: %w", artifact.ID, err))
+		return
+	}
+	removed, err := s.queueEvent(ledger, ownerForArtifact(artifact).event("artifact.removed", actor, payload))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.publish(ctx, appendedEvents(removed)...)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // restoreArtifact answers POST /api/v1/artifacts/{id}/restores and POST
 // /api/v2/artifacts/{id}/restores, one row the decoder reads the body {actor?} of at both: the
 // restore of a deleted document, which clears its mark, opens the asks its delete withdrew, arms
 // the settlement the document owes, appends artifact.restored with {artifact}, the document's row
 // as the restore leaves it with no versions and no approval, the shape artifact.removed carries,
 // and answers that document with its versions and its approval, as GET /api/v1/artifacts/{id}
-// reads it. The caller, the locks and their order (owner's lock, then the document's room) are
-// the delete's (deleteArtifactAs), and so is the refusal of a file, an image and a file of an
-// agent's conversation. A live document is answered as it stands, with nothing written and no
-// event appended, from the row read under the owner's lock and before the room's.
+// reads it. The caller and the locks and their order (owner's lock, then the document's room) are
+// the delete's (deleteArtifactAs). A file, an image and a file of an agent's conversation are
+// refused (deletedNotDocumentRefusal): a file's delete cannot be undone. A live document is
+// answered as it stands, with nothing written and no event appended, from the row read under the
+// owner's lock and before the room's.
 //
 // It runs in two phases as the delete does. The clear of the mark is the first write it queues,
 // so every write after it in the batch reads the document live. The asks its delete withdrew
@@ -187,7 +371,7 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	if refusal := deletedNotDocumentRefusal(artifact, "restored"); refusal != nil {
+	if refusal := deletedNotDocumentRefusal(artifact); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
@@ -251,22 +435,37 @@ func (s *server) beginDocumentMarkWrite(w http.ResponseWriter, r *http.Request) 
 	return tx, artifact, open, ok
 }
 
-// deletedNotDocumentRefusal is the 400 ARTIFACT_KIND_MISMATCH refusing the delete or the restore
-// (write names which) of an artifact that is no document of an issue or a project, or nil: a file
-// or an image, which is replaced by another upload, and a file of an agent's conversation, which
-// names neither an issue nor a project and is never a document.
-func deletedNotDocumentRefusal(artifact model.Artifact, write string) error {
+// deletedNotDocumentRefusal is the 400 ARTIFACT_KIND_MISMATCH refusing the restore of an artifact
+// that is no document of an issue or a project, or nil: a file or an image, deleted or live, whose
+// delete cannot be undone and which an upload under its name makes live again, and a file of an
+// agent's conversation, which names neither an issue nor a project and is never a document. The
+// delete takes a file and an image (deleteFileAs) and refuses a conversation's file itself
+// (conversationFileRefusal), so this refusal is the restore's alone.
+func deletedNotDocumentRefusal(artifact model.Artifact) error {
 	switch {
 	case artifact.IssueKey == nil && artifact.Project == "":
 		return errorf(apicode.ArtifactKindMismatch,
-			"artifact %s (%s) is a file of an agent's conversation; only a document of an issue or a project is %s",
-			artifact.Slug, artifact.Name, write)
+			"artifact %s (%s) is a file of an agent's conversation; only a document of an issue or a project is restored",
+			artifact.Slug, artifact.Name)
 	case artifact.Kind != "doc":
 		return errorf(apicode.ArtifactKindMismatch,
-			"artifact %s (%s) is a %s; only a document of an issue or a project is %s",
-			artifact.Slug, artifact.Name, artifact.Kind, write)
+			"artifact %s (%s) is a %s; only a document of an issue or a project is restored",
+			artifact.Slug, artifact.Name, artifact.Kind)
 	}
 	return nil
+}
+
+// conversationFileRefusal is the 400 ARTIFACT_AGENT_OWNED refusing the delete of a file of an
+// agent's conversation, or of one of its versions, or nil for an artifact of an issue or a
+// project: a conversation's file names neither an issue nor a project, and only a file or an
+// image of one of those is deleted.
+func conversationFileRefusal(artifact model.Artifact) error {
+	if artifact.IssueKey != nil || artifact.Project != "" {
+		return nil
+	}
+	return errorf(apicode.ArtifactAgentOwned,
+		"artifact %s (%s) belongs to agent %s's conversation, whose files are never deleted: only a file or an image of an issue or a project is deleted",
+		artifact.Slug, artifact.Name, deref(artifact.SessionID))
 }
 
 // documentNotDeletableRefusal is the 409 ARTIFACT_NOT_DELETABLE refusing the delete of a document
@@ -285,21 +484,53 @@ func documentNotDeletableRefusal(artifact model.Artifact) error {
 	return errorf(apicode.ArtifactNotDeletable, "artifact %s (%s) is not deletable: %s", artifact.Slug, artifact.Name, reason)
 }
 
-// artifactDeletedError is the refusal of a read or a write of the document artifact where its
-// delete marked it, and nil where it is live: 410 ARTIFACT_DELETED, whose body carries the mark
-// beside the code and the message (artifactDeletedRefusal). Every route that refuses a deleted
-// document refuses it here, so each answers it alike.
+// artifactDeletedError is the refusal of a read or a write of a document its delete marked, and
+// nil where it is live or is no document: 410 ARTIFACT_DELETED, whose body carries the mark beside
+// the code and the message (artifactDeletedRefusal). Every route that refuses a deleted document
+// refuses it here, so each answers it alike. It refuses a row of kind doc alone: a file's or an
+// image's mark, which docs.ArtifactColumnsOf reads from its newest version, is fileDeletedError's,
+// which a route calls after its own refusals, since a deleted file gets each refusal a live file
+// gets (NOT_DOCUMENT, ARTIFACT_LINKED, ARTIFACT_AGENT_OWNED, a scope). So liveArtifact and every
+// route that refuses a deleted document before anything else let a deleted file through to those
+// refusals, and the upload under a deleted file's name (refuseUploadBeforeItsObject, storeArtifact)
+// is taken, as its next version. A caller that reads a row's mark by hand names the kind it read.
 func artifactDeletedError(artifact model.Artifact) error {
-	if artifact.DeletedAt == nil || artifact.DeletedBy == nil {
+	if artifact.Kind != "doc" || artifact.DeletedAt == nil || artifact.DeletedBy == nil {
 		return nil
 	}
 	return &artifactDeletedRefusal{artifact: artifact}
 }
 
+// fileDeletedError is the refusal of a read or a write of a file or an image, of an issue or a
+// project, whose delete took every version (deleteFileAs), and nil where it is live or is no file:
+// 410 ARTIFACT_DELETED with the mark its newest version holds, which docs.ArtifactColumnsOf read
+// into the artifact, and a message that names no restore, since a file's delete cannot be undone
+// (artifactDeletedRefusal). A route on which a live file gets a success calls it after that
+// route's own refusals.
+func fileDeletedError(artifact model.Artifact) error {
+	if (artifact.Kind != "file" && artifact.Kind != "image") || artifact.DeletedAt == nil || artifact.DeletedBy == nil {
+		return nil
+	}
+	return &artifactDeletedRefusal{artifact: artifact}
+}
+
+// fileVersionDeletedError is the refusal of a read of version, one version of the file or image
+// artifact that a delete took (removeArtifactVersion, or the delete of the whole file), and nil
+// where the version is live: 410 ARTIFACT_DELETED with the version's own mark (version.DeletedAt,
+// version.DeletedBy, which versionColumns reads) and its number beside it (artifactDeletedRefusal).
+// A route keyed by a version refuses it so whether the file is live or deleted.
+func fileVersionDeletedError(artifact model.Artifact, version model.Version) error {
+	if version.DeletedAt == nil || version.DeletedBy == nil {
+		return nil
+	}
+	return &artifactDeletedRefusal{artifact: artifact, version: &version}
+}
+
 // liveArtifact is a read of artifact that answered err, held to a live document: err where the
 // read failed, the refusal of a deleted document (artifactDeletedError) where it found one, and the
-// artifact otherwise. Each read of a route that reads or writes the document itself wraps its read
-// here (loadArtifactForRequest, loadLiveArtifactRowByID, loadAnchorArtifact).
+// artifact otherwise, a deleted file among them. Each read of a route that reads or writes the
+// document itself wraps its read here (loadArtifactForRequest, loadLiveArtifactRowByID,
+// loadAnchorArtifact).
 func liveArtifact(artifact model.Artifact, err error) (model.Artifact, error) {
 	if err == nil {
 		err = artifactDeletedError(artifact)
@@ -310,35 +541,62 @@ func liveArtifact(artifact model.Artifact, err error) (model.Artifact, error) {
 	return artifact, nil
 }
 
-// artifactDeletedRefusal is a request refused for the deleted document artifact, whose mark
-// (DeletedAt, DeletedBy) artifactDeletedError holds to be set. writeHandlerError answers it 410
-// ARTIFACT_DELETED with its body (body).
+// artifactDeletedRefusal is a request refused for a deleted artifact or a deleted version of one:
+// a document its delete marked (artifactDeletedError) or a file or an image whose delete took
+// every version (fileDeletedError), whose mark (DeletedAt, DeletedBy) each holds to be set, or one
+// version a delete took (fileVersionDeletedError), whose own mark it holds to be set.
+// writeHandlerError answers it 410 ARTIFACT_DELETED with its body (body).
 type artifactDeletedRefusal struct {
 	artifact model.Artifact
+	// version is the deleted version the request named, nil where the refusal is of the whole
+	// artifact.
+	version *model.Version
 }
 
 // artifactDeletedBody is the 410 ARTIFACT_DELETED body: the code, the message, and the mark, who
-// deleted the document and when, as the document's row holds it.
+// deleted the artifact or the version and when, as its row holds it, and the version's number
+// where the refusal is of one version.
 type artifactDeletedBody struct {
 	Code      string      `json:"code"`
 	DeletedAt time.Time   `json:"deleted_at"`
 	DeletedBy model.Actor `json:"deleted_by"`
 	Error     string      `json:"error"`
+	Version   *int        `json:"version,omitempty"`
 }
 
-// Error names the document, who deleted it and when, and the command that brings it back, so a
-// client that reads only the message still says all of it.
+// mark is when the refused artifact or version was deleted, and by whom.
+func (refusal *artifactDeletedRefusal) mark() (time.Time, model.Actor) {
+	if refusal.version != nil {
+		return *refusal.version.DeletedAt, *refusal.version.DeletedBy
+	}
+	return *refusal.artifact.DeletedAt, *refusal.artifact.DeletedBy
+}
+
+// Error names what was deleted, who deleted it and when, so a client that reads only the message
+// still says all of it: a version as `Version <N> of <name> was deleted by <actor> at <time>.`, a
+// file as `<name> was deleted by <actor> at <time>.`, neither naming a way back, since the delete
+// of a file or a version cannot be undone, and a document with its slug and the command that
+// brings it back. The actor is its kind and its id (`session ses-1`, `user alice`), the time RFC
+// 3339 in UTC.
 func (refusal *artifactDeletedRefusal) Error() string {
-	by := refusal.artifact.DeletedBy
-	return fmt.Sprintf("artifact %s (%s) was deleted by %s %s at %s; dispatch artifact-restore brings it back",
-		refusal.artifact.Slug, refusal.artifact.Name, by.Kind, by.ID,
-		refusal.artifact.DeletedAt.UTC().Format(time.RFC3339))
+	at, by := refusal.mark()
+	actor, when := by.Kind+" "+by.ID, at.UTC().Format(time.RFC3339)
+	switch {
+	case refusal.version != nil:
+		return fmt.Sprintf("Version %d of %s was deleted by %s at %s.", refusal.version.Number, refusal.artifact.Name, actor, when)
+	case refusal.artifact.Kind != "doc":
+		return fmt.Sprintf("%s was deleted by %s at %s.", refusal.artifact.Name, actor, when)
+	}
+	return fmt.Sprintf("artifact %s (%s) was deleted by %s at %s; dispatch artifact-restore brings it back",
+		refusal.artifact.Slug, refusal.artifact.Name, actor, when)
 }
 
 // body is the refusal as writeHandlerError answers it.
 func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
-	return artifactDeletedBody{
-		Code: code, DeletedAt: *refusal.artifact.DeletedAt, DeletedBy: refusal.artifact.DeletedBy.Recorded(),
-		Error: refusal.Error(),
+	at, by := refusal.mark()
+	body := artifactDeletedBody{Code: code, DeletedAt: at, DeletedBy: by.Recorded(), Error: refusal.Error()}
+	if refusal.version != nil {
+		body.Version = &refusal.version.Number
 	}
+	return body
 }

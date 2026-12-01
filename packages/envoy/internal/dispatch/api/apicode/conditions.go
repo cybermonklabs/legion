@@ -72,6 +72,10 @@ var (
 	SessionIDMalformed = Condition{"session id malformed"}
 	// SessionIDBlank is a {session_id} of a session's conversations that is blank.
 	SessionIDBlank = Condition{"session id blank"}
+	// VersionNumberMalformed is the {number} of a version that is no whole number from 1 to
+	// 2147483647, the numbers a version can have, on the delete of one version
+	// (DELETE /api/v2/artifacts/{id}/versions/{number}).
+	VersionNumberMalformed = Condition{"version number malformed"}
 )
 
 // The conditions of what the object a request's path names is, where the route serves another.
@@ -80,11 +84,17 @@ var (
 	// events or subscribers, which an issue's are its own.
 	DocumentOfIssue = Condition{"document of an issue"}
 	// DocumentOfConversation is a file of an agent's conversation on a route of a project
-	// document's comments, asks, events or subscribers, which a conversation has none of.
+	// document's comments, asks, events or subscribers, which a conversation has none of, and on
+	// the delete of a file or of one of its versions, which takes a file of an issue or a project
+	// alone: a conversation's file is never deleted.
 	DocumentOfConversation = Condition{"file of an agent's conversation"}
-	// DeletedNotDocument is the delete or the restore of an artifact that is a file or an image, or
-	// a file of an agent's conversation: only a document of an issue or a project is deleted.
-	DeletedNotDocument = Condition{"delete of an artifact that is no document"}
+	// DeletedNotDocument is the restore of an artifact that is a file or an image, or a file of an
+	// agent's conversation: only a document of an issue or a project is restored, and a file's
+	// delete cannot be undone.
+	DeletedNotDocument = Condition{"restore of an artifact that is no document"}
+	// VersionOfDocument is the delete of one version of a document, live or deleted, decided by
+	// the artifact's kind: a document's versions are its history, never deleted one by one.
+	VersionOfDocument = Condition{"delete of a version of a document"}
 	// SpecRenamed is the title correction of an issue's spec, whose name is fixed.
 	SpecRenamed = Condition{"title correction of the spec"}
 	// RenamedNotDocument is the title correction of an artifact that is a file or an image.
@@ -109,6 +119,9 @@ var (
 	// DocumentNotDeletable is the delete of an issue's primary document, or of a document that
 	// plays a role.
 	DocumentNotDeletable = Condition{"document not deletable"}
+	// VersionLatestLive is the delete of one version of a file or an image that is its latest live
+	// version, which only the delete of the whole file takes.
+	VersionLatestLive = Condition{"delete of the latest live version"}
 	// NoSettledVersion is a review or an approval request of a document that has no settled
 	// version yet.
 	NoSettledVersion = Condition{"no settled version"}

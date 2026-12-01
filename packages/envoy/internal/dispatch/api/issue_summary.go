@@ -112,7 +112,7 @@ func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return documentSummary{}, err
 		}
-		deleted := model.Artifact{Slug: summary.Slug, Name: summary.Name}
+		deleted := model.Artifact{Slug: summary.Slug, Name: summary.Name, Kind: summary.Kind}
 		if deleted.DeletedAt, deleted.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return documentSummary{}, err
 		}

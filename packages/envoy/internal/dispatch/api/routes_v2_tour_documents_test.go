@@ -107,6 +107,23 @@ func documentsTourSteps() []tourStep {
 			Missing: documentMissing,
 		},
 		{
+			Method: http.MethodDelete, Pattern: "/artifacts/{id}/versions/{number}", Status: http.StatusNoContent,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				key := tour.issue(t).Key
+				var file model.Artifact
+				for _, content := range []string{"The first log.\n", "The second log.\n"} {
+					uploaded := multipartRequest(t, tour.handler, "/api/v1/issues/"+key+"/artifacts", map[string]string{"name": "tour-log.txt"},
+						"tour-log.txt", "text/plain", []byte(content), "alice")
+					if uploaded.Code != http.StatusCreated {
+						t.Fatalf("upload a version of a file to %s: %d %s", key, uploaded.Code, uploaded.Body.String())
+					}
+					file = decodeBody[uploadedArtifact](t, uploaded).Artifact
+				}
+				return tourRequest{Path: map[string]string{"id": file.ID, "number": "1"}, As: alice}
+			},
+			Missing: append([]tourMissing{{Param: "number", Value: "999", Code: apicode.VersionNotFound}}, documentMissing...),
+		},
+		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}", Status: http.StatusOK,
 			Setup: onSpec(nil, nil), Missing: documentMissing,
 		},

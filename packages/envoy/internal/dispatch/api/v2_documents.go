@@ -54,12 +54,17 @@ var (
 	specFormBrokenRefusal = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
 )
 
-// The refusals of the delete and the restore of a document that the /api/v2 rows declare: an
-// artifact that is no document of an issue or a project (deletedNotDocumentRefusal), and, of the
-// delete alone, a document the issue cannot do without (documentNotDeletableRefusal).
+// The refusals of the deletes and the restore that the /api/v2 rows declare: of the restore, an
+// artifact that is no document of an issue or a project (deletedNotDocumentRefusal), since a
+// file's delete cannot be undone; of a document's delete, a document the issue cannot do without
+// (documentNotDeletableRefusal); and of the delete of one version (removeArtifactVersion), a
+// document's version, a {number} no version can have, and a file's latest live version.
 var (
-	deletedKindRefusal  = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
-	notDeletableRefusal = apicode.Refusal{Condition: apicode.DocumentNotDeletable, Code: apicode.ArtifactNotDeletable}
+	deletedKindRefusal            = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
+	notDeletableRefusal           = apicode.Refusal{Condition: apicode.DocumentNotDeletable, Code: apicode.ArtifactNotDeletable}
+	versionOfDocumentRefusal      = apicode.Refusal{Condition: apicode.VersionOfDocument, Code: apicode.ArtifactVersionDocument}
+	versionNumberMalformedRefusal = apicode.Refusal{Condition: apicode.VersionNumberMalformed, Code: apicode.InvalidVersion}
+	versionLatestLiveRefusal      = apicode.Refusal{Condition: apicode.VersionLatestLive, Code: apicode.ArtifactVersionLatest}
 )
 
 // artifactRowText is what the descriptions say of the row.

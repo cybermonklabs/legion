@@ -278,6 +278,8 @@ WAIT_INPUT 400
 APPROVE_ONLY_TOKEN 403 # #5239, an approve-only token calls only the routes the approve list names, and answers only an approval request
 ARTIFACT_DELETED 410 # #6573, delete and restore a document of an issue or a project, and a read of a deleted one answers who deleted it and when
 ARTIFACT_NOT_DELETABLE 409 # #6573, delete and restore a document of an issue or a project, and the delete refuses the primary document and a role document
+ARTIFACT_VERSION_DOCUMENT 409 # INFRA-4892, a person or an agent deletes an uploaded file or one earlier version of it, and the delete of one version refuses a document's
+ARTIFACT_VERSION_LATEST 409 # INFRA-4892, a person or an agent deletes an uploaded file or one earlier version of it, and the delete of one version refuses the latest live one
 ASK_THREAD 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
 AS_OF_NOT_SERVED 400 # #4639, read routes answer as they stood at a past time
 AS_OF_SEARCH_NOT_FILLED 409 # #4639, read routes answer as they stood at a past time
