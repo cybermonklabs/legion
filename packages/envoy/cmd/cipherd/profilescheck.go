@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
@@ -219,7 +220,7 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			unjudged = append(unjudged, addr)
 		}
 	}
-	now, err := readProfilesFile(path, policy.ParseProfiles)
+	now, err := readProfilesFile(path, policy.ParseProfiles, way.New(way.Settings{}))
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", profilesCheckName, err)
 		return 1
@@ -258,7 +259,7 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	compared := strings.TrimSpace(*against) != ""
 	if compared {
 		name := strings.TrimSpace(*against)
-		if old, err = readProfilesFile(name, policy.DecodeProfiles); err != nil {
+		if old, err = readProfilesFile(name, policy.DecodeProfiles, way.New(way.Settings{})); err != nil {
 			fmt.Fprintf(stderr, "%s: %v\n", profilesCheckName, err)
 			return 1
 		}

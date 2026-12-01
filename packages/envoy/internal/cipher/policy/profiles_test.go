@@ -117,7 +117,7 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 		{"an allow of its own beside a dpop block", `{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "kind": "dpop"}, "allow": []}`, "allow", []string{"kind dpop"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := policy.ParseProfiles([]byte(profilesFile(githubRead, c.profile)))
+			_, err := policy.ParseProfiles([]byte(profilesFile(githubRead, c.profile)), airlockWays)
 			if err == nil {
 				t.Fatalf("ParseProfiles served a file with %s", c.name)
 			}
@@ -138,7 +138,7 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 			adminPAT(`"github", "allow": [{"method": "GET", "pathPrefix": "/", "host": "api.github.com"}]`),
 			minted(`{"hosts": ["dispatch.example.com", "*.example.org"], "headers": [], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}`),
 		)
-		if _, err := policy.ParseProfiles([]byte(valid)); err != nil {
+		if _, err := policy.ParseProfiles([]byte(valid), airlockWays); err != nil {
 			t.Fatalf("ParseProfiles of a file of valid profiles: %v", err)
 		}
 	})
@@ -184,7 +184,7 @@ func TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock(t *testing.T) 
 		{"a proxy block of kind aws", resultsOfKind(`"kind": "aws",`), oauthwire.AirlockResultsName, "proxy", mustBeDPoP},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := policy.ParseProfiles([]byte(profilesFile(githubRead, c.profile)))
+			_, err := policy.ParseProfiles([]byte(profilesFile(githubRead, c.profile)), airlockWays)
 			if err == nil {
 				t.Fatalf("ParseProfiles served a file whose profile %s has %s", c.profileName, c.name)
 			}
@@ -197,7 +197,7 @@ func TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock(t *testing.T) 
 		})
 	}
 	t.Run("the control: the name and the dpop block alone", func(t *testing.T) {
-		profiles, err := policy.ParseProfiles([]byte(profilesFile(githubRead, results(""))))
+		profiles, err := policy.ParseProfiles([]byte(profilesFile(githubRead, results(""))), airlockWays)
 		if err != nil {
 			t.Fatalf("ParseProfiles of the results capability as a name and a dpop block: %v", err)
 		}
@@ -259,7 +259,7 @@ func TestParseProfilesRefusesUnknownFieldsAndASecondValue(t *testing.T) {
 		"a file with no profiles list": {`{}`, []string{`"profiles" is missing or null`, `{"profiles": []}`}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := policy.ParseProfiles([]byte(c.file))
+			_, err := policy.ParseProfiles([]byte(c.file), airlockWays)
 			if err == nil {
 				t.Fatalf("ParseProfiles served a file with %s", name)
 			}
@@ -272,7 +272,7 @@ func TestParseProfilesRefusesUnknownFieldsAndASecondValue(t *testing.T) {
 	}
 	t.Run("the control: white space after the object, and a file of no profiles", func(t *testing.T) {
 		for _, file := range []string{profilesFile(githubRead) + "\n\n", `{"profiles": []}`, " \n{\"profiles\": []}"} {
-			if _, err := policy.ParseProfiles([]byte(file)); err != nil {
+			if _, err := policy.ParseProfiles([]byte(file), airlockWays); err != nil {
 				t.Errorf("ParseProfiles(%q): %v", file, err)
 			}
 		}
@@ -296,7 +296,7 @@ func TestParseProfilesReadsEachFieldAsTheBrokerServesIt(t *testing.T) {
 		`{"name": "SLACK_NONE", "source": "SLACK_TOKEN", "proxy": "slack", "allow": []}`,
 		`{"name": "SLACK_POST", "source": "SLACK_TOKEN", "allow": [{"method": "POST", "pathPrefix": "/api/chat.postMessage", "host": "slack.com"}]}`,
 		`{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`,
-	)))
+	)), airlockWays)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestProfilesIndexEachProfilesSource(t *testing.T) {
 		githubWrite(`{"accounts": ["example-org"], "permissions": {"contents": "write", "metadata": "read"}}`),
 		`{"name": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}}}`,
 		adminPAT(`"github"`),
-	)))
+	)), airlockWays)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +394,7 @@ func TestProfilesIndexEachProfilesSource(t *testing.T) {
 	repeated, err := policy.DecodeProfiles([]byte(profilesFile(
 		`{"name": "TWICE_KEY", "source": "FIRST_KEY", "proxy": {"hosts": ["first.example.com"]}}`,
 		`{"name": "TWICE_KEY", "source": "SECOND_KEY", "proxy": {"hosts": ["second.example.com"]}}`,
-	)))
+	)), airlockWays)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +414,7 @@ func TestProfilesIndexEachProfilesSource(t *testing.T) {
 // tag; a person is no service and needs no registration.
 func TestCheckRequestersRefusesAServiceTheDeploymentDoesNotRegister(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(githubRead,
-		`{"name": "GITHUB_ADMIN_PAT", "requesters": ["ada@example.com", "legion-daemon"], "proxy": "github"}`)))
+		`{"name": "GITHUB_ADMIN_PAT", "requesters": ["ada@example.com", "legion-daemon"], "proxy": "github"}`)), airlockWays)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +430,7 @@ func TestCheckRequestersRefusesAServiceTheDeploymentDoesNotRegister(t *testing.T
 			t.Errorf("the refusal %q does not say %q", err, want)
 		}
 	}
-	people, err := policy.ParseProfiles([]byte(profilesFile(`{"name": "GITHUB_ADMIN_PAT", "requesters": ["ada@example.com"], "proxy": "github"}`)))
+	people, err := policy.ParseProfiles([]byte(profilesFile(`{"name": "GITHUB_ADMIN_PAT", "requesters": ["ada@example.com"], "proxy": "github"}`)), airlockWays)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +447,7 @@ func TestCheckRequestersRefusesAServiceTheDeploymentDoesNotRegister(t *testing.T
 func TestProfilesDigestMovesWithEachFieldOfTheEntry(t *testing.T) {
 	digest := func(t *testing.T, name, profile string) string {
 		t.Helper()
-		profiles, err := policy.ParseProfiles([]byte(profilesFile(githubRead, profile)))
+		profiles, err := policy.ParseProfiles([]byte(profilesFile(githubRead, profile)), airlockWays)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -517,7 +517,7 @@ func TestADigestIsTheOneItHadBeforeTheKinds(t *testing.T) {
 		`{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`,
 		`{"name": "GITHUB_WRITE", "source": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["example-org"], "repositories": ["example-org/legion"], "permissions": {"contents": "write", "metadata": "read"}}}`,
 		`{"name": "GOOGLE_READ", "source": "GCS_READER", "requesters": ["ada@example.com"], "maxGrant": "1h", "google": {"scopes": ["devstorage.read_only"]}}`,
-	)))
+	)), airlockWays)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +545,7 @@ func TestFileRulesHoldTheKindsAndABindingPerDPoPBlock(t *testing.T) {
 		`{"name": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["example-org"], "permissions": {"contents": "write", "metadata": "read"}}}`,
 		`{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": [], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}`,
 		`{"name": "OTHER_MINTED_TOKEN", "proxy": {"hosts": ["approve.example.com"], "kind": "dpop"}}`,
-	)))
+	)), airlockWays)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,10 +584,10 @@ func TestDecodeProfilesReadsAFileTheRulesRefuse(t *testing.T) {
 		`{"name": "AZURE_ADMIN", "proxy": {"hosts": ["login.microsoftonline.com"], "kind": "azure"}}`,
 		`{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "kind": "dpop"}}`,
 		`{"name": "SLACK_READ", "source": "SLACK_TOKEN", "proxy": "slack", "allow": []}`)
-	if _, err := policy.ParseProfiles([]byte(refused)); err == nil {
+	if _, err := policy.ParseProfiles([]byte(refused), airlockWays); err == nil {
 		t.Fatal("ParseProfiles served the file this row reads as one the rules refuse")
 	}
-	profiles, err := policy.DecodeProfiles([]byte(refused))
+	profiles, err := policy.DecodeProfiles([]byte(refused), airlockWays)
 	if err != nil {
 		t.Fatalf("DecodeProfiles: %v", err)
 	}
@@ -606,7 +606,7 @@ func TestDecodeProfilesReadsAFileTheRulesRefuse(t *testing.T) {
 	if write := profiles.Lookup("GITHUB_WRITE"); write == nil || !reflect.DeepEqual(write.GitHub.Accounts, []string{"example-org"}) || write.GitHub.Value != githubname.ValueInstallations {
 		t.Errorf("Lookup(GITHUB_WRITE) = %+v, want its account lowercased and value installations", write)
 	}
-	if parsed, err := policy.ParseProfiles([]byte(profilesFile(githubRead))); err != nil || parsed.LegacyProxy("GITHUB_READ") != nil || parsed.LegacyProxy("NO_SUCH_KEY") != nil {
+	if parsed, err := policy.ParseProfiles([]byte(profilesFile(githubRead)), airlockWays); err != nil || parsed.LegacyProxy("GITHUB_READ") != nil || parsed.LegacyProxy("NO_SUCH_KEY") != nil {
 		t.Errorf("ParseProfiles' answer holds a legacy block, or refused a file of kinds: %v", err)
 	}
 	for name, file := range map[string]string{
@@ -618,7 +618,7 @@ func TestDecodeProfilesReadsAFileTheRulesRefuse(t *testing.T) {
 		"a file that is a list":    `[]`,
 		"a proxy that is a number": profilesFile(`{"name": "A", "proxy": 7}`),
 	} {
-		if _, err := policy.DecodeProfiles([]byte(file)); err == nil {
+		if _, err := policy.DecodeProfiles([]byte(file), airlockWays); err == nil {
 			t.Errorf("DecodeProfiles read a file with %s", name)
 		}
 	}
@@ -649,7 +649,7 @@ func TestParseProfilesRefusesEachMalformedKind(t *testing.T) {
 		{"a variable that is no shell name", `{"name": "kv", "hosts": ["kv.example.com"], "ways": ["swap"], "variables": ["KV-TOKEN"]}`, []string{`kinds[1] "kv"`, `"KV-TOKEN"`}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := policy.ParseProfiles([]byte(policytest.KindsFileOf("[" + valid + ", " + c.kind + "]")))
+			_, err := policy.ParseProfiles([]byte(policytest.KindsFileOf("["+valid+", "+c.kind+"]")), airlockWays)
 			if err == nil {
 				t.Fatalf("ParseProfiles served a file with a kind of %s", c.name)
 			}
@@ -661,7 +661,7 @@ func TestParseProfilesRefusesEachMalformedKind(t *testing.T) {
 		})
 	}
 	t.Run("the control: the test kinds", func(t *testing.T) {
-		if _, err := policy.ParseProfiles([]byte(policytest.KindsFile())); err != nil {
+		if _, err := policy.ParseProfiles([]byte(policytest.KindsFile()), airlockWays); err != nil {
 			t.Fatalf("ParseProfiles of the test kinds: %v", err)
 		}
 	})

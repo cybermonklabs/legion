@@ -236,8 +236,12 @@ func anthropicRows() []Allow {
 	}
 }
 
+// testWays is the names of the airlock's table (internal/cipher/proxy/way's way.New), which
+// CheckKind's caller passes it, written out here since proxyrules imports no way.
+var testWays = []string{WaySwap, WayMint, WaySign, WayExchange, WayDPoP}
+
 func TestCheckKind(t *testing.T) {
-	if err := CheckKind(anthropicKind()); err != nil {
+	if err := CheckKind(anthropicKind(), testWays); err != nil {
 		t.Fatalf("CheckKind of the anthropic kind: %v", err)
 	}
 	cases := []struct {
@@ -265,7 +269,7 @@ func TestCheckKind(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			k := anthropicKind()
 			c.edit(&k)
-			err := CheckKind(k)
+			err := CheckKind(k, testWays)
 			if err == nil {
 				t.Fatalf("CheckKind: no error")
 			}
@@ -280,7 +284,7 @@ func TestCheckKind(t *testing.T) {
 		name string
 		edit func(*Kind)
 	}{
-		{"each way of Ways, once", func(k *Kind) { k.Ways = append([]string(nil), Ways...) }},
+		{"each way of Ways, once", func(k *Kind) { k.Ways = append([]string(nil), testWays...) }},
 		{"no max_grant", func(k *Kind) { k.MaxGrant = "" }},
 		{"a max_grant of one second", func(k *Kind) { k.MaxGrant = "1s" }},
 		{"no allow", func(k *Kind) { k.Allow = nil }},
@@ -290,7 +294,7 @@ func TestCheckKind(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			k := anthropicKind()
 			c.edit(&k)
-			if err := CheckKind(k); err != nil {
+			if err := CheckKind(k, testWays); err != nil {
 				t.Errorf("CheckKind: %v", err)
 			}
 		})
@@ -1466,7 +1470,7 @@ var anthropicCalls = []struct {
 
 func TestTheAnthropicKind(t *testing.T) {
 	k := anthropicKind()
-	if err := CheckKind(k); err != nil {
+	if err := CheckKind(k, testWays); err != nil {
 		t.Fatalf("CheckKind: %v", err)
 	}
 	for i, c := range anthropicCases() {

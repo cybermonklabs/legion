@@ -30,16 +30,16 @@ func TestADPoPProfileIsANameAndAProxyBlockAlone(t *testing.T) {
 		"allow":      `{"name": "TEST_MINTED_TOKEN", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], ` + mintedBlock + `}`,
 	} {
 		t.Run(field, func(t *testing.T) {
-			_, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(profile)))
+			_, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(profile)), airlockWays)
 			if err == nil || !strings.Contains(err.Error(), `"TEST_MINTED_TOKEN": `+field+" ") || !strings.Contains(err.Error(), "dpop") {
 				t.Fatalf("ParseProfiles of a dpop profile with %s = %v; want a refusal naming the profile, the field and the kind", field, err)
 			}
 		})
 	}
-	if _, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(`{"name": "TEST_MINTED_TOKEN", ` + mintedBlock + `}`))); err != nil {
+	if _, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(`{"name": "TEST_MINTED_TOKEN", `+mintedBlock+`}`)), airlockWays); err != nil {
 		t.Fatalf("ParseProfiles of a name and a dpop block = %v; want it parsed", err)
 	}
-	if _, err := policy.ParseProfiles([]byte(policytest.KindsFile(readProfile))); err != nil {
+	if _, err := policy.ParseProfiles([]byte(policytest.KindsFile(readProfile)), airlockWays); err != nil {
 		t.Fatalf("ParseProfiles of a profile behind a kind with a source and a github block = %v; want it parsed", err)
 	}
 }

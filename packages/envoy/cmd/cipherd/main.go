@@ -62,6 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -260,7 +261,11 @@ func main() {
 	// part of the airlock's rules is its kinds and its dpop blocks (FileRules); which secret is
 	// behind which kind is its proxy tag, which every policy load reads again, so the proxy port
 	// and every release read the rules from the live policy (requests.Machine.AirlockRules).
-	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
+	// The profiles reader's table of ways is built with no settings: a profiles file's ways and a
+	// secret type's way are the rows' data, which settings do not change (way.Settings), and the
+	// airlock builds its own table with every setting where it starts.
+	ways := way.New(way.Settings{})
+	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg), ways)
 	fatal(err)
 	fileRules := profiles.FileRules()
 	// Each kind's own placeholder prefix joins the log mask's before anything binds or serves: a
@@ -1453,17 +1458,18 @@ func proxyTestDial(ports map[netip.Addr]uint16) func(context.Context, string, st
 	}
 }
 
-// readProfilesFile reads one profiles file through parse: policy.ParseProfiles for a file about to
-// be served, and policy.DecodeProfiles for the file in force that `profiles check` compares a
-// change against. A path that cannot be read is os.ReadFile's own error, which names the path,
-// and a file parse refuses is that refusal under the file's name, since the refusal names the
-// profile and the field, or the parse position, and not the path.
-func readProfilesFile(path string, parse func([]byte) (policy.Profiles, error)) (policy.Profiles, error) {
+// readProfilesFile reads one profiles file through parse with ways, the airlock's table of ways:
+// policy.ParseProfiles for a file about to be served, and policy.DecodeProfiles for the file in
+// force that `profiles check` compares a change against. A path that cannot be read is
+// os.ReadFile's own error, which names the path, and a file parse refuses is that refusal under the
+// file's name, since the refusal names the profile and the field, or the parse position, and not
+// the path.
+func readProfilesFile(path string, parse func([]byte, policy.Ways) (policy.Profiles, error), ways policy.Ways) (policy.Profiles, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return policy.Profiles{}, err
 	}
-	profiles, err := parse(data)
+	profiles, err := parse(data, ways)
 	if err != nil {
 		return policy.Profiles{}, fmt.Errorf("%s: %w", path, err)
 	}
@@ -1479,12 +1485,12 @@ func readProfilesFile(path string, parse func([]byte) (policy.Profiles, error)) 
 // cannot be read, a file that is not JSON (whose refusal names the parse position), and a profile
 // either reader refuses (whose refusal names the profile and the field). Each refusal names the
 // setting beside what the reader said, since the policy package names a profiles file no way
-// but by its contents.
-func readProfiles(path string, services []string) (policy.Profiles, error) {
+// but by its contents. ways is the airlock's table of ways the file's kinds are held to.
+func readProfiles(path string, services []string, ways policy.Ways) (policy.Profiles, error) {
 	if path == "" {
 		return policy.Profiles{}, nil
 	}
-	profiles, err := readProfilesFile(path, policy.ParseProfiles)
+	profiles, err := readProfilesFile(path, policy.ParseProfiles, ways)
 	if err != nil {
 		return policy.Profiles{}, fmt.Errorf("BROKER_PROFILES_FILE: %w", err)
 	}

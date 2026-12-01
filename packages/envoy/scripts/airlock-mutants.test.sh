@@ -20,6 +20,9 @@
 #     the run exits 1, since a mutant that does not build is no proof that no longer holds. The
 #     fixture holds a Lean project of two files and a stand-in `lake` that fails where the
 #     mutated Model.lean's BREAKS line says.
+#   - a proxy mutant whose named test is in a package under internal/cipher/proxy (the table of
+#     ways) is run over ./internal/cipher/proxy/... and caught: the stand-in go runs such a test
+#     only for that pattern, so a run over ./internal/cipher/proxy/ alone reports it not run.
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,6 +34,20 @@ envoy="$fx/packages/envoy"
 mkdir -p "$envoy/scripts" "$envoy/internal/cipher/requests/testdata/mutants" "$work/bin"
 cp "$script_dir/airlock-mutants.sh" "$envoy/scripts/"
 printf 'package requests\n\n// ENDS=yes\n' >"$envoy/internal/cipher/requests/fixture.go"
+mkdir -p "$envoy/internal/cipher/proxy/way" "$envoy/internal/cipher/proxy/testdata/mutants"
+printf 'package way\n\n// WAY=yes\n' >"$envoy/internal/cipher/proxy/way/way.go"
+cat >"$envoy/internal/cipher/proxy/testdata/mutants/proxy-fixture-way.patch" <<'EOF'
+# proxy-fixture-way: a fixture mutant of a package under the proxy.
+# must fail: TestWayFixture
+
+--- a/packages/envoy/internal/cipher/proxy/way/way.go
++++ b/packages/envoy/internal/cipher/proxy/way/way.go
+@@ -1,3 +1,3 @@
+ package way
+ 
+-// WAY=yes
++// WAY=no
+EOF
 
 mutant() { # <name> <the line its patch writes in place of "// ENDS=yes"> <the test it names>
 	cat >"$envoy/internal/cipher/requests/testdata/mutants/$1.patch" <<EOF
@@ -81,17 +98,30 @@ mutant requests-fixture-missed '// ENDS=yes, said again' TestFixtureEnds
 
 cat >"$work/bin/go" <<'EOF'
 #!/usr/bin/env bash
-# The stand-in go: `go test ... -run '^(<Test>|...)$' <package>`, answered from fixture.go.
+# The stand-in go: `go test ... -run '^(<Test>|...)$' <package>`, answered from fixture.go, and a
+# TestWay* test from the proxy tree's way.go, run only when the package is ./internal/cipher/proxy/...
 [ "$1" = test ] || { echo "stand-in go: only go test is answered, not $*" >&2; exit 2; }
-run=""
+run="" package=""
 while [ $# -gt 0 ]; do
 	[ "$1" = -run ] && run="$2"
+	package="$1"
 	shift
 done
 tests="${run#^(}"
 tests="${tests%)\$}"
 status=0
 for test in ${tests//|/ }; do
+	if [[ "$test" == TestWay* ]]; then
+		[ "$package" = ./internal/cipher/proxy/... ] || continue
+		echo "=== RUN   $test"
+		if grep -q '^// WAY=yes' internal/cipher/proxy/way/way.go; then
+			echo "--- PASS: $test (0.00s)"
+		else
+			echo "--- FAIL: $test (0.00s)"
+			status=1
+		fi
+		continue
+	fi
 	echo "=== RUN   $test"
 	if [[ "${BROKER_TEST_DATABASE_URL:-}" == *:1/* ]] || ! grep -q '^// ENDS=yes' internal/cipher/requests/fixture.go; then
 		echo "--- FAIL: $test (0.00s)"
@@ -152,6 +182,10 @@ check "a model mutant whose build fails in a proof is caught, naming the theorem
 out="$(run "" lean-fixture-model)"
 check "a model mutant whose build fails outside the proofs fails the run" 1 \
 	"FAIL: lean-fixture-model — the mutant does not build outside the proofs, at Airlock/Model.lean:1" "$out" $?
+
+out="$(run "" proxy-fixture-way)"
+check "a proxy mutant naming a test of a package under the proxy is run over the proxy tree and caught" 0 \
+	"PASS: proxy-fixture-way — caught by each test it names: TestWayFixture" "$out" $?
 
 if [ "$failures" -gt 0 ]; then
 	printf '%d check(s) of airlock-mutants.sh failed\n' "$failures"

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 )
 
@@ -214,7 +215,7 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 // has none.
 func TestTheEntryDigestHoldsTheDestinationsSchemeHostAndPort(t *testing.T) {
 	t.Parallel()
-	profiles, err := policy.ParseProfiles([]byte(`{"profiles": [{"name": "DISPATCH_RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.ci-results.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}]}}]}`))
+	profiles, err := policy.ParseProfiles([]byte(`{"profiles": [{"name": "DISPATCH_RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.ci-results.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}]}}]}`), way.New(way.Settings{}))
 	if err != nil {
 		t.Fatal(err)
 	}

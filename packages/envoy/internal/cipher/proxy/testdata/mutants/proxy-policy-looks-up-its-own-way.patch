@@ -1,0 +1,30 @@
+# proxy-policy-looks-up-its-own-way: the policy load takes a secret's way from a switch on its type
+# of its own in place of the table's lookup (Ways.Of), so the lookup from a credential's type to its
+# way is a second list a row added to the table does not reach.
+# must fail: TestARowAddedToTheTableIsAWayValidationTakesAndTheLookupAnswers
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/load.go
++++ b/packages/envoy/internal/cipher/policy/load.go
+@@ -602,7 +602,20 @@
+ 	if kind == nil {
+ 		return ReasonProxyKindUnknown, fmt.Sprintf("the %s tag names %q, which is no kind of the profiles file", TagProxy, raw)
+ 	}
+-	way, ok := file.ways.Of(*kind, s.Type())
++	// MUTANT: the policy looks a secret's way up by a switch on its type of its own.
++	var way string
++	switch s.Type() {
++	case "":
++		way = proxyrules.WaySwap
++		if !slices.Contains(kind.Ways, proxyrules.WaySwap) && slices.Contains(kind.Ways, proxyrules.WaySign) {
++			way = proxyrules.WaySign
++		}
++	case TypeGitHubApp, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeAnthropicFederation:
++		way = proxyrules.WayMint
++	case TypeAzureLogin:
++		way = proxyrules.WayExchange
++	}
++	ok := way != "" && slices.Contains(kind.Ways, way)
+ 	if !ok {
+ 		return ReasonProxyWay, wayRefusal(*kind, s.Type(), way)
+ 	}

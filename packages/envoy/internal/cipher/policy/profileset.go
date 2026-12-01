@@ -323,7 +323,7 @@ func (p Profiles) proxied(i int, source Secret, secret *Secret) (reason, detail 
 		secret.ProfileDigest = p.servedDigest(i, servedAs{scopes: scopes})
 		return "", ""
 	}
-	way, _ := WayOf(*kind, source.Type())
+	way, _ := p.ways.Of(*kind, source.Type())
 	secret.Proxy, secret.Way, secret.ProxyNarrowed = kind.Name, way, source.ProxyNarrowed
 	secret.ProfileDigest = p.servedDigest(i, servedAs{kind: kind.Name, kindAllow: p.kindAllowForm(kind.Name), narrowed: source.ProxyNarrowed, judge: source.Judge, scopes: scopes})
 	return "", ""
@@ -362,7 +362,7 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //   - the kind it is behind is no kind of p (ReasonProxyKindUnknown); no fault follows. The load
 //     never meets it: ParseProfiles holds a proxy string to the file's kinds, and the load refuses
 //     a source whose tag names none (SecretOfTags);
-//   - its source's type takes a way the kind's ways do not hold (WayOf, ReasonProxyWay);
+//   - its source's type takes a way the kind's ways do not hold (Ways.Of, ReasonProxyWay);
 //   - its grant cap, its own maxGrant over its source's max-grant, is not within the kind's
 //     max_grant (ReasonProxyMaxGrant); with source nil it is weighed only when profile sets a
 //     maxGrant;
@@ -401,7 +401,7 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 		return faults
 	}
 	if source != nil {
-		if way, ok := WayOf(*kind, source.Type()); !ok {
+		if way, ok := p.ways.Of(*kind, source.Type()); !ok {
 			fault(ReasonProxyWay, wayRefusal(*kind, source.Type(), way))
 		}
 	}

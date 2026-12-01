@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
@@ -509,7 +510,7 @@ const subjectsFile = `{"kinds": [` +
 // dpop blocks (policy.Profiles.FileRules).
 func fileRules(t *testing.T, file string) proxyrules.Rules {
 	t.Helper()
-	profiles, err := policy.ParseProfiles([]byte(file))
+	profiles, err := policy.ParseProfiles([]byte(file), way.New(way.Settings{}))
 	if err != nil {
 		t.Fatalf("ParseProfiles: %v", err)
 	}

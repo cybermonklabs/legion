@@ -58,7 +58,7 @@
 # a github-app secret no profile names), so the stack's profiles file (profiles.json in WORK_DIR,
 # BROKER_PROFILES_FILE) names five, and it declares one kind, github: the one host
 # api.github.test, GET and HEAD alone, the token in Authorization, and the way mint, which is how
-# a github-app secret's credential goes into a call (policy.WayOf). DEMO_GITHUB_APP is a profile
+# a github-app secret's credential goes into a call (way.Table.Of). DEMO_GITHUB_APP is a profile
 # of its own name whose release is the JSON of installations (value: installations).
 # DEMO_GITHUB_APP_PROXIED is the source of two: DEMO_GITHUB_READ and DEMO_GITHUB_ADMIN_READ, each
 # the one account's bare token (value: token) behind the github kind, the first with GitHub's

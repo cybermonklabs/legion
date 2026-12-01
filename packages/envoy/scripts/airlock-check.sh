@@ -2156,13 +2156,14 @@ k8_start_broker() { # <profiles file> <label>
 	[ "$status" -ne 0 ] && [ -n "$K8_WHY" ] && contains "$1" "$K8_WHY"
 }
 
-# k8_copies writes the ten copies of <head's file> into <directory>, one file each, named for
+# k8_copies writes the eleven copies of <head's file> into <directory>, one file each, named for
 # what it changes, and the list of them, one "<label> <what it should do>" a line, where the
 # second word is fail or pass: a kind with no host, a kind's new host, header and variable, a
 # kind's changed fields, a new row of a kind's allow, a new row inside its kind's allow of a
-# profile's allow, a kind removed, a kind naming a secret, and a file that is not JSON. The fields
-# copy is listed as unknown: a kind's fields are the named-fields slice's, which this head does
-# not build, so the copy is not written.
+# profile's allow, a kind removed, a kind naming a secret, a kind listing a way no row of the
+# airlock's table holds, and a file that is not JSON. The fields copy is listed as unknown: a
+# kind's fields are the named-fields slice's, which this head does not build, so the copy is not
+# written.
 k8_copies() { # <head's file> <directory>
 	local head="$1" d="$2"
 	jq '(.kinds[] | select(.name == "stest") | .hosts) = []' "$head" >"$d/no-host.json"
@@ -2173,9 +2174,10 @@ k8_copies() { # <head's file> <directory>
 	jq '(.profiles[] | select(.name == "AIRLOCK_ANTHROPIC_NARROWED") | .allow) += [{"method": "GET", "pathPrefix": "/v1/organizations/workspaces"}]' "$head" >"$d/profile-allow-row.json"
 	jq '.kinds |= map(select(.name != "aws"))' "$head" >"$d/removed-kind.json"
 	jq '(.kinds[] | select(.name == "stest")) += {"secrets": ["AIRLOCK_DEMO_TOKEN"]}' "$head" >"$d/names-secret.json"
+	jq '(.kinds[] | select(.name == "stest") | .ways) += ["sniff"]' "$head" >"$d/unknown-way.json"
 	printf '{"kinds": [{"name": "a", "hosts": ["a.airlock.test"], "ways": ["swap"]},], "profiles": []}' >"$d/malformed.json"
 	printf '%s\n' "no-host fail" "new-host pass" "new-header pass" "new-variable pass" "fields unknown" \
-		"kind-allow-row pass" "profile-allow-row pass" "removed-kind leaves" "names-secret fail" "malformed fail" >"$d/copies"
+		"kind-allow-row pass" "profile-allow-row pass" "removed-kind leaves" "names-secret fail" "unknown-way fail" "malformed fail" >"$d/copies"
 }
 
 # k8_names is what each copy's output must name, beside its exit status: the kind and the value a
@@ -2190,6 +2192,7 @@ k8_names() { # <label>
 	profile-allow-row) printf '%s\n' 'profile "AIRLOCK_ANTHROPIC_NARROWED"' 'GET /v1/organizations/workspaces' ;;
 	removed-kind) printf '%s\n' 'kind "aws"' 'removed' ;;
 	names-secret) printf '%s\n' 'secrets' ;;
+	unknown-way) printf '%s\n' 'stest' 'sniff' 'swap, mint, sign, exchange, dpop' ;;
 	esac
 }
 
@@ -2232,6 +2235,7 @@ k8_reread() { # <name>
 
 check_k8() {
 	expect "the copy with a kind that has no host and the copy that names a secret each fail with an error that names the kind or the field"
+	expect "the copy whose kind lists a way no row of the airlock's table holds fails, naming the kind, the way and the table's five ways"
 	expect "the malformed copy fails with the position of the parse error"
 	expect "the local broker refuses to start on each failing copy"
 	expect "the copies with a new host, a new header, a new variable, changed fields and new allow rows pass and list what they add, of the kind or of the profile (changed fields: the named-fields slice's, not judged here)"

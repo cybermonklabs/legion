@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -117,7 +118,7 @@ func TestTheBootServesTheApproveCapabilityOfItsDPoPBlock(t *testing.T) {
 	broker := startBroker(t, brokerOptions{Env: env})
 	requireHealthy(t, broker.Addr)
 
-	parsed, err := policy.ParseProfiles([]byte(profiles))
+	parsed, err := policy.ParseProfiles([]byte(profiles), way.New(way.Settings{}))
 	if err != nil {
 		t.Fatal(err)
 	}

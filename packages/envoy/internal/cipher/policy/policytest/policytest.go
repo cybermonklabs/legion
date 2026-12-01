@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -233,11 +234,12 @@ func Current(t testing.TB, store secretstore.Store, services ...string) *policy.
 }
 
 // Profiles is file, a profiles file's text, as the broker's boot reads it: parsed by
-// policy.ParseProfiles and its requesters read against services (Profiles.CheckRequesters). A file
-// either refuses is a test bug.
+// policy.ParseProfiles with the airlock's table of ways built with no settings, as cmd/cipherd's
+// profiles reader builds it, and its requesters read against services (Profiles.CheckRequesters).
+// A file either refuses is a test bug.
 func Profiles(t testing.TB, file string, services ...string) policy.Profiles {
 	t.Helper()
-	profiles, err := policy.ParseProfiles([]byte(file))
+	profiles, err := policy.ParseProfiles([]byte(file), way.New(way.Settings{}))
 	if err != nil {
 		t.Fatalf("policy.ParseProfiles: %v", err)
 	}

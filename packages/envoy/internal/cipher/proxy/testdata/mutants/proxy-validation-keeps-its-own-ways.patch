@@ -1,0 +1,18 @@
+# proxy-validation-keeps-its-own-ways: proxyrules.CheckKind holds a kind's ways to a list of its
+# own and ignores the table's names its caller passes, so a way the table holds and that list does
+# not is refused, and the list a profiles file is validated against is no longer read from the table.
+# c-airlock's second negative control.
+# must fail: TestARowAddedToTheTableIsAWayValidationTakesAndTheLookupAnswers
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/airlock.go
++++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
+@@ -219,6 +219,8 @@
+ // rows of the airlock's table (way.Table.Names), which its caller passes in the order a refusal
+ // names them; a row that names a host; max_grant; and its variables.
+ func CheckKind(k Kind, ways []string) error {
++	// MUTANT: CheckKind holds a kind's ways to a list of its own, whatever its caller passes.
++	ways = []string{WaySwap, WayMint, WaySign, WayExchange, WayDPoP}
+ 	if len(k.Ways) == 0 {
+ 		return fmt.Errorf("ways names no way; a kind takes at least one of %s", strings.Join(ways, ", "))
+ 	}

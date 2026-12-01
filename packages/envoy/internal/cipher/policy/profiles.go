@@ -57,6 +57,10 @@ type Profiles struct {
 	// fileDigest is the SHA-256, in hex, of the file's bytes as ParseProfiles read them, and ""
 	// for the zero Profiles and for DecodeProfiles' answer. ProfilesAppliedMessage writes it.
 	fileDigest string
+	// ways is the airlock's table of ways the file was read with (ParseProfiles, DecodeProfiles),
+	// which the policy load asks each secret's way of (Ways.Of): nil for the zero Profiles, which
+	// declares no kind, so no secret is behind a kind of it and nothing asks.
+	ways Ways
 }
 
 // Profile is one entry of the profiles file. A field the file leaves out is the source's: Source
@@ -194,26 +198,32 @@ type profileEntry struct {
 // fields of the block. Each refusal names the kind or the profile by its index and name and the
 // field it refuses.
 //
+// ways is the airlock's table of ways (way.New): the kinds' ways are held to its names, and the
+// answer keeps it for the policy load, which asks it each secret's way. It has no default, since a
+// default would make the policy link the table's code into agent-secrets, and a nil ways panics.
+//
 // It reads no secret: whether a profile fits its source, and is no looser than it, is the policy
 // load's question, and so is whether a profile's allow fits its kind, since the kind of a profile
 // with no proxy string is its source's tag. Nor does it read the deployment's services:
 // CheckRequesters does, at the boot.
-func ParseProfiles(data []byte) (Profiles, error) {
+func ParseProfiles(data []byte, ways Ways) (Profiles, error) {
+	mustHaveWays(ways)
 	kinds, entries, err := decodeProfiles(data)
 	if err != nil {
 		return Profiles{}, err
 	}
-	if err := checkKinds(kinds); err != nil {
+	names := ways.Names()
+	if err := checkKinds(kinds, names); err != nil {
 		return Profiles{}, err
 	}
 	seen := make(map[string]int, len(entries))
 	for i, e := range entries {
-		if err := e.check(i, seen, kinds); err != nil {
+		if err := e.check(i, seen, kinds, names); err != nil {
 			return Profiles{}, err
 		}
 		seen[e.Name] = i
 	}
-	profiles, err := readProfiles(kinds, entries)
+	profiles, err := readProfiles(kinds, entries, ways)
 	if err != nil {
 		return Profiles{}, err
 	}
@@ -230,21 +240,32 @@ func ParseProfiles(data []byte) (Profiles, error) {
 // proxy block's judge and guidance, which a file written before they became the source key's tags
 // still sets, and drops them. It still refuses a file that is not JSON or holds a field the broker
 // does not know, and a maxGrant that is no duration, since such a file has no profiles to compare.
-func DecodeProfiles(data []byte) (Profiles, error) {
+// ways is the airlock's table of ways, as ParseProfiles takes it; a nil ways panics.
+func DecodeProfiles(data []byte, ways Ways) (Profiles, error) {
+	mustHaveWays(ways)
 	kinds, entries, err := decodeProfiles(data)
 	if err != nil {
 		return Profiles{}, err
 	}
-	return readProfiles(kinds, entries)
+	return readProfiles(kinds, entries, ways)
 }
 
-// readProfiles answers each entry in the one form the broker serves it in, under the file's kinds.
-// The entries have been checked when ParseProfiles calls it, so the forms it falls back to for a
-// value the rules refuse (a login as written, a proxy block of a kind the kinds replaced in a file
-// of kinds) are DecodeProfiles' alone; a maxGrant that is no duration has no form. In a file that
-// declares no kinds, each proxy block of kind "", aws or azure is served behind a kind of its own,
-// named for its profile (readsBlocks), which the rules hold after the file's kinds.
-func readProfiles(kinds []proxyrules.Kind, entries []profileEntry) (Profiles, error) {
+// mustHaveWays panics on a nil ways: a reader of a profiles file handed no table of ways is a
+// programming error, and a file read without one would answer every secret's way as none.
+func mustHaveWays(ways Ways) {
+	if ways == nil {
+		panic("policy: a profiles file is read with the airlock's table of ways, way.New(way.Settings{}), and was handed none")
+	}
+}
+
+// readProfiles answers each entry in the one form the broker serves it in, under the file's kinds,
+// keeping ways, the airlock's table of ways the file was read with. The entries have been checked
+// when ParseProfiles calls it, so the forms it falls back to for a value the rules refuse (a login
+// as written, a proxy block of a kind the kinds replaced in a file of kinds) are DecodeProfiles'
+// alone; a maxGrant that is no duration has no form. In a file that declares no kinds, each proxy
+// block of kind "", aws or azure is served behind a kind of its own, named for its profile
+// (readsBlocks), which the rules hold after the file's kinds.
+func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, ways Ways) (Profiles, error) {
 	list := make([]Profile, 0, len(entries))
 	var legacy []*ProxyBlock
 	declared, blocks := len(kinds), readsBlocks(kinds)
@@ -283,7 +304,7 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry) (Profiles, er
 		}
 		list = append(list, p)
 	}
-	profiles := Profiles{list: list, digests: make([]string, len(list)), index: make(map[string]int, len(list)), legacy: legacy, declared: declared}
+	profiles := Profiles{list: list, digests: make([]string, len(list)), index: make(map[string]int, len(list)), legacy: legacy, declared: declared, ways: ways}
 	profiles.fileRules.Kinds = kinds
 	for _, k := range kinds {
 		if k.Allow != nil {
@@ -373,9 +394,10 @@ func refusal(i int, name, field, why string) error {
 }
 
 // check holds the entry at index i to the file's shape (ParseProfiles), with seen the index of
-// each name an earlier entry holds and kinds the file's kinds, which a proxy string names one of.
+// each name an earlier entry holds, kinds the file's kinds, which a proxy string names one of, and
+// ways the names of the airlock's table of ways, which a proxy block's inline kind is held to.
 // It reads the fields in the file's order and answers the first refusal.
-func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind) error {
+func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind, ways []string) error {
 	refuse := func(field, why string) error { return refusal(i, e.Name, field, why) }
 	switch _, err := NameToSlug(e.Name); {
 	case e.Name == "":
@@ -414,17 +436,18 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 	if err := e.checkMinted(refuse); err != nil {
 		return err
 	}
-	return e.checkProxy(kinds, refuse)
+	return e.checkProxy(kinds, ways, refuse)
 }
 
 // checkKinds holds the file's kinds to what the proxy serves, each refusal naming the kind by its
 // index and name: each host in the one grammar a rules host is written in (rulehost.Refusal), whose
 // refusal names the host's reason; then the kinds together to proxyrules.Validate, the Lean model's
 // validate (a name repeated or not one lowercase word, a kind of no host); then each kind's fields
-// the decision does not read to proxyrules.CheckKind (its ways, a row that names a host, max_grant,
-// variables). The grammar serves a host only where Validate's proxyrules.HostShapeOK accepts it,
-// so Validate refuses no host the grammar served.
-func checkKinds(kinds []proxyrules.Kind) error {
+// the decision does not read to proxyrules.CheckKind (its ways, held to names, the names of the
+// airlock's table of ways; a row that names a host; max_grant; variables). The grammar serves a
+// host only where Validate's proxyrules.HostShapeOK accepts it, so Validate refuses no host the
+// grammar served.
+func checkKinds(kinds []proxyrules.Kind, names []string) error {
 	for i, k := range kinds {
 		for j, host := range k.Hosts {
 			if why := rulehost.Refusal(host); why != "" {
@@ -436,7 +459,7 @@ func checkKinds(kinds []proxyrules.Kind) error {
 		return err
 	}
 	for i, k := range kinds {
-		if err := proxyrules.CheckKind(k); err != nil {
+		if err := proxyrules.CheckKind(k, names); err != nil {
 			return fmt.Errorf("kinds[%d] %q: %w", i, k.Name, err)
 		}
 	}
@@ -453,7 +476,7 @@ func checkKinds(kinds []proxyrules.Kind) error {
 // transitional: the string goes once every source a profile names carries its own proxy tag, and
 // the dpop block once the minted capabilities are a kind of the file; then the key goes too, and
 // the file's strict read refuses it as a field it does not know.
-func (e profileEntry) checkProxy(kinds []proxyrules.Kind, refuse func(field, why string) error) error {
+func (e profileEntry) checkProxy(kinds []proxyrules.Kind, ways []string, refuse func(field, why string) error) error {
 	switch {
 	case e.Proxy == nil:
 		return nil
@@ -463,14 +486,14 @@ func (e profileEntry) checkProxy(kinds []proxyrules.Kind, refuse func(field, why
 		}
 		return nil
 	case e.Proxy.block.Kind != ProxyBlockKindDPoP && readsBlocks(kinds):
-		return e.Proxy.block.checkBlock(e.Name, cmp.Or(e.Source, e.Name), refuse)
+		return e.Proxy.block.checkBlock(e.Name, cmp.Or(e.Source, e.Name), ways, refuse)
 	case e.Proxy.block.Kind != ProxyBlockKindDPoP:
 		return refuse("proxy", fmt.Sprintf("is a proxy block, and a proxy block is no longer read: declare the kind under kinds and tag the source, %s, proxy=<kind>", cmp.Or(e.Source, e.Name)))
 	}
 	if err := e.Proxy.block.judgeFields(refuse); err != nil {
 		return err
 	}
-	return e.Proxy.block.ProxyBlock.check(e.Name, refuse)
+	return e.Proxy.block.ProxyBlock.check(e.Name, ways, refuse)
 }
 
 // checkBlock holds a proxy block of a kind the kinds replaced, the block of the profile of name in
@@ -479,7 +502,7 @@ func (e profileEntry) checkProxy(kinds []proxyrules.Kind, refuse func(field, why
 // ProxyBlock.check holds every block to. A judge or guidance in the block is refused, naming the
 // tag of the profile's source that holds it now: a key's judge seconds and guidance are its own
 // tags (TagJudge, TagGuidance), and a block's would decide nothing. It goes with readsBlocks.
-func (e *proxyEntry) checkBlock(name, source string, refuse func(field, why string) error) error {
+func (e *proxyEntry) checkBlock(name, source string, ways []string, refuse func(field, why string) error) error {
 	if _, took := blockWays[e.Kind]; !took {
 		return refuse("proxy.kind", fmt.Sprintf("is %q, and a proxy block's kind is \"\", aws, azure or dpop", e.Kind))
 	}
@@ -489,7 +512,7 @@ func (e *proxyEntry) checkBlock(name, source string, refuse func(field, why stri
 	case e.Guidance != nil:
 		return refuse("proxy.guidance", fmt.Sprintf("is no field of a proxy block: a key's guidance is its own %s tag, so set that tag on the source, %s", TagGuidance, source))
 	}
-	return e.ProxyBlock.check(name, refuse)
+	return e.ProxyBlock.check(name, ways, refuse)
 }
 
 // checkMinted holds a profile whose proxy block is of kind dpop to a name and that block alone:
@@ -688,10 +711,10 @@ func (b *GoogleBlock) check(refuse func(field, why string) error) error {
 // is written in (rulehost.Refusal), whose refusal names the host's reason and repeats no text of
 // it but the form to write; then proxyrules.Validate's answer for the block as an inline binding
 // of the profile's name (binding), which is the Lean model's; and last proxyrules.CheckKind's for
-// its inline kind, which refuses an allow row that names a host, since a block's rows bind every
-// host it names. The grammar serves a host only where Validate's proxyrules.HostShapeOK accepts
-// it, so Validate refuses no host here.
-func (b *ProxyBlock) check(name string, refuse func(field, why string) error) error {
+// its inline kind against ways, the names of the airlock's table of ways, which refuses an allow
+// row that names a host, since a block's rows bind every host it names. The grammar serves a host
+// only where Validate's proxyrules.HostShapeOK accepts it, so Validate refuses no host here.
+func (b *ProxyBlock) check(name string, ways []string, refuse func(field, why string) error) error {
 	if len(b.Hosts) == 0 {
 		return refuse("proxy.hosts", "is required, with at least one host: a proxy block binds its credential to the hosts it names")
 	}
@@ -706,7 +729,7 @@ func (b *ProxyBlock) check(name string, refuse func(field, why string) error) er
 		// The profile is named already, so its words follow the field's.
 		return refuse("proxy", strings.TrimPrefix(err.Error(), fmt.Sprintf("names[0] %q: ", name)))
 	}
-	if err := proxyrules.CheckKind(*binding.Inline); err != nil {
+	if err := proxyrules.CheckKind(*binding.Inline, ways); err != nil {
 		return refuse("proxy", err.Error())
 	}
 	return nil
@@ -740,7 +763,7 @@ func readsBlocks(kinds []proxyrules.Kind) bool {
 // swapped its value into its headers, a stored value as it is and a token the broker mints alike
 // (a GitHub App's, Google's, Anthropic's); a block of kind aws signed the call with a stored key
 // pair; a block of kind azure exchanged an azure-login secret's federated token at the token
-// endpoint. The policy load reads each source's way among them (WayOf), as for any kind.
+// endpoint. The policy load reads each source's way among them (Ways.Of), as for any kind.
 var blockWays = map[string][]string{
 	"":      {proxyrules.WaySwap, proxyrules.WayMint},
 	"aws":   {proxyrules.WaySign},

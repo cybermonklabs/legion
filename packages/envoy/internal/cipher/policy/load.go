@@ -258,7 +258,7 @@ const (
 	// file, so the broker knows no host its credential may go to. Its detail names the tag's
 	// value.
 	ReasonProxyKindUnknown = "proxy-kind-unknown"
-	// ReasonProxyWay: the way the secret's type takes into a call (WayOf) is not one its kind's
+	// ReasonProxyWay: the way the secret's type takes into a call (Ways.Of) is not one its kind's
 	// ways hold, so its credential would go into no call. A profile behind its own proxy string's
 	// kind is held to it too. Its detail names the way and the kind's ways.
 	ReasonProxyWay = "proxy-way-not-in-kind"
@@ -576,7 +576,7 @@ func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing,
 // before the value, which only a fault no tag can fix is checked after: proxy-narrowed, whose one
 // value is "true" (ReasonProxyNarrowedMalformed); and proxy, which names a kind the file declares
 // (Profiles.Kinds, ReasonProxyKindUnknown), never a kind a file of no kinds serves a proxy block
-// behind (readsBlocks), whose ways hold the way the secret's type takes (WayOf, ReasonProxyWay)
+// behind (readsBlocks), whose ways hold the way the secret's type takes (Ways.Of, ReasonProxyWay)
 // and whose max_grant the secret's max-grant is within (kindMaxGrant, ReasonProxyMaxGrant). A
 // secret behind a kind takes that kind, its way, and the fingerprint of its proxy tags, its kind's
 // allow and its scopes tag (proxyDigest), which ends the grants of its name when either tag, that
@@ -602,7 +602,7 @@ func proxyTags(file Profiles, s *Secret, tags map[string]string) (reason, detail
 	if kind == nil {
 		return ReasonProxyKindUnknown, fmt.Sprintf("the %s tag names %q, which is no kind of the profiles file", TagProxy, raw)
 	}
-	way, ok := WayOf(*kind, s.Type())
+	way, ok := file.ways.Of(*kind, s.Type())
 	if !ok {
 		return ReasonProxyWay, wayRefusal(*kind, s.Type(), way)
 	}

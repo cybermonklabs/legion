@@ -731,7 +731,7 @@ for defect in kind-allow lifetime; do
   check test "$status" -ne 0
 done
 
-# --- k8's copies of a profiles file of the stack's shape: each of the nine it writes differs from
+# --- k8's copies of a profiles file of the stack's shape: each of the ten it writes differs from
 # the head's file, the malformed one is no JSON, and each passing copy's output names what k8_named
 # wants. The control is a head with none of the kinds the copies edit, whose copies are the head.
 k8d="$work/k8"
@@ -748,8 +748,8 @@ while read -r copy want; do
   [[ "$(jq -cS . "$k8d/$copy.json")" != "$(jq -cS . "$k8d/head.json")" ]] || same+=" $copy"
 done <"$k8d/copies"
 output="copies equal to the head:${same:- none}; listed: $(tr '\n' ',' <"$k8d/copies")"
-label="k8_copies writes nine copies, each changed from the head's file, and lists fields as not run"
-check test -z "$same" -a "$(wc -l <"$k8d/copies")" -eq 10 -a "$(grep -c ' unknown$' "$k8d/copies")" -eq 1
+label="k8_copies writes ten copies, each changed from the head's file, and lists fields as not run"
+check test -z "$same" -a "$(wc -l <"$k8d/copies")" -eq 11 -a "$(grep -c ' unknown$' "$k8d/copies")" -eq 1
 status=0
 jq . "$k8d/malformed.json" >/dev/null 2>&1 || status=$?
 output="jq exited $status"
@@ -768,6 +768,11 @@ label="control: k8_named does not read another kind's line as the copy's"
 check test "$(k8_named new-host 'kind "scoped": hosts extra.airlock.test added' && echo yes || echo no)" = no
 label="k8_named reads the parse position of the malformed copy"
 check k8_named malformed 'profiles check: k8/malformed.json: invalid character ] after object key:value pair at byte 74'
+output='profiles check: k8/unknown-way.json: kinds[0] "stest": ways names "sniff", which is not one of swap, mint, sign, exchange, dpop'
+label="k8_named reads the unknown-way copy's refusal: the kind, the way and the table's five ways"
+check k8_named unknown-way "$output"
+label="control: k8_named does not read a refusal that leaves out the table's ways as the unknown-way copy's"
+check test "$(k8_named unknown-way 'profiles check: k8/unknown-way.json: kinds[0] "stest": ways names "sniff"' && echo yes || echo no)" = no
 
 # --- slack-limit's three rows, read out of airlock-check.sh and run on fixtures of the Slack
 # stand's raw records. The stack, the posts and the stand are fakes: each post appends its

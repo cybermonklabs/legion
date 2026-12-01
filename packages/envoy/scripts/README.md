@@ -330,12 +330,14 @@ minutes of connections and two stacks, about twenty-five minutes in all; `k47` b
 two control brokers and takes about ten; every other check takes a few minutes.
 
 `k8` runs `envoy-broker profiles check <copy> --against <the head's file> --secrets-json
-<store list>` on ten copies of the stack's profiles file, the store list being the fake
+<store list>` on eleven copies of the stack's profiles file, the store list being the fake
 store's tags in `gcloud secrets list`'s form, since a profile with no `proxy` string takes
 its kind from its source's tag and the check answers 3 without them: a kind with no host,
 a kind's new host, header and variable, a kind's changed `fields` (an `UNKNOWN:` line: the
 named-fields slice builds them), a new row of a kind's `allow`, a new row of a profile's
-`allow` inside its kind's, a kind removed, a kind naming a secret, and a file that is no
+`allow` inside its kind's, a kind removed, a kind naming a secret, a kind listing a way no
+row of the airlock's table holds (`unknown-way`, whose refusal names the kind, the way and
+the table's five ways), and a file that is no
 JSON. The removed kind is run twice: against the store as it is, where a secret still
 tagged with that kind is refused and the copy with it, and against the store with that
 kind's secrets untagged, where the copy passes and lists the kind removed. It starts a
@@ -1034,7 +1036,9 @@ defect as a unified diff; for each, the script copies `packages/envoy` to a fres
 comparison fuzz test over the committed seed corpus, a `lean-*.patch` under `lake build` or, when
 it still builds, that same comparison against the mutated model, and a `proxy-*.patch`,
 `policy-*.patch` or `requests-*.patch` under every test its own `# must fail: <Test>` lines name,
-in that package. A `requests-*.patch` needs the Postgres `BROKER_TEST_DATABASE_URL` names. Without
+in that package; a `proxy-*.patch`'s tests are run over `./internal/cipher/proxy/...`, so one may
+name a test of the airlock's table of ways (`internal/cipher/proxy/way`). A `requests-*.patch`
+needs the Postgres `BROKER_TEST_DATABASE_URL` names. Without
 one it is not run: it prints `UNKNOWN:`, the summary names it, and the run exits 3, so a check that
 reads the exit never takes a mutant nobody ran for a caught one. `--skip-database-mutants` leaves
 those mutants out on purpose: each prints `SKIPPED:`, the summary lists them, and they alone do not

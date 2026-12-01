@@ -20,13 +20,14 @@
 #     counting as caught;
 #   - a proxy mutant (proxy-*.patch, internal/cipher/proxy/testdata/mutants) must fail the
 #     tests its own header names, one `# must fail: <Test>` line each, run as
-#     `go test -run '^(<Test>|...)$' ./internal/cipher/proxy/`, which runs each once with
-#     an HTTP/1.1 client and once with an h2-only one. It is caught only when every named test ran
-#     and failed: a failure of any other test is not counted, a named test that passed is a hole,
-#     a named test that did not run (a misspelt or removed name) is refused, and a patch that names
-#     no test is refused. These are the defects of what the model does not cover: how a request on
-#     the wire, an HTTP/2 stream among them, reaches the decision, and what the proxy carries
-#     after it.
+#     `go test -run '^(<Test>|...)$' ./internal/cipher/proxy/...`, so a named test may be one of
+#     the proxy or of a package under it (the table of ways, internal/cipher/proxy/way); the
+#     proxy's own run each once with an HTTP/1.1 client and once with an h2-only one. It is caught
+#     only when every named test ran and failed: a failure of any other test is not counted, a
+#     named test that passed is a hole, a named test that did not run (a misspelt or removed name)
+#     is refused, and a patch that names no test is refused. These are the defects of what the
+#     model does not cover: how a request on the wire, an HTTP/2 stream among them, reaches the
+#     decision, and what the proxy carries after it.
 #   - a policy mutant (policy-*.patch, internal/cipher/policy/testdata/mutants) is held to the same
 #     rule against `go test -run '^(<Test>|...)$' ./internal/cipher/policy/`: every test its
 #     `# must fail: <Test>` lines name must run and fail. These are defects of what the policy
@@ -81,7 +82,8 @@ requires that copy to fail: a go-*.patch must fail the comparison fuzz test over
 seed corpus, a lean-*.patch must fail `lake build` in a theorem of Airlock/Proofs.lean, because
 a proof no longer holds (an error in any other file fails the run), or that
 same comparison against the mutated model, and a proxy-*.patch, policy-*.patch or
-requests-*.patch must fail every test of its package its own `# must fail: <Test>` lines name,
+requests-*.patch must fail every test its own `# must fail: <Test>` lines name, in its package
+(a proxy-*.patch in internal/cipher/proxy or a package under it),
 and is counted by those tests alone, after those tests pass on an unpatched copy; a mutant whose
 tests fail there is not run, is reported UNKNOWN, and the run exits 3. A requests-*.patch needs
 the Postgres BROKER_TEST_DATABASE_URL names; without one it is not run, reported UNKNOWN, and
@@ -331,7 +333,7 @@ for name in "${mutants[@]}"; do
 		case "$name" in
 		policy-*) package=./internal/cipher/policy/ ;;
 		requests-*) package=./internal/cipher/requests/ ;;
-		*) package=./internal/cipher/proxy/ ;;
+		*) package=./internal/cipher/proxy/... ;;
 		esac
 		tests="$(must_fail "$(mutant_file "$name")")"
 		if [ -z "$tests" ]; then

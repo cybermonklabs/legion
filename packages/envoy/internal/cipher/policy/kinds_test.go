@@ -187,7 +187,7 @@ func TestEachProxyTagRefusalNamesWhatIsWrong(t *testing.T) {
 // not swap; every minted type mints; azure-login exchanges; and the answer is false where the kind's
 // ways do not hold that way, or the type is none the broker knows.
 func TestWayOfTakesTheWayOfEachType(t *testing.T) {
-	every := proxyrules.Kind{Ways: proxyrules.Ways}
+	every := proxyrules.Kind{Ways: airlockWays.Names()}
 	for _, row := range []struct {
 		kind       proxyrules.Kind
 		secretType string
@@ -208,7 +208,7 @@ func TestWayOfTakesTheWayOfEachType(t *testing.T) {
 		{proxyrules.Kind{Ways: []string{proxyrules.WayMint}}, policy.TypeAzureLogin, proxyrules.WayExchange, false},
 		{every, "no-such-type", "", false},
 	} {
-		if way, ok := policy.WayOf(row.kind, row.secretType); way != row.way || ok != row.ok {
+		if way, ok := airlockWays.Of(row.kind, row.secretType); way != row.way || ok != row.ok {
 			t.Errorf("WayOf(%v, %q) = %q, %t; want %q, %t", row.kind.Ways, row.secretType, way, ok, row.way, row.ok)
 		}
 	}

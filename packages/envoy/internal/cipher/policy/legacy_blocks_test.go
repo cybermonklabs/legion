@@ -184,7 +184,7 @@ func TestAProxyBlockOfAFileOfNoKindsIsFingerprintedWhole(t *testing.T) {
 func TestAProxyBlocksDigestIsTheOneItHadBeforeTheKinds(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(
 		`{"name": "BLOCK_TOKEN", "proxy": {"hosts": ["api.example.com", "uploads.example.com"], "headers": ["Authorization"], "allow": [{"method": "GET", "pathPrefix": "/v1/"}]}}`,
-		legacyAWS, legacyAzure, legacyApp)))
+		legacyAWS, legacyAzure, legacyApp)), airlockWays)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestAFileOfNoKindsHoldsItsProxyBlocksToTheirRules(t *testing.T) {
 		{"guidance", `{"name": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["api.github.com"], "guidance": "grant it for the release job"}}`, "proxy.guidance", []string{"GITHUB_ADMIN_PAT", policy.TagGuidance + " tag"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(legacyRows, c.profile)))
+			_, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(legacyRows, c.profile)), airlockWays)
 			if err == nil {
 				t.Fatalf("ParseProfiles served a file of no kinds with %s", c.name)
 			}
@@ -232,7 +232,7 @@ func TestAFileOfNoKindsHoldsItsProxyBlocksToTheirRules(t *testing.T) {
 		})
 	}
 	t.Run("the control: each block as its constant writes it", func(t *testing.T) {
-		if _, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(legacyRows, legacyPAT, legacyAWS, legacyAzure, legacyApp))); err != nil {
+		if _, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(legacyRows, legacyPAT, legacyAWS, legacyAzure, legacyApp)), airlockWays); err != nil {
 			t.Fatalf("ParseProfiles of a file of valid blocks: %v", err)
 		}
 	})
@@ -249,7 +249,7 @@ func TestEachBlockOfAFileOfNoKindsIsBehindAKindOfItsOwn(t *testing.T) {
 	for i, name := range names {
 		entries[i] = `{"name": "` + name + `", "proxy": {"hosts": ["h` + strconv.Itoa(i) + `.example.com"]}}`
 	}
-	profiles, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(entries...)))
+	profiles, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(entries...)), airlockWays)
 	if err != nil {
 		t.Fatalf("ParseProfiles: %v", err)
 	}
@@ -309,10 +309,10 @@ func TestAFileOfKindsNeverReadsAProxyBlockTheOldWay(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			withKinds := policytest.KindsFile(readProfile, c.profile)
-			if _, err := policy.ParseProfiles([]byte(withKinds)); err == nil || !strings.Contains(err.Error(), "a proxy block is no longer read") || !strings.Contains(err.Error(), "declare the kind under kinds") {
+			if _, err := policy.ParseProfiles([]byte(withKinds), airlockWays); err == nil || !strings.Contains(err.Error(), "a proxy block is no longer read") || !strings.Contains(err.Error(), "declare the kind under kinds") {
 				t.Errorf("ParseProfiles of a file of kinds with %s's proxy block = %v; want the refusal naming kinds", c.name, err)
 			}
-			decoded, err := policy.DecodeProfiles([]byte(withKinds))
+			decoded, err := policy.DecodeProfiles([]byte(withKinds), airlockWays)
 			if err != nil {
 				t.Fatalf("DecodeProfiles: %v", err)
 			}
@@ -324,8 +324,8 @@ func TestAFileOfKindsNeverReadsAProxyBlockTheOldWay(t *testing.T) {
 				t.Errorf("DecodeProfiles' rules hold kinds %+v; want the file's 6 and no other", rules.Kinds)
 			}
 			t.Run("the control: the block in a file of no kinds", func(t *testing.T) {
-				for reader, read := range map[string]func([]byte) (policy.Profiles, error){"ParseProfiles": policy.ParseProfiles, "DecodeProfiles": policy.DecodeProfiles} {
-					profiles, err := read([]byte(policytest.ProfilesFile(c.profile)))
+				for reader, read := range map[string]func([]byte, policy.Ways) (policy.Profiles, error){"ParseProfiles": policy.ParseProfiles, "DecodeProfiles": policy.DecodeProfiles} {
+					profiles, err := read([]byte(policytest.ProfilesFile(c.profile)), airlockWays)
 					if err != nil {
 						t.Fatalf("%s of a file of no kinds: %v", reader, err)
 					}

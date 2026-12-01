@@ -72,14 +72,16 @@ func (k Kind) HeaderNames() []string {
 	return k.Headers
 }
 
-// The ways a credential of a kind can go into a call (Kind.Ways, Binding.Way). The secret's
-// type picks its way (policy's WayOf): no type swaps a stored value in, and an AWS key pair of
-// the aws kind is signed with again; github-app, github-installations, google-login,
+// The ways a credential of a kind can go into a call (Kind.Ways, Binding.Way): the profiles
+// file's words for the rows of internal/cipher/proxy/way's table (way.New), which is the only
+// list of them. That table holds each way's code, and the lookup from a secret's type to its way
+// is read from it (way.Table.Of): no type swaps a stored value in, and an AWS key pair of the aws
+// kind is signed with again; github-app, github-installations, google-login,
 // google-service-account and anthropic-federation mint a token and swap it in; azure-login
 // exchanges at Microsoft's token endpoint; and a capability the broker mints for a grant of its
-// own and holds is swapped in with a DPoP proof. A way joins these when a path of the proxy takes
-// it, and not before: a kind that lists a way no path takes would say its credential goes in a
-// way it never goes, so CheckKind refuses one.
+// own and holds is swapped in with a DPoP proof. A constant is no list: CheckKind holds a kind's
+// ways to the table's names its caller passes, so a kind that lists a way no row holds, which
+// would say its credential goes in a way it never goes, is refused.
 const (
 	WaySwap     = "swap"
 	WayMint     = "mint"
@@ -87,9 +89,6 @@ const (
 	WayExchange = "exchange"
 	WayDPoP     = "dpop"
 )
-
-// Ways is every way a kind may list, in the order a refusal names them.
-var Ways = []string{WaySwap, WayMint, WaySign, WayExchange, WayDPoP}
 
 // Binding is one name behind the proxy: the kind its proxy tag (or its profile's transitional
 // proxy string) names, the way its secret's type takes into a call, and its profile's own allow,
@@ -216,15 +215,18 @@ func hostsOK(at string, hosts []string) error {
 	return nil
 }
 
-func CheckKind(k Kind) error {
+// CheckKind holds the fields of k the decision does not read: its ways to ways, the names of the
+// rows of the airlock's table (way.Table.Names), which its caller passes in the order a refusal
+// names them; a row that names a host; max_grant; and its variables.
+func CheckKind(k Kind, ways []string) error {
 	if len(k.Ways) == 0 {
-		return fmt.Errorf("ways names no way; a kind takes at least one of %s", strings.Join(Ways, ", "))
+		return fmt.Errorf("ways names no way; a kind takes at least one of %s", strings.Join(ways, ", "))
 	}
 	seen := map[string]bool{}
 	for _, w := range k.Ways {
 		switch {
-		case !slices.Contains(Ways, w):
-			return fmt.Errorf("ways names %q, which is not one of %s", w, strings.Join(Ways, ", "))
+		case !slices.Contains(ways, w):
+			return fmt.Errorf("ways names %q, which is not one of %s", w, strings.Join(ways, ", "))
 		case seen[w]:
 			return fmt.Errorf("ways names %q twice", w)
 		}

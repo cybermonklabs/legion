@@ -178,7 +178,7 @@ const (
 	// behind: a secret that carries it is behind Cipher's proxy, which puts its credential into
 	// each call to its kind's hosts, and its credential is never released to a command. A tag
 	// naming no kind of the file refuses the secret (ReasonProxyKindUnknown), and so does a kind
-	// whose ways do not hold the way the secret's type takes (WayOf, ReasonProxyWay), or whose
+	// whose ways do not hold the way the secret's type takes (Ways.Of, ReasonProxyWay), or whose
 	// max_grant the secret's max-grant tag is absent under or above (ReasonProxyMaxGrant). It is in
 	// the secret's fingerprint (Secret.ProfileDigest), so retagging it ends the grants of its names.
 	TagProxy = "proxy"
@@ -576,31 +576,22 @@ func ServesGitHubTokens(secretType string) bool {
 	return secretType == TypeGitHubApp || secretType == TypeGitHubInstallations
 }
 
-// WayOf is the way a credential of a secret of secretType goes into a call under kind, and whether
-// kind's ways hold it. A secret of no type, a stored value, is swapped in (proxyrules.WaySwap), or,
-// under a kind whose ways hold sign and not swap, signed with again (proxyrules.WaySign): that is a
-// stored AWS key pair under the aws kind, whose credential goes into no header as it is. A
-// github-app, github-installations, google-login, google-service-account or anthropic-federation
-// secret's token is minted, or taken from its stored tokens, and swapped in (proxyrules.WayMint),
-// and an azure-login secret's is exchanged at Microsoft's token endpoint
-// (proxyrules.WayExchange). A type it does not know takes no way. The policy load refuses a secret
-// whose way its kind's ways do not hold (ReasonProxyWay): its credential would go into no call.
-func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
-	var way string
-	switch secretType {
-	case "":
-		way = proxyrules.WaySwap
-		if !slices.Contains(kind.Ways, proxyrules.WaySwap) && slices.Contains(kind.Ways, proxyrules.WaySign) {
-			way = proxyrules.WaySign
-		}
-	case TypeGitHubApp, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeAnthropicFederation:
-		way = proxyrules.WayMint
-	case TypeAzureLogin:
-		way = proxyrules.WayExchange
-	default:
-		return "", false
-	}
-	return way, slices.Contains(kind.Ways, way)
+// Ways is what the policy reads of the airlock's table of ways (internal/cipher/proxy/way's
+// way.Table, which way.New builds): Names, the ways a profiles file's kinds may list, in the order
+// a refusal names them; and Of, the way a credential of a secret of secretType goes into a call
+// under kind, and whether kind's ways hold it. Of reads the rows' secret types: a secret of no
+// type, a stored value, is swapped in (proxyrules.WaySwap), or, under a kind whose ways hold sign
+// and not swap, signed with again (proxyrules.WaySign); a minted type's token is swapped in
+// (proxyrules.WayMint); an azure-login secret's is exchanged (proxyrules.WayExchange); a type no
+// row takes takes no way. The policy load refuses a secret whose way its kind's ways do not hold
+// (ReasonProxyWay): its credential would go into no call.
+//
+// The policy holds no table of its own and has no default: agent-secrets links the policy, and the
+// table's rows hold the airlock's code, the AWS signer among it, so each reader of a profiles file
+// is handed the table (ParseProfiles, DecodeProfiles).
+type Ways interface {
+	Names() []string
+	Of(kind proxyrules.Kind, secretType string) (way string, ok bool)
 }
 
 // TypeNeedsGitHubOwners reports whether a secret of type must carry a github-owners tag naming at
@@ -769,8 +760,8 @@ type Secret struct {
 	// ProxyNarrowed is true when the secret, or a profile's source, carries proxy-narrowed: "true"
 	// (TagProxyNarrowed): the one profile it is served through narrows it at the proxy.
 	ProxyNarrowed bool
-	// Way is the way the secret's credential goes into a call under its kind (WayOf), and "" for a
-	// secret not behind the proxy.
+	// Way is the way the secret's credential goes into a call under its kind (Ways.Of), and ""
+	// for a secret not behind the proxy.
 	Way string
 	// SessionDefault is true when the secret's default-grant tag is "session": a request naming
 	// no lifetime gets a grant that lasts until its session ends instead of DefaultGrantLifetime.
