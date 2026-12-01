@@ -53,6 +53,7 @@ package leakguard
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -116,6 +117,9 @@ type Options struct {
 	// it with a stand-in of its own: no shipped binary sets it, and cmd/legion's test binary sets
 	// the value it passes from LEGION_CMD_TEST_CURL (its TestMain).
 	Curl string
+	// Stderr receives lines about a fork parent the guard could not read or a scratch
+	// repository it could not remove. Nil means os.Stderr.
+	Stderr io.Writer
 	// PrivateCopyBase is the directory a guard under a deployment's digest makes the copy of the
 	// check it runs under (Guard.sharedCheck, privateCopy), in place of this package's
 	// PrivateCopyBase and its fallback. Empty is the ordinary case, a role's: the role's own

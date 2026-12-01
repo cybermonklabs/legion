@@ -34,13 +34,19 @@ type forkHarness struct {
 	base    string
 }
 
-// newForkHarness starts all three bare repositories and the clone at a clean shared commit.
-// The parent's upload pack accepts filters and reachable object IDs as GitHub's does.
+// newForkHarness starts the fork fixture in GitHub's object format.
 func newForkHarness(t *testing.T) *forkHarness {
+	t.Helper()
+	return newForkHarnessFormat(t, "sha1")
+}
+
+// newForkHarnessFormat starts all three bare repositories and the clone at a clean shared commit.
+// The parent's upload pack accepts filters and reachable object IDs as GitHub's does.
+func newForkHarnessFormat(t *testing.T, format string) *forkHarness {
 	t.Helper()
 	root := t.TempDir()
 	h := &forkHarness{
-		fixture: fixturegit.Isolated(t, t.TempDir()),
+		fixture: fixturegit.Isolated(t, t.TempDir()).With("GIT_DEFAULT_HASH=" + format),
 		git:     fixturegit.CompiledGit(t),
 		root:    root,
 		bin:     filepath.Join(root, "bin"),
@@ -111,9 +117,10 @@ func (h *forkHarness) options(t *testing.T) Options {
 
 // request pushes the clone's current branch to a new ref at the fork, with no remote SHA to exclude.
 func (h *forkHarness) request() PushRequest {
+	head := h.run(h.clone, "rev-parse", "HEAD")
 	return PushRequest{Dir: h.clone, Remote: "origin", URL: forkDestinationURL, Updates: []Update{{
-		LocalRef: h.run(h.clone, "symbolic-ref", "HEAD"), LocalSHA: h.run(h.clone, "rev-parse", "HEAD"),
-		RemoteRef: "refs/heads/probe", RemoteSHA: noSHA,
+		LocalRef: h.run(h.clone, "symbolic-ref", "HEAD"), LocalSHA: head,
+		RemoteRef: "refs/heads/probe", RemoteSHA: strings.Repeat("0", len(head)),
 	}}}
 }
 
@@ -140,6 +147,7 @@ record=$(mktemp -d ` + shQuote(filepath.Join(dir, "call.XXXXXXXX")) + `)
 printf '%s\0' "$0" "$@" > "$record/argv"
 pwd -P > "$record/dir"
 env -0 > "$record/env"
+if [[ -n $HOME && -d $HOME ]]; then printf 'yes'; fi > "$record/home-exists"
 (
     shopt -s nullglob dotglob
     entries=("${HOME:-/dev/null}/"*)
@@ -166,11 +174,19 @@ for arg; do
         *) verb=$arg; break ;;
     esac
 done
+has_arg() {
+    local want=$1 arg
+    shift
+    for arg; do
+        if [[ $arg == "$want" ]]; then return 0; fi
+    done
+    return 1
+}
 input=/dev/null
 : > "$record/stdin"
-if [[ $verb == fetch || $verb == rev-list ]]; then
+if [[ $verb == fetch || $verb == rev-list || $verb == cat-file ]]; then
     for arg; do
-        if [[ $arg == --stdin ]]; then
+        if [[ $arg == --stdin || ($verb == cat-file && $arg == --batch-check*) ]]; then
             input=$record/stdin
             cat > "$input"
             break
@@ -238,11 +254,12 @@ func (h *forkHarness) stubCurl(t *testing.T, answer []byte, hook string) {
 }
 
 // forkCall is a stand-in invocation before URL rewriting. Argv includes argv[0].
-// Stdin is recorded for curl and for git fetch and rev-list with --stdin.
+// Stdin is recorded for curl, fetch and rev-list with --stdin, and cat-file with --batch-check.
 type forkCall struct {
 	Argv        []string
 	Dir         string
 	Env         map[string]string
+	HomeExists  bool
 	HomeEntries []string
 	Stdin       string
 	record      string
@@ -274,6 +291,7 @@ func (h *forkHarness) calls(t *testing.T, program string) []forkCall {
 		}
 		calls = append(calls, forkCall{
 			Argv: forkNULFields(read("argv")), Dir: strings.TrimSuffix(read("dir"), "\n"), Env: env,
+			HomeExists:  read("home-exists") == "yes",
 			HomeEntries: forkNULFields(read("home-entries")), Stdin: read("stdin"), record: record,
 		})
 	}
