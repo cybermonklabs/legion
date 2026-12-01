@@ -139,7 +139,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that pull request's own worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261130-161159 pin, jj's at its
+# Oh My Pi's was read at its 18.18.6-sami.20261201-121057 pin, jj's at its
 # 0.46.0-sami.20261128-120945 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
@@ -149,7 +149,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
 # cybermonklabs/oh-my-pi`); the jj release carries no attestation (the command answers 404). A
 # bump repeats those reads.
-ARG OMP_SHA256=406879d9d54bf821f19dc0808aed6e8b78b3264a289eef39d1597275459c6c4a
+ARG OMP_SHA256=d102b75fad31cd38622e4465cf8c9d06f09887ef40f1ec4ee6210eff03fb1fb6
 ARG JJ_SHA256=7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -1887,22 +1887,23 @@ COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 # (packages/daemon/internal/runtime/workerbin).
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
 # git in a pod is Legion's wrapper, first on the image PATH. It changes a commit, a push and every
-# command of the reviewer's, and runs every other command unchanged with the real git at
+# other command of the reviewer's, and runs every other command unchanged with the real git at
 # /usr/bin/git. A commit goes to `legion git`, which adds the commit's Omp-Session and Legion-Role
 # trailers and then runs the real git. A push runs with `-c core.hooksPath=/opt/legion/githooks`
-# in front and the push's `--no-verify` taken out, so git's own pre-push hook runs the leak guard
-# over the update lines git computed and a role can neither edit that hook nor skip it. The `-c`
+# in front and every spelling git reads as `--no-verify` taken out, so git's own pre-push hook gets
+# the update lines git computed and a role can neither edit that hook nor skip it. The `-c`
 # outranks the runtime's core.hooksPath=/dev/null pin, which still holds for every other command
 # (mainEnvironment, packages/daemon/internal/runtime/sandbox/manifest.go). A reviewer's command
-# (LEGION_ROLE=reviewer) runs with `-c core.fsmonitor=false -c core.hooksPath=/dev/null` in front
-# of its subcommand, and a diff, log, show, format-patch, whatchanged, blame or annotate also with
-# `--no-ext-diff --no-textconv`, so no diff driver, text conversion, hook or fsmonitor command a
-# configuration names runs under the reviewer's claim: packages/daemon/docker/git.
+# (LEGION_ROLE=reviewer) that is neither a commit nor a push runs with
+# `-c core.fsmonitor=false -c core.hooksPath=/dev/null` in front of its subcommand, and a diff,
+# log, show, format-patch, whatchanged, blame or annotate also with `--no-ext-diff --no-textconv`,
+# so no diff driver, text conversion, hook or fsmonitor command a configuration names runs under
+# the reviewer's claim: packages/daemon/docker/git.
 COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 # jj in a pod is Legion's wrapper too, which runs the real jj at /usr/local/bin/jj with the wrapper
 # above as jj's git.executable-path on every command line, and again as the line's last layer
-# after a push. jj's push is a `git … push --porcelain --no-verify`, so that wrapper is what puts
-# the leak guard in front of it. Before a `jj git push` or `jj gerrit upload`, aliases and the
+# after a push. jj's push is a `git … push --porcelain --no-verify`, so that wrapper is what makes
+# the pre-push hook below run for it. Before a `jj git push` or `jj gerrit upload`, aliases and the
 # default command expanded as jj expands them, it also checks that the git on PATH is the wrapper
 # and refuses a push whose configuration names another git, rather than pushing unchecked. It
 # hands a `jj git push` to `legion jj --real /usr/local/bin/jj`, whose push step sets the author of
@@ -1912,7 +1913,9 @@ COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
 # The pre-push hook the git wrapper points git at, in a root-owned directory no role can write:
 # it hands git's remote, URL and update lines to `legion leak-check pre-push` and holds no rule of
-# its own (packages/daemon/docker/githooks/pre-push, packages/daemon/internal/leakguard).
+# its own (packages/daemon/docker/githooks/pre-push, packages/daemon/internal/leakguard). That
+# command clears with no check a push that can only write to a path on this machine, and runs the
+# leak guard over every other push.
 COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/pre-push
 # The pin of the shared public leak check, re-declared here so the runtime stage can read the
 # global ARG above, and exported as a variable of the image: every process the image runs finds
