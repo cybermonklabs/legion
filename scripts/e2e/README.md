@@ -402,7 +402,9 @@ Each item below names a script, then what it proves.
   the sign-off and `retro` ask nothing either, and the move into `merging` starts the merger and asks it on its own role topic to merge the base forward, while the implementer's topic takes no merge-forward message and the architect is told once in a `checks-red` notice naming `merging` and the merger;
   once the merger's merge lands it is told to merge the new head once the checks that the repository requires pass, and the reviewer is asked for no new review;
   a required check that settles red on the new head is told to the merger and the architect, not the implementer;
-  GitHub's merge closes the issue. The daemon recorded `accepting`, `retro`, `merging` and `done` in order. The issue never returned to `implementing`, and the daemon did not write `in_progress`.
+  GitHub's merge closes the issue.
+  The daemon recorded `accepting`, `retro`, `merging` and `done` in order.
+  The issue never returned to `implementing`, and the daemon did not write `in_progress`.
 
 - `conflict-accepting.sh` and `conflict-retro.sh`
 
@@ -465,7 +467,9 @@ Each item below names a script, then what it proves.
   a role process is launched with the role prompt the daemon composed for its role, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with three real `omp --mode rpc` panes under the real `legion worker-shim`, each answered by a model stand-in of the driver's own:
   one tree with one child is seeded, so the daemon starts three roles, its root architect and its planner and the architect of the child;
   once every pane has registered and reported ready, the driver takes the `legion worker-shim` pid that claim's locator carries, finds that shim's child whose argv[0] is `LEGION_OMP_PATH` (the shim starts Oh My Pi as a child), reads that Oh My Pi's own command line from `/proc/<pid>/cmdline`, takes the word after `--append-system-prompt` from it, the path of the prompt file, and reads that file;
-  each process receives its own embedded role guidance. A task through the daemon reaches the model with that role's assigned address. The child architect's address names the root architect.
+  Each process receives its own embedded role guidance.
+  A task through the daemon reaches the model with that role's assigned address.
+  The child architect's address names the root architect.
 
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `git` and `jj` 0.38 or later, and no model route; no cluster, no Claude Code and no tmux, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run it
 
