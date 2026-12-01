@@ -31,10 +31,10 @@ import quality_run
 from copy_run_job import SET_PART, TABLES
 from copy_token import DEFAULT_PERIOD
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
-from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, write_artifact
+from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
 from quality_gate import aimed_classes, check_step_name, start_check
 from quality_score import TOP, ScoreRefused
-from quality_set import REFERENCE_SET_ISSUE, item_key
+from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
@@ -335,7 +335,7 @@ def load_spec(path, profile, *, env=None):
         _strings(models, "models_under_test")
         try:
             quality_judge.parse_models_under_test(models)
-        except ScoreRefused as exc:
+        except (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused) as exc:
             raise Refused(str(exc)) from None
     elif "models_under_test" in raw:
         raise Refused("models_under_test requires a set")
@@ -671,7 +671,7 @@ def select_set(spec, builds, main_commit, read_dispatch):
     try:
         quality_judge.check_judging(
             query_set, artifacts, models_under_test=quality_judge.parse_models_under_test(spec["models_under_test"]))
-    except ScoreRefused as exc:
+    except (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused) as exc:
         raise Refused(str(exc)) from None
     return query_set
 
@@ -1019,6 +1019,13 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     service_account(profile, spec)
     tool, main, builds = resolve_commits(spec, tree, runner)
     builds = order_builds(builds, main)
+
+    try:
+        require_issue(read_dispatch(), spec["record_issue"])
+        if spec["rates_issue"] is not None:
+            require_issue(read_dispatch(), spec["rates_issue"])
+    except (SetRefused, DispatchRefused) as exc:
+        raise Refused(str(exc)) from None
 
     estimate = estimate_run(spec, builds, tree, runner, read_dispatch)
     out(copy_rates.format_estimate(estimate))

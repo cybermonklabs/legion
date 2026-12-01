@@ -10,6 +10,7 @@ import random
 import subprocess
 import tempfile
 import unittest
+from argparse import Namespace
 from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -17,6 +18,7 @@ from unittest.mock import Mock, patch
 import copy_frames
 import copy_run
 import quality_set_test
+from dispatch_read import DispatchRefused
 from quality_dispatch import read_seeded_items
 from quality_judge import DEFAULT_KEY_ENV
 from quality_judge_test import PROMPT
@@ -194,8 +196,17 @@ class Dispatch:
             return {"total": {"items": 40}}
         if path.startswith("/api/v1/artifacts/") and path.endswith("/text"):
             return {"markdown": self.documents[path.split("/")[-2]]}
-        assert path in tuple(f"/api/v1/issues/{issue}/artifacts"
-                             for issue in ("ACME-1", "ACME-2", REFERENCE_SET_ISSUE)), path
+        prefix = "/api/v1/issues/"
+        assert path.startswith(prefix), path
+        issue, _, route = path.removeprefix(prefix).partition("/")
+        known = issue in ("ACME-1", "ACME-2", "ACME-9", REFERENCE_SET_ISSUE)
+        if not route:
+            if not known:
+                raise DispatchRefused(404, "not found")
+            return {"key": issue}
+        assert route == "artifacts", path
+        if not known:
+            return []
         return ([{"name": name, "id": name, "kind": "doc"} for name in self.documents]
                 + [{"name": name, "slug": slug, "kind": "file", "versions": [{"number": 3}]}
                    for name, (slug, _) in self.files.items()])
@@ -238,9 +249,12 @@ class CommandTest(unittest.TestCase):
         self.assertTrue(Path(path).is_relative_to(self.directory))
         self.uploads.append((issue, name, Path(path).read_bytes()))
 
-    def invoke(self, request, *flags, client=None, env=None):
+    def write_inputs(self, request):
         self.profile_path.write_text(json.dumps(self.profile), encoding="utf-8")
         self.spec_path.write_text(json.dumps(request), encoding="utf-8")
+
+    def invoke(self, request, *flags, client=None, env=None):
+        self.write_inputs(request)
         self.out = []
         errors = io.StringIO()
         with redirect_stderr(errors):
@@ -259,6 +273,16 @@ class CommandTest(unittest.TestCase):
     def refused(self, request, reason, *flags, **options):
         self.assertEqual(self.invoke(request, *flags, **options), 1)
         self.assertIn(reason, "\n".join([*self.out, self.error]))
+        self.assertFalse(self.runner.kube)
+
+    def assert_run_refused(self, request, reason, *, client, estimate=False):
+        self.write_inputs(request)
+        args = Namespace(profile=self.profile_path, spec=self.spec_path, estimate=estimate,
+                         session="example-session", title=None)
+        with self.assertRaises(copy_run.Refused) as refusal:
+            copy_run.run_command(args, runner=self.runner, client=client, env={}, out=Mock(),
+                                 entry_path=self.entry_path, publish=self.publish)
+        self.assertEqual(str(refusal.exception), reason)
         self.assertFalse(self.runner.kube)
 
 
@@ -584,6 +608,20 @@ class RefusalTest(CommandTest):
         self.manifest(spec())
         self.assertEqual(self.out[:1], estimate)
 
+    def test_missing_record_or_rates_issue_is_refused_before_estimate_and_kubernetes(self):
+        for field, issues in (("record_issue", ["ACME-404"]), ("rates_issue", ["ACME-2", "ACME-404"])):
+            for estimate in (False, True):
+                with self.subTest(field=field, estimate=estimate):
+                    client = Dispatch()
+                    self.assert_run_refused(spec("export", **{field: "ACME-404"}), "ACME-404: no such issue",
+                                            client=client, estimate=estimate)
+                    self.assertEqual(client.calls, [f"/api/v1/issues/{issue}" for issue in issues])
+
+    def test_a_refused_issue_read_keeps_its_status_and_message(self):
+        client = Dispatch()
+        with patch.object(client, "get", side_effect=DispatchRefused(403, "forbidden")):
+            self.assert_run_refused(spec(), "403: forbidden", client=client)
+
     def test_export_estimate_reads_production_coverage_and_the_record(self):
         client = Dispatch()
         request = spec("export", [build("main", "main", AZURE, production_model=True)])
@@ -591,6 +629,7 @@ class RefusalTest(CommandTest):
         self.assertIn("Items: 40", self.out[0])
         self.assertIn("Restore seconds: 500", self.out[0])
         self.assertEqual(client.calls, [
+            "/api/v1/issues/ACME-2", "/api/v1/issues/ACME-1",
             "/api/v1/search/coverage", "/api/v1/issues/ACME-1/artifacts",
             "/api/v1/issues/ACME-1/artifacts/copy-run-times-json/versions/3",
             "/api/v1/issues/ACME-1/artifacts/embedder-rates-json/versions/3",
@@ -601,8 +640,10 @@ class RefusalTest(CommandTest):
         client = Dispatch()
         rows = {key: value for key, value in AZURE.items() if key != QUOTA}
         self.refused(spec(builds=[build(rows=rows)], rates_issue="ACME-1"), QUOTA, "--estimate", client=client)
-        self.assertEqual(client.calls, ["/api/v1/issues/ACME-1/artifacts",
-                                        "/api/v1/issues/ACME-1/artifacts/copy-run-times-json/versions/3"])
+        self.assertEqual(client.calls, [
+            "/api/v1/issues/ACME-2", "/api/v1/issues/ACME-1", "/api/v1/issues/ACME-1/artifacts",
+            "/api/v1/issues/ACME-1/artifacts/copy-run-times-json/versions/3",
+        ])
 
     def test_tool_commit_must_be_clean_and_advertised_as_a_branch_head(self):
         self.runner.dirty = "?? new-file\n"
@@ -627,6 +668,7 @@ class RefusalTest(CommandTest):
             (["none", 1], "models_under_test: expected a string without NUL"),
             ([], missing),
             (["none", "voyage-3"], "do not combine --model-under-test none with a model name"),
+            (["unknown-model"], "unknown model name: unknown-model"),
         ):
             with self.subTest(models=models):
                 self.refused(without_models | {"models_under_test": models}, reason)
@@ -663,7 +705,7 @@ class RefusalTest(CommandTest):
         query = quality_set_test.agent(context=quality_set_test.context())
         client = Dispatch(quality_set_test.data(query, meta=quality_set_test.header(2)))
         client.documents.clear()
-        self.refused(spec(set={"issue": "ACME-2"}), "ACME-2: no judge-prompt.md document", client=client)
+        self.assert_run_refused(spec(set={"issue": "ACME-2"}), "ACME-2: no judge-prompt.md document", client=client)
 
     def test_gate_and_dry_run_refuse_invalid_step_names_before_kubernetes(self):
         client = reference_set()

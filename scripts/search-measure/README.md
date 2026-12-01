@@ -361,6 +361,7 @@ Use it to recover the end inventory when a copy Job ends early.
 ### Refusals before Kubernetes
 
 The command refuses invalid profiles and specs, missing substitution values, a dirty working copy, and an unadvertised tool commit.
+The command reads `record_issue` and `rates_issue` directly and refuses a missing issue, because Dispatch returns an empty artifact list for it.
 It refuses a missing script and names its build commit.
 A build with `DISPATCH_DEV_SIGNIN=1` cannot run a script marked `starts_server`.
 An export run cannot use `build-no-identity`, use the dev embedder, or set test settings.
