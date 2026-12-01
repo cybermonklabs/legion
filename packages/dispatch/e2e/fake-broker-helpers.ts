@@ -2,6 +2,7 @@ import { test } from "@playwright/test";
 
 import type { RecordResponse } from "../web/src/api/types";
 import type {
+  FakeDecision,
   FakeGrant,
   FakeLauncherCredential,
   FakeMachineLogin,
@@ -11,8 +12,12 @@ import type {
 import { usesFakeBroker } from "./harness-broker";
 import { harnessPorts } from "./harness-ports";
 
+function fixtureUrl(path: string): string {
+  return `http://127.0.0.1:${harnessPorts().fakeBroker.port}${path}`;
+}
+
 async function fixtureRequest(path: string, body: unknown): Promise<void> {
-  const response = await fetch(`http://127.0.0.1:${harnessPorts().fakeBroker.port}${path}`, {
+  const response = await fetch(fixtureUrl(path), {
     body: JSON.stringify(body),
     headers: { "Content-Type": "application/json" },
     method: "PUT",
@@ -85,6 +90,58 @@ export function expiredMachineLogin(
   return { code, record: { ...record, decided: null, expires_at: expiresAt, state: "pending" } };
 }
 
+/** The record id and the code of the Dispatch sign-in `seedDispatchSignIn` seeds, the code as the
+ *  person types it off the screen of the machine that asked. */
+export const dispatchSignIn = { code: "QRST-5678", recordId: "record-dispatch-sign-in" } as const;
+
+/** Seeds one pending Dispatch sign-in that waits on alice and asks for `asked`, as the broker
+ *  holds it: its row in alice's Inbox, which leads to the machine-login page, and the machine
+ *  login that page's lookup of `dispatchSignIn.code` answers, a record whose `dispatch_scopes`
+ *  is `asked`. Both replace what the fake listed before. Skipped the same way
+ *  `setPendingCredentialRequests` is. */
+export async function seedDispatchSignIn(asked: readonly string[]): Promise<void> {
+  const identifiers = ["laptop.example.com"];
+  const reason = "Sign in to Dispatch from a terminal";
+  const requestedAt = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 60 * 60_000).toISOString();
+  await setMachineLogins([
+    {
+      code: dispatchSignIn.code,
+      record: {
+        approver: "alice",
+        decided: null,
+        dispatch_scopes: [...asked],
+        enrollment: null,
+        expires_at: expiresAt,
+        identifiers,
+        kind: "launcher_credential",
+        lifetime_seconds: 900,
+        reason,
+        record_id: dispatchSignIn.recordId,
+        requested_at: requestedAt,
+        rules_version: "v3",
+        service: null,
+        session: { enrollment: null, request: null },
+        state: "pending",
+      },
+    },
+  ]);
+  await setPendingCredentialRequests([
+    {
+      approver: "alice",
+      dispatch_scopes: [...asked],
+      expires_at: expiresAt,
+      identifiers,
+      kind: "launcher_credential",
+      reason,
+      record_id: dispatchSignIn.recordId,
+      requested_at: requestedAt,
+      session: { enrollment: null, request: null },
+      state: "pending",
+    },
+  ]);
+}
+
 /** Replaces the sign-ins the fake broker lists wholesale, each the person it belongs to and the
  *  machine they signed in on. Revoking one through Dispatch drops it from this list, so a second
  *  read reports what the broker kept. Skipped the same way `setPendingCredentialRequests` is. */
@@ -102,6 +159,19 @@ export async function setSignIns(signIns: readonly FakeSignIn[]): Promise<void> 
 export async function setBrokerDeviceGrant(served: boolean): Promise<void> {
   test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
   await fixtureRequest("/__fixture/device-grant", { served });
+}
+
+/** Every decision the fake broker received of a machine login or a Dispatch sign-in since its
+ *  last reset, in the order they came: the body Dispatch sent, which of the two decisions it was,
+ *  and the status the fake answered, a refusal's included. Skipped the same way
+ *  `setPendingCredentialRequests` is. */
+export async function fakeBrokerDecisions(): Promise<FakeDecision[]> {
+  test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
+  const response = await fetch(fixtureUrl("/__fixture/decisions"));
+  if (!response.ok) {
+    throw new Error(`fake broker /__fixture/decisions: ${response.status}`);
+  }
+  return (await response.json()) as FakeDecision[];
 }
 
 /** Clears the fake broker between rows, so a request one row seeded never reaches the next. A run

@@ -1,8 +1,9 @@
+import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import * as React from "react";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
-import { ApiError } from "../../api/client";
+import { ApiError, isOlderBuild } from "../../api/client";
 import type { ArtifactV2, IssuePriority } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
@@ -387,7 +388,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // issue to tell it which artifact an anchor names, so reading its pending state first turns a
   // 500 into "Loading issue…" for good.
   if (issue.isError || state.isError) {
-    const notFound = issue.error instanceof ApiError && issue.error.status === 404;
+    // The 404 the client builds once its no-route retries are spent says that a new release is
+    // in progress and nothing of the issue, so it is not the 404 of an issue that is missing.
+    const olderBuild = isOlderBuild(issue.error);
+    const notFound = !olderBuild && issue.error instanceof ApiError && issue.error.status === 404;
     return (
       <section>
         <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
@@ -400,7 +404,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         ) : (
           <div className="mt-2">
             <QueryError
-              message="Couldn't load this issue."
+              message={olderBuild ? NO_ROUTE_ROLLING_RELEASE_MESSAGE : "Couldn't load this issue."}
               onRetry={() => {
                 void issue.refetch();
                 void state.refetch();

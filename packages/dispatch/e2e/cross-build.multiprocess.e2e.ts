@@ -2,20 +2,27 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { NO_ROUTE_RETRY_DELAYS_MS, NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
+
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
+import { HISTORY_EXCLUDED_TYPES } from "../web/src/features/issue-page/history-excluded-types";
+import { ANSWER_LINES, CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import {
   baseUrl,
   createAsk,
+  createComment,
   createIssue,
   createProject,
   e2eAgentToken,
   getAsk,
   getIssueArtifactText,
   listComments,
+  userHeaders,
 } from "./api";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { dispatchSignIn, fakeBrokerDecisions, seedDispatchSignIn } from "./fake-broker-helpers";
 import { firstRolloutCommit, firstRolloutRefusal, type LiveFleet } from "./first-rollout";
 import {
   apiPinCookie,
@@ -27,6 +34,9 @@ import {
   pinnedTo,
   webDistOf,
 } from "./harness-processes";
+import { gotoIssue, openDetails } from "./issue-page";
+import { historyEntries, historyPanel } from "./issue-page-m";
+import { withIssuePage } from "./issue-page-option";
 import { sql } from "./psql";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { type Browser, type BrowserContext, expect, type Page, test, type WebSocket } from "./test";
@@ -245,185 +255,548 @@ function watchLiveSocket(page: Page): { sent: LiveClientFrame[]; received: LiveS
   return frames;
 }
 
+/** Sends the API requests of `context` to `target` from now on, as a load balancer does once the
+ *  build that refused a request is not the one that answers the next. Its page stays where it
+ *  was served. */
+async function pinApiTo(context: BrowserContext, target: DispatchProcess): Promise<void> {
+  await context.addCookies([{ name: apiPinCookie, url: baseUrl, value: target }]);
+}
+
+/** What Dispatch B answers a read of alice's, status and code, before the page of the row asks:
+ *  the row branches on it, so it keeps passing once B is a release that has what this change
+ *  adds. A read written nothing. */
+async function answerOfB(path: string): Promise<{ code: string | undefined; status: number }> {
+  const response = await fetch(new URL(path, baseUrl), {
+    headers: { ...(await userHeaders("alice", "b")), ...pinnedTo("b") },
+  });
+  const body: unknown = await response.json().catch(() => undefined);
+  const code =
+    typeof body === "object" && body !== null && "code" in body && typeof body.code === "string"
+      ? body.code
+      : undefined;
+  return { code, status: response.status };
+}
+
+/** What the seed of the first-rollout direction wrote, and what the page must leave as it is, read
+ *  through A: the bodies of the issue's comments, the answers of its ask and its document's
+ *  text. */
+async function writtenThroughA(issueKey: string, askId: string) {
+  const on = { process: "a" } as const;
+  return {
+    answers: ((await getAsk(askId, on)).thread.answers ?? []).length,
+    comments: (await listComments(issueKey, undefined, on)).map((comment) => comment.body),
+    spec: (await getIssueArtifactText(issueKey, "spec", on)).markdown,
+  };
+}
+
+/** The methods a request writes with: every request a page sends is one of these or a read. */
+const writeMethods = ["POST", "PUT", "PATCH", "DELETE"];
+
+/**
+ * The first-rollout run's direction in which this build's page uses B's server. B is
+ * `legion-envoy-v30.20.2`, which serves no `/api/v2`, so a page that calls `/api/v2` alone cannot
+ * render on it, and the owner chose that this direction asserts what matters there instead
+ * (dispatch://INFRA-2946/ask/062b1c76-a86a-4ca3-b791-d1d5b2c308fe): the page shows its
+ * not-offered state and writes nothing through that server. The seed goes through A, since B
+ * answers no `/api/v2` call of the driver, and both processes share the database.
+ */
+async function showsNotOfferedOnTheFirstRolloutServer(browser: Browser): Promise<void> {
+  const on = { process: "a" } as const;
+  await createProject({ key: "XB", name: "Cross build" }, on);
+  const issue = await createIssue(
+    {
+      project: "XB",
+      spec: "# Cross build\n\nWritten before the page opens.\n",
+      title: "Two builds",
+    },
+    on
+  );
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
+    { ...on, actor: seedAgent, as: "agent" }
+  );
+  await createComment(issue.key, { body: "A comment written with the seed." }, on);
+  const seeded = await writtenThroughA(issue.key, ask.id);
+  expect(seeded.comments, "the seed's comment").toEqual(["A comment written with the seed."]);
+
+  const context = await splitContext(browser, "a", "b");
+  try {
+    const page = await context.newPage();
+    // What B answers each `/api/v2` call of the page: it serves none, so every answer is a 404.
+    const answers: { path: string; status: number }[] = [];
+    page.on("response", (answer) => {
+      const { pathname } = new URL(answer.url());
+      if (pathname.startsWith("/api/v2/"))
+        answers.push({ path: pathname, status: answer.status() });
+    });
+    await page.goto(`/issues/${issue.key}`);
+
+    // The client asks again after each wait of `NO_ROUTE_RETRY_DELAYS_MS` before it gives up,
+    // and the page then says that a new release is in progress, not that the issue is missing.
+    const notOffered = page
+      .getByRole("alert")
+      .filter({ hasText: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
+    await expect(notOffered).toBeVisible({ timeout: 60_000 });
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Couldn't load this issue" })
+    ).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Issue not found" })).toHaveCount(0);
+    const loaded = await page
+      .locator('head > script[type="module"][src^="/assets/"]')
+      .getAttribute("src");
+    expect(loaded, `the page was served by ${builds.a}`).toBe(entryChunkOf(webDistOf("a")));
+
+    // No control of the page takes text or answers, comments, posts or uploads: the issue's
+    // composer, its ask's Answer and its document's editor are not drawn.
+    await expect(page.getByRole("textbox")).toHaveCount(0);
+    await expect(page.locator('[contenteditable="true"]')).toHaveCount(0);
+    await expect(page.getByRole("form", { name: "Comment composer" })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /^(Answer|Comment|Post|Send|Upload)\b/ })
+    ).toHaveCount(0);
+    await expect(documentEditor(page)).toHaveCount(0);
+
+    const issueReads = answers.filter((answer) => answer.path === `/api/v2/issues/${issue.key}`);
+    expect(
+      issueReads.length,
+      "the page read the issue once and again after each wait before it gave up"
+    ).toBeGreaterThanOrEqual(NO_ROUTE_RETRY_DELAYS_MS.length + 1);
+    expect(answers.filter((answer) => answer.status !== 404)).toEqual([]);
+
+    // No write of the page reached B. The proxy sends a `/_test/` call to both processes, so
+    // those are the row's own, not the page's, and are left out.
+    const requests = (await (
+      await fetch(new URL("/_proxy/requests", baseUrl))
+    ).json()) as ProxiedRequest[];
+    const toB = requests.filter((request) => request.upstream === "b");
+    expect(
+      toB.filter((request) => request.path.startsWith(`/api/v2/issues/${issue.key}`)).length,
+      "the page's reads reached B"
+    ).toBeGreaterThan(0);
+    expect(
+      toB.filter(
+        (request) => writeMethods.includes(request.method) && !request.path.includes("/_test/")
+      )
+    ).toEqual([]);
+  } finally {
+    await context.close();
+  }
+
+  // And through A, the database holds nothing the page wrote after the seed.
+  expect(await writtenThroughA(issue.key, ask.id)).toEqual(seeded);
+}
+
 for (const pageProcess of dispatchProcesses) {
   const server: DispatchProcess = pageProcess === "a" ? "b" : "a";
-  test(`a page of ${builds[pageProcess]} works against the server of ${builds[server]}`, async ({
-    browser,
-  }) => {
-    test.setTimeout(120_000);
-    // The first-rollout run holds B to its commit and to a registry that reads version 0 while B
-    // is live. The harness starts both servers before any row, so both serve and both register
-    // here, and pageWritable below reads the same registry.
-    if (firstRolloutCommit !== undefined) {
-      const refusal = firstRolloutRefusal(firstRolloutCommit, commitB, await liveFleet());
-      if (refusal !== undefined) {
-        throw new Error(refusal);
-      }
-    }
-    const on = { process: server };
-    await createProject({ key: "XB", name: "Cross build" }, on);
-    const issue = await createIssue(
-      { project: "XB", spec: "# Cross build\n\nWritten before the edit.\n", title: "Two builds" },
-      on
-    );
-    const ask = await createAsk(
-      issue.key,
-      { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
-      { ...on, actor: seedAgent, as: "agent" }
-    );
-    // The Delivery page's timeline, written in Postgres: the live socket answers its timeline
-    // subscription with a snapshot only once delivery is configured.
-    await seedDeliveryFixture();
-
-    const context = await splitContext(browser, pageProcess, server);
-    try {
-      const page = await context.newPage();
-      const live = watchLiveSocket(page);
-
-      // The project's issue list, and the issue from it. Each build's list renders exactly one
-      // link carrying `data-issue-link` per issue, and that is what this names: a list row of a
-      // build before #2988 is itself that link, and the table of a build from #2988 on gives it
-      // the title cell beside a second link holding the key alone, which a name read of the key
-      // would match as well.
-      await page.goto("/projects/XB/issues");
-      await page.locator(`a[data-issue-link][href="/issues/${issue.key}"]`).click();
-      await expect(documentEditor(page)).toContainText("Written before the edit.");
-
-      // A comment, which the other build's server lists.
-      await page.goto(`/issues/${issue.key}/conversation`);
-      const comment = `A comment from ${builds[pageProcess]}'s page`;
-      const message = page
-        .getByRole("form", { name: "Comment composer" })
-        .getByRole("textbox", { name: "Comment" });
-      await message.fill(comment);
-      await message.press("Control+Enter");
-      await expect(
-        page.getByRole("list", { name: "Conversation turns" }).getByText(comment)
-      ).toBeVisible();
-      await expect
-        .poll(async () =>
-          (await listComments(issue.key, undefined, { process: pageProcess })).map(
-            (written) => written.body
-          )
-        )
-        .toContain(comment);
-
-      // The ask, answered in place, which the other build's server reads as answered.
-      const card = page.getByRole("region", { name: "Conversation" }).getByTestId(`ask-${ask.id}`);
-      await card.getByRole("radio", { name: "Ship" }).check();
-      await card.getByRole("button", { exact: true, name: "Answer" }).click();
-      await expect(
-        card.getByRole("list", { name: "Options" }).locator('li[data-selected="true"]')
-      ).toContainText("Ship");
-      await expect
-        .poll(
-          async () => ((await getAsk(ask.id, { process: pageProcess })).thread.answers ?? []).length
-        )
-        .toBe(1);
-
-      // The issue's document. Where the other build's server admits this page writable
-      // (pageWritable), an edit typed here is saved by that server, then read from the store by
-      // this page's own server, and shown below in a context of the other build's page. Where it
-      // admits the page read-only - a page whose version a server before the fleet admission does
-      // not match, or any page at all on a server of this tree while a process of a build before
-      // the fleet columns is live - the page says so, takes no edit, and the stored document is
-      // untouched.
-      await page.goto(`/issues/${issue.key}/spec`);
-      await expect(documentEditor(page)).toContainText("Written before the edit.");
-      await expect(connectedDot(page)).toHaveText("connected");
-      const edit = `Typed on ${builds[pageProcess]}'s page.`;
-      const writable = await pageWritable(pageProcess, server);
-      if (writable) {
-        await typeAtEnd(page, edit);
-      } else {
-        await expect(page.locator('.dispatch-doc[data-read-only="true"]')).toBeVisible();
-      }
-      for (const reader of [server, pageProcess]) {
-        await expect
-          .poll(
-            async () =>
-              (await getIssueArtifactText(issue.key, "spec", { process: reader })).markdown,
-            { timeout: 30_000 }
-          )
-          .toContain(writable ? edit : "Written before the edit.");
-        if (!writable) {
-          const { markdown } = await getIssueArtifactText(issue.key, "spec", { process: reader });
-          expect(markdown).not.toContain(edit);
+  // The first-rollout run's B serves no `/api/v2`: this direction has a body of its own.
+  const notOffered = firstRolloutCommit !== undefined && pageProcess === "a";
+  test(
+    notOffered
+      ? `a page of ${builds[pageProcess]} shows its not-offered state against the server of ${builds[server]} and writes nothing there`
+      : `a page of ${builds[pageProcess]} works against the server of ${builds[server]}`,
+    async ({ browser }) => {
+      test.setTimeout(120_000);
+      // The first-rollout run holds B to its commit and to a registry that reads version 0 while B
+      // is live. The harness starts both servers before any row, so both serve and both register
+      // here, and pageWritable below reads the same registry.
+      if (firstRolloutCommit !== undefined) {
+        const refusal = firstRolloutRefusal(firstRolloutCommit, commitB, await liveFleet());
+        if (refusal !== undefined) {
+          throw new Error(refusal);
         }
       }
-
-      // The Delivery page on the fixture's day: the page's live socket subscribes to the timeline
-      // view, and the other build's server answers that subscription with a snapshot.
-      await page.goto(`/delivery?${deliveryWindow}`);
-      await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
-      await expect
-        .poll(() =>
-          live.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view.kind] : []))
-        )
-        .toContain("timeline");
-      await expect
-        .poll(() => {
-          const timeline = live.sent.flatMap((frame) =>
-            frame.type === "subscribe" && frame.view.kind === "timeline" ? [frame.sub] : []
-          );
-          return live.received.some(
-            (frame) => frame.type === "snapshot" && timeline.includes(frame.sub)
-          );
-        })
-        .toBe(true);
-
-      // The split held: every asset came from the page's process, and the document and live
-      // sockets went to the other. Read before the other build's context opens a page of its own.
-      const assets = (
-        (await (await fetch(new URL("/_proxy/requests", baseUrl))).json()) as ProxiedRequest[]
-      ).filter((request) => request.path.startsWith("/assets/"));
-      expect(assets.length).toBeGreaterThan(0);
-      expect(assets.filter((request) => request.upstream !== pageProcess)).toEqual([]);
-      const sockets = (await (
-        await fetch(new URL("/_proxy/sockets", baseUrl))
-      ).json()) as ProxiedSocket[];
-      for (const path of ["/ws/doc/", "/ws/live"]) {
-        const opened = sockets.filter((socket) => socket.path.startsWith(path));
-        expect(opened.length, `a ${path} socket opened`).toBeGreaterThan(0);
-        expect(opened.filter((socket) => socket.upstream !== server)).toEqual([]);
+      if (notOffered) {
+        await showsNotOfferedOnTheFirstRolloutServer(browser);
+        return;
       }
-
-      // And the page this whole row ran on is that process's own build's: the entry chunk the
-      // document it loaded names is the one `index.html` of that build names. Nothing above can
-      // tell one build's page from the other's - a page of this tree drives every row here
-      // against the previous build's server just as B's own page does - so this is what holds
-      // B's page to B's binary, which is read from the `web/` beside that binary and not from
-      // the `DISPATCH_E2E_WEB_DIST_B` the harness was handed: a run that served B this tree's
-      // page while running the previous release's server fails here, as a dropped default for
-      // that variable in packages/dispatch/package.json made it do. Where there is no previous
-      // build, B's dist is whatever the harness serves it (`webDistOf`, which `bun run
-      // e2e:multiprocess` points at this tree's own `web/dist-b`, a second build of this source
-      // under another build id, and which is A's dist when nothing names one): the assertion then
-      // says the page came from the process it was pinned to and nothing about a second build.
-      const loaded = await page
-        .locator('head > script[type="module"][src^="/assets/"]')
-        .getAttribute("src");
-      expect(loaded, `the page was served by ${builds[pageProcess]}`).toBe(
-        entryChunkOf(webDistOf(pageProcess))
+      const on = { process: server };
+      // The driver reads each build through that build's own `/api/v2`. The first-rollout build
+      // serves none, so where it is the page's own build the reads go through A, the server this
+      // page wrote to, which shares B's database.
+      const ownReader = firstRolloutCommit === undefined ? pageProcess : server;
+      const readers = firstRolloutCommit === undefined ? [server, pageProcess] : [server];
+      await createProject({ key: "XB", name: "Cross build" }, on);
+      const issue = await createIssue(
+        { project: "XB", spec: "# Cross build\n\nWritten before the edit.\n", title: "Two builds" },
+        on
       );
+      const ask = await createAsk(
+        issue.key,
+        { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
+        { ...on, actor: seedAgent, as: "agent" }
+      );
+      // The Delivery page's timeline, written in Postgres: the live socket answers its timeline
+      // subscription with a snapshot only once delivery is configured.
+      await seedDeliveryFixture();
 
-      // The document, in a context of the other build's page against this page's own server: the
-      // edit where this page could make one, and the text it opened with where it could not.
-      const otherBuild = await splitContext(browser, server, pageProcess);
+      const context = await splitContext(browser, pageProcess, server);
       try {
-        const reading = await otherBuild.newPage();
-        await reading.goto(`/issues/${issue.key}/spec`);
-        await expect(documentEditor(reading)).toContainText(
-          writable ? edit : "Written before the edit."
+        const page = await context.newPage();
+        const live = watchLiveSocket(page);
+
+        // The project's issue list, and the issue from it. Each build's list renders exactly one
+        // link carrying `data-issue-link` per issue, and that is what this names: a list row of a
+        // build before #2988 is itself that link, and the table of a build from #2988 on gives it
+        // the title cell beside a second link holding the key alone, which a name read of the key
+        // would match as well.
+        await page.goto("/projects/XB/issues");
+        await page.locator(`a[data-issue-link][href="/issues/${issue.key}"]`).click();
+        await expect(documentEditor(page)).toContainText("Written before the edit.");
+
+        // A comment, which the other build's server lists.
+        await page.goto(`/issues/${issue.key}/conversation`);
+        const comment = `A comment from ${builds[pageProcess]}'s page`;
+        const message = page
+          .getByRole("form", { name: "Comment composer" })
+          .getByRole("textbox", { name: "Comment" });
+        await message.fill(comment);
+        await message.press("Control+Enter");
+        await expect(
+          page.getByRole("list", { name: "Conversation turns" }).getByText(comment)
+        ).toBeVisible();
+        await expect
+          .poll(async () =>
+            (await listComments(issue.key, undefined, { process: ownReader })).map(
+              (written) => written.body
+            )
+          )
+          .toContain(comment);
+
+        // The ask, answered in place, which the other build's server reads as answered.
+        const card = page
+          .getByRole("region", { name: "Conversation" })
+          .getByTestId(`ask-${ask.id}`);
+        await card.getByRole("radio", { name: "Ship" }).check();
+        await card.getByRole("button", { exact: true, name: "Answer" }).click();
+        await expect(
+          card.getByRole("list", { name: "Options" }).locator('li[data-selected="true"]')
+        ).toContainText("Ship");
+        await expect
+          .poll(
+            async () => ((await getAsk(ask.id, { process: ownReader })).thread.answers ?? []).length
+          )
+          .toBe(1);
+
+        // The issue's document. Where the other build's server admits this page writable
+        // (pageWritable), an edit typed here is saved by that server, then read from the store by
+        // this page's own server, and shown below in a context of the other build's page. Where it
+        // admits the page read-only - a page whose version a server before the fleet admission does
+        // not match, or any page at all on a server of this tree while a process of a build before
+        // the fleet columns is live - the page says so, takes no edit, and the stored document is
+        // untouched.
+        await page.goto(`/issues/${issue.key}/spec`);
+        await expect(documentEditor(page)).toContainText("Written before the edit.");
+        await expect(connectedDot(page)).toHaveText("connected");
+        const edit = `Typed on ${builds[pageProcess]}'s page.`;
+        const writable = await pageWritable(pageProcess, server);
+        if (writable) {
+          await typeAtEnd(page, edit);
+        } else {
+          await expect(page.locator('.dispatch-doc[data-read-only="true"]')).toBeVisible();
+        }
+        for (const reader of readers) {
+          await expect
+            .poll(
+              async () =>
+                (await getIssueArtifactText(issue.key, "spec", { process: reader })).markdown,
+              { timeout: 30_000 }
+            )
+            .toContain(writable ? edit : "Written before the edit.");
+          if (!writable) {
+            const { markdown } = await getIssueArtifactText(issue.key, "spec", { process: reader });
+            expect(markdown).not.toContain(edit);
+          }
+        }
+
+        // The Delivery page on the fixture's day: the page's live socket subscribes to the timeline
+        // view, and the other build's server answers that subscription with a snapshot.
+        await page.goto(`/delivery?${deliveryWindow}`);
+        await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+        await expect
+          .poll(() =>
+            live.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view.kind] : []))
+          )
+          .toContain("timeline");
+        await expect
+          .poll(() => {
+            const timeline = live.sent.flatMap((frame) =>
+              frame.type === "subscribe" && frame.view.kind === "timeline" ? [frame.sub] : []
+            );
+            return live.received.some(
+              (frame) => frame.type === "snapshot" && timeline.includes(frame.sub)
+            );
+          })
+          .toBe(true);
+
+        // The split held: every asset came from the page's process, and the document and live
+        // sockets went to the other. Read before the other build's context opens a page of its own.
+        const assets = (
+          (await (await fetch(new URL("/_proxy/requests", baseUrl))).json()) as ProxiedRequest[]
+        ).filter((request) => request.path.startsWith("/assets/"));
+        expect(assets.length).toBeGreaterThan(0);
+        expect(assets.filter((request) => request.upstream !== pageProcess)).toEqual([]);
+        const sockets = (await (
+          await fetch(new URL("/_proxy/sockets", baseUrl))
+        ).json()) as ProxiedSocket[];
+        for (const path of ["/ws/doc/", "/ws/live"]) {
+          const opened = sockets.filter((socket) => socket.path.startsWith(path));
+          expect(opened.length, `a ${path} socket opened`).toBeGreaterThan(0);
+          expect(opened.filter((socket) => socket.upstream !== server)).toEqual([]);
+        }
+
+        // And the page this whole row ran on is that process's own build's: the entry chunk the
+        // document it loaded names is the one `index.html` of that build names. Nothing above can
+        // tell one build's page from the other's - a page of this tree drives every row here
+        // against the previous build's server just as B's own page does - so this is what holds
+        // B's page to B's binary, which is read from the `web/` beside that binary and not from
+        // the `DISPATCH_E2E_WEB_DIST_B` the harness was handed: a run that served B this tree's
+        // page while running the previous release's server fails here, as a dropped default for
+        // that variable in packages/dispatch/package.json made it do. Where there is no previous
+        // build, B's dist is whatever the harness serves it (`webDistOf`, which `bun run
+        // e2e:multiprocess` points at this tree's own `web/dist-b`, a second build of this source
+        // under another build id, and which is A's dist when nothing names one): the assertion then
+        // says the page came from the process it was pinned to and nothing about a second build.
+        const loaded = await page
+          .locator('head > script[type="module"][src^="/assets/"]')
+          .getAttribute("src");
+        expect(loaded, `the page was served by ${builds[pageProcess]}`).toBe(
+          entryChunkOf(webDistOf(pageProcess))
         );
+
+        // The document, in a context of the other build's page against this page's own server: the
+        // edit where this page could make one, and the text it opened with where it could not.
+        // In the first-rollout run that is this build's page against B's server, which serves no
+        // `/api/v2` and draws no document: the direction above that pairs them
+        // (`showsNotOfferedOnTheFirstRolloutServer`) holds it.
+        if (firstRolloutCommit === undefined) {
+          const otherBuild = await splitContext(browser, server, pageProcess);
+          try {
+            const reading = await otherBuild.newPage();
+            await reading.goto(`/issues/${issue.key}/spec`);
+            await expect(documentEditor(reading)).toContainText(
+              writable ? edit : "Written before the edit."
+            );
+          } finally {
+            await otherBuild.close();
+          }
+        }
       } finally {
-        await otherBuild.close();
+        await context.close();
       }
-    } finally {
-      await context.close();
     }
-  });
+  );
 }
+
+// The rollout window (dispatch://INFRA-4771 spec, Design). While the release that ships this
+// change rolls out, a page of this build can reach a server of the release before it, which
+// serves no member, query key or route that R2 to R5 add. The first run's B is that release, and
+// the three rows below show this build's page on its server: Details' history, a Dispatch
+// sign-in's approval and Threads. Each branches on B's first answer, so it keeps passing once the
+// release before this one carries this change: where B serves the key, the member or the route,
+// the row holds the plain path, and the page works on B's server with no error. The first-rollout
+// run's B serves no `/api/v2` at all, which that run's own row above holds.
+const rolloutRowsSkip =
+  "the first-rollout run's B serves no /api/v2: its own row holds this build's page there";
+
+// B answers the history's read, which sends `exclude_types`, `400 QUERY_KEY_UNKNOWN`, and the page
+// says so with its read error and Retry, the state `issue-page-m.e2e.ts`'s row "the history says
+// when the runs fail to read, with a Retry" draws for another read. Pinned to A, Retry reads the
+// history.
+test("the issue history of this build's page on the server of the previous build shows its read error with Retry, and reads on this build's server", async ({
+  browser,
+}) => {
+  test.skip(firstRolloutCommit !== undefined, rolloutRowsSkip);
+  test.setTimeout(120_000);
+  const on = { process: "b" } as const;
+  await createProject({ key: "XB", name: "Cross build" }, on);
+  const issue = await createIssue(
+    { project: "XB", spec: "# Cross build\n\nWritten before the read.\n", title: "History on B" },
+    on
+  );
+  const read = await answerOfB(
+    `/api/v2/issues/${issue.key}/events?${new URLSearchParams({ exclude_types: HISTORY_EXCLUDED_TYPES, limit: "1" })}`
+  );
+  const refuses = read.status === 400;
+  if (refuses) {
+    expect(read, "B's answer to the history's read").toEqual({
+      code: "QUERY_KEY_UNKNOWN",
+      status: 400,
+    });
+  } else {
+    expect(read.status, "B's answer to the history's read").toBe(200);
+  }
+
+  const context = await splitContext(browser, "a", "b");
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${issue.key}`);
+    await openDetails(page);
+    const history = historyPanel(page);
+    const failed = history.getByRole("alert").filter({ hasText: ANSWER_LINES.history_unreadable });
+    const retry = history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+    if (refuses) {
+      await expect(failed).toBeVisible();
+      await expect(retry).toBeVisible();
+      await pinApiTo(context, "a");
+      await retry.click();
+    }
+    await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
+    await expect(failed).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// A pending Dispatch sign-in in the fake broker, approved from this build's page with the scopes
+// the person ticked. Where B drops `scopes` (R2), the broker answers `400 SCOPES_REQUIRED`, the
+// page shows the refusal, and Approve stays enabled; a second press, pinned to A, goes under a
+// key of its own and the broker records the scopes. Where B serves the member, the first press
+// approves it and the broker holds the scopes.
+test("approving a Dispatch sign-in from this build's page on the server of the previous build ends in the broker's refusal, and a second press on this build's server approves it with its scopes", async ({
+  browser,
+}) => {
+  test.skip(firstRolloutCommit !== undefined, rolloutRowsSkip);
+  test.setTimeout(120_000);
+  const asked = ["person", "p0"];
+  const decided = (scopes?: readonly string[]) => ({
+    approver: "alice",
+    code: dispatchSignIn.code,
+    ...(scopes === undefined ? {} : { scopes }),
+  });
+  await seedDispatchSignIn(asked);
+
+  const context = await splitContext(browser, "a", "b");
+  try {
+    const page = await context.newPage();
+    await page.goto("/credentials/machine");
+    await page.getByLabel("Code shown on the machine").fill(dispatchSignIn.code);
+    await page.getByRole("button", { name: "Look up" }).click();
+    await page.getByRole("checkbox", { name: "Set P0" }).check();
+    const approve = page.getByRole("button", { exact: true, name: "Approve" });
+    const approved = page.getByText("is signed in to Dispatch with Act as you, Set P0.", {
+      exact: false,
+    });
+    const press = async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (answer) =>
+            answer.request().method() === "PUT" &&
+            new URL(answer.url()).pathname ===
+              `/api/v2/credential-requests/${dispatchSignIn.recordId}/state`
+        ),
+        approve.click(),
+      ]);
+      const request = response.request();
+      return {
+        key: (await request.allHeaders())["idempotency-key"],
+        sent: request.postDataJSON() as unknown,
+        status: response.status(),
+      };
+    };
+
+    const first = await press();
+    expect(first.sent, "the page's first approval").toEqual({
+      code: dispatchSignIn.code,
+      scopes: asked,
+      state: "approved",
+    });
+    expect(first.key, "the first press's Idempotency-Key").toBeTruthy();
+    if (first.status === 200) {
+      await expect(approved).toBeVisible();
+      expect(await fakeBrokerDecisions()).toEqual([
+        {
+          body: decided(asked),
+          decision: "approve",
+          record_id: dispatchSignIn.recordId,
+          status: 200,
+        },
+      ]);
+      return;
+    }
+    expect(first.status, "B's answer to the first approval").toBe(400);
+    await expect(page.getByText("a Dispatch sign-in approval requires scopes")).toBeVisible();
+    await expect(approve).toBeEnabled();
+    await expect(approved).toHaveCount(0);
+
+    await pinApiTo(context, "a");
+    const second = await press();
+    expect(second.status, "A's answer to the second approval").toBe(200);
+    expect(second.sent, "the page's second approval").toEqual(first.sent);
+    expect(second.key, "the second press's Idempotency-Key").toBeTruthy();
+    expect(second.key, "the second press's Idempotency-Key").not.toBe(first.key);
+    await expect(approved).toBeVisible();
+    expect(await fakeBrokerDecisions()).toEqual([
+      { body: decided(), decision: "approve", record_id: dispatchSignIn.recordId, status: 400 },
+      {
+        body: decided(asked),
+        decision: "approve",
+        record_id: dispatchSignIn.recordId,
+        status: 200,
+      },
+    ]);
+  } finally {
+    await context.close();
+  }
+});
+
+// B answers the thread routes `404 NO_ROUTE`, the client asks again as often as it does, and the
+// list shows its not-offered state, with no row. Pinned to A, Threads loads the thread.
+test("the threads of this build's page on the server of the previous build show the not-offered state, and load on this build's server", async ({
+  browser,
+}) => {
+  test.skip(firstRolloutCommit !== undefined, rolloutRowsSkip);
+  test.setTimeout(120_000);
+  const on = { process: "b" } as const;
+  await createProject({ key: "XB", name: "Cross build" }, on);
+  const issue = await createIssue(
+    { project: "XB", spec: "# Cross build\n\nWritten before the read.\n", title: "Threads on B" },
+    on
+  );
+  const comment = "A thread written before Threads opens.";
+  await createComment(issue.key, { body: comment }, on);
+  const route = `/api/v2/issues/${issue.key}/comment-threads`;
+  const read = await answerOfB(route);
+  const refuses = read.status === 404;
+  if (refuses) {
+    expect(read, "B's answer to the thread route").toEqual({ code: "NO_ROUTE", status: 404 });
+  } else {
+    expect(read.status, "B's answer to the thread route").toBe(200);
+  }
+
+  const context = await splitContext(browser, "a", "b");
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    const rows = page.locator("[data-thread-list] [data-thread-row]");
+    const notOffered = page
+      .getByRole("status")
+      .filter({ hasText: ANSWER_LINES.threads_older_build });
+    await gotoIssue(page, `/issues/${issue.key}/threads`);
+    if (refuses) {
+      await expect(notOffered).toBeVisible({ timeout: 30_000 });
+      await expect(rows).toHaveCount(0);
+      const asked = (
+        (await (await fetch(new URL("/_proxy/requests", baseUrl))).json()) as ProxiedRequest[]
+      ).filter(
+        (request) =>
+          request.upstream === "b" &&
+          request.path.split("?")[0] === route &&
+          request.method === "GET"
+      );
+      expect(asked.length, "the page asked B for the thread route again").toBeGreaterThan(1);
+      await pinApiTo(context, "a");
+      await gotoIssue(page, `/issues/${issue.key}/threads`);
+    }
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText(comment);
+    await expect(notOffered).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
 
 // A newer build writes an element this one does not know into a document both serve. Each page
 // opening it says so, and offers no upload to replace it: a replacement deletes that element.

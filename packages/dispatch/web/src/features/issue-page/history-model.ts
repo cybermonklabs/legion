@@ -25,6 +25,7 @@ import {
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import type { StepRow, StepTask } from "../steps/steps-model";
 import { historyIds } from "./agents-only";
+import { POST_WRITE_TYPES } from "./history-excluded-types";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { addressedEntry, runsOf } from "./history-runs";
 import { CONTROL_LABELS, issueStatusWord, NODE_TYPE_NAMES } from "./page-words";
@@ -266,28 +267,7 @@ export function historyBlocks(
   return blocks;
 }
 
-/** The event types that write a post of a comment or message thread: its creation, an edit, a
- *  delete, an answer, and a message taken as an agent's turn. None is a line of the history,
- *  whichever thread it is of: a thread the history holds is drawn from its comments and
- *  messages, each turn whole with its marks, and the outline draws every other thread. */
-const POST_WRITE_TYPES = [
-  "comment.answered",
-  "comment.created",
-  "comment.deleted",
-  "comment.edited",
-  "message.accepted",
-  "message.answered",
-  "message.created",
-  "message.deleted",
-  "message.edited",
-] as const;
-
 const POST_WRITES: ReadonlySet<string> = new Set(POST_WRITE_TYPES);
-
-/** The event types the history's read of the log leaves out (`exclude_types`): the post writes,
- *  so a page of the log holds 200 events the history can draw, and a log of thousands of
- *  comments is read in one request. */
-export const HISTORY_EXCLUDED_TYPES = POST_WRITE_TYPES.join(",");
 
 /** The event types of a row the outline draws, which the history leaves out. Every other event
  *  of a comment or a message - a delivery, a resolution, a reopening, an anchor refresh, a

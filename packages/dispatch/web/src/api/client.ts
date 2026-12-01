@@ -581,6 +581,22 @@ export function isNoRoute(error: unknown): boolean {
   );
 }
 
+/** Whether `error` is what a read rejects with once every attempt of it met a process that
+ *  serves no route for it (`isNoRoute`): the `404` the client builds itself when its retries are
+ *  spent (`retryNoRoute`), which carries `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. While a release
+ *  rolls out it says that the build which answered is older than the page, and says nothing of
+ *  the resource, so a view that reads a `404` as "not found" tells it from the `404 NOT_FOUND` of
+ *  a resource the server does not know. A read again would reach the same build as likely as
+ *  not. */
+export function isOlderBuild(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    error.code === "NOT_FOUND" &&
+    error.message === NO_ROUTE_ROLLING_RELEASE_MESSAGE
+  );
+}
+
 /** What every view says while Envoy's agent list refills: the server's own `ENVOY_REFILLING`
  *  message, shown wherever a view would otherwise say an agent is absent. */
 export const AGENT_LIST_REFILLING = "The agent list is refilling. Try again in a moment.";

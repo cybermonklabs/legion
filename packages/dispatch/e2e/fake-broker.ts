@@ -9,6 +9,7 @@ import {
   type LauncherCredentialsResponse,
   type PersonSignInsResponse,
   type StateResponse,
+  signInScopes,
 } from "@legion/contracts";
 
 import type {
@@ -28,9 +29,11 @@ import { harnessPorts } from "./harness-ports";
 // (the machine logins one person may revoke), which the machine-login page lists; the two routes
 // that page drives: `POST /v1/machine-logins/lookup` (the login a typed code selects) and
 // `POST /v1/credential-requests/{id}/approve|deny` (that login's decision, carrying the code
-// again); `POST /v1/credential-requests/{id}/dismiss`, which the Inbox's Dismiss of an expired
-// request drives; `POST /v1/person-signins/{id}/revoke`, which the Settings page's Sign-ins
-// section drives; and the public `GET /.well-known/oauth-authorization-server`, the RFC 8414
+// again, and for a Dispatch sign-in the `scopes` its person approved, which the broker requires
+// on an approval and refuses on a denial); `POST /v1/credential-requests/{id}/dismiss`, which the
+// Inbox's Dismiss of an expired request drives; `POST /v1/person-signins/{id}/revoke`, which the
+// Settings page's Sign-ins section drives; and the public
+// `GET /.well-known/oauth-authorization-server`, the RFC 8414
 // document Dispatch reads to learn whether this broker still serves the device grant. The server
 // reaches this through
 // DISPATCH_AGENT_SECRETS_URL (run-server.sh) whenever the harness switch is left unset
@@ -45,7 +48,8 @@ import { harnessPorts } from "./harness-ports";
 // the RFC 7662 introspection Dispatch asks about every token presented under the DPoP scheme:
 // a token minted by e2e/fake-broker-token.ts is live with the answer it carries, and every other
 // token is not. It verifies no caller: the token the server presents,
-// e2e/fake-broker-account-token's, is never read. Every other broker route answers 404.
+// e2e/fake-broker-account-token's, is never read. Every decision it receives of a machine login
+// (`FakeDecision`) is listed by `GET /__fixture/decisions`. Every other broker route answers 404.
 
 /** A credential request as the broker lists it, beside the approver it waits on: the row is the
  *  SPA's own type, so a change to the contract fails the typecheck here too. Its `state` is the
@@ -61,6 +65,26 @@ export type FakePendingRequest = CredentialPendingRow & { readonly approver: str
 export interface FakeMachineLogin {
   readonly code: string;
   record: RecordResponse;
+}
+
+/** The body of a decision as Dispatch sends it to the broker (`cipher.Decision`): the person
+ *  deciding, the typed code of a machine login, and, for a Dispatch sign-in, the scopes approved.
+ *  Each member is read as it arrived, so a member the sender left out is not here. */
+export interface FakeDecisionBody {
+  readonly approver?: string;
+  readonly code?: string;
+  readonly scopes?: readonly string[] | null;
+}
+
+/** One decision the listener received for a machine login it holds, in the order they arrived,
+ *  with what it answered: a refused decision is here too, with its refusal's status, so a test
+ *  reads what reached the broker and not only what it kept. `GET /__fixture/decisions` lists
+ *  them, and `PUT /__fixture/reset` empties the list. */
+export interface FakeDecision {
+  readonly body: FakeDecisionBody;
+  readonly decision: "approve" | "deny";
+  readonly record_id: string;
+  readonly status: number;
 }
 
 /** One person's sign-in on one machine, as `GET /v1/person-signins` lists it beside the person it
@@ -83,6 +107,8 @@ export type FakeLauncherCredential = LauncherCredentialResp & { readonly listedF
 
 /** Every piece of fixture state this listener holds; `PUT /__fixture/reset` replaces it whole. */
 interface FakeBrokerState {
+  /** Every approval and denial of a machine login the listener received (`FakeDecision`). */
+  decisions: FakeDecision[];
   /** Whether this broker serves RFC 8628's device grant, which its RFC 8414 metadata names and
    *  Dispatch relays to decide whether to serve the machine-code page. A real broker serves it
    *  while BROKER_MACHINE_LOGIN_URL is set, which the suite's own broker does, so it is the
@@ -101,6 +127,7 @@ interface FakeBrokerState {
 
 function emptyState(): FakeBrokerState {
   return {
+    decisions: [],
     deviceGrant: true,
     dismissals: [],
     grants: [],
@@ -140,20 +167,23 @@ function currentRecord(login: FakeMachineLogin): RecordResponse {
   return record;
 }
 
-/** Decides a machine login as internal/cipher/api/handlers_ui_records.go does, keeping the three
- *  refusals a test reaches: NOT_FOUND, for a record id the fixture does not hold, which is a
- *  mistake in the test rather than a crash; NOT_APPROVER, the control that proves Dispatch names
- *  the approver from its own session; and RECORD_TERMINAL for a login whose deadline passed
- *  before anybody decided it, which records nothing. The broker's other refusals of a machine
- *  login (a missing approver or code, a code that does not match, a record already decided) are
- *  gone, since nothing drives this listener into them. An approval mints the credential the login
- *  then holds, named after the record so a test can read it. */
-async function decide(recordID: string, approve: boolean, request: Request): Promise<Response> {
-  const login = state.machineLogins.find((entry) => entry.record.record_id === recordID);
-  if (login === undefined) {
-    return brokerError(404, "NOT_FOUND", "no such credential request");
-  }
-  const body = (await request.json()) as { approver?: string };
+/** Decides a machine login as internal/cipher/api/handlers_ui_records.go does, keeping the
+ *  refusals a test reaches: NOT_APPROVER, the control that proves Dispatch names the approver
+ *  from its own session; RECORD_TERMINAL for a login whose deadline passed before anybody
+ *  decided it, which records nothing; and, for a record whose `dispatch_scopes` is a list, which
+ *  is a Dispatch sign-in (`signInScopes`), the two rules of its scopes
+ *  (internal/cipher/machine's `decisionScopes`, pinned by
+ *  internal/cipher/api/dispatch_signin_test.go): an approval that names no `scopes`, the empty
+ *  list being a name, is 400 SCOPES_REQUIRED, and a denial that names any is 400
+ *  SCOPES_ON_DENIAL. The broker's other refusals of a machine login (a missing approver or code,
+ *  a code that does not match, a record already decided, a scope that is not asked for or not
+ *  consentable) are gone, since nothing drives this listener into them. An approval mints the
+ *  credential the login then holds, named after the record so a test can read it. */
+function applyDecision(
+  login: FakeMachineLogin,
+  approve: boolean,
+  body: FakeDecisionBody
+): Response {
   const { record } = login;
   if (record.approver !== "anyone" && record.approver !== body.approver) {
     return brokerError(403, "NOT_APPROVER", `${body.approver} may not decide this request`);
@@ -164,6 +194,15 @@ async function decide(recordID: string, approve: boolean, request: Request): Pro
       "RECORD_TERMINAL",
       "this machine login expired before its approver acted on it"
     );
+  }
+  if (signInScopes(record) !== null) {
+    const named = body.scopes !== undefined && body.scopes !== null;
+    if (approve && !named) {
+      return brokerError(400, "SCOPES_REQUIRED", "a Dispatch sign-in approval requires scopes");
+    }
+    if (!approve && named) {
+      return brokerError(400, "SCOPES_ON_DENIAL", "a denial takes no scopes");
+    }
   }
   const credentialID = approve ? `cred-${record.record_id}` : null;
   login.record = {
@@ -181,6 +220,26 @@ async function decide(recordID: string, approve: boolean, request: Request): Pro
     ? { credential_id: credentialID, state: "approved" }
     : { state: "denied" };
   return Response.json(answer);
+}
+
+/** Takes one decision of a machine login, refused or applied (`applyDecision`), and lists it with
+ *  its answer's status (`FakeDecision`). A record id the fixture does not hold is NOT_FOUND, a
+ *  mistake in the test rather than a crash, and lists nothing: no login received it. */
+async function decide(recordID: string, approve: boolean, request: Request): Promise<Response> {
+  const login = state.machineLogins.find((entry) => entry.record.record_id === recordID);
+  if (login === undefined) {
+    return brokerError(404, "NOT_FOUND", "no such credential request");
+  }
+  const body = (await request.json()) as FakeDecisionBody;
+  const answer = applyDecision(login, approve, body);
+  const decision: FakeDecision = {
+    body,
+    decision: approve ? "approve" : "deny",
+    record_id: recordID,
+    status: answer.status,
+  };
+  state = { ...state, decisions: [...state.decisions, decision] };
+  return answer;
 }
 
 /** Dismisses an expired request as internal/cipher/api/handlers_ui_records.go's dismissRecord
@@ -364,6 +423,12 @@ const server = Bun.serve({
       if (action === "dismiss") {
         return dismiss(recordID, request);
       }
+    }
+    // What a test reads of the decisions this listener took: every body that reached it, in the
+    // order it came, with the status it answered.
+    if (request.method === "GET" && url.pathname === "/__fixture/decisions") {
+      const decisions: FakeDecision[] = state.decisions;
+      return Response.json(decisions);
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/pending") {
       const pending = (await request.json()) as FakePendingRequest[];

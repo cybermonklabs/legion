@@ -407,6 +407,23 @@ A does, and signs cookies with the run's shared key, so no run names a port for 
 global setup checks it like any other B. `e2e/cross-build.multiprocess.e2e.ts` splits each browser
 context, its page from one build and its API, sockets and `/auth` from the other.
 
+With B the release before this one, the spec also holds the rollout window: this build's page on
+B's server, where B knows no member, query key or route that this build's server adds. Each of
+its rows reads B's first answer and branches on it, so it keeps passing once that release carries
+them: Details' history reads with `exclude_types` and shows its read error with Retry where B
+answers `400 QUERY_KEY_UNKNOWN`; a Dispatch sign-in approved from the machine-login page is
+refused `400 SCOPES_REQUIRED` by the fake broker where B drops `scopes`, and a second press with
+the API pinned to A, under a key of its own, approves it (`e2e/fake-broker.ts` keeps each
+decision it received, which `fakeBrokerDecisions` reads); Threads shows its older-build line where
+B answers the thread routes `404 NO_ROUTE`. Where B serves what the row reads, the row holds the
+plain path instead.
+
+In the first-rollout run (`DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`), B serves no `/api/v2` at all. The
+harness reads A's agents alone before the run and the proxy sends every `/_test/` call to A alone,
+and the direction in which this build's page uses B's server asserts what matters there: the page
+says a new release is in progress, and no `POST`, `PUT`, `PATCH` or `DELETE` of it reached B (the
+proxy's `/_proxy/requests`), and through A the database holds nothing written after the seed.
+
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
 both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only

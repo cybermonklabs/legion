@@ -1,5 +1,9 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS, IDEMPOTENCY_ANSWER_NOT_KEPT } from "@legion/contracts";
+import {
+  ID_AMBIGUOUS,
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -3075,6 +3079,48 @@ test("IssuePage reports a failed issue read on an item deep link instead of load
   } finally {
     view.unmount();
     getComment.mockRestore();
+    restore();
+  }
+});
+
+// A release that rolls out answers a page of the new build from a server of the one before it, and
+// a server before `/api/v2` answers every `/api/v2` read `404 NOT_FOUND` "no route for ...". The
+// client asks again as often as it does and then rejects with a 404 of its own that carries
+// `NO_ROUTE_ROLLING_RELEASE_MESSAGE` (`isOlderBuild`). That 404 says nothing of the issue, so the
+// page must not tell a reader that it does not exist.
+test("IssuePage says a new release is in progress, not that the issue is missing, where its read met no route on every attempt", async () => {
+  const restore = stubIssuePage(issue);
+  api.getIssue = async () => {
+    throw new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
+  };
+  const view = renderIssuePage();
+
+  try {
+    expect(await screen.findByText(NO_ROUTE_ROLLING_RELEASE_MESSAGE)).not.toBeNull();
+    expect(screen.queryByRole("heading", { name: "Issue not found" })).toBeNull();
+    expect(screen.queryByText(/doesn't exist, or you don't have access to it/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("IssuePage still says the issue is not found where its read is answered 404 NOT_FOUND", async () => {
+  const restore = stubIssuePage(issue);
+  api.getIssue = async () => {
+    throw new ApiError(404, { code: "NOT_FOUND", error: "no such issue" });
+  };
+  const view = renderIssuePage();
+
+  try {
+    expect(await screen.findByRole("heading", { name: "Issue not found" })).not.toBeNull();
+    expect(
+      screen.getByText("CORE-1 doesn't exist, or you don't have access to it.")
+    ).not.toBeNull();
+    expect(screen.queryByText(NO_ROUTE_ROLLING_RELEASE_MESSAGE)).toBeNull();
+  } finally {
+    view.unmount();
     restore();
   }
 });

@@ -1,6 +1,11 @@
 import { createServer, type Server } from "node:http";
 
-import { setPendingCredentialRequests } from "./fake-broker-helpers";
+import {
+  dispatchSignIn,
+  fakeBrokerDecisions,
+  seedDispatchSignIn,
+  setPendingCredentialRequests,
+} from "./fake-broker-helpers";
 import { usesFakeBroker } from "./harness-broker";
 import {
   aliceBrokerLogin,
@@ -15,7 +20,7 @@ import {
   withdrawSeededRequests,
 } from "./real-broker";
 import { type BrowserContext, expect, type Page, type Response, test } from "./test";
-import { asUser } from "./users";
+import { asUser, withAlice } from "./users";
 
 // A secret request is approved on the secrets broker's own page, by a person signed in to the
 // broker, and Dispatch's Inbox only links there. These rows cross that boundary for real: each
@@ -413,4 +418,71 @@ test("signed in as another person, the record's page offers only the switch, whi
     await alice?.close();
     await withdrawSeededRequests(state);
   }
+});
+
+// A Dispatch sign-in is decided on Dispatch's machine-login page, not on the broker's own page:
+// the Inbox row leads there, the person types the code the machine printed, ticks the scopes to
+// approve, and Approve sends them, which the broker requires on a sign-in's approval
+// (`400 SCOPES_REQUIRED`) and refuses on a denial. This row drives the fake broker alone, whose
+// `decide()` holds a record with `dispatch_scopes` to both rules (e2e/fake-broker.ts), and reads
+// what reached it from the list that listener keeps. The row carries no `@pr`: the pull-request
+// lane holds 150 real-stack rows, its bound (e2e/__tests__/pull-request-lane.test.ts), so the
+// row gates `main` on the full lane, at the merge queue and on the nightly.
+test("from the Inbox, approving a Dispatch sign-in sends its scopes on /api/v2 and the broker receives them", async ({
+  browser,
+}) => {
+  // The sign-in asks for both scopes. "Act as you" starts ticked and "Set P0" does not, so the
+  // scopes sent are the ones the person chose, not the ones the page started with.
+  const asked = ["person", "p0"];
+  await withAlice(browser, async (page) => {
+    await seedDispatchSignIn(asked);
+
+    await page.goto("/");
+    const row = page
+      .getByRole("region", { name: "Credential requests" })
+      .getByRole("link", { name: /Dispatch sign-in/ });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText("asks for Act as you, Set P0");
+    await row.click();
+    await expect(page).toHaveURL("/credentials/machine");
+
+    const code = page.getByLabel("Code shown on the machine");
+    await code.fill(dispatchSignIn.code);
+    await page.getByRole("button", { name: "Look up" }).click();
+    await expect(page.getByText("Dispatch sign-in", { exact: true })).toBeVisible();
+    const actAsYou = page.getByRole("checkbox", { name: "Act as you" });
+    const setP0 = page.getByRole("checkbox", { name: "Set P0" });
+    await expect(actAsYou).toBeChecked();
+    await expect(setP0).not.toBeChecked();
+    await setP0.check();
+
+    const approval = page.waitForRequest(
+      (request) =>
+        request.method() === "PUT" &&
+        new URL(request.url()).pathname ===
+          `/api/v2/credential-requests/${dispatchSignIn.recordId}/state`
+    );
+    await page.getByRole("button", { exact: true, name: "Approve" }).click();
+    expect((await approval).postDataJSON()).toEqual({
+      code: dispatchSignIn.code,
+      scopes: asked,
+      state: "approved",
+    });
+    await expect(
+      page.getByText(
+        "Approved. laptop.example.com (Sign in to Dispatch from a terminal) is signed in to Dispatch with Act as you, Set P0."
+      )
+    ).toBeVisible();
+
+    // The one decision the broker received carries the scopes the person approved, as the page
+    // sent them; it answered 200, so it kept the sign-in.
+    expect(await fakeBrokerDecisions()).toEqual([
+      {
+        body: { approver: "alice", code: dispatchSignIn.code, scopes: asked },
+        decision: "approve",
+        record_id: dispatchSignIn.recordId,
+        status: 200,
+      },
+    ]);
+  });
 });

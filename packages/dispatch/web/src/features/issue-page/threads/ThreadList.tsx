@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 
+import { isOlderBuild } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails, MyReplyRow, MyThreadsV2 } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/classes";
@@ -35,7 +36,6 @@ import { mergeThreads, type ThreadPage } from "./thread-merge";
 import {
   askThreadsQuery,
   commentThreadsQuery,
-  isOlderBuild,
   messageThreadsQuery,
   THREADS_PAGE,
   threadEventsQuery,

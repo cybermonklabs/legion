@@ -25,6 +25,7 @@ import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leav
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry, runKeys } from "./history-entries";
+import { HISTORY_EXCLUDED_TYPES } from "./history-excluded-types";
 import {
   type AddressedHistory,
   type AddressedTurn,
@@ -35,7 +36,6 @@ import { historyLogKey, issueUnreadBoundaryQuery } from "./history-log";
 import {
   addressedPlace,
   buildHistory,
-  HISTORY_EXCLUDED_TYPES,
   HISTORY_PAGE,
   historyBlocks,
   historyDownTo,
