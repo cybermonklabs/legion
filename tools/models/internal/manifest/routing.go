@@ -53,7 +53,9 @@ func entryConfig(config object) Quint {
 	return Quint{Main: config.text("main"), Module: config.text("module")}
 }
 
-// SimulationBacked implements decision 10 for the property's effective entries.
+// SimulationBacked reports whether a simulated trace can decide p in place of TLC: the depth has
+// both search stages, the run selects both, both check p, and both search the same effective main
+// file and module.
 func SimulationBacked(config Quint, depth Depth, stages []string, p Property) bool {
 	if depth.Simulate == nil || depth.Exhaustive == nil || !p.ChecksStage("simulate") || !p.ChecksStage("exhaustive") ||
 		!slices.Contains(stages, "simulate") || !slices.Contains(stages, "exhaustive") {

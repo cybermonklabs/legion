@@ -35,13 +35,12 @@ const DefaultTLCTimeout = "1800s"
 const deepMinutes = 350
 
 type modelFacts struct {
-	dir, kind                  string
-	config                     object
-	fuzz, deepFuzz             int
-	props                      []property
-	faults                     []fault
-	temporal, exhaustiveFaults []string
-	familyTimeout              big.Int
+	dir, kind      string
+	config         object
+	fuzz, deepFuzz int
+	props          []property
+	faults         []fault
+	familyTimeout  big.Int
 }
 
 func duration(value any) time.Duration {
@@ -63,16 +62,6 @@ func tlcTimeout(bounds object, kind string) string {
 		return overrides.text(kind)
 	}
 	return tlcDefault(bounds)
-}
-
-func tlcOnlyFaultTargets(props []property) set {
-	targets := make(set)
-	for _, p := range props {
-		if p.temporal || p.kind == "witness" {
-			targets[p.name] = true
-		}
-	}
-	return targets
 }
 
 // tlcRun is one TLC run, with the bound it names for itself, if any.
@@ -190,6 +179,7 @@ func (v validator) depths(value any, facts modelFacts) error {
 	if err != nil {
 		return err
 	}
+	inTLC := make(set) // The properties a depth that checks them runs in TLC.
 	for _, name := range depths.keys {
 		field := "depths." + name
 		if name == "sim" {
@@ -245,6 +235,9 @@ func (v validator) depths(value any, facts modelFacts) error {
 			if !p.routing().ChecksAt(name) {
 				continue
 			}
+			if d.has("exhaustive") && p.routing().ChecksStage("exhaustive") {
+				inTLC[p.name] = true
+			}
 			if p.stage != "" && !d.has(p.stage) {
 				return v.error(fmt.Sprintf("properties[%d].stage", i), field+" has no "+p.stage+" bounds, so this check would not run at that depth")
 			}
@@ -278,6 +271,16 @@ func (v validator) depths(value any, facts modelFacts) error {
 			if err := v.faultModule(d.get("faults"), facts, name, field+".faults"); err != nil {
 				return err
 			}
+		}
+	}
+	for i, p := range facts.props {
+		if p.timeout != "" && !inTLC[p.name] {
+			return v.error(fmt.Sprintf("properties[%d].timeout", i), "no depth that checks this property runs it in TLC")
+		}
+	}
+	for j, f := range facts.faults {
+		if f.timeout != "" && !inTLC[f.violates] {
+			return v.error(fmt.Sprintf("faults[%d].timeout", j), "no depth that checks this fault runs it in TLC")
 		}
 	}
 	return nil

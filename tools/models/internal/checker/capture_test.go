@@ -44,7 +44,7 @@ func TestCaptureStderrAndUTF8(t *testing.T) {
 
 func TestCaptureTimeout(t *testing.T) {
 	out := Capture(t.Context(), Command{Args: []string{"sh", "-c", "exec sleep 30"}, Timeout: 20 * time.Millisecond})
-	if out.Problem != "timed out after 0.02s" || out.Elapsed == nil || !out.Incomplete() {
+	if out.Problem != "timed out after 0.02s" || out.Elapsed == nil || !out.Incomplete() || !out.TimedOut() {
 		t.Fatalf("timeout: %+v", out)
 	}
 }
@@ -78,7 +78,7 @@ func TestCaptureCancellationStopsLiveProcessGroup(t *testing.T) {
 	cancel()
 	select {
 	case out := <-result:
-		if out.Problem != "interrupted" || out.Elapsed == nil {
+		if out.Problem != "interrupted" || out.Elapsed == nil || out.TimedOut() {
 			t.Fatalf("cancellation: %+v", out)
 		}
 	case <-deadline.C:

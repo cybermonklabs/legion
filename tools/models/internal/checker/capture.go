@@ -21,9 +21,20 @@ type Output struct {
 	Text, Stderr, Problem string
 	Code                  int
 	Elapsed               *time.Duration
+	Started               time.Time // When the process started; zero when it never did.
 }
 
 func (o Output) Incomplete() bool { return o.Problem != "" || o.Code < 0 }
+
+const timedOut = "timed out after "
+
+// TimedOutAfter is the problem of a command that its own timeout stopped.
+func TimedOutAfter(timeout time.Duration) string {
+	return fmt.Sprintf(timedOut+"%gs", timeout.Seconds())
+}
+
+// TimedOut reports a command that its own timeout stopped, not its context.
+func (o Output) TimedOut() bool { return strings.HasPrefix(o.Problem, timedOut) }
 
 type Command struct {
 	Args        []string
@@ -128,7 +139,7 @@ func Capture(ctx context.Context, command Command) Output {
 		if ctx.Err() != nil {
 			problem <- stopReason(ctx)
 		} else {
-			problem <- fmt.Sprintf("timed out after %gs", timeout.Seconds())
+			problem <- TimedOutAfter(timeout)
 		}
 		return err
 	}
@@ -141,7 +152,7 @@ func Capture(ctx context.Context, command Command) Output {
 	}
 	err = cmd.Wait()
 	elapsed := time.Since(started)
-	out := Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed}
+	out := Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed, Started: started}
 	select {
 	case out.Problem = <-problem:
 	default:

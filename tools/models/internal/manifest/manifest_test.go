@@ -366,6 +366,26 @@ func TestTimeoutRefusedWhereNoTLCRunReadsIt(t *testing.T) {
 		lean["faults"] = []fields{{"name": "lean-fault", "patch": fixturePatch, "violates": "verified", "timeout": "90s"}}
 		f.refused("faults[0].timeout", "this fault has no TLC run", "models[1] (lean)")
 	})
+	t.Run("violate property at no depth with exhaustive", func(t *testing.T) {
+		f := newFixture(t)
+		f.prop(1)["kind"], f.prop(1)["timeout"], f.prop(1)["depths"] = "violate", "90s", []string{"ci"}
+		delete(f.depth("ci"), "exhaustive")
+		f.refused("properties[1].timeout", "no depth that checks this property runs it in TLC")
+		delete(f.prop(1), "depths")
+		f.valid(1) // deep checks it in TLC.
+		delete(f.depth("deep"), "exhaustive")
+		f.refused("properties[1].timeout", "no depth that checks this property runs it in TLC")
+	})
+	t.Run("fault at no depth with exhaustive", func(t *testing.T) {
+		f := newFixture(t)
+		f.fault()["timeout"], f.prop(0)["depths"] = "90s", []string{"ci"}
+		delete(f.depth("ci"), "exhaustive")
+		f.refused("faults[0].timeout", "no depth that checks this fault runs it in TLC")
+		delete(f.prop(0), "depths")
+		f.valid(1) // deep checks it in TLC.
+		delete(f.depth("deep"), "exhaustive")
+		f.refused("faults[0].timeout", "no depth that checks this fault runs it in TLC")
+	})
 }
 
 func TestDeepBudgetIsPerModel(t *testing.T) {

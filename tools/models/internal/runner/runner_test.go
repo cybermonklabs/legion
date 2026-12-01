@@ -396,11 +396,11 @@ func TestGoTagsReachListingAndTest(t *testing.T) {
 			out = checker.Output{Text: goPackage + "\n", Elapsed: new(500 * time.Millisecond)}
 		case 3:
 			base[1] = "test"
-			args = append(base, "-list", "TestComp", "./checks")
+			args = append(base, "-trimpath", "-list", "TestComp", "./checks")
 			out = checker.Output{Text: "TestComparison\n", Elapsed: new(time.Second)}
 		case 4:
 			base[1] = "test"
-			args = append(base, "-json", "-count=1", "-run", "TestComp", "./checks")
+			args = append(base, "-trimpath", "-json", "-count=1", "-run", "TestComp", "./checks")
 			out = checker.Output{Text: text, Elapsed: new(2 * time.Second)}
 		default:
 			t.Fatalf("unplanned command: %v", c.Args)
@@ -520,7 +520,9 @@ func TestInterruptDuringSimulateStopsEveryStageAndStartsNothingAfterIt(t *testin
 	}
 	path := filepath.Join(s.work, "report.jsonl")
 	model := selected(*m, "simulate", "exhaustive", "go-tests")
-	status, err := s.Run(ctx, []selection.Model{model}, Options{Depth: "deep", Report: path})
+	// The simulation holds a slot while it waits for TLC and go test, so the pool is the test's own,
+	// not one slot per CPU of the machine running it.
+	status, err := s.Run(ctx, []selection.Model{model}, Options{Depth: "deep", Report: path, Jobs: 4})
 	// The simulations, the transpile, TLC's combined hold run, and go list, go test -list and go test.
 	if status != 1 || err != nil || calls.Load() != 7 {
 		t.Fatalf("status=%d, calls=%d, err=%v", status, calls.Load(), err)

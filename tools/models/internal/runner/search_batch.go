@@ -120,8 +120,8 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	rows := make(map[string]report.Row, len(props))
 	var faultRows []report.Row
 	settled := make(map[string]bool)
-	collect := func(_ int, batch searchBatch) {
-		q.time(q.model.ID, q.stage, batch.kind+" "+cmp.Or(batch.limits, q.limits), batch.elapsed)
+	collect := func(_ int, batch searchBatch, at report.Span) {
+		q.time(q.model.ID, q.stage, batch.kind+" "+cmp.Or(batch.limits, q.limits), batch.elapsed, at, nil)
 		for _, row := range batch.rows {
 			if row.Fault != "" {
 				faultRows = append(faultRows, row)

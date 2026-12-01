@@ -137,7 +137,7 @@ func TestPassingPackageOutputIsNotAFrame(t *testing.T) {
 	r := fixture()
 	duration := 2*time.Second + 12_345_590*time.Nanosecond
 	r.Rows = []Row{result("good", "go-tests", verdict.Pass, &duration)}
-	r.Time("fixture", "go-tests", "", &duration)
+	r.Time("fixture", "go-tests", "", &duration, Span{}, nil)
 	events := eventsFor(r)
 	if e := events[len(events)-2]; e.Output != "ok  \tmodels:fixture\t2.012s\n" || e.OutputType != "" {
 		t.Fatalf("final output: %+v", e)
@@ -157,7 +157,7 @@ func TestReportReaderFindsPropertyTimesOnTerminalEvents(t *testing.T) {
 		{"good", "go-tests", verdict.Pass, 2001800 * time.Microsecond}, {"bad", "go-tests", verdict.Fail, 757800 * time.Microsecond},
 	} {
 		r.Rows = append(r.Rows, result(tc.prop, tc.stage, tc.status, &tc.duration))
-		r.Time("fixture", tc.stage, "", &tc.duration)
+		r.Time("fixture", tc.stage, "", &tc.duration, Span{}, nil)
 	}
 	events := eventsFor(r)
 	for _, tc := range []struct {

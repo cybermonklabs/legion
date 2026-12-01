@@ -1,12 +1,14 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/buildjob"
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -93,17 +95,29 @@ func (q *search) row(prop, kind, own string, v verdict.Verdict) report.Row {
 }
 
 // capture runs one check: `quint run` in the simulate stage, and TLC on the entry's one
-// transpiled TLA+ file in the exhaustive stage.
+// transpiled TLA+ file in the exhaustive stage. An exhaustive check's timeout bounds the transpile
+// it runs and its TLC run together, as one `quint verify` command bounded both.
 func (q *search) capture(ctx context.Context, cwd, file, module string, c check, timeout string) (checker.Output, string) {
 	if ctx.Err() != nil {
 		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}, ""
 	}
 	if q.tlc() {
-		m, transpile, err := q.session.transpiled(ctx, q, cwd, file, module)
+		limit, _ := time.ParseDuration(timeout)
+		m, transpile, err := q.session.transpiled(ctx, q, cwd, file, module, limit)
 		if err != nil {
 			return checker.Output{Code: -1, Problem: limitDetail(ctx, manifest.OneLine(err.Error())), Elapsed: transpile.Elapsed}, ""
 		}
-		out := q.runTLC(ctx, m, module, c.tlc, timeout)
+		left := limit
+		if transpile.Elapsed != nil {
+			left -= *transpile.Elapsed
+		}
+		out := checker.Output{Code: -1}
+		if left > 0 {
+			out = q.runTLC(ctx, m, module, c.tlc, left)
+		}
+		if left <= 0 || out.TimedOut() {
+			out.Problem = checker.TimedOutAfter(limit)
+		}
 		out.Elapsed = checker.Elapsed(transpile, out) // The check that transpiled the entry also ran that command.
 		return out, ""
 	}
@@ -339,6 +353,9 @@ func (st *searchStages) faults(s *session, tasks faultTasks) {
 			continue
 		}
 		p := st.props[i]
+		if stage := cmp.Or(f.Stage, p.Stage); stage != "" && !slices.Contains(st.model.Stages, stage) {
+			continue // The run's --stage leaves out the one stage this fault runs in.
+		}
 		var eligible []faultSearch
 		if st.sim != nil && manifest.SimulatesFault(p, f) {
 			eligible = append(eligible, faultSearch{st.sim.forProperty(p), st.simulated[p.Name].Verdict})

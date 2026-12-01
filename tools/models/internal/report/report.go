@@ -26,9 +26,13 @@ type Row struct {
 	AwaitingTLC            bool // A simulation pass that needs an exhaustive result.
 	Backend, Bounds, Seed  string
 	Elapsed                *time.Duration
+	Go                     *GoTime // A go test command's build and test run, within Elapsed.
 	Fault, Family          string
 	Shard, Shards          int
 }
+
+// GoTime splits a go test command's time: compiling and linking the test binary, then running it.
+type GoTime struct{ Build, Run time.Duration }
 
 func (r Row) Line() string {
 	subject := r.Model
@@ -64,12 +68,27 @@ func (r Row) measurements() string {
 	if r.Elapsed != nil {
 		text += fmt.Sprintf("; time=%.1fs", r.Elapsed.Seconds())
 	}
+	if r.Go != nil {
+		text += fmt.Sprintf("; build=%.1fs; run=%.1fs", r.Go.Build.Seconds(), r.Go.Run.Seconds())
+	}
 	return text
 }
 
+// Span is when a stage or a check ran on the wall clock. A zero span was not measured.
+type Span struct{ Start, End time.Time }
+
+// Timing is one check's checker time, when it ran, and for a go test its build and test run.
 type Timing struct {
 	Label   string
 	Elapsed time.Duration
+	At      Span
+	Go      *GoTime
+}
+
+// Stage is when one of a model's stages ran, from its start to its end.
+type Stage struct {
+	Name string
+	At   Span
 }
 
 // WallTime measures the checks against their model's limit, without tool installation.
@@ -80,10 +99,14 @@ type WallTime struct {
 }
 
 type Run struct {
-	Models      []selection.Model
-	Rows        []Row
-	Timings     map[string][]Timing
-	WallTimes   map[string]WallTime
+	Models    []selection.Model
+	Rows      []Row
+	Timings   map[string][]Timing
+	WallTimes map[string]WallTime
+	// When each model's checks began, and when each of its stages ran: the summary gives each
+	// stage's and each check's start and end from the model's beginning.
+	Began       map[string]time.Time
+	Stages      map[string][]Stage
 	GoEvents    []string
 	Interrupted bool
 }
@@ -96,7 +119,8 @@ func (r *Run) Record(stdout io.Writer, row Row) {
 	r.Rows = append(r.Rows, row)
 }
 
-func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration) {
+// Time records a check that ran a checker; a check with no elapsed time ran none.
+func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration, at Span, goTime *GoTime) {
 	if elapsed == nil {
 		return
 	}
@@ -106,7 +130,7 @@ func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration) {
 	if r.Timings == nil {
 		r.Timings = map[string][]Timing{}
 	}
-	r.Timings[model] = append(r.Timings[model], Timing{stage, *elapsed})
+	r.Timings[model] = append(r.Timings[model], Timing{stage, *elapsed, at, goTime})
 }
 
 func DecidingStages(p manifest.Property) []string {
@@ -306,6 +330,15 @@ func (r Run) total(model string) time.Duration {
 	return total
 }
 
+// when gives a span from the model's beginning, or nothing when either was not measured.
+func (r Run) when(model string, at Span) string {
+	began, ok := r.Began[model]
+	if !ok || at.Start.IsZero() {
+		return ""
+	}
+	return fmt.Sprintf(", +%.1fs to +%.1fs (%.1fs wall)", at.Start.Sub(began).Seconds(), at.End.Sub(began).Seconds(), at.End.Sub(at.Start).Seconds())
+}
+
 func (r Run) Summary() string {
 	var out strings.Builder
 	out.WriteString("## Formal models\n\n")
@@ -322,8 +355,15 @@ func (r Run) Summary() string {
 				out.WriteByte(')')
 			}
 			out.WriteString(".\n")
+			for _, stage := range r.Stages[model.ID] {
+				fmt.Fprintf(&out, "  - stage %s%s\n", stage.Name, r.when(model.ID, stage.At))
+			}
 			for _, check := range checks {
-				fmt.Fprintf(&out, "  - %s: %.1fs\n", check.Label, check.Elapsed.Seconds())
+				fmt.Fprintf(&out, "  - %s: %.1fs", check.Label, check.Elapsed.Seconds())
+				if check.Go != nil {
+					fmt.Fprintf(&out, " (build %.1fs, run %.1fs)", check.Go.Build.Seconds(), check.Go.Run.Seconds())
+				}
+				fmt.Fprintf(&out, "%s\n", r.when(model.ID, check.At))
 			}
 		}
 		for _, prop := range model.Properties {

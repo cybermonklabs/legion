@@ -119,7 +119,7 @@ func TestFaultModuleRowsCatchOrHaveNoResultAndTimeTheCallOnce(t *testing.T) {
 	summary := s.results.Summary()
 	for _, text := range []string{
 		"- `fixture`: 3.0s total checker time.\n",
-		"  - simulate (fault module samples=10000 steps=30 threads=1): 2.0s\n",
+		"  - simulate (fault module samples=10000 steps=30 threads=1): 2.0s, +0.0s to +0.0s (0.0s wall)\n",
 		"- `fixture` / `mutex` / fault `no-guard` (simulate): **PASS** — caught: observed caught_no_guard; samples=10000; time=2.0s\n",
 		"- `fixture` / `exclusive` / fault `double-enter` (simulate): **NORESULT** — no trace reached caught_double_enter in 10000 samples; samples=10000; time=2.0s\n",
 	} {

@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// Each checker needs its peer to start; serial execution reaches the deadline.
+// Each checker needs its peer to start. The tests run under synctest, so serial execution blocks
+// every goroutine and reaches the deadline at once, and overlapping checkers meet however loaded
+// the machine is.
 func checkBarrier(t *testing.T, first string) (checker.Run, *atomic.Int32) {
 	t.Helper()
 	var started atomic.Int32
@@ -69,35 +71,37 @@ func TestIndependentSearchChecksOverlapAndReportInPropertyOrder(t *testing.T) {
 					m.Properties[i].Temporal = false
 				}
 			}
-			peer, count := checkBarrier(t, "first")
-			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-				if isTranspile(c) {
-					return checker.Output{Text: transpiled}
+			synctest.Test(t, func(t *testing.T) {
+				peer, count := checkBarrier(t, "first")
+				s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+					if isTranspile(c) {
+						return checker.Output{Text: transpiled}
+					}
+					if isTLC(c) && strings.Contains(tlcCheckOf(t, c), "/\\") && kind == "hold fallbacks" {
+						return checker.Output{Text: tlcBad, Code: 1, Elapsed: new(time.Millisecond)}
+					}
+					out := peer(ctx, c)
+					if kind == "violate" && out.Problem == "" {
+						out.Text, out.Code = tlcBad, 1
+					}
+					return out
 				}
-				if isTLC(c) && strings.Contains(tlcCheckOf(t, c), "/\\") && kind == "hold fallbacks" {
-					return checker.Output{Text: tlcBad, Code: 1, Elapsed: new(time.Millisecond)}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				q, err := s.newSearch(ctx, *m, "exhaustive", *m.Depths["ci"].Exhaustive)
+				if err != nil {
+					t.Fatal(err)
 				}
-				out := peer(ctx, c)
-				if kind == "violate" && out.Problem == "" {
-					out.Text, out.Code = tlcBad, 1
+				tree, err := s.quintTree(ctx, *m, treeOptions{})
+				if err != nil {
+					t.Fatal(err)
 				}
-				return out
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			q, err := s.newSearch(ctx, *m, "exhaustive", *m.Depths["ci"].Exhaustive)
-			if err != nil {
-				t.Fatal(err)
-			}
-			tree, err := s.quintTree(ctx, *m, treeOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.removeTree(tree)
-			q.baseline(ctx, tree, m.Properties, false, nil)
-			if count.Load() != 2 || len(s.results.Rows) != 2 {
-				t.Fatalf("started=%d rows=%+v", count.Load(), s.results.Rows)
-			}
+				defer s.removeTree(tree)
+				q.baseline(ctx, tree, m.Properties, false, nil)
+				if count.Load() != 2 || len(s.results.Rows) != 2 {
+					t.Fatalf("started=%d rows=%+v", count.Load(), s.results.Rows)
+				}
+			})
 			for i, row := range s.results.Rows {
 				if row.Property != m.Properties[i].Name || row.Verdict.Status != verdict.Pass {
 					t.Fatal(s.results.Rows)
@@ -143,22 +147,24 @@ func TestQuintTestFilesOverlapAndReportInFileOrder(t *testing.T) {
 	m.Quint.Tests = []string{"first.qnt", "second.qnt", "first.qnt"}
 	file(t, s.Root, "model/first.qnt", "first\n")
 	file(t, s.Root, "model/second.qnt", "second\n")
-	peer, count := checkBarrier(t, "first.qnt")
-	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		out := peer(ctx, c)
-		if strings.Contains(c.Args[2], "first.qnt") && out.Problem == "" {
-			out.Text, out.Code = "1 failed\n", 1
+	synctest.Test(t, func(t *testing.T) {
+		peer, count := checkBarrier(t, "first.qnt")
+		s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+			out := peer(ctx, c)
+			if strings.Contains(c.Args[2], "first.qnt") && out.Problem == "" {
+				out.Text, out.Code = "1 failed\n", 1
+			}
+			return out
 		}
-		return out
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	if err := s.quintTest(ctx, *m, m.Depths["ci"]); err != nil {
-		t.Fatal(err)
-	}
-	if count.Load() != 2 || len(s.results.Rows) != 2 {
-		t.Fatalf("started=%d rows=%+v", count.Load(), s.results.Rows)
-	}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := s.quintTest(ctx, *m, m.Depths["ci"]); err != nil {
+			t.Fatal(err)
+		}
+		if count.Load() != 2 || len(s.results.Rows) != 2 {
+			t.Fatalf("started=%d rows=%+v", count.Load(), s.results.Rows)
+		}
+	})
 	for i, row := range s.results.Rows {
 		want := verdict.Pass
 		if i == 0 {
