@@ -18,30 +18,35 @@ export function clampMarginWidth(width: number, maxWidth = maxMarginWidth()): nu
 }
 
 /** Preserve a 768 px frame where there is room for both it and the default drawer. */
-export function maxDetailsWidth(viewportWidth: number): number {
-  return Math.min(
-    Math.max(DEFAULT_MARGIN_WIDTH, viewportWidth - 768),
-    maxMarginWidth(viewportWidth)
-  );
+export function maxDetailsWidth(clientWidth: number): number {
+  return Math.min(Math.max(DEFAULT_MARGIN_WIDTH, clientWidth - 768), maxMarginWidth(clientWidth));
 }
 
-function watchViewport(listener: () => void) {
+function watchClientWidth(listener: () => void) {
+  // The root can change width when its scrollbar appears or disappears without a window resize.
+  const observer = new ResizeObserver(listener);
+  observer.observe(document.documentElement);
   window.addEventListener("resize", listener);
-  return () => window.removeEventListener("resize", listener);
+  return () => {
+    observer.disconnect();
+    window.removeEventListener("resize", listener);
+  };
+}
+
+function readDetailsMaxWidth(): number {
+  return maxDetailsWidth(document.documentElement.clientWidth);
 }
 
 const noSubscription = () => () => {};
 
 /** Keep the drawer's resize limit current while it is open. */
 export function useDetailsMaxWidth(open: boolean): number {
-  return useSyncExternalStore(open ? watchViewport : noSubscription, () =>
-    maxDetailsWidth(window.innerWidth)
-  );
+  return useSyncExternalStore(open ? watchClientWidth : noSubscription, readDetailsMaxWidth);
 }
 
 /** Resize the shell's gutter only when the clamped Details width changes. */
 export function useDetailsWidth(open: boolean, width: number): number {
-  return useSyncExternalStore(open ? watchViewport : noSubscription, () =>
-    clampMarginWidth(width, maxDetailsWidth(window.innerWidth))
+  return useSyncExternalStore(open ? watchClientWidth : noSubscription, () =>
+    clampMarginWidth(width, readDetailsMaxWidth())
   );
 }

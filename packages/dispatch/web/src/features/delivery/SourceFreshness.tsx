@@ -49,7 +49,7 @@ export function SourceFreshness({
           // scrolls the whole page under the reader rather than clipping it (INFRA-1260).
           <span
             className={`flex max-w-[36rem] min-w-0 items-center gap-1 ${row.red ? dangerText : textMutedOnCanvas}`}
-            // Limit one status chip so it leaves room for other sources.
+            // A chip: one source's status keeps its width, so the sources' chips share the line.
             data-keeps-width=""
             data-red={row.red}
             data-source={row.name}

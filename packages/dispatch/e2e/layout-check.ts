@@ -350,12 +350,29 @@ export function judgeWidths(
  *  each in-flow block at least 480 px wide at 2560 px that gains less than 1 px. A block that
  *  keeps its width by design is marked `data-keeps-width` and left out of the readings. */
 export function judgeGrowth(
-  _place: ReadingPlace,
-  _narrow: WidthReading,
-  _wide: WidthReading
+  place: ReadingPlace,
+  narrow: WidthReading,
+  wide: WidthReading
 ): LayoutFailure[] {
-  // The c-width growth judgement is not written yet.
-  return [];
+  // A block is matched by its path and its name together: where the wider page draws more of a
+  // group (labels folded by width), a path can name another element, which is not compared.
+  const wideWidths = new Map(
+    wide.blocks.map(({ key, selector, width }) => [`${key} ${selector}`, width])
+  );
+  const failures: LayoutFailure[] = [];
+  for (const { key, selector, width } of narrow.blocks) {
+    const wider = wideWidths.get(`${key} ${selector}`);
+    // A box can be hidden at the larger width. Without a second reading there is no growth to judge.
+    if (wider === undefined || wider - width >= 1) continue;
+    failures.push({
+      message:
+        `${placeText(place)}: ${selector} is ${roundHundredths(width)} px wide at 2560 px and ` +
+        `${roundHundredths(wider)} px wide at ${place.width} px`,
+      place,
+      type: "width-rule",
+    });
+  }
+  return failures;
 }
 
 function boxText(box: IssueBox): string {
@@ -631,6 +648,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   const minElements = route.minElements?.count;
   const failures: LayoutFailure[] = [];
   const overlaysAt1440 = new Map<LayoutState | undefined, WidthReading["overlays"]>();
+  const widthsAt2560 = new Map<LayoutState | undefined, WidthReading>();
   let viewportWidth: number | undefined;
   for (const { width, state, reference } of layoutReadsOf(route)) {
     const place = { route: route.name, state: state?.name, width };
@@ -670,6 +688,11 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       const widths = await page.evaluate(measureWidths, options);
       if (width === 1440) overlaysAt1440.set(state, widths.overlays);
       failures.push(...judgeWidths(place, widths, overlaysAt1440.get(state)));
+      if (width === 2560) widthsAt2560.set(state, widths);
+      if (width === 3840) {
+        const baseline = widthsAt2560.get(state);
+        if (baseline !== undefined) failures.push(...judgeGrowth(place, baseline, widths));
+      }
       if (!detailsOpen || width <= 761) continue;
 
       // The settle wait above lets reads finish and boxes stop moving before this sample.

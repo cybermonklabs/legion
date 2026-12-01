@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   issueReferenceOf,
+  judgeGrowth,
   judgeIssueGeometry,
   judgeIssuePair,
   judgeWidths,
@@ -265,6 +266,32 @@ describe("the width readings' failures", () => {
       "settings in create-issue-dialog at 3840 px: #grows is 1000 px wide, more than its 500 px at 1440 px",
     ]);
     expect(judgeWidths({ ...place, width: 2560 }, reading, baseline)).toEqual([]);
+  });
+
+  const widePlace = { route: "settings", state: "expanded", width: 3840 };
+  const block = { key: "/div:0", selector: "#block", width: 600 };
+  const narrow = { ...empty, blocks: [block] };
+
+  test("accepts a matching block that grows by at least one pixel", () => {
+    const wide = { ...empty, blocks: [{ ...block, width: 601 }] };
+    expect(judgeGrowth(widePlace, narrow, wide)).toEqual([]);
+  });
+
+  test("reports both widths of a matching block that grows by less than one pixel", () => {
+    const wide = { ...empty, blocks: [{ ...block, width: 600.5 }] };
+    expect(judgeGrowth(widePlace, narrow, wide)).toEqual([
+      {
+        message:
+          "settings in expanded at 3840 px: #block is 600 px wide at 2560 px and 600.5 px wide at 3840 px",
+        place: widePlace,
+        type: "width-rule",
+      },
+    ]);
+  });
+
+  test("does not judge a block absent from the wide reading", () => {
+    const wide = { ...empty, blocks: [{ ...block, key: "/div:1" }] };
+    expect(judgeGrowth(widePlace, narrow, wide)).toEqual([]);
   });
 });
 

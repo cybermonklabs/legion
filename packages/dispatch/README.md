@@ -1387,6 +1387,9 @@ It samples 360, 900, 1280, 1440, 1920, 2560 and 3840 px, plus 761, 762, 768, 102
 1664 px on the new issue page, where open Details must not overlap the column above 761 px.
 From 1280 px, `measureWidths` reads the space beside the rails and panels, the column's
 24 px insets, capped blocks, and exempt box widths (compared at 1440 and 3840 px).
+The check compares in-flow blocks at least 480 px wide at 2560 and 3840 px. It reports both widths
+of any matching block that grows by less than 1 px, unless it or an ancestor carries
+`data-keeps-width`.
 At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
 `measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
 does for anything but a code block, one picture wider than the box, a data table or a board's

@@ -95,8 +95,8 @@ interface HorizontalBox {
 }
 
 export interface WidthReading {
-  /** In-flow boxes inside the column for c-width. The key is a stable path across loads; the
-   *  selector is the name from `selectorOf`. Parts marked `data-keeps-width` are not included. */
+  /** In-flow boxes at least 480 px wide inside the column. The key is a stable path across
+   *  loads. The selector is the name from `selectorOf`. Parts marked `data-keeps-width` are excluded. */
   readonly blocks: readonly {
     readonly key: string;
     readonly selector: string;
@@ -134,10 +134,10 @@ export function measureWidths({
   const detailsMarker = '[data-testid="desktop-margin-shell"][data-details]';
   const column = document.querySelector(columnMarker);
   const missing: string[] = [];
+  const blocks: WidthReading["blocks"][number][] = [];
   const caps: WidthReading["caps"][number][] = [];
   const overlays: WidthReading["overlays"][number][] = [];
-  // The c-width growth reading is not written yet.
-  const reading: WidthReading = { blocks: [], caps, missing, overlays };
+  const reading: WidthReading = { blocks, caps, missing, overlays };
   const wide = viewport >= 1280;
   const detailsBeside = detailsOpen && viewport > 761;
   if (!wide && !detailsBeside) return reading;
@@ -241,6 +241,28 @@ export function measureWidths({
       (details?.width ?? 0),
   };
 
+  // Both widths load the same route, data and state. CSS reflow changes the boxes, not their
+  // DOM order, so the child indices from the column identify the element across fresh loads.
+  const blockKeyOf = (el: Element): string => {
+    let key = "";
+    for (
+      let node: Element | null = el;
+      node !== null && node !== column;
+      node = node.parentElement
+    ) {
+      let index = 0;
+      for (
+        let sibling = node.previousElementSibling;
+        sibling !== null;
+        sibling = sibling.previousElementSibling
+      ) {
+        index += 1;
+      }
+      key = `/${node.localName}:${index}${key}`;
+    }
+    return key;
+  };
+
   // A data table sizes its own columns and cells. Exclude its subtree, not the page block
   // that wraps it, which can still cap the column's content (as on Pipeline).
   const tableSelector = "table, [role~='table'], [role~='grid']";
@@ -265,6 +287,8 @@ export function measureWidths({
     if (style.display === "inline" || style.display === "contents") continue;
     const box = boxOf(el);
     if (box === undefined || box.width < 480) continue;
+    const selector = selectorOf(el);
+    blocks.push({ key: blockKeyOf(el), selector, width: box.width });
     // A display:contents wrapper has no parent content box of its own.
     let holder = parent;
     while (getComputedStyle(holder).display === "contents" && holder.parentElement !== null) {
@@ -274,14 +298,16 @@ export function measureWidths({
     const content = contentBox(holder, parentBox);
     const parentWidth = content.right - content.left;
     if (parentWidth - box.width > 1 && (hasLength(el, "max-width") || hasLength(el, "width"))) {
-      caps.push({ parentWidth, selector: selectorOf(el), width: box.width });
+      caps.push({ parentWidth, selector, width: box.width });
     }
   }
   return { ...reading, column: { content: contentBox(column, columnBox), space }, detailsOverlap };
 }
 
 export interface LayoutReading {
-  /** The width of the viewport the page was read at, in CSS pixels. */
+  /** The width of the window the page was read in, in CSS pixels: `window.innerWidth`, which a
+   *  classic scrollbar does not take from, so a row that draws one reads the width it asked for.
+   *  The breaches below read the root's client width, the room the page has beside the scrollbar. */
   readonly viewport: number;
   /** How many elements under `body` it read. */
   readonly elements: number;
@@ -295,6 +321,7 @@ export interface LayoutReading {
 
 export function measureLayout(): LayoutReading {
   const root = document.documentElement;
+  // The room the page draws in: the window less a classic scrollbar, where one is drawn.
   const viewport = root.clientWidth;
   const PICTURE = "img, picture, video, canvas";
   const PICTURE_OR_ICON = `${PICTURE}, svg`;
@@ -743,5 +770,11 @@ export function measureLayout(): LayoutReading {
 
   const content = document.querySelector("[data-testid='main-content']");
   const contentElements = content === null ? 0 : content.querySelectorAll("*").length;
-  return { breaches, contentElements, elements: all.length, groups: [...groups], viewport };
+  return {
+    breaches,
+    contentElements,
+    elements: all.length,
+    groups: [...groups],
+    viewport: window.innerWidth,
+  };
 }
