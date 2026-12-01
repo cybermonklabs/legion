@@ -510,10 +510,21 @@ func (p paneUserProbe) refuseDroppedNames(arrived []string) error {
 // (config.DaemonKeyFiles) and one whose pane user cannot read an overlay a pane names
 // (paneOverlays). Both are one `can-read` run, since both are the same question asked of the
 // same user, and only of paths the daemon has already read as regular files itself.
+//
+// Each path is asked about once, as DaemonKeyFiles names each of its own once: a deployment that
+// names one overlay for several roles — the shape docs/kubernetes.md and the running-legion guide
+// write, where the implementer, the tester and the merger share one file — names that path as
+// many times as it has roles, and the answers, which are one per path, would then be fewer than
+// the paths asked about.
 func (p paneUserProbe) keys(ctx context.Context) error {
 	keys, overlays := config.DaemonKeyFiles(p.cfg, p.lookup), paneOverlays(p.cfg)
 	paths := make([]string, 0, len(keys)+len(overlays))
+	seen := map[string]bool{}
 	for _, asked := range slices.Concat(keys, overlays) {
+		if seen[asked.Path] {
+			continue
+		}
+		seen[asked.Path] = true
 		paths = append(paths, asked.Path)
 	}
 	if len(paths) == 0 {

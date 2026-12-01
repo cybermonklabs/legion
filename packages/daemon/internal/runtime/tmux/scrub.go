@@ -134,7 +134,8 @@ func (r *Runtime) settleSessionTable(ctx context.Context, table envTable, entrie
 		outside := !carried && !tmuxOwnGlobals[entry.name]
 		// A kept name whose value is not the daemon's hides the one the global table now holds,
 		// since a session entry outranks the global one; both go.
-		if !outside && !(carried && entry.value != want) {
+		stale := carried && entry.value != want
+		if !outside && !stale {
 			continue
 		}
 		if err := r.unsetEnvironment(ctx, table, entry.name); err != nil {

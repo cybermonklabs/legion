@@ -34,6 +34,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -1996,13 +1997,14 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 		return filepath.Join(append([]string{home}, rest...)...)
 	}
 	// The password file and the client key, each the first of three places libpq reads it from:
-	// the DSN's own setting, the variable, and the daemon user's default.
+	// the DSN's own setting, which pgdsn.Setting answers as libpq reads it, the variable, and the
+	// daemon user's default.
 	password := firstKeyFile(
-		KeyFile{"postgres_dsn's passfile", dsnSetting(cfg.PostgresDSN, "passfile")},
+		KeyFile{"postgres_dsn's passfile", pgdsn.Setting(cfg.PostgresDSN, "passfile")},
 		KeyFile{"PGPASSFILE", value("PGPASSFILE")},
 		KeyFile{"the daemon user's ~/.pgpass", underHome(".pgpass")})
 	clientKey := firstKeyFile(
-		KeyFile{"postgres_dsn's sslkey", dsnSetting(cfg.PostgresDSN, "sslkey")},
+		KeyFile{"postgres_dsn's sslkey", pgdsn.Setting(cfg.PostgresDSN, "sslkey")},
 		KeyFile{"PGSSLKEY", value("PGSSLKEY")},
 		KeyFile{"the daemon user's ~/.postgresql/postgresql.key", underHome(".postgresql", "postgresql.key")})
 	candidates := []KeyFile{
@@ -2042,66 +2044,16 @@ func firstKeyFile(places ...KeyFile) KeyFile {
 // readAsRegularFile reports whether this process reads path as a regular file, which is the one
 // test a path passes before the daemon asks another user about it (DaemonKeyFiles). The file is
 // opened and closed unread: a path the daemon cannot open is one it reads no key from, whatever
-// stat says of it.
+// stat says of it. It is the open descriptor that is examined, as readSecretFile examines the
+// file it read: one path resolution, so the file answered for is the file that was opened, and
+// O_NONBLOCK for the same reason it carries there, that the open of a named pipe nobody writes to
+// would otherwise wait for a writer.
 func readAsRegularFile(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return false
-	}
-	file, err := os.Open(path)
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return false
 	}
-	file.Close()
-	return true
-}
-
-// dsnSetting is the value postgres_dsn gives one of its own keyword settings — `passfile` and
-// `sslkey`, the two that name a file the daemon reads a key from — and "" where the DSN names
-// it or parses as neither shape. A URL's settings are its query's, and a keyword DSN's are its
-// `key=value` pairs, read as libpq reads them: a value runs to the next space, or is quoted with
-// `'`, and a backslash takes the next character literally.
-//
-// A DSN pgx cannot parse is already refused by its own setting (pgdsn.Refusal, at load), and a
-// value read here that is no path names no file the daemon reads, so nothing is asked about it.
-func dsnSetting(dsn, key string) string {
-	if parsed, err := url.Parse(dsn); err == nil && (parsed.Scheme == "postgres" || parsed.Scheme == "postgresql") {
-		return parsed.Query().Get(key)
-	}
-	const space = " \t\n\r\v\f"
-	rest := strings.TrimLeft(dsn, space)
-	for rest != "" {
-		equals := strings.IndexByte(rest, '=')
-		if equals < 0 {
-			return ""
-		}
-		name := strings.Trim(rest[:equals], space)
-		rest = strings.TrimLeft(rest[equals+1:], space)
-		var value strings.Builder
-		quoted := strings.HasPrefix(rest, "'")
-		if quoted {
-			rest = rest[1:]
-		}
-		for rest != "" {
-			switch character := rest[0]; {
-			case character == '\\' && len(rest) > 1:
-				value.WriteByte(rest[1])
-				rest = rest[2:]
-				continue
-			case quoted && character == '\'':
-				rest = rest[1:]
-			case !quoted && strings.IndexByte(space, character) >= 0:
-			default:
-				value.WriteByte(character)
-				rest = rest[1:]
-				continue
-			}
-			break
-		}
-		if name == key {
-			return value.String()
-		}
-		rest = strings.TrimLeft(rest, space)
-	}
-	return ""
+	defer file.Close()
+	info, err := file.Stat()
+	return err == nil && info.Mode().IsRegular()
 }

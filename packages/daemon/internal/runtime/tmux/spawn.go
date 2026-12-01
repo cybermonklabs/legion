@@ -788,18 +788,16 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	// environment carries it. The runtime puts nothing in front of any of them: the operator
 	// leads the PATH they write with the daemon's launcher directory, and boot refuses one that
 	// does not, the pane variable's included (daemon's readTmux, CheckLauncherFirst).
-	path := r.paneEnv["PATH"]
-	if operator := r.operatorEnv["PATH"]; operator != "" {
-		path = operator
-	}
-	if spec.Env["PATH"] != "" {
-		path = spec.Env["PATH"]
-	}
+	path := cmp.Or(spec.Env["PATH"], r.operatorEnv["PATH"], r.paneEnv["PATH"])
 	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.paneModes}, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	command := shimShellCommand(r.tmuxPath, r.socket, path, workDir, r.legion, r.streamAddress, files[0].Path, r.providerEnvDir, r.paneSudo, r.paneUser.Name, inner)
+	command := shimShellCommand(shimCommand{
+		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,
+		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
+		sudo: r.paneSudo, paneUser: r.paneUser.Name, inner: inner,
+	})
 	// The check is resolved here, once per launch, in the daemon's own environment, because a
 	// pane can resolve none of the three places itself (resolveLeakCheck). A machine that carries
 	// none is no launch failure. A broken setup on this machine — a check named and not there, a

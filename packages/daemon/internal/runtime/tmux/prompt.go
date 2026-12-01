@@ -28,6 +28,27 @@ func innerCommand(prefix []string, invocation, resumeSessionFile, promptFile str
 	return omplaunch.WithPrefix(prefix, invocation) + " --model @default" + resume + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
 }
 
+// shimCommand is what one pane's shell command is made of, filled in at the launch (spawn.go's
+// launch): the absolute tmux the daemon resolved and the socket of its private server; the PATH
+// the pane gets, "" for a pane with none; the workspace the agent runs in; this daemon's own
+// binary, the worker stream address its shim dials and the pane's boot token file; the
+// daemon-held directory the shim exports provider keys from, "" for a deployment with none; the
+// sudo and the pane user the pane switches to, both "" where panes run as the daemon's own user;
+// and the inner command the shim runs, already quoted for the pane's shell.
+type shimCommand struct {
+	tmux           string
+	socket         string
+	path           string
+	workspace      string
+	legion         string
+	streamAddress  string
+	bootTokenFile  string
+	providerEnvDir string
+	sudo           string
+	paneUser       string
+	inner          string
+}
+
 // shimShellCommand is the pane's shell command: the window's ownership marker, the pane's PATH
 // exported, and then `legion worker-shim`, which the shell execs, dialing the daemon's stream
 // listener with the pane's boot token file around the inner command (runtime-tmux.ts:589-601).
@@ -64,24 +85,24 @@ func innerCommand(prefix []string, invocation, resumeSessionFile, promptFile str
 // shell, which word-splits them, so the shim receives OMP's argv, not one string. The pane
 // marks its own window before it starts the shim: a crash after new-window created the pane but
 // before the daemon received its report leaves an ownership marker the next daemon can reap.
-func shimShellCommand(tmux, socket, path, workspace, legion, streamAddress, bootTokenFile, providerEnvDir, sudo, paneUser, inner string) string {
-	marker := shellprefix.Word(tmux) + " set-option -w -t \"$TMUX_PANE\" @legion_owner " + shellprefix.Word(socket) + " && "
+func shimShellCommand(c shimCommand) string {
+	marker := shellprefix.Word(c.tmux) + " set-option -w -t \"$TMUX_PANE\" @legion_owner " + shellprefix.Word(c.socket) + " && "
 	export, pathFlag := "", ""
-	if path != "" {
-		export = "export PATH=" + shellprefix.Word(path) + " && "
-		pathFlag = " --path " + shellprefix.Word(path)
+	if c.path != "" {
+		export = "export PATH=" + shellprefix.Word(c.path) + " && "
+		pathFlag = " --path " + shellprefix.Word(c.path)
 	}
 	switchUser := ""
-	if sudo != "" {
-		switchUser = shellprefix.Word(sudo) + " -n -E -H -u " + shellprefix.Word(paneUser) + " -- "
+	if c.sudo != "" {
+		switchUser = shellprefix.Word(c.sudo) + " -n -E -H -u " + shellprefix.Word(c.paneUser) + " -- "
 	}
 	providerEnv := ""
-	if providerEnvDir != "" {
-		providerEnv = " --provider-env-dir " + shellprefix.Word(providerEnvDir)
+	if c.providerEnvDir != "" {
+		providerEnv = " --provider-env-dir " + shellprefix.Word(c.providerEnvDir)
 	}
-	return marker + export + "exec " + switchUser + shellprefix.Word(legion) +
-		" worker-shim" + pathFlag + " --dir " + shellprefix.Word(workspace) +
-		" --connect " + shellprefix.Word(streamAddress) +
-		" --boot-token-file " + shellprefix.Word(bootTokenFile) + providerEnv +
-		" -- " + inner
+	return marker + export + "exec " + switchUser + shellprefix.Word(c.legion) +
+		" worker-shim" + pathFlag + " --dir " + shellprefix.Word(c.workspace) +
+		" --connect " + shellprefix.Word(c.streamAddress) +
+		" --boot-token-file " + shellprefix.Word(c.bootTokenFile) + providerEnv +
+		" -- " + c.inner
 }

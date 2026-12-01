@@ -462,10 +462,13 @@ func NewSwitch(account Account, environ []string, sudo, legion string) (Switch, 
 	return &commandSwitch{account: account, environ: environ, path: path, sudo: sudo, legion: legion}, nil
 }
 
-// valueOf is the value of name in environ, the os.Environ() form, and whether it is there at all.
+// valueOf is the value of name in environ, the os.Environ() form, and whether it is there at
+// all. The last entry of a name wins, as it does everywhere this repository reads such a list
+// (the daemon's envValue, the tmux runtime's environValue): a caller that appends a variable to
+// a copy of its environment means the one it appended.
 func valueOf(environ []string, name string) (string, bool) {
-	for _, entry := range environ {
-		if found, value, ok := strings.Cut(entry, "="); ok && found == name {
+	for i := len(environ) - 1; i >= 0; i-- {
+		if found, value, ok := strings.Cut(environ[i], "="); ok && found == name {
 			return value, true
 		}
 	}

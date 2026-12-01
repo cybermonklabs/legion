@@ -190,9 +190,9 @@ pane_rig_setup() {
   daemon_socket=legion-$project_token
   outer_socket=$project_token-outer
   # The two PATHs: the daemon's own and the one `pane_env` gives every pane, each led by the
-  # launcher directory, and no two of them the same string.
-  daemon_path=$state_dir/bin:$PATH
-  pane_path=$state_dir/bin:$work/pane-bin:$PATH
+  # launcher directory (legion_path, lib/rig.sh), and no two of them the same string.
+  daemon_path=$(legion_path "$state_dir")
+  pane_path=$(legion_path "$state_dir" "$work/pane-bin:$PATH")
   note "the run's work directory is $work, its evidence $evidence"
 }
 

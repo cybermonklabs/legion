@@ -68,7 +68,9 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 daemon_user=legiondaemon
 pane_account=legionpane
 pane_group=legionpane
-legion_path=/usr/local/bin/legion
+# legion_binary, not legion_path: the rig's lib/rig.sh defines a legion_path function, which a
+# variable of that name would read as the same thing to a reader of either file.
+legion_binary=/usr/local/bin/legion
 sudoers_file=/etc/sudoers.d/legion-panes
 sudo_path=/usr/bin/sudo
 # The tree, and the three issues of it: the root claim's, and one for each claim a stop is read on.
@@ -174,16 +176,16 @@ EOF
   # The `legion` the sudo rule names: one path, known before the rule is written, which both users
   # can run. The daemon runs each pane through its own binary (os.Executable), so this is the
   # binary that rule must admit.
-  go -C "$root/packages/daemon" build -o "$legion_path" ./cmd/legion >>"$evidence/logs/build.log" 2>&1 ||
+  go -C "$root/packages/daemon" build -o "$legion_binary" ./cmd/legion >>"$evidence/logs/build.log" 2>&1 ||
     fail "packages/daemon/cmd/legion did not build; see $evidence/logs/build.log"
-  chmod 0755 "$legion_path"
-  note "legion is $legion_path, built from this checkout"
+  chmod 0755 "$legion_binary"
+  note "legion is $legion_binary, built from this checkout"
 
   # The rule as docs/deployment.md tells an operator to write it: this daemon user alone, as the
   # pane user alone, for this binary's worker-shim alone, with no password asked and with the
   # environment the daemon computes for the pane user kept (SETENV, which the daemon's `sudo -E`
   # needs).
-  printf '%s ALL=(%s) NOPASSWD:SETENV: %s worker-shim *\n' "$daemon_user" "$pane_account" "$legion_path" \
+  printf '%s ALL=(%s) NOPASSWD:SETENV: %s worker-shim *\n' "$daemon_user" "$pane_account" "$legion_binary" \
     >"$sudoers_file"
   chmod 0440 "$sudoers_file"
   visudo -c >>"$evidence/logs/sudoers.log" 2>&1 ||
@@ -403,7 +405,7 @@ the_run() {
   export GOPATH=$HOME/go GOMODCACHE=$HOME/go/pkg/mod GOCACHE=$HOME/.cache/go-build
   the_daemons_keys
   export HOME=$daemon_home
-  pane_rig_legion=$legion_path
+  pane_rig_legion=$legion_binary
   pane_rig_settings=(
     "nats_daemon_nkey_seed_file: $nats_seed"
     "worker_stop_timeout_seconds: $stop_grace"

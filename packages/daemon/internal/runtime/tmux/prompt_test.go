@@ -60,19 +60,17 @@ func TestInnerCommand(t *testing.T) {
 // The last row is the launch's own choice of that PATH: `runtime.tmux.pane_env`'s where the
 // operator names one there, and the daemon's own otherwise. Whichever it is, it rides no -e pair.
 func TestShimShellCommand(t *testing.T) {
-	got := shimShellCommand(
-		"/usr/bin/tmux",
-		"legion-omp",
-		"/state dir/bin:/usr/bin",
-		"/state/workspaces/LEGION-42",
-		"/opt/legion/legion",
-		"unix:///state/worker-stream.sock",
-		"/state/secrets/legion-omp-LEGION-42-architect",
-		"/state dir/secrets/provider-env",
-		"",
-		"",
-		"omp --mode rpc",
-	)
+	got := shimShellCommand(shimCommand{
+		tmux:           "/usr/bin/tmux",
+		socket:         "legion-omp",
+		path:           "/state dir/bin:/usr/bin",
+		workspace:      "/state/workspaces/LEGION-42",
+		legion:         "/opt/legion/legion",
+		streamAddress:  "unix:///state/worker-stream.sock",
+		bootTokenFile:  "/state/secrets/legion-omp-LEGION-42-architect",
+		providerEnvDir: "/state dir/secrets/provider-env",
+		inner:          "omp --mode rpc",
+	})
 	want := "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && export PATH='/state dir/bin:/usr/bin' && exec /opt/legion/legion worker-shim" +
 		" --path '/state dir/bin:/usr/bin' --dir /state/workspaces/LEGION-42" +
 		" --connect unix:///state/worker-stream.sock --boot-token-file /state/secrets/legion-omp-LEGION-42-architect" +
@@ -80,7 +78,8 @@ func TestShimShellCommand(t *testing.T) {
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
-	if got := shimShellCommand("/usr/bin/tmux", "legion-omp", "", "/w", "/l", "unix:///s", "/t", "", "", "", "omp"); got != "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && exec /l worker-shim --dir /w --connect unix:///s --boot-token-file /t -- omp" {
+	bare := shimCommand{tmux: "/usr/bin/tmux", socket: "legion-omp", workspace: "/w", legion: "/l", streamAddress: "unix:///s", bootTokenFile: "/t", inner: "omp"}
+	if got := shimShellCommand(bare); got != "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && exec /l worker-shim --dir /w --connect unix:///s --boot-token-file /t -- omp" {
 		t.Errorf("no PATH, no provider keys: got %q", got)
 	}
 	const operator = "/state/bin:/opt/toolchain/bin:/usr/bin"

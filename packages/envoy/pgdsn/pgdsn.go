@@ -405,6 +405,32 @@ func cutURL(dsn string) (userinfo string, hasUserinfo bool, rest string, isURL b
 	return "", false, rest, true
 }
 
+// Setting is the value libpq and pgx read for key in dsn, and "" where the DSN names it or gives
+// it none. A URL's settings are its user info, its host list, its database and its query, each
+// read as the keyword it stands for (urlSettings), and any other value's are its key=value pairs
+// (keywordSettings), a mistyped scheme among them, since that is what pgx makes of one. It is how
+// a caller learns what file a connection by this DSN would read a key from — `passfile` and
+// `sslkey`, the two settings that name one — without connecting.
+//
+// The last entry of a repeated key wins, as it does for libpq's own parser (conninfo_parse) and
+// for pgx: `passfile=/a passfile=/b` names /b alone, and a caller told /a would ask about a file
+// no connection reads.
+func Setting(dsn, key string) string {
+	var settings []keywordSetting
+	if _, _, _, isURL := cutURL(dsn); isURL {
+		settings = urlSettings(dsn)
+	} else {
+		settings = keywordSettings(dsn)
+	}
+	value := ""
+	for _, setting := range settings {
+		if setting.key == key {
+			value = setting.value
+		}
+	}
+	return value
+}
+
 // ConnectError is err, a failure to parse, open or reach the Postgres dsn names, as an operator
 // reads it, setting naming where dsn came from:
 //

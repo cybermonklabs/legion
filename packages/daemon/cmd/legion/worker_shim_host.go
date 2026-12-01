@@ -204,8 +204,9 @@ func (s *hostSession) selfTest() error {
 	if err != nil {
 		return fmt.Errorf("read this process's groups: %w", err)
 	}
-	names := make([]string, 0, len(os.Environ()))
-	for _, entry := range os.Environ() {
+	environ := os.Environ()
+	names := make([]string, 0, len(environ))
+	for _, entry := range environ {
 		if name, _, ok := strings.Cut(entry, "="); ok {
 			names = append(names, name)
 		}
@@ -314,7 +315,7 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 		if request, err = provisionRequestOf(wanted, daemons); err == nil {
 			var made workspace.Workspace
 			if made, err = workspace.Provision(ctx, run, request); err == nil {
-				done.Workspace, err = workspaceAt(made), shareWithTheDaemon(made)
+				done.Workspace, err = daemon.WorkspaceAt(made), shareWithTheDaemon(made)
 			}
 		}
 	case paneuser.ActRemove:
@@ -607,15 +608,9 @@ func provisionRequestOf(wanted paneuser.WorkspaceRequest, daemons *theDaemonsOwn
 	}, nil
 }
 
-// workspaceAt is a workspace as this helper answers it, and workspaceOf the workspace the daemon
-// named in its request. The repository travels as `owner/name`.
-func workspaceAt(working workspace.Workspace) paneuser.WorkspaceAt {
-	return paneuser.WorkspaceAt{
-		Dir: working.Dir, Bookmark: working.Bookmark, Clone: working.Clone,
-		Repo: working.Repo.String(), DefaultBranch: working.DefaultBranch,
-	}
-}
-
+// workspaceOf is the workspace the daemon named in its request; daemon.WorkspaceAt is a
+// workspace as this helper answers it, the one the daemon reads its own answers with. The
+// repository travels as `owner/name`.
 func workspaceOf(at paneuser.WorkspaceAt) (workspace.Workspace, error) {
 	if at.Dir == "" {
 		return workspace.Workspace{}, errors.New("the workspace request names no workspace directory")
@@ -628,14 +623,15 @@ func workspaceOf(at paneuser.WorkspaceAt) (workspace.Workspace, error) {
 }
 
 // shareWithTheDaemon gives the clone and the workspace this act made the mode the daemon reads
-// them by: 02750, so the daemon, a member of this user's group, still stats the workspace and the
-// clone's .git, and no other user of the host enters either (decision D14 of the plan of
-// dispatch://INFRA-3930). The group is the one the layout directory above them holds, which every
-// directory made under a setgid directory takes, and this user's own; the files below them stay
-// as jj and git wrote them, which no other user reaches through a directory closed to it.
+// them by, paneuser.DirMode: 02750, so the daemon, a member of this user's group, still stats the
+// workspace and the clone's .git, and no other user of the host enters either (decision D14 of
+// the plan of dispatch://INFRA-3930). The group is the one the layout directory above them
+// holds, which every directory made under a setgid directory takes, and this user's own; the
+// files below them stay as jj and git wrote them, which no other user reaches through a directory
+// closed to it.
 func shareWithTheDaemon(made workspace.Workspace) error {
 	for _, dir := range []string{made.Clone, made.Dir} {
-		if err := os.Chmod(dir, 0o750|os.ModeSetgid); err != nil {
+		if err := os.Chmod(dir, paneuser.DirMode); err != nil {
 			return fmt.Errorf("give %s the mode the daemon reads it by: %w", dir, err)
 		}
 	}

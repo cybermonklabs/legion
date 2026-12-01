@@ -37,7 +37,10 @@ func TestTheWorkspaceDirIsThePanesStartDirectory(t *testing.T) {
 			if err != nil || got != want {
 				t.Fatalf("the pane's workspace = %q, %v; want the WorkspaceDir %q", got, err, want)
 			}
-			command := shimShellCommand("/usr/bin/tmux", "socket", "", got, "legion", "unix:///stream", "/token", "", "", "", "omp")
+			command := shimShellCommand(shimCommand{
+				tmux: "/usr/bin/tmux", socket: "socket", workspace: got, legion: "legion",
+				streamAddress: "unix:///stream", bootTokenFile: "/token", inner: "omp",
+			})
 			if enter := " --dir " + shellprefix.Word(want) + " "; !strings.Contains(command, enter) {
 				t.Fatalf("the pane's shell command %q does not tell the worker shim %q", command, enter)
 			}

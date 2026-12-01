@@ -2,11 +2,11 @@ package tmux
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
@@ -52,17 +52,16 @@ func CheckLauncherFirst(path, stateDir string) error {
 // pane would run in place of the wrapper. It is empty when none of the entries holds one, which is
 // still a refusal — the next installation in such a directory would be answered first.
 //
-// A relative entry is read as a name alone and never stated: what it names is the directory the
-// daemon happens to run in, which is nothing this refusal can tell an operator about.
+// Each entry is read as the resolver that answers a pane's own tool reads it (lookpath.On, one
+// entry at a time): an executable file wins, and a relative entry is passed over and never
+// stated, since what it names is the directory the daemon happens to run in, which is nothing
+// this refusal can tell an operator about.
 func shadowingTheWrappers(before []string) string {
 	var said []string
 	for _, dir := range before {
-		if !filepath.IsAbs(dir) {
-			continue
-		}
 		var holds []string
 		for _, tool := range wrappedTools {
-			if info, err := os.Stat(filepath.Join(dir, tool)); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			if _, found := lookpath.On(dir, tool); found {
 				holds = append(holds, "a "+tool)
 			}
 		}

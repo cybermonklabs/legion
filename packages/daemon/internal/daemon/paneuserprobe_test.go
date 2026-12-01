@@ -75,9 +75,9 @@ func (s probeSwitch) Host(_ context.Context, op string, request any, answer func
 // The rows are the whole of what the probe refuses: a sudo rule that does not work or that names
 // the wrong user, a kernel that hides the pane user's processes from the daemon, a pane
 // environment sudo dropped a name from, each key of the daemon's own that the pane user can read,
-// and an overlay a pane names and that user cannot. The two rows at the end are the deployments
-// that pass: the pane seed is every pane's by design, and a host where none of the keys is
-// readable is what the operator is asked for.
+// and an overlay a pane names and that user cannot. Three rows are deployments that pass: one
+// overlay several roles name, which is asked about once; the pane seed, which is every pane's by
+// design; and a host where none of the keys is readable, which is what the operator is asked for.
 func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -210,6 +210,13 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		{name: "an overlay a pane names and the pane user cannot read",
 			cfg:  config.Config{RoleConfigFiles: map[claim.Role][]string{claim.RoleTester: {overlay}}},
 			says: []string{"role_config_files.tester names " + overlay, "permission denied"}},
+		// The deployment docs/kubernetes.md and the running-legion guide write, where three roles
+		// name one overlay: the probe asks about that file once, so the answers it reads are as
+		// many as the paths it asked about, and the boot passes.
+		{name: "one overlay three roles name, which the pane user reads",
+			cfg: config.Config{RoleConfigFiles: map[claim.Role][]string{
+				claim.RoleImplementer: {overlay}, claim.RoleTester: {overlay}, claim.RoleMerger: {overlay}}},
+			readable: []string{overlay}},
 		{name: "the pane seed, which every pane holds by design",
 			cfg: config.Config{NatsNkeySeedFile: paneSeed}, readable: []string{paneSeed}},
 		{name: "a host where the pane user reads none of the daemon's keys",

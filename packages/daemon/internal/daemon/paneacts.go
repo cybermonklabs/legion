@@ -99,7 +99,7 @@ func (a paneActs) Remove(ctx context.Context, working workspace.Workspace, store
 		return workspace.Remove(ctx, a.runner(), working, store)
 	}
 	_, err := PaneAct(ctx, a.host, paneuser.OpWorkspace,
-		paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: a.tools, Workspace: workspaceAt(working)},
+		paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: a.tools, Workspace: WorkspaceAt(working)},
 		PaneAnswers{Store: store})
 	return err
 }
@@ -112,7 +112,7 @@ func (a paneActs) Unprovisioned(ctx context.Context, working workspace.Workspace
 		return workspace.Unprovisioned(ctx, a.runner(), working)
 	}
 	line, err := PaneAct(ctx, a.host, paneuser.OpWorkspace,
-		paneuser.WorkspaceRequest{Act: paneuser.ActState, Tools: a.tools, Workspace: workspaceAt(working)},
+		paneuser.WorkspaceRequest{Act: paneuser.ActState, Tools: a.tools, Workspace: WorkspaceAt(working)},
 		PaneAnswers{})
 	return line.Reason, err
 }
@@ -153,10 +153,11 @@ func (a paneActs) WarmCodegraphIndex(ctx context.Context, stateDir, dir string) 
 	return err
 }
 
-// workspaceAt is a workspace as the request to a helper names it, and workspaceOf is the
+// WorkspaceAt is a workspace as the request to a helper names it, and workspaceOf is the
 // workspace a helper's answer names. The repository travels as `owner/name`, the one spelling
-// both ends read it from.
-func workspaceAt(working workspace.Workspace) paneuser.WorkspaceAt {
+// both ends read it from, and the helper answers its own provisions with this same function
+// (cmd/legion's workspace act).
+func WorkspaceAt(working workspace.Workspace) paneuser.WorkspaceAt {
 	return paneuser.WorkspaceAt{
 		Dir: working.Dir, Bookmark: working.Bookmark, Clone: working.Clone,
 		Repo: working.Repo.String(), DefaultBranch: working.DefaultBranch,

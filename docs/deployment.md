@@ -1362,9 +1362,10 @@ A name in no row of this table is the pane's as the daemon holds it.
 The daemon keeps its private tmux server's two environment tables, the global one and the
 session's, holding exactly the pane environment.
 At boot, and at every scrub after it, the daemon removes from both tables every name that is no
-longer part of that environment, and writes into the global table, with `set-option -g`, each
-name of it that the table is missing or holds another value for; a name the session's table
-holds at another value is unset there, so that the global value applies.
+longer part of that environment, and writes into the global table, with
+`set-environment -g NAME VALUE`, each name of it that the table is missing or holds another value
+for; a name the session's table holds at another value is unset there, so that the global value
+applies.
 It then reads both tables again and refuses a name it set that is missing, holds another value,
 or was removed and stayed.
 Those values reach tmux's command line, where every process of the host can read them, so they

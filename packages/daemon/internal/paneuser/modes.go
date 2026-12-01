@@ -57,13 +57,19 @@ func (m Modes) File() fs.FileMode {
 	return 0o640
 }
 
-// Dir is the mode of a directory a pane enters and reads: 02750 under a pane user, so the group
-// reads it and every file made in it keeps that group, and 0700 without one.
+// DirMode is the mode of a directory a pane enters and reads under a pane user: 02750, so the
+// pane user's group reads it and every file made in it keeps that group. It is named apart from
+// Modes.Dir because a writer that runs as the pane user itself has no Modes of its own to read
+// it off (cmd/legion's shareWithTheDaemon, which gives the daemon back what it provisioned).
+const DirMode = 0o750 | fs.ModeSetgid
+
+// Dir is the mode of a directory a pane enters and reads: DirMode under a pane user, and 0700
+// without one.
 func (m Modes) Dir() fs.FileMode {
 	if !m.paneUser {
 		return 0o700
 	}
-	return 0o750 | fs.ModeSetgid
+	return DirMode
 }
 
 // SharedDir is the mode of a directory the pane user writes in as well as reads — the pane's own

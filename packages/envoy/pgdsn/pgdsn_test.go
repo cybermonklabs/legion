@@ -870,3 +870,29 @@ func TestRedactPasswordReadsAValueByLibpqsRules(t *testing.T) {
 		}
 	}
 }
+
+// Setting is the value libpq reads for a key, so a caller learns the file a connection would read
+// a key from without connecting: a URL's query value, percent-decoded, a keyword DSN's value,
+// quoted or not, and "" for a key the DSN gives no value. A repeated key is the last entry's, in
+// both forms, which is what libpq and pgx take and what a first-wins reader gets wrong. A value
+// that names the scheme but that pgx reads as no URL is one keyword up to its first "=", so its
+// query names nothing.
+func TestSettingIsTheValueLibpqReadsOfARepeatedKey(t *testing.T) {
+	for _, tc := range []struct{ name, dsn, key, want string }{
+		{"a URL's query value", "postgres://db.invalid:5432/legion?sslmode=verify-full&sslkey=/keys/client.key", "sslkey", "/keys/client.key"},
+		{"a URL's query value percent-decoded", "postgres://db.invalid:5432/legion?passfile=%2Fkeys%2Fdsn%20pgpass", "passfile", "/keys/dsn pgpass"},
+		{"the last of a URL's repeated query keys", "postgres://db.invalid:5432/legion?passfile=/keys/first&passfile=/keys/last", "passfile", "/keys/last"},
+		{"a keyword DSN's value", "host=db.invalid user=legion passfile=/keys/dsn-pgpass", "passfile", "/keys/dsn-pgpass"},
+		{"a keyword DSN's quoted value", `host=db.invalid passfile='/keys/dsn pgpass' sslmode=require`, "passfile", "/keys/dsn pgpass"},
+		{"the last of a keyword DSN's repeated keys", "host=db.invalid passfile=/keys/first passfile=/keys/last", "passfile", "/keys/last"},
+		{"a key the DSN names not at all", "postgres://db.invalid:5432/legion?sslmode=disable", "passfile", ""},
+		{"a URL's database, which its path names", "postgres://db.invalid:5432/legion?sslmode=disable", "database", "legion"},
+		{"a mistyped scheme, which pgx reads as one keyword", "POSTGRES://db.invalid:5432/legion?passfile=/keys/dsn-pgpass", "passfile", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Setting(tc.dsn, tc.key); got != tc.want {
+				t.Errorf("Setting(%q, %q) = %q, want %q", tc.dsn, tc.key, got, tc.want)
+			}
+		})
+	}
+}

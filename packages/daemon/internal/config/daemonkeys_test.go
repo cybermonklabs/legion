@@ -109,6 +109,12 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 		{name: "the password file a keyword DSN names",
 			cfg:  Config{PostgresDSN: "host=db.internal.example user=legion passfile='" + passfile + "'"},
 			want: []string{"postgres_dsn's passfile"}},
+		// libpq and pgx read the last of a repeated keyword, so the file this daemon's connection
+		// reads is the last passfile's; a reader that took the first would name the planted
+		// password, which is no file, and the daemon would ask the pane user about nothing.
+		{name: "the password file the last of two passfile keywords names",
+			cfg:  Config{PostgresDSN: "host=db.internal.example passfile=" + plantedUserinfo + " passfile='" + passfile + "'"},
+			want: []string{"postgres_dsn's passfile"}},
 		{name: "the password file the variable names, over the default",
 			cfg:     Config{PostgresDSN: url("sslmode=disable")},
 			environ: map[string]string{"PGPASSFILE": pgpassfile, "HOME": home},
