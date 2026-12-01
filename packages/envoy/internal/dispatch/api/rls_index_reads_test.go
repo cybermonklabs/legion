@@ -501,11 +501,11 @@ var indexDisposition = map[string]indexUse{
 	}},
 	"events_person_words_destinations": {group: "A", readers: []indexReader{
 		{at: "sessionanswers/sessionanswers.go destinationPredicate", form: indexFormOwnerCandidates,
-			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsAnalyzed), statement: sessionAnswersDestinationArm,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsIndexesBuilt, groupAEventsAnalyzed), statement: sessionAnswersDestinationArm,
 				arguments: []any{groupASince, groupATopic}, viewer: groupAViewer,
 				candidates: "dispatch_person_words_to", candidateArguments: []any{groupATopic, groupASince}}},
 		{at: "sessionanswers/sessionanswers.go destinationPredicate, at a cut", form: indexFormOwnerCandidates,
-			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsAnalyzed), statement: sessionAnswersDestinationArmAtCut,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsIndexesBuilt, groupAEventsAnalyzed), statement: sessionAnswersDestinationArmAtCut,
 				arguments: []any{groupASince, groupATopic, groupACut}, viewer: groupAViewer,
 				candidates: "dispatch_person_words_to_at_cut", candidateArguments: []any{groupATopic, groupASince, groupACut}}},
 	}},
@@ -1139,11 +1139,29 @@ var (
 	// groupAEventRows writes groupAEvents comments' events of a person on GINX-1, each published to
 	// a session topic of its own, the first to groupATopic.
 	groupAEventRows = groupAPersonEventRows(groupAEvents)
+	// groupAEventsIndexesBuilt builds every index of events again after groupAEventRows, inside the
+	// EXPLAIN's own transaction, so the planner prices events_person_words_destinations on
+	// statistics of the fixture's rows alone. The planner prices a GIN index from the statistics its
+	// metapage holds (its pages, entry pages, data pages and entries), which only a vacuum and a
+	// build of the index write, never an analyze, and it trusts them, scaled by the index's growth,
+	// while the index has grown less than 4 times since they were written. The subtests before this
+	// one write events in rolled-back transactions, many of them of few keys (no destinations, one
+	// created_at a transaction), and an autovacuum of events after them records an index of many
+	// data pages and few entries: measured in this pod, 100,000 rolled-back ask.answered events of a
+	// person with no destinations, then a vacuum, record 43 pages, 39 of them data pages, and 4
+	// entries. groupAEventRows grows that index less than 4 times, so the planner trusts it, prices
+	// the window's range on created_at (a partial match of btree_gin, which it counts as 100
+	// entries) as a read of every data page, and plans the bodies of dispatch_person_words_to and
+	// dispatch_person_words_to_at_cut through events_person_words_with_declines (CI's job
+	// 142428047794 at 01dfa360: an Index Scan of cost 126.95; measured on that state in this pod,
+	// an Index Scan of cost 100.63 against a read through this index of 38.21 once built here). A
+	// build indexes the live rows alone, here the fixture's, since the earlier subtests' rows
+	// rolled back, and writes their statistics.
+	groupAEventsIndexesBuilt = `reindex table events`
 	// groupAEventsAnalyzed reads the events table's statistics again after groupAEventRows, inside
-	// the EXPLAIN's own transaction, so the planner prices the destinations index and the declines
-	// index on the fixture's rows, not on whatever an earlier subtest or an autovacuum left in the
-	// shared database's statistics (with them, the body of dispatch_person_words_to was once
-	// planned through events_person_words_with_declines).
+	// the EXPLAIN's own transaction, so the planner weighs the table's rows and columns on the
+	// fixture's, not on whatever an earlier subtest or an autovacuum left in the shared database's
+	// statistics. It writes no statistics a GIN index's price reads (groupAEventsIndexesBuilt).
 	groupAEventsAnalyzed = `analyze events`
 	// groupAAnsweredEventRows writes groupARows ask.answered events on GINX-1, each answering an
 	// ask of its own, the first groupAAsk.
