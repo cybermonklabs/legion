@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 }
 
 // leasesOf is the pool Exclusive takes its lease connections from, the one the server gives it.
-func leasesOf(t *testing.T, database *store.Store) *pgxpool.Pool {
+func leasesOf(t *testing.T, database *store.Store) *store.RawPool {
 	t.Helper()
 	return storetest.Leases(t, database.Pool)
 }

@@ -13,14 +13,15 @@ import (
 )
 
 // Every session Dispatch opens on its database runs with JIT off (sessionSettings says why): the
-// shared pool, before and after the reset the migration runner gives a connection; each pool
-// Pool.separate opens and the connections Listener and Dedicated hand out; a pool or a connection
-// opened from Pool.Config or from a pooled connection's own configuration, as the server process
-// registry's pool, the migration runner's lock watch and the tests' own pools are; and the
-// connections of Census and CheckVersions. The database is given jit = on as its own default
-// first, so a session that does not send the setting reads on whatever the server's default is,
-// and the control, a plain connection to the same database, must read on: a row that reads off
-// then reads what Dispatch sent.
+// request pool, before and after the reset the migration runner gives a connection; each pool
+// Pool.newSeparate opens - the background, live and settlements pools among them, which every
+// loop that moves off the request pool reads through - and the connections Listener and Dedicated
+// hand out; the server process registry's pool (Pool.OpenRegistry); a pool or a connection opened
+// from Pool.Config or from a pooled connection's own configuration, as the migration runner's lock
+// watch and the tests' own pools are; and the connections of Census and CheckVersions. The
+// database is given jit = on as its own default first, so a session that does not send the setting
+// reads on whatever the server's default is, and the control, a plain connection to the same
+// database, must read on: a row that reads off then reads what Dispatch sent.
 func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	ctx := context.Background()
 	store, url := migratedToOne(t)
@@ -53,7 +54,7 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 		t.Helper()
 		read(t, name, "off", query)
 	}
-	separate := func(name string, open func() (*pgxpool.Pool, error)) {
+	separate := func(name string, open func() (*RawPool, error)) {
 		t.Helper()
 		pool, err := open()
 		if err != nil {
@@ -62,7 +63,7 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 		off("the "+name+" pool", pool.QueryRow)
 	}
 
-	off("the shared pool", store.Pool.QueryRow)
+	off("the request pool", store.Pool.QueryRow)
 	conn, err := store.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a shared connection: %v", err)
@@ -85,13 +86,34 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	separate("document compaction", store.Pool.Compaction)
 	separate("event horizon", store.Pool.Horizon)
 	separate("health", store.Pool.healthPool)
-	separate("loop leases", func() (*pgxpool.Pool, error) {
+	separate("loop leases", func() (*RawPool, error) {
 		leases, err := store.Pool.Leases()
 		if err != nil {
 			return nil, err
 		}
 		return leases.For("session settings test")
 	})
+	separate("server process registry", func() (*RawPool, error) {
+		registry, err := store.Pool.OpenRegistry(ctx)
+		if err == nil {
+			t.Cleanup(registry.Close)
+		}
+		return registry, err
+	})
+	for _, wrapped := range []struct {
+		name string
+		open func() (*Pool, error)
+	}{
+		{"background", store.Pool.Background},
+		{"live", store.Pool.Live},
+		{"settlements", store.Pool.Settlements},
+	} {
+		pool, err := wrapped.open()
+		if err != nil {
+			t.Fatalf("open the %s pool: %v", wrapped.name, err)
+		}
+		off("the "+wrapped.name+" pool", pool.QueryRow)
+	}
 	outbox, err := store.Pool.Outbox()
 	if err != nil {
 		t.Fatalf("open the events outbox pool: %v", err)

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -578,7 +577,7 @@ func startKeywordFill(t *testing.T, server keywordServer) *textversionstest.Fill
 // server reserves them (textversions.ReserveLeases), and answers the pool. A pool reserves each
 // caller's name once, so a test that stops the fill and runs it again runs the second on the same
 // reservation (runKeywordFill), as the one fill of a process would.
-func reserveKeywordFillLeases(t *testing.T, server keywordServer) *pgxpool.Pool {
+func reserveKeywordFillLeases(t *testing.T, server keywordServer) *store.RawPool {
 	t.Helper()
 	callers, err := server.database.Pool.Leases()
 	if err != nil {
@@ -593,7 +592,7 @@ func reserveKeywordFillLeases(t *testing.T, server keywordServer) *pgxpool.Pool 
 
 // runKeywordFill runs the fill beside server as startKeywordFill does, on leases, the pool
 // reserveKeywordFillLeases reserved.
-func runKeywordFill(t *testing.T, server keywordServer, leases *pgxpool.Pool) *textversionstest.Fill {
+func runKeywordFill(t *testing.T, server keywordServer, leases *store.RawPool) *textversionstest.Fill {
 	t.Helper()
 	serving := make(chan struct{})
 	close(serving)
@@ -673,7 +672,7 @@ const keywordMaxArmRounds = 10
 // that batch's and the one after it the paused line, and fails the test when the one after it is
 // a second batch's. Otherwise it lets the held read go, waits for its answer, stops the fill,
 // empties the keyword table and its cursor of what the round wrote, and answers why.
-func keywordSlowRound(t *testing.T, server keywordServer, leases *pgxpool.Pool, answers string, round int) (fill *textversionstest.Fill, holder pgx.Tx, held chan *httptest.ResponseRecorder, wrote int, reason string, ok bool) {
+func keywordSlowRound(t *testing.T, server keywordServer, leases *store.RawPool, answers string, round int) (fill *textversionstest.Fill, holder pgx.Tx, held chan *httptest.ResponseRecorder, wrote int, reason string, ok bool) {
 	t.Helper()
 	// Each batch locks the cursor's row before it reads an event, which an exclusive lock of the
 	// cursor's table holds back; reads of the cursor go on.

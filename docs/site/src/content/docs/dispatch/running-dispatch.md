@@ -729,7 +729,8 @@ one. Three things have to be true first; Dispatch checks the first for you.
   database while it lasts.
 
 A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 30 for the work it runs once across the servers, the
+to 48 connections for requests, 6 for its background work, 4 for reading the live updates, 4 for
+settling documents, up to 32 for the work it runs once across the servers, the
 intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
 up to 4 for loading
 documents, up to 2 for compacting documents, up to 2 for the background fill of documents'

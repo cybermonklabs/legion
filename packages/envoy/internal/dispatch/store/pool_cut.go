@@ -17,9 +17,10 @@ import (
 // transaction, and PostgreSQL refuses each write in it (SQLSTATE 25006). An advisory lock, such
 // as pg_advisory_xact_lock, writes nothing, so it runs in a read-only transaction too. A
 // transaction that Begin or BeginTx opens under a cut is read-only (Pool.begin). A statement of
-// Query, QueryRow or Exec under a cut runs in a read-only transaction of its own, on one pooled
-// connection, and so does a batch. The pool ends that transaction with a rollback when the
-// statement or the batch is done (endRead).
+// Query, QueryRow or Exec under a cut runs in a read-only transaction of its own, on the one
+// connection the same call without a cut runs on - the request's pinned connection where its
+// context pins one on this pool (PinConnection), else a pooled one - and so does a batch. The pool
+// ends that transaction with a rollback when the statement or the batch is done (endRead).
 //
 // A statement that Bind changes holds its cut in its text, so each new cut makes each of its
 // statements a new text. The pool sends such a statement with pgx.QueryExecModeCacheDescribe
@@ -62,22 +63,28 @@ func refuseAtCut(ctx context.Context, method string) error {
 	return nil
 }
 
-// queryAtCut is Query under cut: sql bound to cut, in a read-only transaction of its own. The
-// rows hold the transaction's connection, and the caller counts as holding it, until they close,
-// as at the present (trackedRows). Their close ends the transaction.
-func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) (pgx.Rows, error) {
+// queryAtCut is Query under cut: sql bound to cut, in a read-only transaction of its own on on,
+// what the call runs on (Pool.target), whose done gives a pinned connection back. The rows hold
+// the transaction's connection, and the caller counts as holding it, until they close, as at the
+// present (trackedRows). Their close ends the transaction, then gives the pinned connection back.
+// The transaction commits nothing, so its errors are mapped as a call's that commits nothing
+// (commitsNothing): its BEGIN is where the call's acquire waits.
+func (p *Pool) queryAtCut(ctx context.Context, on connection, done func(), cut asof.Cut, sql string, args []any) (pgx.Rows, error) {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
+		finished(done)
 		return nil, err
 	}
-	tx, err := p.pool.BeginTx(ctx, readAtCut)
+	tx, err := on.BeginTx(ctx, readAtCut)
 	if err != nil {
-		return nil, err
+		finished(done)
+		return nil, p.busy(ctx, err, commitsNothing)
 	}
 	rows, err := tx.Query(ctx, bound, boundArgs(sql, bound, args)...)
 	if err != nil {
 		endRead(ctx, tx)
-		return nil, err
+		finished(done)
+		return nil, p.busy(ctx, err, commitsNothing)
 	}
 	release := hold(ctx)
 	return &trackedRows{Rows: rows, release: func() {
@@ -85,53 +92,62 @@ func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []
 		if release != nil {
 			release()
 		}
+		finished(done)
 	}}, nil
 }
 
-// queryRowAtCut is QueryRow under cut: sql bound to cut, in a read-only transaction of its own,
-// which the row's Scan ends (cutRow).
-func (p *Pool) queryRowAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) pgx.Row {
+// queryRowAtCut is QueryRow under cut: sql bound to cut, in a read-only transaction of its own on
+// on, which the row's Scan ends (cutRow).
+func (p *Pool) queryRowAtCut(ctx context.Context, on connection, done func(), cut asof.Cut, sql string, args []any) pgx.Row {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
+		finished(done)
 		return errRow{err: err}
 	}
-	tx, err := p.pool.BeginTx(ctx, readAtCut)
+	tx, err := on.BeginTx(ctx, readAtCut)
 	if err != nil {
-		return errRow{err: err}
+		finished(done)
+		return errRow{err: p.busy(ctx, err, commitsNothing)}
 	}
-	return cutRow{ctx: ctx, row: tx.QueryRow(ctx, bound, boundArgs(sql, bound, args)...), tx: tx}
+	return cutRow{ctx: ctx, row: tx.QueryRow(ctx, bound, boundArgs(sql, bound, args)...), tx: tx, pool: p.name, done: done}
 }
 
-// execAtCut is Exec under cut: sql bound to cut, in a read-only transaction of its own.
-func (p *Pool) execAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) (pgconn.CommandTag, error) {
+// execAtCut is Exec under cut: sql bound to cut, in a read-only transaction of its own on on.
+func (p *Pool) execAtCut(ctx context.Context, on connection, done func(), cut asof.Cut, sql string, args []any) (pgconn.CommandTag, error) {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
+		finished(done)
 		return pgconn.CommandTag{}, err
 	}
-	tx, err := p.pool.BeginTx(ctx, readAtCut)
+	tx, err := on.BeginTx(ctx, readAtCut)
 	if err != nil {
-		return pgconn.CommandTag{}, err
+		finished(done)
+		return pgconn.CommandTag{}, p.busy(ctx, err, commitsNothing)
 	}
-	defer endRead(ctx, tx)
-	return tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
+	tag, err := tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
+	endRead(ctx, tx)
+	finished(done)
+	return tag, p.busy(ctx, err, commitsNothing)
 }
 
 // sendBatchAtCut is SendBatch under cut: each statement of batch bound to cut, sent one at a time
-// in a read-only transaction of its own, which Close ends (cutBatchResults). An empty batch sends
-// nothing, so it goes to pgx as it is and opens no transaction.
-func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batch) pgx.BatchResults {
+// in a read-only transaction of its own on on, which Close ends (cutBatchResults). An empty batch
+// sends nothing, so it goes to pgx as it is and opens no transaction.
+func (p *Pool) sendBatchAtCut(ctx context.Context, on connection, done func(), cut asof.Cut, batch *pgx.Batch) pgx.BatchResults {
 	if batch.Len() == 0 {
-		return p.pool.SendBatch(ctx, batch)
+		return busyBatchResults{BatchResults: on.SendBatch(ctx, batch), ends: ctx.Done(), pool: p.name, done: done}
 	}
 	statements, err := bindBatch(batch, cut)
 	if err != nil {
+		finished(done)
 		return errBatchResults{err: err}
 	}
-	tx, err := p.pool.BeginTx(ctx, readAtCut)
+	tx, err := on.BeginTx(ctx, readAtCut)
 	if err != nil {
-		return errBatchResults{err: err}
+		finished(done)
+		return errBatchResults{err: p.busy(ctx, err, commitsNothing)}
 	}
-	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
+	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true, pool: p.name, done: done}
 }
 
 // readRollbackTimeout bounds the rollback that ends a read-only transaction the pool opened of
@@ -140,13 +156,14 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batc
 const readRollbackTimeout = time.Second
 
 // endRead ends tx, a read-only transaction that the pool opened of its own under a cut, and gives
-// its connection back to the pool. The transaction has nothing to commit, so it rolls back. The
-// rollback runs on a context that the end of ctx does not end, bounded by readRollbackTimeout:
-// pgx closes the connection of a rollback whose context is cancelled, so a request that ended
-// while its statement ran would otherwise cost the pool that connection. The rollback's error is
-// not returned: what the statement read stands, and a rollback that fails closes its connection
-// (pgx), so no connection stays inside the transaction. A second end finds the transaction closed
-// and sends nothing.
+// its connection back to the pool, or leaves it with the request's pin where the call ran on a
+// pinned connection (whose done gives it back). The transaction has nothing to commit, so it rolls
+// back. The rollback runs on a context that the end of ctx does not end, bounded by
+// readRollbackTimeout: pgx closes the connection of a rollback whose context is cancelled, so a
+// request that ended while its statement ran would otherwise cost the pool that connection. The
+// rollback's error is not returned: what the statement read stands, and a rollback that fails
+// closes its connection (pgx), so no connection stays inside the transaction. A second end finds
+// the transaction closed and sends nothing.
 func endRead(ctx context.Context, tx pgx.Tx) {
 	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackTimeout)
 	defer cancel()
@@ -154,23 +171,28 @@ func endRead(ctx context.Context, tx pgx.Tx) {
 }
 
 // cutRow is the row of QueryRow under a cut. Its Scan ends the statement's own transaction once
-// pgx's row has given the connection back to it.
+// pgx's row has given the connection back to it, gives back the pinned connection the row was
+// read on, if any, and maps the row's error as a call's that commits nothing (commitsNothing).
 type cutRow struct {
-	ctx context.Context
-	row pgx.Row
-	tx  pgx.Tx
+	ctx  context.Context
+	row  pgx.Row
+	tx   pgx.Tx
+	pool string
+	done func()
 }
 
 func (r cutRow) Scan(dest ...any) error {
-	defer endRead(r.ctx, r.tx)
-	return r.row.Scan(dest...)
+	err := r.row.Scan(dest...)
+	endRead(r.ctx, r.tx)
+	finished(r.done)
+	return poolBusyUntil(r.ctx.Done(), r.pool, err, commitsNothing)
 }
 
 // cutTx is a transaction opened under a cut. It binds each statement that it sends to that cut,
 // whatever context the statement's call names, and so does each savepoint that it opens. The pool
 // opens it read-only (Pool.begin), so its savepoints are read-only too. It refuses each way to
 // send SQL that it cannot bind (RefusedAtCutError). Commit and Rollback are the transaction's
-// own, so a trackedTx inside it still clears its hold mark and takes its BeforeCommit step.
+// own, so the trackedTx inside it still clears its hold mark and names its commit's error.
 type cutTx struct {
 	pgx.Tx
 	cut asof.Cut
@@ -271,8 +293,12 @@ type cutBatchResults struct {
 	tx         pgx.Tx
 	statements []cutStatement
 	// own is whether tx is the batch's own read-only transaction, which Close ends. A batch of a
-	// transaction under a cut runs in that transaction and leaves it open.
-	own bool
+	// transaction under a cut runs in that transaction and leaves it open. Only an own batch maps
+	// its errors as the pool's call (answer) and gives back done, the pinned connection it ran on
+	// (Pool.target); pool is the name it maps them under.
+	own  bool
+	pool string
+	done func()
 	// next is the index of the next statement to send.
 	next int
 	// rows is the rows of the last statement that Query or QueryRow sent, which must close before
@@ -310,23 +336,25 @@ func (b *cutBatchResults) statement() (cutStatement, error) {
 func (b *cutBatchResults) Exec() (pgconn.CommandTag, error) {
 	statement, err := b.statement()
 	if err != nil {
-		return pgconn.CommandTag{}, err
+		return pgconn.CommandTag{}, b.answer(err)
 	}
 	tag, err := b.tx.Exec(b.ctx, statement.sql, statement.args...)
 	if err != nil {
 		b.err = err
 	}
-	return tag, err
+	return tag, b.answer(err)
 }
 
 func (b *cutBatchResults) Query() (pgx.Rows, error) {
 	statement, err := b.statement()
 	if err != nil {
+		err = b.answer(err)
 		return failedRows(err), err
 	}
 	rows, err := b.tx.Query(b.ctx, statement.sql, statement.args...)
 	if err != nil {
 		b.err = err
+		err = b.answer(err)
 		return failedRows(err), err
 	}
 	b.rows = rows
@@ -342,7 +370,7 @@ func (b *cutBatchResults) QueryRow() pgx.Row {
 
 func (b *cutBatchResults) Close() error {
 	if b.closed {
-		return b.err
+		return b.answer(b.err)
 	}
 	for b.err == nil && b.next < len(b.statements) {
 		if fn := b.statements[b.next].fn; fn != nil {
@@ -363,8 +391,20 @@ func (b *cutBatchResults) Close() error {
 	b.closed = true
 	if b.own {
 		endRead(b.ctx, b.tx)
+		finished(b.done)
 	}
-	return b.err
+	return b.answer(b.err)
+}
+
+// answer is err as the batch answers it: for the batch's own read-only transaction, mapped as a
+// call of the pool's that commits nothing (poolBusyUntil, commitsNothing); for a batch of a
+// transaction under a cut, as the transaction's statement gave it, since a statement inside a
+// caller's transaction is not the pool's call.
+func (b *cutBatchResults) answer(err error) error {
+	if !b.own || err == nil {
+		return err
+	}
+	return poolBusyUntil(b.ctx.Done(), b.pool, err, commitsNothing)
 }
 
 // Tx is nil: a batch under a cut begins no transaction of its own (bindBatch).

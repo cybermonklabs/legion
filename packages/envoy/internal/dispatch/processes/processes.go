@@ -38,7 +38,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -239,7 +238,7 @@ type Registration struct {
 	instance Instance
 	// pool is the registry's own one-connection pool, which Register opens and Deregister closes
 	// (Register says why it is not the shared pool).
-	pool    *pgxpool.Pool
+	pool    *store.RawPool
 	stop    context.CancelFunc
 	stopped chan struct{}
 	// lost carries the heartbeat's refusal (Lost); it holds one value and is sent at most once.
@@ -272,8 +271,10 @@ type Registration struct {
 // (Registration.renew).
 //
 // The registry's statements, the heartbeat above all, run on a pool of one connection of its own,
-// opened here from the shared pool's configuration and closed by Deregister. Not the shared pool,
-// for two reasons. A heartbeat queued behind sixteen requests that wait on one writer's lock is a
+// opened here from the shared pool's configuration named as the registry's
+// (store.Pool.OpenRegistry: dispatch-registry in application_name, counted in
+// store.ConnectionsPerProcess and reported in its Stats) and closed by Deregister. Not the shared
+// pool, for two reasons. A heartbeat queued behind the requests that wait on one writer's lock is a
 // heartbeat that lands late, and three late ones make a process that still serves look gone. And
 // cmd/dispatch's shutdown decides that the database has stopped answering from the shared pool's
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
@@ -282,11 +283,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 	if len(instance.SigningKeys) == 0 {
 		return nil, errors.New("register this server process: it names no signing key")
 	}
-	config := pool.Config()
-	config.MaxConns = 1
-	config.MinConns = 0
-	config.MinIdleConns = 0
-	own, err := pgxpool.NewWithConfig(ctx, config)
+	own, err := pool.OpenRegistry(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("open the server process registry's pool: %w", err)
 	}
@@ -314,7 +311,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 // that fails once ctx has ended returns an error wrapping both ctx's error and the try's: a caller
 // tells a stop from a failure by ctx's error - cmd/dispatch logs a SIGTERM during the wait as a
 // clean stop - and the log still reads what the statement hit.
-func waitForAdmission(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance) error {
+func waitForAdmission(ctx context.Context, pool *store.RawPool, id string, instance Instance) error {
 	var giveUp time.Time
 	logged := ""
 	for {
@@ -349,7 +346,7 @@ func waitForAdmission(ctx context.Context, pool *pgxpool.Pool, id string, instan
 
 // tryRegister is one admission of Register, in its own transaction under registryLock: admit's
 // refusal, nil once the row is written, and an error when no decision was reached.
-func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance) (refusal error, err error) {
+func tryRegister(ctx context.Context, pool *store.RawPool, id string, instance Instance) (refusal error, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, err

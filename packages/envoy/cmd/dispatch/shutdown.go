@@ -54,6 +54,11 @@ const httpDrainBeforeDocuments = stopGrace - 5*time.Second - documentShutdownTim
 // the task.
 const silentProbes = 3
 
+// drainPools are the pools whose connections shutdown watches (store.Pool.Use): the shared,
+// document-rooms and room-appends pools. The health probe's pool is left out, since each probe
+// hands its own connection back and would read as work finishing.
+var drainPools = []string{store.RequestsPool, store.RoomsPool, store.RoomAppendsPool}
+
 // drainPollInterval is how often the last phase asks whether the requests in flight and the
 // connections in use are done, and how long waitUntilIdle and closePool pause between the health
 // probes they run.
@@ -208,7 +213,7 @@ func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
 func waitUntilIdle(drained <-chan struct{}, pool *store.Pool) bool {
 	var silent silence
 	for {
-		before := pool.Use()
+		before := pool.Use(drainPools...)
 		select {
 		case <-drained:
 			if before.InUse == 0 {
@@ -239,7 +244,7 @@ func closePool(pool *store.Pool) {
 	}()
 	var silent silence
 	for {
-		before := pool.Use()
+		before := pool.Use(drainPools...)
 		select {
 		case <-closed:
 			return
@@ -262,7 +267,7 @@ type silence struct{ failed int }
 // or the probe starts the count again, as an answered probe does.
 func (s *silence) probe(pool *store.Pool, before store.ConnectionUse) bool {
 	_, err := pool.Healthy(context.Background())
-	after := pool.Use()
+	after := pool.Use(drainPools...)
 	if err == nil || after.Returned > before.Returned {
 		s.failed = 0
 		return false

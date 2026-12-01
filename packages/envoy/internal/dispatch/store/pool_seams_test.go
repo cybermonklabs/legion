@@ -21,7 +21,7 @@ const probeReadStart = "select coalesce(max(version), 0)"
 
 // probeReadDeadline is a pgx tracer that reads, as the health probe's read starts, the deadline
 // the context pgx was handed for it reports, and hands the first reading to seen. It is installed
-// on a store's pool, and the health pool copies it (openSeparateLocked).
+// on a store's pool, and the health pool copies it (newSeparate).
 type probeReadDeadline struct {
 	seen chan readDeadline
 }
