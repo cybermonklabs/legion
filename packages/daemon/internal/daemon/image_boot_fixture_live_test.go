@@ -51,6 +51,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -246,6 +247,14 @@ func (w *statusWriter) WriteHeader(status int) {
 }
 
 func (f *imageBootFixture) serveEnvoy(w http.ResponseWriter, r *http.Request) {
+	if id, ok := strings.CutPrefix(r.URL.Path, "/v1/registry/"); r.Method == http.MethodGet && ok && id != "" {
+		// The scripted worker registers with the daemon, not with Envoy.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(listenerwire.NoLiveSessionRefusal{Error: "no live session " + id, State: "gone"})
+		f.record("envoy", r, http.StatusNotFound, true)
+		return
+	}
 	recorded := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 	f.notices.ServeHTTP(recorded, r)
 	role, rolePath := strings.CutPrefix(r.URL.Path, "/v1/roles/")
@@ -262,6 +271,7 @@ func TestTheImageBootFixtureRejectsUnmodeledEnvoyRoutes(t *testing.T) {
 		unexpected bool
 	}{
 		{name: "unclaimed role is modeled", method: http.MethodGet, path: "/v1/roles/absent"},
+		{name: "the scripted worker has no Envoy registration", method: http.MethodGet, path: "/v1/registry/imageboot-test?include=unresponsive&view=registration"},
 		{name: "unsupported path", method: http.MethodGet, path: "/v1/unknown", unexpected: true},
 		{name: "unsupported method", method: http.MethodDelete, path: "/v1/roles/absent", unexpected: true},
 	} {
