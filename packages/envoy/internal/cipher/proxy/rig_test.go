@@ -105,6 +105,8 @@ func TestMain(m *testing.M) {
 	code := 0
 	for _, protocol := range protocols {
 		suiteProtocol = protocol
+		// run_named_test in scripts/airlock-mutants.sh matches this line word for word to check
+		// that the binary ran only the requested protocol. Update the script if this text changes.
 		fmt.Printf("proxy: every rig's client speaks %s to a bound host in the run below\n", protocol)
 		if run := m.Run(); run != 0 {
 			code = run

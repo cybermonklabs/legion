@@ -9,9 +9,10 @@
 # directory it runs in: TestFixtureEnds passes while the requests fixture says ENDS=yes and fails
 # once a patch made it say ENDS=no, and every named test fails when BROKER_TEST_DATABASE_URL names
 # port 1, as a real test does when its database refuses the connection. The proxy fixture says,
-# for each protocol, whether TestFixtureProxy passes, fails or hangs; the binary runs the protocol
-# AIRLOCK_PROXY_TEST_PROTOCOL names, else both, each after its banner, as the proxy's TestMain
-# does, and answers a hang as go test's alarm does, with no verdict. The stand-in go also answers
+# for each protocol, whether TestFixtureProxy passes, fails, skips, hangs or crashes. A crash
+# ends the binary with no verdict. The binary runs the protocol AIRLOCK_PROXY_TEST_PROTOCOL
+# names, or both if unset. It prints a banner before each protocol as the proxy's TestMain does.
+# It answers a hang as go test's alarm does, with no verdict. The stand-in go also answers
 # the form the script used before each named test had runs of its own, `go test -run
 # '^(<Test>|...)$' <package>`, both protocols in one binary, so this file run beside that script
 # shows what it counted. It holds the script to:
@@ -37,6 +38,7 @@
 #   - a failure in the unpatched h2 run leaves the mutant UNKNOWN;
 #   - the unpatched and patched tests have separate processes for each protocol, each with
 #     the default deadline of 90s;
+#   - a proxy mutant named twice is caught twice;
 #   - a proxy mutant with `# fails in: http/1.1` is caught when only the patched HTTP/1.1
 #     run fails. The unpatched copy still runs both protocols;
 #   - an invalid protocol or two `# fails in:` lines are refused;
@@ -199,7 +201,6 @@ chmod +x "$work/bin/fixture.test"
 
 cat >"$work/bin/go" <<'EOF'
 #!/usr/bin/env bash
-# Build an executable for the new script, or run it directly in the old script's mode.
 [ "$1" = test ] || { echo "stand-in go: only go test is answered, not $*" >&2; exit 2; }
 shift
 if [[ "$1" == -c && "$2" == -o ]]; then
@@ -282,6 +283,14 @@ check "a proxy mutant caught in both runs passes" 0 \
 	"PASS: proxy-fixture-caught — caught by each test it names, in the http/1.1 run and in the h2 run: TestFixtureProxy" "$out" $?
 want_runs=$'http/1.1 ^TestFixtureProxy$ 90s\nh2 ^TestFixtureProxy$ 90s\nhttp/1.1 ^TestFixtureProxy$ 90s\nh2 ^TestFixtureProxy$ 90s'
 check_runs "each proxy test and protocol has a process with its own 90s deadline" "$want_runs"
+
+out="$(run "" proxy-fixture-caught proxy-fixture-caught)"
+status=$?
+if [[ "$status" == 0 ]] &&
+	[[ "$(grep -c '^PASS: proxy-fixture-caught ' <<<"$out")" != 2 || "$out" == *"did not build"* ]]; then
+	status=1
+fi
+check "a proxy mutant named twice is caught twice" 0 "" "$out" "$status"
 
 out="$(run "" proxy-fixture-missed)"
 check "a proxy mutant missed in h2 fails the run" 1 \

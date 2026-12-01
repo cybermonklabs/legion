@@ -22,8 +22,8 @@
 #     the tests its own header names, one `# must fail: <Test>` line each, in both runs of the
 #     package's TestMain: the run of an HTTP/1.1 client and the run of an h2-only one. It is
 #     caught only when every named test ran and failed in each of the two runs: a failure of any
-#     other test is not counted, a named test that passed in either run is a hole, a named test
-#     that skips, does not run (a misspelt or removed name), or ends with no verdict is refused.
+#     other test is not counted. A named test that passed or skipped in either run is a hole.
+#     A named test that did not run (a misspelt or removed name) or ended with no verdict is refused.
 #     For a run with no verdict, the line reports a deadline or kill, or says the binary ended
 #     before the test gave a verdict. A patch that names no test is refused. These are the
 #     defects of what the model does not cover: how a request on the wire, an HTTP/2 stream
@@ -57,7 +57,7 @@
 #     named tests would not do: a row whose wait gives up in the HTTP/1.1 run spends the deadline
 #     of every later named test, which then fails at once whatever the mutant does, and go test
 #     kills the binary in the h2 run before that run gives a verdict, so the catch would rest on
-#     the HTTP/1.1 run of the first named test alone (dispatch://INFRA-3912).
+#     the HTTP/1.1 run of the first named test alone.
 #
 # A mutant nothing catches is a hole in the tests or in the proofs, and this script fails on
 # it. The patches are never applied to this repository: every one is applied inside the copy,
@@ -316,13 +316,10 @@ must_fail() {
 	sed -n 's|^# must fail: \(Test[A-Za-z0-9_]*\)[[:space:]]*$|\1|p' "$1"
 }
 
-# build_tests compiles one copy's test binary. The unpatched copy keeps the binary and log
-# for each package, including the log of a build that failed, so no build is repeated.
+# build_tests compiles one copy's test binary. The caller decides whether to cache it.
 build_tests() {
 	local copy="$1" package="$2" bin="$3" log="$4"
-	if [[ ! -f "$log" ]]; then
-		(cd "$copy/packages/envoy" && GOWORK=off go test -c -o "$bin" "$package") >"$log" 2>&1 || return 1
-	fi
+	(cd "$copy/packages/envoy" && GOWORK=off go test -c -o "$bin" "$package") >"$log" 2>&1 || return 1
 	[[ -x "$bin" ]]
 }
 
@@ -478,7 +475,11 @@ for name in "${mutants[@]}"; do
 		package_name="${package%/}"
 		unpatched_bin="$unpatched/${package_name##*/}.test"
 		unpatched_build_log="$unpatched_bin.build.log"
-		if ! build_tests "$unpatched" "$package" "$unpatched_bin" "$unpatched_build_log"; then
+		# Cache the build log even on failure, so later mutants do not retry the build.
+		if [[ ! -f "$unpatched_build_log" ]]; then
+			build_tests "$unpatched" "$package" "$unpatched_bin" "$unpatched_build_log" || true
+		fi
+		if [[ ! -x "$unpatched_bin" ]]; then
 			echo "UNKNOWN: $name — its named tests fail without the mutant: the test binary did not build; $(tail -n 3 "$unpatched_build_log" | tr '\n' ' ')"
 			unrun+=("$name")
 			continue
