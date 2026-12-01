@@ -230,7 +230,7 @@ all. .github/workflows/docs-site.yaml builds this same SPA without one, and so d
 
 ## The dashboard job's budget
 
-There is no hosted census of this job yet. As a sizing reference, the shard census below
+The shard census below gives a sizing reference for the producer. It
 records 146 s across comparable steps: 2 s setup, 20 s checkout, 7 s Bun setup, 52 s install,
 45 s build, 8 s upload, and 12 s cleanup. Shards run in a container; the producer runs on the
 host. The visual job's host also took up to 218 s to install Bun during a release CDN outage.
@@ -246,12 +246,15 @@ shard, alone, two-process, embedder and visual jobs each download it into
 DISPATCH_WEB_DIST). The step names that path because the archive's root is the directory the
 upload was given, not a `dist/` inside it.
 
-It carries no budget of its own, where the binaries download carries one and a second attempt
-(.github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script): that
-pattern was written for a 55,287,947-byte read that stalled in 5 of about 4,330 reads, and no
-read of this smaller artifact has been measured here yet. Each job's budget counts this step at
-31 s, the maximum the shard job's census measured for the binaries download, until runs of it
-are measured; a read that stalls is cut by the job's budget until then.
+The first read uses `actions/download-artifact` and has a two-minute limit. In
+[run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205),
+the thirteen reads took 0–3 seconds each. That run does not measure the rate of stalled reads.
+If the first read fails, the job has two minutes to read the same caller's artifact from the
+same run with `.github/scripts/dispatch-browser-fetch-artifact.sh`. The first attempt writes
+outside the served directory: a process that outlives its timeout cannot alter the fallback's
+files. The job moves only the successful attempt's directory into `web/dist`. Its budget
+allows one second for the move, using the shard census's binary placement as a reference.
+No fallback rebuilds the dashboard. If neither read completes, the job fails before the tests.
 
 ## The shard job, its stacks and its container
 
@@ -404,7 +407,7 @@ job of each (`run/job`):
   bun install --frozen-lockfile                         52   44495468251/135462529348
   Build contracts for dispatch e2e                       2   44495468251/135462529348
   Build dispatch dashboard                              45   44430694686/135248042392   (the dashboard job makes it now)
-  actions/download-artifact, the dashboard               -   not in this census         (counted at 31 s, below)
+  Download dashboard, first and fallback attempts        -   not in this census         (each has a two-minute limit)
   Read the lanes' PostgreSQL and time its provider      10   44495468251/135462529348
   Start an S3-compatible server for uploaded files       1   44917243574/136888280815
   Wait for the S3-compatible server                     35   44495468251/135462529348
@@ -419,8 +422,8 @@ job of each (`run/job`):
   Complete job                                           1   44917238659/136889169686
 
 The three uploads are three steps of this job and not one, so the sum counts each of them.
-The steps without a budget sum to 565 s with the pull at 355 s, and to 551 s once the dashboard
-build leaves for the dashboard job and its download takes that step's place at the 31 s above.
+The steps without a budget total 565 s with the pull at 355 s, or 520 s without the dashboard
+build. Both dashboard download attempts have separate limits.
 
 The job's budget before this census was 540 s for the browser step plus the maxima of 24 legs
 in five runs at the two heads that pinned sha256:ba003193 (CI runs 42481141876 and
@@ -462,10 +465,9 @@ still fits. "Check that no write grew the file store", after the browser step, i
 store's log, one request to its master and one `weed shell` command: under a second in each of
 CI's four shard legs, and no row above. Its `timeout-minutes` is 2, past its own bounds, 10 s
 for the request and 60 s for the shell, so a store that stops answering fails it by the request
-that hung, not by the step's end. So the steps without a budget sum to 565 - 35 = 530 s, and to
-516 s with the dashboard build gone, and the job's budget is
-1,080 + 120 + 120 + 516 + 180 + 120 = 2,136 s, 35 min 36 s, rounded up to the
-36 minutes of the shard job's `timeout-minutes`.
+that hung, not by the step's end. Including dashboard placement, the steps without a budget sum
+to 565 - 35 - 45 + 1 = 486 s. The browser step (1,080 s), four artifact attempts (120 s each),
+and the two file-store steps (180 and 120 s) give 2,346 s, or 39 min 6 s. The job allows 40 minutes.
 
 The rows behind those seconds were the suite of the head those runs measured. Listed
 again at this change's head, the suite holds 1,427 rows in 194 files, which is two
@@ -566,7 +568,7 @@ The action cannot be told to do better. Its download (streamExtract, the same in
 v8.0.2) ends a connection only after 30 s with no byte at all, starts again from byte 0, and
 takes no input for either: a connection that goes slow rather than silent is never ended,
 and one that is ended throws away what it read. So the second read is
-.github/scripts/dispatch-browser-fetch-binaries.sh, which reads the same artifact by its REST
+`.github/scripts/dispatch-browser-fetch-artifact.sh`, which reads the named artifact by its REST
 address with curl: an attempt whose connection stays under 1 MiB a second for 10 s ends
 (`--speed-limit`, `--speed-time`), the next one opens a new connection and asks for the bytes
 after the last one's (`--continue-at`), and the whole zip is held to the artifact's sha256
@@ -733,11 +735,8 @@ Go tests' bound for the same start.
 
 ## Why the shard job calls Playwright directly, and what its browser step's budget is
 
-`bun run e2e` builds the SPA itself, which would rebuild it a second time in this job.
-Calling Playwright directly reuses the dist the download step placed and
-drops this job to one Vite build. Safe because that build and this one are now the same
-binary: `packages/dispatch` no longer has an E2E-only build flag (removed with its sole,
-unconsumed consumer, the `window.__dispatchDocument` inspection probe). The run starts
+The shard job calls Playwright directly so it uses the downloaded dashboard without rebuilding
+it. `bun run e2e` would run Vite again. The run starts
 its own servers: `globalSetup` starts this run's stacks on ports the OS chooses and
 writes them into the environment every worker inherits, and `globalTeardown` stops them
 (e2e/global-setup.ts, e2e/harness-pool.ts). The contracts step, "Build contracts for dispatch e2e", is what
@@ -1009,12 +1008,9 @@ The shard job's note "THE TWO NETWORK READS, AT A BUSY HOUR" holds here too, and
 two legs is this job's: in run 44213916667 alone (chromium-alone) spent 355 s pulling the
 image, and the 6-minute budget cancelled it 3 s into its checkout. The download carries the
 same budget and second attempt as there, and the pull is counted at that 355 s. The job's
-budget is the browser step's 180 s, the two download attempts' 120 s each, and the steps
-without a budget at 137 - 5 - 45 + 355 = 442 s, which the dashboard build's departure takes to
-442 - 35 + 31 = 438 s, its download counted at the 31 s the shard job's census measured for the
-binaries download: 858 s, 14 min 18 s, rounded up to the 15
-minutes of the alone job's `timeout-minutes`, whose 42 s left over hold the new step that places the binaries
-(.github/ci-notes/dispatch-browser.md#what-the-shard-job-places-and-what-its-budget-leaves-for-it).
+budget counts the browser step (180 s), four bounded artifact attempts (120 s each), and
+137 - 5 - 45 + 355 - 35 + 1 = 408 s for the steps without a budget. The total is 1,068 s,
+or 17 min 48 s, rounded up to 18 minutes.
 The browser step's own budget is unchanged, and it still
 fires first.
 
@@ -1110,11 +1106,8 @@ four, since this job runs one worker.
 
 ## Why the alone job runs one stack and no file store, and what its browser step's budget is
 
-`bun run e2e` builds the SPA itself, which would rebuild it a second time in this job.
-Calling Playwright directly reuses the dist the download step placed and
-drops this job to one Vite build. Safe because that build and this one are now the same
-binary: `packages/dispatch` no longer has an E2E-only build flag (removed with its sole,
-unconsumed consumer, the `window.__dispatchDocument` inspection probe). The run starts
+The alone job calls Playwright directly so it uses the downloaded dashboard without rebuilding
+it. `bun run e2e` would run Vite again. The run starts
 its own servers: `globalSetup` starts this run's stacks on ports the OS chooses and
 writes them into the environment every worker inherits, and `globalTeardown` stops them
 (e2e/global-setup.ts, e2e/harness-pool.ts). The contracts step, "Build contracts for dispatch e2e", is what
@@ -1243,12 +1236,12 @@ the stack's container and builds the stall library, and its four runs since took
 the 202 s its 4 min derives from. With budgets on the steps, the
 `if: failure()` upload of `${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}` still runs, which a cancelled job skips.
 
-Two steps the sum above does not hold have taken the dashboard's place in this job: the download
-of the dashboard job's `web/dist`, counted at the 31 s the shard job's census measured for the
-binaries download, and `bun run build:web-b`, B's build, counted at the 45 s that census
-measured for `Build dispatch dashboard`. So the steps without a budget read 135 + 31 + 45 =
-211 s, and 4 + 4 + 2 + 2 min plus 211 s and 120 s = 17 min 31 s -> 18 min, this job's
-`timeout-minutes`. The browser step keeps the 4 minutes its 202 s derives from, which held
+The two dashboard downloads have separate two-minute limits. B's distinct `bun run build:web-b`
+remains local to this job. Counting B's build at the previous dashboard build's 45 s and
+dashboard placement at 1 s gives 135 + 45 + 1 = 181 s for the steps without a budget.
+The total is 4 + 4 + 2 + 2 minutes, plus 181 s, 120 s and the two 120 s downloads:
+21 min 1 s, rounded up to 22 minutes.
+The browser step keeps the 4 minutes its 202 s derives from, which held
 `bun run e2e:multiprocess`'s two dashboard builds as well as its rows; it runs
 `bun run e2e:multiprocess:run` now, which runs the rows alone, so the first runs re-derive that
 budget, as this file's head requires.
@@ -1395,9 +1388,8 @@ their own, as this file's head requires. Its Postgres then moved from a `service
 container to the harness's own, for the reason .github/ci-notes/dispatch-browser.md#what-the-two-process-job-runs gives, which
 added that job's two steps for it at that job's figures: the pull at 120 s and the
 connections read at its two-minute floor. 4 + 4 + 2 min plus 135 s and 120 s = 14 min 15 s
--> 15 min. Its dashboard is downloaded now rather than built inside its browser step, one more
-step without a budget, counted at the 31 s the shard job's census measured for the binaries
-download: 4 + 4 + 2 min plus 166 s and 120 s = 14 min 46 s -> 15 min.
+-> 15 min. The two dashboard download attempts now add up to four minutes. The job's limit is
+4 + 4 + 2 minutes plus 136 s (including placement), 120 s and 240 s: 18 min 16 s, rounded up to 19 minutes.
 
 ## Why the embedder job builds contracts
 
@@ -1506,10 +1498,9 @@ the section on the guard that took its place says why.
 was added (240 + 314 + 120 = 674 s), where #2856 had already re-measured them at 333 s over the
 six columns above, the sixth being run 42614920253 (job 129152410516). So the sum is
 240 + 333 + 120 = 693 s, 11 min 33 s, and the budget stays 12 minutes. The dashboard build of
-that table, 37 s at its maximum, is this job's no longer: it downloads the dashboard job's
-build instead, counted at the 31 s the shard job's census measured for the binaries download,
-so the steps without a budget read 327 s and the sum is 240 + 327 + 120 = 687 s, 11 min 27 s,
-which the 12 minutes of this job's `timeout-minutes` still hold.
+that table, 37 s at its maximum, now runs in the producer. The steps without a budget total
+333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
+and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The job allows 15 minutes.
 
 ## Why the visual job restores go-envoy-test
 
