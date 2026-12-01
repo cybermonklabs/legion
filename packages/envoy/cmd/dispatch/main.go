@@ -1166,8 +1166,8 @@ func main() {
 	// oldest writer, skips the run and goes on, as it does where the record fails. The passes then
 	// run on a goroutine of their own, as the embedding fill's do, so no pod's readiness waits for
 	// them (startBootBackfill, runBootBackfill). Two processes that boot together each run it, which
-	// the backfill allows. The issue room step takes this run as its own first backfill
-	// (bootBackfilled, docs.NewIssueRoomStep), so a boot runs it once.
+	// the backfill allows. The issue room step takes this run as its first backfill where no older
+	// process was live beside it (bootBackfilled, docs.NewIssueRoomStep), so a boot runs it once.
 	bootBackfilled := startBootBackfill(ctx, database, boot, fresh)
 	// The block index: each document version no block-aware write indexed - every document at
 	// migration 0121, each version a build without the block index writes during a roll, and each
@@ -2884,18 +2884,23 @@ func bootBackfillHorizonBound(boot bootConfig) time.Duration {
 
 // startBootBackfill starts the boot's run of the graph store's backfill (runBootBackfill) on a
 // goroutine of its own, and returns once its record of the horizon has ended: recorded, with the
-// passes going on on that goroutine, or skipped at its bound or failed, with that goroutine having
-// logged which and ended. So the record, and the line a skip or a failure logs, come before
-// anything the boot does after this call, and nothing of the boot waits for the passes.
+// first read of the live server processes made (bootBackfillOverlapped) and the passes going on on
+// that goroutine, or skipped at its bound or failed, with that goroutine having logged which and
+// ended. So the record, and the line a skip or a failure logs, come before anything the boot does
+// after this call, and nothing of the boot waits for the passes.
 // DISPATCH_TEST_HOLD_BOOT_BACKFILL, under the test hooks, holds the passes once the horizon is
 // recorded, until the process stops. Once the run has logged that it is done, the same goroutine
 // runs the step that deletes the four old arms of graph_edges (graphcensus.RunViewArmsStep) and then
 // R26's step (graphcensus.RunTypedBlockSupertagsStep), neither of which a run that logged no done
 // line ever reaches; fresh says this boot created the database from empty.
 //
-// It answers what the issue room step reads of the run (docs.NewIssueRoomStep): true, sent as the
-// run logs its done line and before the two steps, or false, sent once the run has ended without
-// one. The channel holds that one value, so a process that never starts the step leaks nothing.
+// It answers what the issue room step reads of the run (docs.NewIssueRoomStep), sent as the run
+// logs its done line and before the two steps, or once the run has ended without one: true where
+// it logged done and no live server process listed no issue_room as the passes began, once the
+// horizon was recorded, or as they ended, else false. Such a process may write rows with no node
+// after the passes read their kinds, and be gone, deregistered or past processes.LiveWindow, by
+// the step's first tick, which then sees none of it. The channel holds that one value, so a
+// process that never starts the step leaks nothing.
 func startBootBackfill(ctx context.Context, database *store.Store, boot bootConfig, fresh bool) <-chan bool {
 	var run graphcensus.BackfillRun
 	record := func(ctx context.Context) error {
@@ -2908,7 +2913,11 @@ func startBootBackfill(ctx context.Context, database *store.Store, boot bootConf
 	go func() {
 		defer close(ended)
 		done := false
+		// Whether a live server process listed no issue_room once the horizon was recorded, before
+		// the passes read anything.
+		overlapped := false
 		runBootBackfill(ctx, slog.Default(), record, func(ctx context.Context) error {
+			overlapped = bootBackfillOverlapped(ctx, database, "as its passes begin")
 			close(recorded)
 			if boot.HoldBootBackfill {
 				<-ctx.Done()
@@ -2918,7 +2927,7 @@ func startBootBackfill(ctx context.Context, database *store.Store, boot bootConf
 			return err
 		}, func(ctx context.Context) {
 			done = true
-			backfilled <- true
+			backfilled <- !overlapped && !bootBackfillOverlapped(ctx, database, "as its passes end")
 			gone, err := graphcensus.RunViewArmsStep(ctx, database, buildCommit, fresh, slog.Default())
 			if err != nil {
 				slog.Error(graphcensus.ViewArmsStepLine+" failed", "error", err)
@@ -2939,6 +2948,30 @@ func startBootBackfill(ctx context.Context, database *store.Store, boot bootConf
 	case <-ended:
 	}
 	return backfilled
+}
+
+// The lines the boot's run of the backfill logs where its read of the live server processes
+// (bootBackfillOverlapped) finds one that lists no issue_room, or fails.
+const (
+	bootBackfillOverlapLine    = "dispatch: a live server process lists no issue_room beside the boot's run of the backfill, so the issue room step runs a backfill of its own"
+	bootBackfillLiveFailedLine = "dispatch: the boot's run of the backfill failed to read the live server processes, so the issue room step runs a backfill of its own"
+)
+
+// bootBackfillOverlapped reads the live server processes (processes.Live) and reports whether one
+// lists no issue_room (docs.WithoutIssueRoom), logging the first such process and which read of
+// the run, when, found it. A read that fails counts as finding one, since it cannot show that none
+// was live.
+func bootBackfillOverlapped(ctx context.Context, database *store.Store, when string) bool {
+	live, err := processes.Live(ctx, database.Pool)
+	if err != nil {
+		slog.Warn(bootBackfillLiveFailedLine, "read", when, "error", err)
+		return true
+	}
+	blocker, blocked := docs.WithoutIssueRoom(live)
+	if blocked {
+		slog.Info(bootBackfillOverlapLine, "read", when, "instance", blocker.ID, "commit", blocker.Commit)
+	}
+	return blocked
 }
 
 // runBootBackfill is the boot's run of the graph store's backfill: record, which records the run's

@@ -61,16 +61,17 @@
 #
 # Then the automatic case of R6, in a second pass over the emptied database: the same four issues,
 # written through the earlier release, whose server stays live; this head booted beside it without
-# the hold, and no command run. It waits until this head's log holds two lines naming the live
-# process that lists no issue_room (its instance and its commit, read from server_processes), and
-# reads `converted: false` in the tree read of each of the four issues; at the bound it fails,
-# naming each issue that still reads `converted: false`. It stops the earlier release's server and
-# polls every 2 s, failing after 300 s and naming each issue that still reads `converted: false`,
-# until the parent and each child read `converted: true`; it reads `converted: false` for the done
-# issue, whose documents are byte for byte as captured; and it finds in this head's log one line
-# for each issue: converted for the parent and each child, and passed over, with its reason, for
-# the done issue. A line is the step's for an issue where it names the issue's key as a word of its
-# own and says `converted` (and neither `passed over` nor a deferral) or `passed over` and `done`.
+# the hold, and no command run. It waits until this head's log holds two of the step's held-back
+# lines naming the live process that lists no issue_room (its instance and its commit, read from
+# server_processes), and reads `converted: false` in the tree read of each of the four issues; at
+# the bound it fails, naming each issue that still reads `converted: false`. It stops the earlier
+# release's server and polls every 2 s, failing after 300 s and naming each issue that still reads
+# `converted: false`, until the parent and each child read `converted: true`; it reads `converted:
+# false` for the done issue, whose documents are byte for byte as captured; and it finds in this
+# head's log one line for each issue: converted for the parent and each child, and passed over,
+# with its reason, for the done issue. A line is the step's for an issue where it names the issue's
+# key as a word of its own and says `converted` (and neither `passed over` nor a deferral) or
+# `passed over` and `done`.
 #
 # Inputs: DATABASE_URL (infra_1253_upgrade on this machine), DISPATCH_TOKEN (the agent bearer both
 # servers accept: e2e-token), PROJECT (the project it creates: CORE), DEV_SIGNIN_LOGIN (the person:
@@ -615,9 +616,13 @@ conversion_scope_unconverted() {
   tree_value="$left"
 }
 
+# The step's line for a tick a live process that lists no issue_room holds back (IssueRoomStep.Tick,
+# docs/issue_conversion.go). The boot's run of the backfill names the same process in a line of its
+# own, which the wait leaves out, so it waits on the step's ticks alone.
+readonly conversion_scope_held_line='msg="dispatch: the issue room step converts no issue while a live server process lists no issue_room"'
 deadline=$((SECONDS + tree_wait_seconds))
 while true; do
-  named="$(grep -F -- "$base_instance" "$tree_head_log" | grep -cF -- "$base_commit")" || named=0
+  named="$(grep -F -- "$conversion_scope_held_line" "$tree_head_log" | grep -F -- "$base_instance" | grep -cF -- "$base_commit")" || named=0
   printf 'the step at %s s: %s lines of %s name the live process %s\n' "$SECONDS" "$named" "$tree_head_log" "$base_instance"
   ((named < 2)) || break
   if ((SECONDS >= deadline)); then

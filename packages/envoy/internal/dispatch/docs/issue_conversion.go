@@ -105,15 +105,15 @@ func IssueRoomGate(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	if blocker, blocked := withoutIssueRoom(live); blocked {
+	if blocker, blocked := WithoutIssueRoom(live); blocked {
 		return &ConvertRefusal{Reason: fmt.Sprintf("the live server process %s serves %s, which lists no %s",
 			blocker.ID, blocker.Build(), processes.CapabilityIssueRoom)}
 	}
 	return nil
 }
 
-// withoutIssueRoom is the first of live that lists no issue room, and whether one does.
-func withoutIssueRoom(live []processes.Process) (processes.Process, bool) {
+// WithoutIssueRoom is the first of live that lists no issue room, and whether one does.
+func WithoutIssueRoom(live []processes.Process) (processes.Process, bool) {
 	for _, process := range live {
 		if !process.Lists(processes.CapabilityIssueRoom) {
 			return process, true
@@ -1700,8 +1700,8 @@ const issueRoomStepLock int64 = 0x44495353524F4F4D
 // issues of a project by number, to ConvertIssue in a transaction of its own under IssueRoomGate,
 // logging what the command prints of it. A successful backfill is needed on the first tick and
 // again after a tick held back by an older process: the first is this boot's own run where it
-// logged done (bootBackfill), which the first tick waits for. A deferred issue alone is probed
-// until ready.
+// logged done with no older process live as its passes began or ended (bootBackfill), which the
+// first tick waits for. A deferred issue alone is probed until ready.
 type IssueRoomStep struct {
 	service      *Service
 	database     *store.Store
@@ -1716,19 +1716,19 @@ type IssueRoomStep struct {
 }
 
 // issueRoomStepBootBackfillLine is the line the step logs where it takes this boot's own run of
-// the backfill, which logged done, as its first backfill and runs none of its own.
+// the backfill as its first backfill (NewIssueRoomStep) and runs none of its own.
 const issueRoomStepBootBackfillLine = "dispatch: the issue room step takes this boot's run of the backfill as its first"
 
 // issueRoomStepBackfillLine is the line the step logs as it runs a backfill of its own.
 const issueRoomStepBackfillLine = "dispatch: the issue room step runs the backfill"
 
 // NewIssueRoomStep is the step of a process over database, converting through service and logging
-// through logger (slog.Default when nil). bootBackfill, where it is not nil, answers once whether
-// this boot's own run of the backfill logged done, as that run ends: the first tick waits for it,
-// converting nothing while the run goes on, and runs no backfill of its own after a run that
-// logged done, so a boot runs the backfill once. A run that logged no done line, a nil
-// bootBackfill, and a tick held back by an older process before the run ended each leave the step
-// to run its own.
+// through logger (slog.Default when nil). bootBackfill, where it is not nil, answers once, as this
+// boot's own run of the backfill ends, whether the run logged done with no live server process
+// listing no issue_room as its passes began or as they ended: the first tick waits for it,
+// converting nothing while the run goes on, and after a true answer runs no backfill of its own, so
+// a boot runs the backfill once. A false answer, a nil bootBackfill, and a tick held back by an
+// older process before the run ended each leave the step to run its own.
 func NewIssueRoomStep(service *Service, database *store.Store, logger *slog.Logger, bootBackfill <-chan bool) *IssueRoomStep {
 	if logger == nil {
 		logger = slog.Default()
@@ -1784,11 +1784,12 @@ func (s *IssueRoomStep) Tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if blocker, blocked := withoutIssueRoom(live); blocked {
+	if blocker, blocked := WithoutIssueRoom(live); blocked {
 		s.logger.Info("dispatch: the issue room step converts no issue while a live server process lists no issue_room",
 			"instance", blocker.ID, "commit", blocker.Commit)
 		// The older process may write rows with no node after this boot's run read them, so the
-		// step runs a backfill of its own once it is gone.
+		// step runs a backfill of its own once it is gone. One live during the run and gone before
+		// this tick is the run's own answer to report (bootBackfill).
 		s.owed, s.backfillOwed, s.bootBackfill = true, true, nil
 		return nil
 	}
