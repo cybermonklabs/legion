@@ -27,6 +27,7 @@ import {
   openNewIssueDetails,
 } from "./layout-routes";
 import { type InFlightRequests, trackDocumentRequests, waitForRouteSettled } from "./review-routes";
+import { stubRecording } from "./stub/selection";
 
 /** The fewest elements a page's own region (`[data-testid="main-content"]`) holds once it has
  *  drawn, unless the route names a floor of its own (`minElements`) with why. */
@@ -439,19 +440,38 @@ async function loadSettled(
   await waitForRouteSettled(page, route, inFlight);
 }
 
-/** Before replacing (or closing) a document, give its pending responses time to finish their
- *  bodies for the HAR recorder. The CDP tracker counts until loadingFinished/loadingFailed,
- *  not just until response headers arrive, and leaves out requests from replaced documents.
- *  This wait is for recording, not a layout assertion. */
+/** How long a document's reads stay quiet before a recording row leaves it. A read chained on
+ *  another's answer (a pull request's check runs, then its workflow runs, `GitHubLink.tsx`)
+ *  starts a moment after the first one ends, so a document with nothing in flight at one instant
+ *  can still have a read to send; leaving it then cuts that read, and the recording keeps it with
+ *  no body. */
+const RECORDING_QUIET_MS = 250;
+
+/** Before a recording row replaces (or closes) a document, gives its reads time to finish their
+ *  bodies for the HAR recorder: it returns once nothing the document sent has been in flight for
+ *  `RECORDING_QUIET_MS`, or at `timeout`. The CDP tracker counts a read until loadingFinished or
+ *  loadingFailed, not just until its headers arrive, and leaves out replaced documents' reads. A
+ *  replay writes no recording, so it returns at once: this wait is for recording, not a layout
+ *  assertion. */
 export async function drainLayoutRequests(
   inFlight: InFlightRequests,
-  timeout = expectTimeout
+  timeout = expectTimeout,
+  recording = stubRecording()
 ): Promise<void> {
+  if (!recording) return;
   const deadline = performance.now() + timeout;
-  while ((await inFlight()).length > 0) {
+  let quietSince: number | undefined;
+  for (;;) {
+    const now = performance.now();
+    if ((await inFlight()).length > 0) {
+      quietSince = undefined;
+    } else {
+      quietSince ??= now;
+      if (now - quietSince >= RECORDING_QUIET_MS) return;
+    }
     const remaining = deadline - performance.now();
     if (remaining <= 0) return;
-    // Pace checks while requests are still in flight, without sleeping past the deadline.
+    // Pace the checks, without sleeping past the deadline.
     await sleep(Math.min(50, remaining));
   }
 }

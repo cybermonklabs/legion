@@ -94,16 +94,28 @@ describe("the layout rows' recording wait", () => {
       ["/api/github/rest/actions/runs"],
       [],
     ];
-    await drainLayoutRequests(async () => samples.shift() ?? []);
+    await drainLayoutRequests(async () => samples.shift() ?? [], 15_000, true);
+    expect(samples).toEqual([]);
+  });
+
+  // A pull request's workflow runs are read once its check runs have answered, so the document
+  // has nothing in flight for a moment between the two.
+  test("waits out a moment with nothing in flight before a chained read starts", async () => {
+    const samples = [["/api/github/rest/check-runs"], [], ["/api/github/rest/actions/runs"]];
+    await drainLayoutRequests(async () => samples.shift() ?? [], 15_000, true);
     expect(samples).toEqual([]);
   });
 
   test("ends at the bound even if a read is still pending", async () => {
     let reads = 0;
-    await drainLayoutRequests(async () => {
-      reads += 1;
-      return ["/api/v1/references"];
-    }, 0);
+    await drainLayoutRequests(
+      async () => {
+        reads += 1;
+        return ["/api/v1/references"];
+      },
+      0,
+      true
+    );
     expect(reads).toBe(1);
   });
 });
