@@ -39,6 +39,9 @@ const (
 	specResultsCommit = "0123456789abcdef0123456789abcdef01234567"
 	// specResultsOtherCommit is a commit the token does not name.
 	specResultsOtherCommit = "89abcdef0123456789abcdef0123456789abcdef"
+	// specResultsWorkflowCommit is a commit of the workflow file other than the run's own: the
+	// default branch's commit whose file a run of another branch called, and whose jobs it ran.
+	specResultsWorkflowCommit = "fedcba9876543210fedcba9876543210fedcba98"
 	// specResultsCheckRun is the check run of the job the default token was minted in.
 	specResultsCheckRun = 97
 )
@@ -862,8 +865,8 @@ func TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob(t *testing.T) {
 	})
 }
 
-// TestALegOfAMatrixJobWritesItsJobsCheck: the job build has a matrix in the workflow file of the
-// run at the run's commit, so its check run `build (<values>)` is the leg <values> of build and
+// TestALegOfAMatrixJobWritesItsJobsCheck: the job build has a matrix in the workflow file the
+// run's job ran, so its check run `build (<values>)` is the leg <values> of build and
 // writes the check that names the job build. The leg is all that the parentheses after
 // `build (` hold, a matrix value that holds parentheses of its own included. GitHub is asked for
 // the workflow file once for the commit, at the path the run's workflow_ref names, and a matrix
@@ -905,7 +908,7 @@ const linuxMatrix = "    strategy:\n      matrix:\n        os: [linux]\n"
 
 // TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt: GitHub does not keep a name that ends in
 // parentheses for the legs of a matrix. A check run named `build (linux)` is a leg of the job
-// build only where the workflow file of the run at its commit makes build a matrix job, so the
+// build only where the workflow file the job ran makes build a matrix job, so the
 // check of the job build is refused 409 CHECK_NOT_THIS_JOBS, saying why, where build has no
 // matrix or an empty one, where no job is named build, where the job's name is an expression,
 // where a job named `build (linux)` with no matrix makes a check run of that very name, and where
@@ -987,6 +990,129 @@ func TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg(t *testing.T) {
 			t.Fatalf("the result is of job %q, leg %q; want the job build and the leg %q", p.Job, p.Leg, "linux) (x64")
 		}
 	})
+}
+
+// TestTheWorkflowFileReadIsTheOneTheJobRan: a run of a branch that calls the default branch's
+// workflow file runs the jobs of that file at the commit its token's job_workflow_sha names, and
+// tests the branch's commit, whose own copy of the file can differ. Here the copy at the run's
+// commit has the job envoy-go and not go-checks, and the copy that ran has go-checks and not
+// envoy-go. So go-checks's check run writes its check, and envoy-go's check run is refused 409
+// CHECK_NOT_THIS_JOBS, naming the commit of the copy that ran. GitHub is asked for that copy alone.
+func TestTheWorkflowFileReadIsTheOneTheJobRan(t *testing.T) {
+	t.Parallel()
+	rigOf := func(t *testing.T) *specResultsRig {
+		rig := newSpecResultsRig(t)
+		rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = "jobs:\n" + job("envoy-go", "")
+		rig.github.workflows[specResultsWorkflowCommit] = map[string]string{specResultsWorkflowPath: "jobs:\n" + job("go-checks", "")}
+		return rig
+	}
+	ranThere := func(answer *ciphertoken.Introspection) { answer.CI.JobWorkflowSHA = specResultsWorkflowCommit }
+	t.Run("a job of the copy that ran", func(t *testing.T) {
+		rig := rigOf(t)
+		result := stored201(t, rig.post(t, specResultsProject, rig.token(ranThere), passOf(probeCheck)))
+		if p := result.Attestation.Predicate; p.Job != "go-checks" || p.Leg != "" {
+			t.Fatalf("the result is of job %q, leg %q; want the job go-checks and no leg", p.Job, p.Leg)
+		}
+		if asked, want := rig.workflowsAsked(), []string{specResultsWorkflowCommit + " " + specResultsWorkflowPath}; !slices.Equal(asked, want) {
+			t.Fatalf("GitHub was asked for the workflow files %q, want %q, once", asked, want)
+		}
+	})
+	t.Run("a job of the run's commit's copy alone", func(t *testing.T) {
+		rig := rigOf(t)
+		rig.github.checkRuns[specResultsCheckRun] = specCheckRunAnswer{name: "envoy-go", headSHA: specResultsCommit}
+		refusal := rig.refusedWith(t, rig.post(t, specResultsProject, rig.token(ranThere), passOf(otherJobsCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
+		if says := "no job with no matrix in " + specResultsWorkflowPath + " at " + specResultsWorkflowCommit + ` is named "envoy-go"`; !strings.Contains(refusal.Error, says) {
+			t.Fatalf("the refusal %q does not say %q", refusal.Error, says)
+		}
+	})
+}
+
+// TestAJobOfACalledWorkflowWritesItsCheck: GitHub names the check run of a job of a called
+// workflow `<calling job> / <job>`, where <job> is the name of the check run the called job makes
+// on its own, its name or a leg of it. The calling job's name is the calling file's to choose and
+// may hold a leg or " / " itself, and a leg's matrix values may hold " / " too, so the route reads
+// the name whole and after each " / ", and each of these check runs writes the check of the job
+// the one reading the file can make names. The whole name is a reading too: the leg
+// `build (linux / arm64)` of a job that was not called writes build's check.
+func TestAJobOfACalledWorkflowWritesItsCheck(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, checkRun, workflow, check, job, leg string
+	}{
+		{name: "a job", checkRun: "push / go-checks", check: probeCheck, job: "go-checks"},
+		{name: "a job called by a leg of a matrix job", checkRun: "push (linux) / go-checks", check: probeCheck, job: "go-checks"},
+		{name: `a job called by a job whose name holds " / "`, checkRun: "ci / push / go-checks", check: probeCheck, job: "go-checks"},
+		{
+			name:     "a leg of a matrix job",
+			checkRun: "push / go-checks (1.25)",
+			workflow: "jobs:\n" + job("go-checks", "    strategy:\n      matrix:\n        go: ['1.25']\n"),
+			check:    probeCheck, job: "go-checks", leg: "1.25",
+		},
+		{name: `a leg whose matrix value holds " / "`, checkRun: "push / build (linux / arm64)", check: buildCheck, job: "build", leg: "linux / arm64"},
+		{name: `a leg whose matrix value holds " / ", of a job that was not called`, checkRun: "build (linux / arm64)", check: buildCheck, job: "build", leg: "linux / arm64"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newSpecResultsRig(t)
+			if row.workflow != "" {
+				rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = row.workflow
+			}
+			result := stored201(t, rig.post(t, specResultsProject, rig.checkRunNamed(81, row.checkRun), passOf(row.check)))
+			if p := result.Attestation.Predicate; p.Job != row.job || p.Leg != row.leg {
+				t.Fatalf("the result is of job %q, leg %q; want the job %q and the leg %q", p.Job, p.Leg, row.job, row.leg)
+			}
+		})
+	}
+}
+
+// TestANameThatReadsAsTwoCheckRunsSaysNoJob: a check run's name that holds " / " reads whole and
+// after each " / ", and where a job of the file that ran can make a second reading, the name does
+// not say which job ran. `p / a / go-checks` is the job go-checks called by the job `p / a`, and
+// the job `a / go-checks` called by the job p. `caller / build (x / m (q)` is the leg q of the
+// matrix job m called by the job `caller / build (x`, and the leg `x / m (q` of the matrix job
+// build called by the job caller. Each is refused 409 CHECK_NOT_THIS_JOBS, naming the other
+// reading and the job that can make it. The controls are each name against the file without that
+// job, and a name with no " / " against the file with the job `a / go-checks`: each writes the
+// check.
+func TestANameThatReadsAsTwoCheckRunsSaysNoJob(t *testing.T) {
+	t.Parallel()
+	const at = " in " + specResultsWorkflowPath + " at " + specResultsCommit
+	plain := "jobs:\n" + job("go-checks", "")
+	slashed := plain + job("other", "    name: a / go-checks\n")
+	for _, row := range []struct {
+		name, workflow, checkRun, check, says string
+	}{
+		{
+			name: `a job named "a / go-checks"`, workflow: slashed, checkRun: "p / a / go-checks", check: probeCheck,
+			says: `it reads too as "a / go-checks", called by the job "p", which the job of that name` + at + " makes",
+		},
+		{
+			name: `a matrix job build, whose leg can hold " / "`, workflow: specResultsWorkflow, checkRun: "caller / build (x / m (q)", check: matrixCheck,
+			says: `it reads too as "build (x / m (q)", called by the job "caller", which the matrix job "build"` + at + ` can make for its leg "x / m (q"`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newSpecResultsRig(t)
+			rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = row.workflow
+			refusal := rig.refusedWith(t, rig.post(t, specResultsProject, rig.checkRunNamed(91, row.checkRun), passOf(row.check)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
+			if !strings.Contains(refusal.Error, row.says) {
+				t.Fatalf("the refusal %q does not say %q", refusal.Error, row.says)
+			}
+		})
+	}
+	for _, row := range []struct{ name, workflow, checkRun, check, job, leg string }{
+		{name: `the control: no job named "a / go-checks"`, workflow: plain, checkRun: "p / a / go-checks", check: probeCheck, job: "go-checks"},
+		{name: `the control: a name with no " / "`, workflow: slashed, checkRun: "go-checks", check: probeCheck, job: "go-checks"},
+		{name: "the control: no matrix job build", workflow: "jobs:\n" + job("m", linuxMatrix), checkRun: "caller / build (x / m (q)", check: matrixCheck, job: "m", leg: "q"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newSpecResultsRig(t)
+			rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = row.workflow
+			result := stored201(t, rig.post(t, specResultsProject, rig.checkRunNamed(91, row.checkRun), passOf(row.check)))
+			if p := result.Attestation.Predicate; p.Job != row.job || p.Leg != row.leg {
+				t.Fatalf("the result is of job %q, leg %q; want the job %q and the leg %q", p.Job, p.Leg, row.job, row.leg)
+			}
+		})
+	}
 }
 
 // TestACheckRunOfAnotherCommitIsRefused: GitHub names another commit for the token's check run,
