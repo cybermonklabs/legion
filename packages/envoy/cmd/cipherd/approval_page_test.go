@@ -40,6 +40,10 @@ const (
 	signInCookieName  = "__Host-broker-signin"
 )
 
+// approvalWaitRateLimited is the reading a page wait starts with: a wait's failure names the last
+// state it read, and until the address's bucket lets a request through that state is its refusal.
+const approvalWaitRateLimited = "no answer but 429 yet"
+
 // approvalFixture is everything a broker started for the approval page shares: one local issuer
 // standing in for both the cluster's ServiceAccount token issuer (BROKER_K8S_OIDC_ISSUER) and the
 // person's sign-in provider (BROKER_SIGNIN_ISSUER, its code flow armed for the broker's own
@@ -531,7 +535,8 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		// address's bucket (DefaultAccountLimit), so an answer of 429 reads as not yet: a refused
 		// request spends nothing, and a broker whose sign-in sets no cookie fails the wait with
 		// that reading rather than with the bucket's refusal.
-		var cookie, reading string
+		var cookie string
+		reading := approvalWaitRateLimited
 		var form url.Values
 		path := "/approve/" + recordB
 		testwait.Until(t, "ada's decision form in a live short session", func() (string, bool) {
@@ -569,7 +574,7 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		// address's bucket reads as not yet, as above, so a session that never ends fails the
 		// wait with the last page the broker answered.
 		expired := newBrowser(t)
-		var expiryReading string
+		expiryReading := approvalWaitRateLimited
 		testwait.Until(t, "the short-session broker's session to pass its expiry", func() (string, bool) {
 			res := expired.Get(t, path, old)
 			if res.Status == http.StatusTooManyRequests {

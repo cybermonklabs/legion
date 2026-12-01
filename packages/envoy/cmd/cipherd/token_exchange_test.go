@@ -43,6 +43,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// exchangeWaitRateLimited is the reading a token wait starts with: a wait's failure names the last
+// state it read, and until the address's bucket lets a request through that state is its refusal.
+const exchangeWaitRateLimited = "none but 429 RATE_LIMITED yet"
+
 const (
 	// exchangeGrantType is RFC 8693's own grant type, which the library spells in a package its
 	// users cannot import.
@@ -302,7 +306,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		// not yet: a refused request spends nothing, so the wait's pace still reads the broker
 		// once for each refill, and a token that never lapses fails the wait with its last
 		// introspection rather than with the bucket's refusal.
-		var lapseReading map[string]any
+		lapseReading := map[string]any{"answer": exchangeWaitRateLimited}
 		testwait.Until(t, "the first access token to lapse", func() (map[string]any, bool) {
 			status, body := renewal.introspect(t, first, apiToken)
 			if status == http.StatusTooManyRequests && body["code"] == "RATE_LIMITED" {
@@ -322,8 +326,8 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		// of 429 RATE_LIMITED to either reads as not yet, as in the wait above, and the wait's
 		// reading is the last introspection: a renewed token that never reads live fails it
 		// with what the broker said of it. The exchange's own answer is no reading, since it
-		// holds the token pair.
-		var renewalReading map[string]any
+		// holds the access token.
+		renewalReading := map[string]any{"answer": exchangeWaitRateLimited}
 		testwait.Until(t, "a renewed access token to introspect live under "+renewalSession, func() (map[string]any, bool) {
 			status, body := renewal.exchange(t, exchangeForm(podToken, renewalSession))
 			if status == http.StatusTooManyRequests && body["code"] == "RATE_LIMITED" {
