@@ -1362,9 +1362,9 @@ function Chip({
     ambiguous || word !== undefined ? (
       words
     ) : deletedLine !== undefined ? (
-      // Each part is held whole on its line and the space between them may break, so in a narrow
-      // row the deleted line moves to the next line inside the chip (the layout rule's point 2,
-      // `web/src/AGENTS.md`), and no line of the chip runs longer than a chip's 32 characters.
+      // Each part is held whole on its own line and the space between them may break, so in a
+      // narrow row the deleted line moves to the next line inside the chip (the layout rule's
+      // point 2, `web/src/AGENTS.md`).
       <span className="italic whitespace-normal" data-post-deleted="" {...pageChrome}>
         <span className="whitespace-nowrap" {...authorText}>{`${name} ·`}</span>{" "}
         <span className="whitespace-nowrap">

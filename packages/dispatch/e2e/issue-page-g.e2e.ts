@@ -490,8 +490,7 @@ async function seedDeletedComment() {
 // line inside the chip, so the chip stays inside its row (the layout rule, `web/src/AGENTS.md`).
 // No edge of the tree names a comment today: a decision's links name blocks of the spec alone. So
 // the row answers the page's decisions read with one more link than the server sends, from a
-// decision to the deleted comment, in the shape of the link the decision has. The chip's branch for
-// a deleted post is `main`'s too, and this row holds its layout.
+// decision to the deleted comment, in the shape of the link the decision has.
 // SLOW(>=2s): a seeded issue with a comment written and deleted, the outline loaded at 360 px on a
 // faked decisions read, and the chip measured against its row.
 test("a decision's chip naming a deleted comment stays inside its row at 360 px, on a decisions read the row fakes", async ({
