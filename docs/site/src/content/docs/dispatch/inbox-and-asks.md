@@ -477,4 +477,8 @@ The strip's approval state depends on how many documents the request lists:
 - Once all documents are approved at the listed versions, the strip shows the first document's
   approval chip.
 
+The approval state is always shown whole. Where the line has no room for the item's issue
+beside it, the issue's title is cut first and then its key, each ending in an ellipsis; a screen
+reader still reads the whole key and title.
+
 The [keyboard shortcuts](/legion/dispatch/keyboard/#inbox) page lists the Inbox's keys.
