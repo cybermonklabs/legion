@@ -38,6 +38,24 @@
 -- credit. So a fresh agent's record follows the record it started from, that record's credits that
 -- are not final included, whichever way each ends. A clear of the record deletes its copies with it.
 --
+-- opening_mark is the mark of the last write of a row's opening, a number of the sequence
+-- design_news_opening_marks, so marks are strictly ordered, within one transaction too, and 0 where
+-- no write has set the opening. design_news_opening_settled, the settlement of an opening and of a
+-- close, stamps the next number. A delivery stamps the next number on each rendering of its news it
+-- writes (pending_task_deliveries.news_mark), and the copy its prompt carried keeps the number of the
+-- rendering it copies (carried_mark): the clear a standing credit makes of the opening it carried is
+-- read at that number (design_news_told_in), and the row's own mark again once a take-back or a
+-- retirement ends the credit, and the fold of the final credit (design_news_opening_told) stamps it.
+-- So a prompt rendered before another agent's record was settled ranks below that settlement, and
+-- one rendered after it ranks above it. A fresh agent's record copies the mark of the record it
+-- starts from (record.Postgres.BaselineAgentTold), each copy of a standing credit it inherits keeps
+-- that credit's number, and a write that leaves the opening as it stands stamps nothing. An issue
+-- that runs no step owes the opening as the record with the newest mark owes it, or, where records
+-- share the newest mark, as any of them owes it (record.OwedNews). Every row and every delivery of
+-- the release before holds 0: the rows of an issue are copies of its one row and read as it read,
+-- and the clear of a standing credit of the release before ties at 0 with them, so the issue owes
+-- the opening where any of its rows owes it, which is more news than that row gave and never less.
+--
 -- The upgrade gives each holder row to the agent that holds the issue's phase at the release: the
 -- role of the issue's running step at its phase (a phase of Legion's own workers, or a step of a
 -- role the deployment defines), and the claim that role's phases row names while the row runs a
@@ -76,8 +94,9 @@
 -- read as having taken the other's version, and is never told what it did not take: the
 -- roll-forward gives that row to the agent that holds the issue's phase, and every other agent's
 -- record starts from it or from the approved versions, so the loss is permanent. The way back then
--- drops the key and the two columns, drops each function this migration creates
--- and creates each function it replaced as 20261119203047 wrote it, and deletes this migration's
+-- drops the key and the three columns, drops each function this migration creates
+-- and creates each function it replaced as 20261119203047 wrote it, drops the two marks of a
+-- delivery and the sequence they are drawn from, and deletes this migration's
 -- row, which the roll-forward needs to run this file again. A delivery's items and openings keep
 -- their `agent`, which the release before does not read, and the roll-forward names each item by its
 -- delivery's claim again, and an architect's by none.
@@ -93,7 +112,7 @@
 -- from design_news_told told group by told.issue, told.audience;
 -- delete from design_news_told;
 -- alter table design_news_told drop constraint design_news_told_pkey;
--- alter table design_news_told drop column agent, drop column session;
+-- alter table design_news_told drop column agent, drop column session, drop column opening_mark;
 -- alter table design_news_told add primary key (issue, audience);
 -- insert into design_news_told (issue, audience, versions, opening_owed, opening_seq, told_at)
 --   select issue, audience, versions, opening_owed, opening_seq, told_at from design_news_told_back;
@@ -103,8 +122,10 @@
 -- drop function design_news_openings(jsonb);
 -- drop function design_news_folded(text, text, text, text, jsonb, timestamptz);
 -- drop function design_news_opening_settled(text, text, text, boolean);
--- drop function design_news_opening_told(text, text, text, integer);
+-- drop function design_news_opening_told(text, text, text, integer, bigint);
 -- drop function design_news_recipient(text, text, text);
+-- alter table pending_task_deliveries drop column news_mark, drop column carried_mark;
+-- drop sequence design_news_opening_marks;
 -- create function design_news_credits(carried jsonb)
 --   returns table (issue text, audience text, link jsonb) language sql stable as $$
 --   select item.issue, item.audience, jsonb_build_object('step', item.step, 'from', item."from", 'to', item."to")
@@ -185,14 +206,19 @@
 -- $$;
 -- delete from schema_version where version = 20261201070351;
 -- commit;
-alter table design_news_told add column agent text not null default '', add column session text not null default '';
+create sequence design_news_opening_marks;
+alter table design_news_told add column agent text not null default '', add column session text not null default '',
+  add column opening_mark bigint not null default 0;
+alter table pending_task_deliveries add column news_mark bigint not null default 0,
+  add column carried_mark bigint not null default 0;
 alter table design_news_told drop constraint design_news_told_pkey;
 alter table design_news_told add primary key (issue, audience, agent);
 
 -- design_news_inherited is each copy a fresh agent's record took of a credit that stood on the
 -- record it started from, as the header says: the record that holds it (issue, audience, agent),
--- the confirmation it is bound to (claim_token, confirmed_at) and the copy (carried). The delivery's
--- retirement deletes the copy, and so does a clear of the record.
+-- the confirmation it is bound to (claim_token, confirmed_at), the copy (carried) and the mark of
+-- the rendering the credit's prompt carried (mark). The delivery's retirement deletes the copy, and
+-- so does a clear of the record.
 create table design_news_inherited (
   issue text not null,
   audience text not null,
@@ -200,6 +226,7 @@ create table design_news_inherited (
   claim_token text not null references pending_task_deliveries (claim_token) on delete cascade,
   confirmed_at timestamptz not null,
   carried jsonb not null,
+  mark bigint not null,
   primary key (issue, audience, agent, claim_token, confirmed_at),
   foreign key (issue, audience, agent) references design_news_told (issue, audience, agent) on delete cascade);
 create index design_news_inherited_confirmation on design_news_inherited (claim_token, confirmed_at);
@@ -243,30 +270,34 @@ end
 $$;
 
 -- design_news_opening_settled is 20261119203047's settlement of the gate's opening, on the record of
--- told_agent (design_news_recipient).
+-- told_agent (design_news_recipient), stamped with the next mark.
 create function design_news_opening_settled(told_issue text, told_audience text, told_agent text, owed boolean)
   returns void language plpgsql as $$
 declare
   recipient text := design_news_recipient(told_issue, told_audience, told_agent);
 begin
   if owed then
-    insert into design_news_told as told (issue, audience, agent, opening_owed, opening_seq)
-      values (told_issue, told_audience, recipient, true, 1)
-      on conflict (issue, audience, agent) do update set opening_owed = true, opening_seq = told.opening_seq + 1;
+    insert into design_news_told as told (issue, audience, agent, opening_owed, opening_seq, opening_mark)
+      values (told_issue, told_audience, recipient, true, 1, nextval('design_news_opening_marks'))
+      on conflict (issue, audience, agent) do update set opening_owed = true, opening_seq = told.opening_seq + 1,
+        opening_mark = excluded.opening_mark;
   else
-    update design_news_told set opening_owed = false, opening_seq = opening_seq + 1
+    update design_news_told set opening_owed = false, opening_seq = opening_seq + 1,
+      opening_mark = nextval('design_news_opening_marks')
       where issue = told_issue and audience = told_audience and agent = recipient;
   end if;
 end
 $$;
 
 -- design_news_opening_told is 20261119203047's settlement of the opening a final credit carried, on
--- the record of told_agent (design_news_recipient).
-create function design_news_opening_told(told_issue text, told_audience text, told_agent text, told_seq integer)
-  returns void language sql as $$
-  update design_news_told set opening_owed = false
+-- the record of told_agent (design_news_recipient), stamped with the mark of the rendering the
+-- credit's prompt carried (told_mark). A record that no longer owes that opening is left as it
+-- stands.
+create function design_news_opening_told(told_issue text, told_audience text, told_agent text, told_seq integer,
+  told_mark bigint) returns void language sql as $$
+  update design_news_told set opening_owed = false, opening_mark = told_mark
     where issue = told_issue and audience = told_audience and agent = design_news_recipient(told_issue, told_audience, told_agent)
-      and opening_seq = told_seq
+      and opening_seq = told_seq and opening_owed
 $$;
 
 -- The functions of 20261119203047 the ones above and below replace: the three writes under their
@@ -300,18 +331,18 @@ create function design_news_openings(carried jsonb)
 $$;
 
 -- design_news_standing is each credit that stands, as its copy (carried, in the shape of
--- carried_news) and the confirmation it is bound to (claim_token, confirmed_at): a confirmed
--- delivery's own while its turn has not run, and each copy a fresh agent's record inherited of one
--- while that confirmation stands and its turn has not run. It is the one rule of a standing credit:
--- design_news_told_in counts each on the records its items name, and
--- record.Postgres.BaselineAgentTold copies onto a fresh agent's record each that counts on the
--- record it starts from.
+-- carried_news), the confirmation it is bound to (claim_token, confirmed_at) and the mark of the
+-- rendering its prompt carried (mark): a confirmed delivery's own while its turn has not run, and
+-- each copy a fresh agent's record inherited of one while that confirmation stands and its turn
+-- has not run. It is the one rule of a standing credit: design_news_told_in counts each on the
+-- records its items name, and record.Postgres.BaselineAgentTold copies onto a fresh agent's record
+-- each that counts on the record it starts from.
 create function design_news_standing()
-  returns table (claim_token text, confirmed_at timestamptz, carried jsonb) language sql stable as $$
-  select delivery.claim_token, delivery.confirmed_at, delivery.carried_news from pending_task_deliveries delivery
+  returns table (claim_token text, confirmed_at timestamptz, carried jsonb, mark bigint) language sql stable as $$
+  select delivery.claim_token, delivery.confirmed_at, delivery.carried_news, delivery.carried_mark from pending_task_deliveries delivery
   where delivery.confirmed_at is not null and not delivery.carried_ran and delivery.carried_news is not null
   union all
-  select inherited.claim_token, inherited.confirmed_at, inherited.carried from design_news_inherited inherited
+  select inherited.claim_token, inherited.confirmed_at, inherited.carried, inherited.mark from design_news_inherited inherited
   join pending_task_deliveries delivery on delivery.claim_token = inherited.claim_token
     and delivery.confirmed_at = inherited.confirmed_at
   where not delivery.carried_ran
@@ -320,21 +351,23 @@ $$;
 -- design_news_told_in is 20261119203047's one read of what each audience took, record by record: a
 -- standing credit (design_news_standing) counts on the record its item names
 -- (design_news_recipient), so a confirmed delivery to one agent raises that agent's record and no
--- other, and the opening it carried clears that record's alone. A record a standing credit names
--- while it has no row is read as a row that knows only what the credits give and owes no opening.
+-- other, and the opening it carried clears that record's alone, at the mark of the rendering its
+-- prompt carried, the highest where two clear it. A record a standing credit names while it has no
+-- row is read as a row that knows only what the credits give and owes no opening.
 create function design_news_told_in(tree text)
   returns table (issue text, audience text, agent text, session text, versions jsonb, opening_owed boolean, opening_seq integer,
-    told_at timestamptz)
+    opening_mark bigint, told_at timestamptz)
   language sql stable as $$
   with member as (select owner.key from issues owner where owner.tree = $1),
-  standing as (select carried from design_news_standing()),
+  standing as (select carried, mark from design_news_standing()),
   credit as (
     select credited.issue, credited.audience, design_news_recipient(credited.issue, credited.audience, credited.agent) as agent,
       credited.link
     from standing cross join design_news_credits(standing.carried) credited
     where credited.issue in (select member.key from member)),
   cleared as (
-    select opened.issue, opened.audience, design_news_recipient(opened.issue, opened.audience, opened.agent) as agent, opened.seq
+    select opened.issue, opened.audience, design_news_recipient(opened.issue, opened.audience, opened.agent) as agent, opened.seq,
+      standing.mark
     from standing cross join design_news_openings(standing.carried) opened
     where opened.issue in (select member.key from member)),
   pair as (
@@ -345,11 +378,14 @@ create function design_news_told_in(tree text)
     design_news_known(coalesce(told.versions, '{}'::jsonb), coalesce(told.unreached, '[]'::jsonb)
       || coalesce((select jsonb_agg(credit.link) from credit
         where credit.issue = pair.issue and credit.audience = pair.audience and credit.agent = pair.agent), '[]'::jsonb)),
-    coalesce(told.opening_owed, false) and not exists (select 1 from cleared
-      where cleared.issue = pair.issue and cleared.audience = pair.audience and cleared.agent = pair.agent
-        and cleared.seq = told.opening_seq),
-    coalesce(told.opening_seq, 0), told.told_at
+    coalesce(told.opening_owed, false) and clear.mark is null,
+    coalesce(told.opening_seq, 0),
+    case when coalesce(told.opening_owed, false) and clear.mark is not null then clear.mark else coalesce(told.opening_mark, 0) end,
+    told.told_at
   from pair left join design_news_told told on told.issue = pair.issue and told.audience = pair.audience and told.agent = pair.agent
+  left join lateral (select max(cleared.mark) as mark from cleared
+    where cleared.issue = pair.issue and cleared.audience = pair.audience and cleared.agent = pair.agent
+      and cleared.seq = told.opening_seq) clear on true
   order by pair.issue, pair.audience, pair.agent
 $$;
 

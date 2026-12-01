@@ -65,6 +65,14 @@ type DesignTold struct {
 	// owed opening is named by it, and a delivery carries the number it rendered the opening under
 	// (DeliveryOpening.Seq), so its credit tells that opening and no later one.
 	Opening int
+	// OpeningMark orders the last write of the row's opening among every such write, as every reader
+	// reads the row (TreeTold): the number the last settlement of the gate's opening on it drew
+	// (Postgres.SettleOpening, CloseOpenings), or, where a credit cleared the opening it carried, the
+	// number of the rendering of the news that credit's prompt carried, from when the credit stands
+	// until a take-back ends it, and for good once it is final. A fresh agent's record holds the mark
+	// of the record it was copied from (Postgres.BaselineAgentTold). It is 0 where no write has set
+	// the opening, and on every row the release before wrote.
+	OpeningMark int64
 	// ToldAt is when a write of its versions last touched the row: the baseline or the fill that
 	// wrote it, or the last raise, which sets it whether or not a version rose. A fill of a row
 	// already there keeps it. It is zero for a row that only the owed opening wrote.
@@ -220,18 +228,15 @@ type BlockChange struct {
 
 // NewsFacts is what one tree's owed news is read from (OwedNews): the deployment's steps (Steps,
 // as `gates.design` names them), the tree root's gate rows by step (Gates), every member of the
-// tree with the root among them (Members), the tree's told rows (Told), the members whose pull
-// request has merged (Merged), which the caller reads from each pull request's own state
-// (PullRequestMerged) whatever phase the member stands in, and, by key, the agent of the step that
-// started last in its generation of each member that runs no step (LastRun, Store.LastStepAgents),
-// none for a member no step of whose generation started.
+// tree with the root among them (Members), the tree's told rows (Told), and the members whose
+// pull request has merged (Merged), which the caller reads from each pull request's own state
+// (PullRequestMerged) whatever phase the member stands in.
 type NewsFacts struct {
 	Steps   []DesignStep
 	Gates   map[DesignStep]DesignGate
 	Members []Issue
 	Told    []DesignTold
 	Merged  map[string]bool
-	LastRun map[string]claim.Agent
 }
 
 // TreeNews is what one tree owes of its approved design: one entry for each agent of a member owed
@@ -439,7 +444,7 @@ func OwedNews(facts NewsFacts) TreeNews {
 	for _, member := range facts.Members {
 		var reason UntoldReason
 		owed := false
-		for _, weighed := range newsRecords(facts.Told, member, facts.LastRun[member.Key]) {
+		for _, weighed := range newsRecords(facts.Told, member) {
 			told := weighed.told
 			untaken := owedItems(steps, facts.Gates, told)
 			// DeleteFunc rewrites untaken's elements in place, so how many there were is read first.
@@ -484,11 +489,12 @@ type newsRecord struct {
 // each of member's running steps (Issue.Running, RunningStep.Agent), each agent once, in task id
 // order, a held step's and an architect's step's among them, so a member held or in accepting is
 // named by the record of the agent of the step it holds; and, for a member that runs no step, every
-// holder record of the issue folded into one (foldedTold) with last, the agent of its step that
-// started last, under the issue's own record's agent (""), which says why it is owed nothing
-// (untold). No agent of such a member holds a step, so no one record of them stands for the
-// member: each credit raised the record of the agent it went to.
-func newsRecords(told []DesignTold, member Issue, last claim.Agent) []newsRecord {
+// holder record of the issue folded into one (foldedTold), under the issue's own record's agent
+// (""), which says why it is owed nothing (untold). Each credit raised the record of the agent it
+// went to, and each write of the opening reached the record of the agent it was written for, so
+// the issue took the highest version any of its records took, and owes the opening as the record
+// whose opening was written last owes it.
+func newsRecords(told []DesignTold, member Issue) []newsRecord {
 	var records []newsRecord
 	for _, step := range member.Running {
 		if !slices.ContainsFunc(records, func(weighed newsRecord) bool { return weighed.agent == step.Agent }) {
@@ -496,19 +502,21 @@ func newsRecords(told []DesignTold, member Issue, last claim.Agent) []newsRecord
 		}
 	}
 	if len(records) == 0 {
-		return []newsRecord{{told: foldedTold(told, member.Key, last)}}
+		return []newsRecord{{told: foldedTold(told, member.Key)}}
 	}
 	return records
 }
 
 // foldedTold is every holder record of issue among told folded into one: each step at the highest
-// version any of them took, and a step none of them knows unknown; and the opening as the record of
-// last, the agent of the issue's step that started last, stands (ToldRow: the issue's own record
-// where last is "", no step having started, or where last has no record of its own), since an
-// opening settles only the records of the agents of open steps. An issue with no holder record
-// folds to the zero row, which knows no version and owes no opening.
-func foldedTold(told []DesignTold, issue string, last claim.Agent) DesignTold {
+// version any of them took, and a step none of them knows unknown; and the opening of the record
+// whose opening was written last (DesignTold.OpeningMark), since an opening settles only the
+// records of the agents of open steps. Records that share the highest mark hold one opening, a
+// fresh agent's copy of the record it starts from, one close of every record, or the rows of the
+// release before at 0; where they differ, the opening is owed if any of them owes it. An issue with
+// no holder record folds to the zero row, which knows no version and owes no opening.
+func foldedTold(told []DesignTold, issue string) DesignTold {
 	folded := DesignTold{Issue: issue, Audience: AudienceHolder}
+	marked := false
 	for _, row := range told {
 		if row.Issue != issue || row.Audience != AudienceHolder {
 			continue
@@ -522,8 +530,13 @@ func foldedTold(told []DesignTold, issue string, last claim.Agent) DesignTold {
 			}
 			folded.Versions[step] = version
 		}
+		switch {
+		case !marked || row.OpeningMark > folded.OpeningMark:
+			marked, folded.OpeningMark, folded.OpeningOwed = true, row.OpeningMark, row.OpeningOwed
+		case row.OpeningMark == folded.OpeningMark:
+			folded.OpeningOwed = folded.OpeningOwed || row.OpeningOwed
+		}
 	}
-	folded.OpeningOwed = ToldRow(told, issue, AudienceHolder, last).OpeningOwed
 	return folded
 }
 

@@ -265,31 +265,16 @@ func StoppedColumn(key, generation string) string {
 // stepsColumn is the read RunningColumn and StoppedColumn make, of the tasks the SQL condition
 // which names, over their alias t.
 func stepsColumn(key, generation, which string) string {
-	return `case when ` + PlannedSQL(key, generation) + ` then ` +
+	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((select json_agg(json_build_object('task', t.task, 'kind', t.running_kind, ` +
 		`'position', t.position, 'role', coalesce(a.role, ''), 'key', coalesce(a.agent_key, ''), 'agent', coalesce(a.agent, ''), ` +
 		`'at', coalesce(a.position, 0)) order by t.task) ` +
-		`from plan_tasks t left join lateral (` + PlaceStepSQL("t.issue", "t.generation", "t.task", "t.running_kind", "t.position") + `) a on true ` +
+		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +
+		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
+		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind = 'retro' and s.type = 'implementation') ` +
+		`order by s.position desc limit 1) a on true ` +
 		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which + ` ` +
 		`and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)), '[]') end`
-}
-
-// PlannedSQL is whether the run of the issue key at generation has plan rows (issue_plans holds
-// one at that generation): an SQL condition over the SQL of the two.
-func PlannedSQL(key, generation string) string {
-	return `exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `)`
-}
-
-// PlaceStepSQL is the plan step whose agent works a place of a task, as RunningRow reads it: an SQL
-// query over the SQL of the issue, the generation, the task, the kind of the place ('step',
-// 'retro' or 'merge') and its position, answering the step's role, agent_key, agent and position:
-// the step at the position for a step, and for a retro the task's last step of the type
-// implementation, which runs it. It answers no row for a merge, or where no step works the place.
-func PlaceStepSQL(key, generation, task, kind, position string) string {
-	return `select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +
-		`where s.issue = ` + key + ` and s.generation = ` + generation + ` and s.task = ` + task + ` ` +
-		`and (` + kind + ` = 'step' and s.position = ` + position + ` or ` + kind + ` = 'retro' and s.type = 'implementation') ` +
-		`order by s.position desc limit 1`
 }
 
 // DecodeRunning reads what RunningColumn and StoppedColumn answer: planned is false for NULL, a

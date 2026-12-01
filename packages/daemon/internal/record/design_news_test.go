@@ -317,20 +317,27 @@ func TestOwedNewsOwesEachAgentWhatItHasNotTaken(t *testing.T) {
 }
 
 // A member that runs no step is weighed on every record of its agents, folded into one: each
-// step's highest version any of them took, and the opening as the record of the agent whose step
-// started last stands (NewsFacts.LastRun). A merged child whose accepting start wrote the issue's
-// own record at spec 3, and whose implementer took spec 4 in its retro, owes nothing of spec 4, so
-// the criteria the root approves then leave it not concerned, not merged. A done root whose own
-// record took spec 5 and whose implementer took criteria 2 took both. A done child whose merger's
-// record took the opening its implementer's still owes took the opening. A child waiting on a
-// person, whose implementer's record owes the opening and whose planner's never did, owes it: no
-// opening settles a record of an agent whose step has ended. A done child none of whose records
+// step's highest version any of them took, and the opening of the record whose opening was written
+// last (DesignTold.OpeningMark). A merged child whose accepting start wrote the issue's own record
+// at spec 3, and whose implementer took spec 4 in its retro, owes nothing of spec 4, so the
+// criteria the root approves then leave it not concerned, not merged. A done root whose own record
+// took spec 5 and whose implementer took criteria 2 took both. A done child whose merger's record
+// took the opening after its implementer's was settled owed took the opening. A child waiting on a
+// person, whose implementer's record was settled owed after its planner's was settled not owed,
+// owes it. A child whose tester's record was settled owed at a reopening, and whose implementer
+// came back on its own record, not owed since the close before it, owes the opening while it waits
+// on a person, and so does a child whose merge GitHub made, which started no merger: no record of
+// the merge was written, and the tester's is the last written. A done child none of whose records
 // took spec 5 is still owed it, and names its phase.
 func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.T) {
 	child := "LEGION-101"
 	took := func(issue string, agent claim.Agent, versions map[DesignStep]int) DesignTold {
 		told := holderTook(issue, versions)
 		told.Agent = agent
+		return told
+	}
+	written := func(told DesignTold, mark int64) DesignTold {
+		told.OpeningMark = mark
 		return told
 	}
 	steps := []DesignStep{DesignStepSpec, DesignStepCriteria}
@@ -361,18 +368,34 @@ func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.
 		{
 			name: "a done child whose merger's record took the opening its implementer's still owes",
 			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 5, 5), newsGate(DesignStepCriteria, 2, 2)),
-				Members: []Issue{doneChild}, LastRun: map[string]claim.Agent{child: "merger"},
-				Told: []DesignTold{architect, owingTheOpening(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2})),
-					took(child, "merger", map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2})}},
+				Members: []Issue{doneChild},
+				Told: []DesignTold{architect, written(owingTheOpening(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2})), 1),
+					written(took(child, "merger", map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2}), 2)}},
 			want: TreeNews{Untold: map[string]UntoldReason{child: UntoldTaken}},
 		},
 		{
 			name: "a child waiting on a person whose implementer's record owes the opening its planner's never owed",
 			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 2, 2), newsGate(DesignStepCriteria, 2, 2)),
-				Members: []Issue{newsMember(child, phase.AwaitingPerson)}, LastRun: map[string]claim.Agent{child: "implementer"},
-				Told: []DesignTold{architect, took(child, "planner", map[DesignStep]int{DesignStepSpec: 1, DesignStepCriteria: 2}),
-					owingTheOpening(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 2}))}},
+				Members: []Issue{newsMember(child, phase.AwaitingPerson)},
+				Told: []DesignTold{architect, written(took(child, "planner", map[DesignStep]int{DesignStepSpec: 1, DesignStepCriteria: 2}), 1),
+					written(owingTheOpening(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 2})), 2)}},
 			want: TreeNews{Untold: map[string]UntoldReason{child: UntoldAwaitingPerson}},
+		},
+		{
+			name: "an agent that comes back on its own record after a settlement by another agent",
+			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 2, 2), newsGate(DesignStepCriteria, 2, 2)),
+				Members: []Issue{newsMember(child, phase.AwaitingPerson)},
+				Told: []DesignTold{architect, written(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 1, DesignStepCriteria: 2}), 1),
+					written(owingTheOpening(took(child, "tester", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 2})), 2)}},
+			want: TreeNews{Untold: map[string]UntoldReason{child: UntoldAwaitingPerson}},
+		},
+		{
+			name: "a merge that GitHub already made",
+			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 2, 2), newsGate(DesignStepCriteria, 2, 2)),
+				Members: []Issue{doneChild}, Merged: map[string]bool{child: true},
+				Told: []DesignTold{architect, written(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 1, DesignStepCriteria: 2}), 1),
+					written(owingTheOpening(took(child, "tester", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 2})), 2)}},
+			want: TreeNews{Untold: map[string]UntoldReason{child: UntoldMerged}},
 		},
 		{
 			name: "a done child none of whose records took the approved spec",

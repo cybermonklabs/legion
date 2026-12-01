@@ -625,3 +625,170 @@ func TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent(t *testing.T) {
 	want("after both turns' results", "p", 5, 5)
 	want("after both turns' results", "q", 4, 4)
 }
+
+// The mark of a record's opening (record.DesignTold.OpeningMark), as every reader reads the record
+// (record.TreeNewsFacts, through the SQL function design_news_told_in), orders the last write of
+// its opening among every such write. A record an entry writes from the gate holds 0. Each
+// settlement of the opening, owed or not, marks the record above the mark before, and so does a
+// close; a raise and a fill leave the mark as it stands. A fresh agent's record holds the mark of
+// the record it starts from. A standing credit that clears the opening it carried marks the record
+// at the rendering its prompt carried, not at its confirmation: a prompt for the reviewer rendered
+// before the tester's record is settled owed, and confirmed after, leaves the member owed, as the
+// one row of the release before would, and a prompt rendered after that settlement leaves it owing
+// nothing. A take-back gives the record its own mark back, and the credit made final keeps the
+// mark it had.
+func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
+	t.Parallel()
+	r := newToldRig(t)
+	records := record.NewStore()
+	const reviewer, tester claim.Agent = "reviewer", "tester"
+	write := func(what string, fn func(ctx context.Context, tx pgx.Tx) error) {
+		t.Helper()
+		if err := Transact(r.ctx, r.store.Pool(), fn); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	facts := func() record.NewsFacts {
+		t.Helper()
+		var facts record.NewsFacts
+		write("read the tree's news facts", func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			facts, err = record.TreeNewsFacts(ctx, records, tx, nil, toldRoot)
+			return err
+		})
+		return facts
+	}
+	read := func(agent claim.Agent) record.DesignTold {
+		t.Helper()
+		told := facts().Told
+		for _, row := range told {
+			if row.Issue == toldChild && row.Audience == record.AudienceHolder && row.Agent == agent {
+				return row
+			}
+		}
+		t.Fatalf("the told rows of %s hold no record of %s: %+v", toldChild, agent, told)
+		return record.DesignTold{}
+	}
+	// The child stands at admitted and runs no step, so it is weighed on its records folded into one,
+	// under a gate open at the spec every record took: owed the opening, it is named admitted, and
+	// owed nothing, taken.
+	untold := func() record.UntoldReason {
+		t.Helper()
+		return record.OwedNews(facts()).Untold[toldChild]
+	}
+	deliver := func(what string, d supervise.Delivery) {
+		t.Helper()
+		if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, d); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	settle := func(agent claim.Agent, owed bool) {
+		t.Helper()
+		write("settle the opening", func(ctx context.Context, tx pgx.Tx) error {
+			return records.SettleOpening(ctx, tx, toldChild, record.AudienceHolder, agent, owed)
+		})
+	}
+	task := func(id, text string) supervise.Delivery {
+		t.Helper()
+		news, err := json.Marshal(record.DeliveryNews{Task: text, Openings: []record.DeliveryOpening{{Issue: toldChild,
+			Audience: record.AudienceHolder, Agent: reviewer, Seq: read(reviewer).Opening, Generation: 1, TreeGeneration: 1}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return supervise.Delivery{ID: id, Task: text + "\n\nThe design gate opened.", Phase: phase.Reviewing, Generation: 1,
+			QueuedAt: r.at, News: news, Carried: news}
+	}
+
+	write("open the root's gate at spec 3", func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutGate(ctx, tx, record.DesignGate{Issue: toldRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-spec",
+			LatestVersion: 3, ApprovedVersion: new(3)})
+	})
+	write("enter the reviewer from the gate", func(ctx context.Context, tx pgx.Tx) error {
+		return records.BaselineAgentTold(ctx, tx, toldChild, record.ToldAgent{Name: reviewer}, toldRoot, r.at)
+	})
+	if got := read(reviewer); got.OpeningMark != 0 {
+		t.Fatalf("the record an entry wrote from the gate is marked %d, want 0", got.OpeningMark)
+	}
+	var last int64
+	for i, owed := range []bool{true, false, true} {
+		settle(reviewer, owed)
+		got := read(reviewer)
+		if got.OpeningMark <= last || got.OpeningOwed != owed {
+			t.Fatalf("settlement %d, owed %t, left the reviewer's record owing %t at mark %d, want a mark above %d",
+				i+1, owed, got.OpeningOwed, got.OpeningMark, last)
+		}
+		last = got.OpeningMark
+	}
+	write("raise and fill the reviewer's record", func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.RaiseTold(ctx, tx, toldChild, record.AudienceHolder, reviewer,
+			[]record.NewsItem{{Step: record.DesignStepSpec, ArtifactID: "artifact-spec", To: 3}}, r.at); err != nil {
+			return err
+		}
+		return records.FillTold(ctx, tx, toldChild, record.AudienceHolder, reviewer, map[record.DesignStep]int{record.DesignStepCriteria: 1}, r.at)
+	})
+	if got := read(reviewer); got.OpeningMark != last {
+		t.Fatalf("a raise and a fill moved the reviewer's mark to %d, want %d", got.OpeningMark, last)
+	}
+	write("enter the tester after the reviewer", func(ctx context.Context, tx pgx.Tx) error {
+		return records.BaselineAgentTold(ctx, tx, toldChild, record.ToldAgent{Name: tester,
+			BeforeOf: func() (claim.Agent, error) { return reviewer, nil }}, toldRoot, r.at)
+	})
+	if got := read(tester); got.OpeningMark != last || !got.OpeningOwed {
+		t.Fatalf("the tester's record copied from the reviewer's owes %t at mark %d, want the opening owed at the reviewer's mark %d",
+			got.OpeningOwed, got.OpeningMark, last)
+	}
+
+	// The reviewer's prompt is rendered, then the tester's record is settled owed, then the
+	// reviewer's turn confirms the prompt.
+	before := task("outbox:9", "Review the change.")
+	deliver("queue the task rendered before the tester's settlement", before)
+	settle(tester, true)
+	settled := read(tester).OpeningMark
+	confirmed := before
+	confirmed.ConfirmedAt = r.at.Add(time.Minute)
+	deliver("confirm the task", confirmed)
+	if got := read(reviewer); got.OpeningOwed || got.OpeningMark <= last || got.OpeningMark >= settled {
+		t.Fatalf("the reviewer's record under the standing credit owes %t at mark %d, want the opening taken at a mark above %d and below the tester's %d",
+			got.OpeningOwed, got.OpeningMark, last, settled)
+	}
+	if got := untold(); got != record.UntoldAdmitted {
+		t.Fatalf("the child under a credit of a prompt rendered before the tester's settlement reads %q, want %q: owed the opening",
+			got, record.UntoldAdmitted)
+	}
+	retaken := before
+	retaken.ID = "outbox:9-1"
+	deliver("take the confirmation back", retaken)
+	if got := read(reviewer); !got.OpeningOwed || got.OpeningMark != last {
+		t.Fatalf("the reviewer's record after the take-back owes %t at mark %d, want the opening owed at its own mark %d",
+			got.OpeningOwed, got.OpeningMark, last)
+	}
+
+	after := task("outbox:10", "Review the change again.")
+	deliver("queue the task rendered after the tester's settlement", after)
+	reconfirmed := after
+	reconfirmed.ConfirmedAt = r.at.Add(2 * time.Minute)
+	deliver("confirm the task rendered after", reconfirmed)
+	standing := read(reviewer)
+	if standing.OpeningOwed || standing.OpeningMark <= settled {
+		t.Fatalf("the reviewer's record under the credit of a prompt rendered after the tester's settlement owes %t at mark %d, want the opening taken at a mark above %d",
+			standing.OpeningOwed, standing.OpeningMark, settled)
+	}
+	if got := untold(); got != record.UntoldTaken {
+		t.Fatalf("the child under a credit of a prompt rendered after the tester's settlement reads %q, want %q", got, record.UntoldTaken)
+	}
+	final := reconfirmed
+	final.Ran = true
+	deliver("make the credit final", final)
+	if got := read(reviewer); got.OpeningOwed || got.OpeningMark != standing.OpeningMark {
+		t.Fatalf("the reviewer's record after the credit was made final owes %t at mark %d, want the opening taken at the credit's mark %d",
+			got.OpeningOwed, got.OpeningMark, standing.OpeningMark)
+	}
+
+	write("close the gate", func(ctx context.Context, tx pgx.Tx) error { return records.CloseOpenings(ctx, tx, toldRoot) })
+	for _, agent := range []claim.Agent{reviewer, tester} {
+		if got := read(agent); got.OpeningOwed || got.OpeningMark <= standing.OpeningMark {
+			t.Fatalf("the %s's record after the close owes %t at mark %d, want no opening owed at a mark above %d",
+				agent, got.OpeningOwed, got.OpeningMark, standing.OpeningMark)
+		}
+	}
+}

@@ -61,27 +61,27 @@ import (
 
 // settleDesignNews folds a delivery's final credit into the told rows: on a write of a confirmed
 // delivery whose turn's result said the turn ran (supervise.Delivery.Ran), what its copy carried
-// (carried, the write's own) is folded (foldDesignNews), and so is each copy of that credit a fresh
-// agent's record inherited, bound to the same confirmation (foldInheritedNews). Every other write
-// folds nothing, since a standing credit is the delivery's own row and is read from it
-// (design_news_told_in), and an inherited copy is read beside it while the confirmation it is bound
-// to stands. Folding the same copy again changes nothing, so a final delivery written again — the
-// repair of a write that failed, or any later write of it before its retirement — needs no reading
-// of the row it replaces.
-func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, carried []byte) error {
+// (carried, the write's own, whose rendering holds mark, deliveryMarks) is folded
+// (foldDesignNews), and so is each copy of that credit a fresh agent's record inherited, bound to
+// the same confirmation (foldInheritedNews). Every other write folds nothing, since a standing
+// credit is the delivery's own row and is read from it (design_news_told_in), and an inherited copy
+// is read beside it while the confirmation it is bound to stands. Folding the same copy again
+// changes nothing, so a final delivery written again — the repair of a write that failed, or any
+// later write of it before its retirement — needs no reading of the row it replaces.
+func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, carried []byte, mark int64) error {
 	if d.ConfirmedAt.IsZero() || !d.Ran || len(carried) == 0 {
 		return nil
 	}
-	if err := foldDesignNews(ctx, tx, token, d.ID, carried, d.ConfirmedAt); err != nil {
+	if err := foldDesignNews(ctx, tx, token, d.ID, carried, d.ConfirmedAt, mark); err != nil {
 		return err
 	}
 	return foldInheritedNews(ctx, tx, token, d)
 }
 
 // foldInheritedNews folds each copy a fresh agent's record inherited of the credit of d, a delivery
-// on token whose turn ran, into that record, as foldDesignNews folds the credit itself, and deletes
-// the copies: the credit is final on both records. A copy's record names no session by it, since the
-// turn was another agent's.
+// on token whose turn ran, into that record, as foldDesignNews folds the credit itself, each
+// opening at the mark the copy holds, and deletes the copies: the credit is final on both records.
+// A copy's record names no session by it, since the turn was another agent's.
 func foldInheritedNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery) error {
 	if _, err := tx.Exec(ctx, `select design_news_folded(credit.issue, credit.audience, credit.agent, '', jsonb_agg(credit.link),
 			$2::timestamptz)
@@ -90,7 +90,7 @@ func foldInheritedNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supe
 		group by credit.issue, credit.audience, credit.agent`, string(token), d.ConfirmedAt); err != nil {
 		return fmt.Errorf("fold what the records that inherited the delivery %s on %s took of the approved design: %w", d.ID, token, err)
 	}
-	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.agent, opened.seq)
+	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.agent, opened.seq, inherited.mark)
 		from design_news_inherited inherited cross join design_news_openings(inherited.carried) opened
 		where inherited.claim_token = $1 and inherited.confirmed_at = $2::timestamptz`, string(token), d.ConfirmedAt); err != nil {
 		return fmt.Errorf("clear the opening the records that inherited the delivery %s on %s took: %w", d.ID, token, err)
@@ -106,22 +106,45 @@ func foldInheritedNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supe
 // it spoke to (design_news_credits), each counted from its item's From on that agent's record
 // (design_news_folded, which writes the record where there is none and names the session token's
 // claim records on a record written before its agent's session was known), and each opening it
-// said opened (design_news_openings) as owed no longer where that agent's record still holds that
-// same opening (its Seq, design_news_opening_told). An opening it said closed clears nothing, an
-// item or an opening of a run the record no longer holds (design_news_current) folds nothing, and a
-// copy that carried no news folds nothing.
-func foldDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, carried []byte, at time.Time) error {
+// said opened (design_news_openings) as owed no longer where that agent's record still owes that
+// same opening (its Seq, design_news_opening_told), at mark, the mark of the rendering carried
+// copies, which the standing credit held. An opening it said closed clears nothing, an item or an
+// opening of a run the record no longer holds (design_news_current) folds nothing, and a copy that
+// carried no news folds nothing.
+func foldDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, carried []byte, at time.Time, mark int64) error {
 	if _, err := tx.Exec(ctx, `select design_news_folded(credit.issue, credit.audience, credit.agent,
 			coalesce((select held.session from claims held where held.token = $3), ''), jsonb_agg(credit.link), $2::timestamptz)
 		from design_news_credits($1::jsonb) credit
 		group by credit.issue, credit.audience, credit.agent`, carried, at, string(token)); err != nil {
 		return fmt.Errorf("fold what the delivery %s on %s told of the approved design: %w", delivery, token, err)
 	}
-	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.agent, opened.seq)
-		from design_news_openings($1::jsonb) opened`, carried); err != nil {
+	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.agent, opened.seq, $2::bigint)
+		from design_news_openings($1::jsonb) opened`, carried, mark); err != nil {
 		return fmt.Errorf("clear the opening the delivery %s on %s carried: %w", delivery, token, err)
 	}
 	return nil
+}
+
+// deliveryMarks is the mark of each rendering of the design news a write of a delivery on token
+// holds, in the order every write of an opening draws from (design_news_opening_marks): for its
+// news, the mark the stored row holds for the same news, else the next one, so each new rendering
+// takes a mark as it is written and a write of the same news keeps it; for the copy its prompt
+// carried, the mark of the rendering it copies: the stored copy's where it is the same copy, else
+// this write's news' or the stored news', and the next mark only for a copy of a rendering the row
+// holds neither of. News or a copy that is none holds 0.
+func deliveryMarks(ctx context.Context, tx pgx.Tx, token claim.Token, news, carried []byte) (newsMark, carriedMark int64, err error) {
+	err = tx.QueryRow(ctx, `select rendered.mark, case when $3::jsonb is null then 0
+			when stored.carried_news = $3::jsonb then stored.carried_mark
+			when $3::jsonb = $2::jsonb then rendered.mark
+			when stored.design_news = $3::jsonb then stored.news_mark
+			else nextval('design_news_opening_marks') end
+		from (select 1) one
+		left join pending_task_deliveries stored on stored.claim_token = $1
+		cross join lateral (select case when $2::jsonb is null then 0
+			when stored.design_news = $2::jsonb then stored.news_mark
+			else nextval('design_news_opening_marks') end as mark) rendered`,
+		string(token), news, carried).Scan(&newsMark, &carriedMark)
+	return newsMark, carriedMark, err
 }
 
 // designNews is a delivery's news as the column holds it and as the delivery carries it: a task
