@@ -3,7 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 
 import type { Artifact, Version } from "../../api/types";
 import { SearchBox } from "../../components/SearchBox";
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   focusVisibleRing,
