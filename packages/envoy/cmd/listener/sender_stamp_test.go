@@ -379,14 +379,16 @@ func (kv observedStalledSessionRead) Get(key string) (nats.KeyValueEntry, error)
 }
 
 // stallObservedSessionRead replaces only the legacy Get on a session registry whose watcher
-// has ended. The deadline that the listener passes to its read-through must end that read.
+// has ended, and stalls every read through it (stalledReadKV.stalls). The deadline that the
+// listener passes to its read-through must end that read.
 func stallObservedSessionRead(t *testing.T, sessions *session.SessionRegistry) <-chan string {
 	t.Helper()
 	started := make(chan string, 1)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
+	stallsEvery := func(stalledRead) bool { return true }
 	swapSessionBucket(t, sessions, func(kv nats.KeyValue) nats.KeyValue {
-		return observedStalledSessionRead{stalledReadKV{KeyValue: kv, released: release}, started}
+		return observedStalledSessionRead{stalledReadKV{KeyValue: kv, stalls: stallsEvery, began: &testwait.Stream[stalledRead]{}, released: release}, started}
 	})
 	return started
 }

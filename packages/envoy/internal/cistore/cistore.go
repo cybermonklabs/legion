@@ -438,9 +438,11 @@ type Store struct {
 	// ClaimedAt (ClaimSettlement, refreshClaim) among them, so a test drives the summary loop,
 	// which is passed the same clock's time, through the verify timeouts and backoffs without
 	// waiting them out. What nats.go waits for itself (the JetStream MaxWait) is not on it, nor
-	// is the bound of each verify request's read or write (verify.go, ClaimStillHeld), a
-	// context.WithTimeout of RecordWait on the real clock, nor the expiry of the cache's rows
-	// (expired, keepExpiry), which follows the wall clock the server expires records by.
+	// is the bound of each verify request's read or write (verify.go, ClaimStillHeld), of each
+	// read request's list or write (read_requests.go: ReadRequests, askOwedReads) or of
+	// storedAt's read, each a context.WithTimeout of RecordWait on the real clock, nor the expiry
+	// of the cache's rows (expired, keepExpiry), which follows the wall clock the server expires
+	// records by.
 	clock clock.Clock
 	// verify says the summary loop asks Dispatch's CI reconcile for a GitHub read of a head
 	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
