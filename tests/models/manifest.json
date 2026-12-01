@@ -887,6 +887,212 @@
           "use": "go-test-data"
         }
       ]
+    },
+    {
+      "id": "stall-notice-envoy",
+      "protocol": "Envoy reads GitHub merge state and delivers confirmed conflicts once per head to each subscribed session.",
+      "owner": "INFRA-6565",
+      "kind": "quint",
+      "dir": "tests/models/stall-notice-envoy",
+      "code": [
+        "packages/envoy/internal/mergestate",
+        "packages/envoy/internal/webhook/github.go",
+        "packages/envoy/internal/dispatch/githubapp/client.go",
+        "packages/envoy/cmd/listener/merge_state.go",
+        "packages/envoy/cmd/dispatch/merge_state.go"
+      ],
+      "quint": {
+        "main": "stall_notice_envoy.qnt",
+        "module": "stall_notice_envoy",
+        "tests": [
+          "stall_notice_envoy_test.qnt",
+          "review_regressions_test.qnt",
+          "publication_transition_test.qnt",
+          "interest_timing_test.qnt",
+          "closed_interest_test.qnt",
+          "repository_identity_test.qnt",
+          "namespace_test.qnt",
+          "claim_clock_test.qnt"
+        ]
+      },
+      "properties": [
+        { "name": "onceWithinDuplicateWindow", "kind": "hold" },
+        { "name": "toldOnlyConfirmed", "kind": "hold" },
+        { "name": "toldInTime", "kind": "hold" },
+        { "name": "owedOnlySubscribed", "kind": "hold" },
+        { "name": "readsOnEachPush", "kind": "hold" },
+        { "name": "noTriggerLost", "kind": "hold" },
+        { "name": "told", "kind": "hold", "temporal": true },
+        { "name": "toldCurrent", "kind": "hold", "temporal": true },
+        { "name": "toldBeforeTheChange", "kind": "violate", "temporal": true },
+        { "name": "toldDespiteALostEvent", "kind": "violate", "temporal": true },
+        { "name": "toldWithoutEvents", "kind": "violate", "temporal": true },
+        { "name": "toldWithoutGitHub", "kind": "violate", "temporal": true },
+        { "name": "toldWithoutReads", "kind": "violate", "temporal": true },
+        { "name": "toldWithoutTicks", "kind": "violate", "temporal": true },
+        { "name": "toldWithoutPublish", "kind": "violate", "temporal": true },
+        { "name": "toldWithoutSessions", "kind": "violate", "temporal": true },
+        { "name": "toldOnce", "kind": "witness" },
+        { "name": "toldTwoHeads", "kind": "witness" },
+        { "name": "oneEventAcrossBasePushes", "kind": "witness" },
+        { "name": "toldAfterABasePush", "kind": "witness" },
+        { "name": "unknownThenConfirmed", "kind": "witness" },
+        { "name": "foundByScan", "kind": "witness" },
+        { "name": "republishDeduped", "kind": "witness" },
+        { "name": "toldAfterOffline", "kind": "witness" },
+        { "name": "staleAnswerKeptOwed", "kind": "witness" },
+        { "name": "lateSubscriberTold", "kind": "witness" },
+        { "name": "canonicalRepositoryIdentity", "kind": "hold" },
+        { "name": "freshChunkClaims", "kind": "hold" },
+        { "name": "subscriberLeaseLive", "kind": "hold" },
+        { "name": "knownTriggersBlockStaleCopies", "kind": "hold" },
+        { "name": "onceForEachHead", "kind": "violate" },
+        { "name": "toldWithoutScanDeadline", "kind": "violate", "temporal": true },
+        { "name": "toldWithoutLateCopies", "kind": "violate", "temporal": true },
+        { "name": "toldWithoutRetention", "kind": "violate", "temporal": true },
+        { "name": "envoyAgreesWithTheModel", "kind": "hold", "go_test": "replay" },
+        {
+          "name": "canonicalDiscoveryAgreesWithTheModel",
+          "kind": "hold",
+          "go_test": "canonical-replay"
+        },
+        { "name": "claimClockAgreesWithTheModel", "kind": "hold", "go_test": "claim-clock-replay" }
+      ],
+      "go_tests": [
+        {
+          "name": "replay",
+          "module": "packages/envoy",
+          "package": "./internal/mergestate",
+          "run": "^TestMergeStateAgreesWithTheModel$"
+        },
+        {
+          "name": "canonical-replay",
+          "module": "packages/envoy",
+          "package": "./cmd/dispatch",
+          "run": "^TestMergeStateCanonicalDiscoveryAgreesWithTheModel$"
+        },
+        {
+          "name": "claim-clock-replay",
+          "module": "packages/envoy",
+          "package": "./internal/mergestate",
+          "run": "^TestMergeStateClaimClockAgreesWithTheModel$"
+        }
+      ],
+      "faults": [
+        {
+          "name": "event-on-every-base-push",
+          "patch": "tests/models/stall-notice-envoy/faults/event-on-every-base-push.patch",
+          "violates": "onceWithinDuplicateWindow"
+        },
+        {
+          "name": "event-on-first-read",
+          "patch": "tests/models/stall-notice-envoy/faults/event-on-first-read.patch",
+          "violates": "toldOnlyConfirmed"
+        },
+        {
+          "name": "mergeable-keeps-first-read",
+          "patch": "tests/models/stall-notice-envoy/faults/mergeable-keeps-first-read.patch",
+          "violates": "toldOnlyConfirmed"
+        },
+        {
+          "name": "no-copy-to-a-late-subscriber",
+          "patch": "tests/models/stall-notice-envoy/faults/no-copy-to-a-late-subscriber.patch",
+          "violates": "lateSubscriberTold"
+        },
+        {
+          "name": "no-event-on-conflict",
+          "patch": "tests/models/stall-notice-envoy/faults/no-event-on-conflict.patch",
+          "violates": "toldInTime"
+        },
+        {
+          "name": "no-read-on-base-push",
+          "patch": "tests/models/stall-notice-envoy/faults/no-read-on-base-push.patch",
+          "violates": "readsOnEachPush"
+        },
+        {
+          "name": "publish-without-dedupe",
+          "patch": "tests/models/stall-notice-envoy/faults/publish-without-dedupe.patch",
+          "violates": "onceWithinDuplicateWindow"
+        },
+        {
+          "name": "read-without-subscriber",
+          "patch": "tests/models/stall-notice-envoy/faults/read-without-subscriber.patch",
+          "violates": "owedOnlySubscribed"
+        },
+        {
+          "name": "stale-answer-clears-owed",
+          "patch": "tests/models/stall-notice-envoy/faults/stale-answer-clears-owed.patch",
+          "violates": "noTriggerLost"
+        },
+        {
+          "name": "guess-canonical-repository",
+          "patch": "tests/models/stall-notice-envoy/faults/guess-canonical-repository.patch",
+          "violates": "canonicalRepositoryIdentity"
+        },
+        {
+          "name": "claim-from-pass-clock",
+          "patch": "tests/models/stall-notice-envoy/faults/claim-from-pass-clock.patch",
+          "violates": "freshChunkClaims"
+        },
+        {
+          "name": "delete-open-identity",
+          "patch": "tests/models/stall-notice-envoy/faults/delete-open-identity.patch",
+          "violates": "onceWithinDuplicateWindow"
+        },
+        {
+          "name": "unbounded-scan-delay",
+          "patch": "tests/models/stall-notice-envoy/faults/unbounded-scan-delay.patch",
+          "violates": "subscriberLeaseLive"
+        },
+        {
+          "name": "ignore-inactive-triggers",
+          "patch": "tests/models/stall-notice-envoy/faults/ignore-inactive-triggers.patch",
+          "violates": "knownTriggersBlockStaleCopies"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": {
+            "seed": "0x51a7",
+            "samples": 128,
+            "steps": 64,
+            "main": "stall_notice_envoy_checks.qnt",
+            "module": "stall_notice_envoy_fast"
+          },
+          "exhaustive": {
+            "workers": 2,
+            "heap": "4G",
+            "main": "stall_notice_envoy_checks.qnt",
+            "module": "stall_notice_envoy_fast",
+            "temporal_module": "stall_notice_envoy_fast_liveness",
+            "timeout": "1m",
+            "timeouts": {
+              "transpile": "2m"
+            }
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 200000,
+            "steps": 120,
+            "main": "stall_notice_envoy_checks.qnt",
+            "module": "stall_notice_envoy_sim"
+          },
+          "exhaustive": {
+            "workers": 2,
+            "heap": "12G",
+            "main": "stall_notice_envoy_checks.qnt",
+            "module": "stall_notice_envoy_deep",
+            "timeout": "5m",
+            "timeouts": {
+              "temporal": "15m",
+              "transpile": "1m"
+            }
+          }
+        }
+      },
+      "inputs": []
     }
   ]
 }

@@ -1,0 +1,397 @@
+# Conflict notices for sessions outside Legion
+
+A session that follows a particular pull request receives a notice after two reads of the same
+head report `CONFLICTING`, at least 60 seconds apart, under the delivery and recovery assumptions
+below. A new head has its own notice. A later session receives its own copy while the confirmed
+conflict stands. A monitor that follows every pull request does not cause Envoy to read every
+open pull request.
+
+## Request, read, publish
+
+| Component | Responsibility |
+| --- | --- |
+| GitHub webhook route, `internal/webhook/github.go` | Calls the observer installed by `WithMergeState` after publishing a webhook. Observer errors leave the delivery available for redelivery. |
+| Listener, `internal/mergestate/listener.go` | Records reads owed by head deliveries and base pushes. Every 30 seconds it scans live subscription rows, renews read interest, finds new sessions, and copies standing conflicts. |
+| Dispatch, `internal/mergestate/reader.go` | `Reader.Pass` claims due records, reads at most five pull requests of one repository per GraphQL call, and applies answers with their claim generation. |
+| Listener publisher | Sends a separate `merge_state` envelope to each interested session's existing inbox and records that session's sent identity. |
+| Session consumer | Receives its inbox message. The replay checks this receipt, not just a publication counter. |
+
+The subscription name remains `notifications.github.<owner>.<repo>.pr.<number>.merge_state`.
+The physical publication goes only to `notifications.agent.<session>`; its payload has
+`kind: merge_state`, the canonical repository, pull-request number, head, base, URL, and
+confirmation time. `Copy` creates the envelope and names `(repository, pull request, head,
+session)` in its upstream event identity and duplicate key.
+
+This direct path avoids a broadcast/copy race that subscriber snapshots cannot settle. With a
+broadcast, a session can subscribe after the snapshot but before publication, receive the
+broadcast, and then receive a late copy. Conversely, a retry can incorrectly credit a later
+session with a broadcast it never received. Inbox-only delivery has one server-owned identity
+per session and head. There is no client change or new notification transport.
+
+## Retained identity and explicit limits
+
+`envoy_merge_state` is a dedicated key/value bucket, opened by `mergestate.Open` and included in
+`bus.ListenerBuckets()`. It has **no bucket-wide expiry**. Open pull requests retain all sent
+`(head, session)` identities, without a 64-head trim, even with no current subscriber. CI
+observations keep their separate seven-day expiry. A return to an earlier SHA does not repeat
+that session's notice, including across closes and reopens.
+
+The listener removes merged records immediately: merged pull requests cannot reopen. For a
+closed pull request, **60 days after the close that this listener observed**, it compacts the
+inactive read state but keeps all sent `(head, session)` identities and queued deliveries.
+An observed reopen wins the revision-fenced compaction. The live-subscription scan remembers
+retired merged records until their subscribers leave. Open and closed sent identities have no
+expiry; neither a reopen nor a listener restart starts a new notification identity.
+
+For static authorization, deploy the nine ordinary `envoy_merge_state` bucket permissions first,
+plus `$JS.API.STREAM.PURGE.KV_envoy_merge_state` through the deployed webhook listener's listener
+grant. A Dispatch-user update alone does not grant the webhook credential purge. Then deploy
+the listener and reader. If all new permissions lag, webhook routes remain open while
+the optional store open retries in the background (1 s doubling to 1 min). Merge-state triggers
+are accepted and published to the stream before that store is ready. Once it opens, the observer
+starts recording new triggers, then owes a fresh read for every retained canonical pull-request
+record with a live subscriber before starting publication. This also catches up after a listener
+crashes before readiness; ordinary scans discover subscribed pull requests without records.
+Merge-state delivery requires both store and reader readiness.
+Missing only purge postpones retirement, which later scans retry without losing sent identities.
+Preserve the bucket on rollback and keep its grants while upgraded listeners remain.
+`openIdentityExpiryCanRepeatTest` and the planted `delete-open-identity` fault demonstrate why
+using the CI bucket's age or deleting an open record would violate the claim.
+
+Publication precedes the sent-identity write. A crash between them retries the same stream
+identity. The once-per-head claim assumes recovery within the stream's **72-hour duplicate
+window**. `packages/contracts/src/dispatch-api-limits.ts:DELIVERY_DUPLICATE_WINDOW_MS` sets
+72 hours; `internal/bus/stream.go` uses its generated Go constant for both `MaxAge` and
+`Duplicates`. No client ledger is needed for this guarantee. `onceWithinDuplicateWindow` is the
+conditional hold property. The unconditional receipt invariant `onceForEachHead` never erases
+duplicate evidence; it is an expected violation when `recoverPastDuplicateWindow` removes the
+recovery premise. That control shows the duplicate after a longer restart, rather than exempting
+it from the invariant.
+
+Delivery also assumes, as R13 states, that a subscribed session consumes its stored notification before
+transport expiry. `consumedBeforeExpiry` names this premise of `told`. The notification stream's
+`MaxAge` is 72 hours, not 60 days. The model's closed-retirement macro advances 60 days, using
+`internal/mergestate/record.go:ClosedRetention`, and expires that pull request's stored and buffered
+copies. It records `expiredUnreadCopy` if an unread copy is lost. `toldWithoutRetention` removes
+only the consumption premise: S1 receives H, S2's copy is published but unread, and expiry removes
+S2's copy without another publication. Receipt history still records S1, not S2.
+
+`told` also assumes that the listener refreshes a continuously subscribed record **before its
+90-second interest lease expires**. `internal/mergestate/listener.go:ScanInterval` is 30 seconds;
+`scanOne` sets `InterestUntil` to `now.Add(3 * ScanInterval)`. The model's `scanWithinLease`
+premise states this bound. Bounded-scan scenarios prevent a clock tick from expiring the lease;
+`subscriberLeaseLive` checks that the bound is obeyed. Other scenarios allow expiry with a
+continuous subscriber: `toldWithoutScanDeadline` drops only this premise and must fail, while
+the `unbounded-scan-delay` fault removes the bound from a scenario that promises it and must
+break `subscriberLeaseLive`. Weak fairness alone is insufficient: scans immediately after each
+expiry can leave the reader enabled only intermittently and starve it forever. This is a stated
+timing premise, not a claim that arbitrary NATS I/O finishes within the lease.
+
+Webhook delivery has a separate limit: failed webhook events expire from the redelivery sweep
+after 72 hours. `toldDespiteALostEvent` removes reliable webhook delivery and has a
+counterexample. The model adds no periodic GitHub polling to repair a lost base push.
+
+| Premise | Production bound | Control without the premise |
+| --- | --- | --- |
+| Publisher recovers inside the duplicate window | Stream `Duplicates`, 72 hours | `onceForEachHead`; late recovery can repeat an actual receipt |
+| A subscribed session consumes before transport expiry | Stream `MaxAge`, 72 hours; the closed-retirement macro exceeds this at 60 days | `toldWithoutRetention`; S1's receipt cannot cover S2's expired unread copy |
+| Listener renews live interest before expiry | 30-second scan, 90-second lease | `toldWithoutScanDeadline` |
+
+## Read lifecycle
+
+- A claim is taken with a fresh clock for each record, not with the clock at the start of the
+  whole pass. A query has a 25-second deadline inside its 30-second claim.
+- An answer from an older owed generation cannot close the record, replace its current head,
+  or discharge a reopened pull request's read.
+- `UNKNOWN` and failed requests retry on a 30-second ladder while interest remains. There is
+  no finite give-up counter that abandons a subscribed pull request.
+- Head and base triggers and subscription scans renew a 90-second interest lease. Retries stop
+  after the lease expires, including a session that leaves before the first scan.
+- A fresh session and a listener's first scan refresh an existing clean record. Confirmation
+  of a returning conflict restores `Standing` even when that head's original session was told.
+- A close of a known pull request blocks its stale standing copy. With no subscriber, its
+  cleanup read has an expired lease and makes no GitHub call until a later subscriber renews it.
+- A head or base push also updates a known record while no session subscribes. Its read has
+  an expired interest lease, so it makes no GitHub call. The next session renews that lease
+  and must read the trigger before it can receive a standing copy. An observed reopen also
+  cancels the old close's retirement clock when no session subscribes.
+- A subject is not a GitHub repository name: `site.io` and `site_io` can both sanitize to
+  `site_io`. Topic discovery has its own record. Dispatch reads an authoritative installation
+  and repository catalog snapshot, shared across that pass's discoveries, rather than the App
+  client's ten-minute cache. It durably records every matching canonical target and owes
+  reads where validation is needed before marking discovery complete. Its next pass reads
+  those records. A cached nonempty subset must
+  not hide a second repository forever. An empty match or failed catalog read never guesses a
+  repository or settles discovery. Other App clients retain their existing TTL cache.
+  Signed webhook metadata supplies a canonical name directly. Canonical record keys retain
+  the distinction between dots and underscores, so signed events cannot overwrite another
+  repository's record. A scan discovers the whole topic even when one canonical record is
+  already known. Its discovery record stays while the topic has subscribers. Steady scans do
+  not repeat the catalog lookup. A newly observed session refreshes discovery, so an earlier
+  catalog snapshot cannot hide a repository added later. A standing conflict with no unread
+  trigger needs no extra GitHub merge-state read. The discovery record expires after departure.
+  An older resolution cannot settle or delay a newer request. Each canonical record retains
+  the observed sessions and copied interest lease. Retirement rechecks the current revision;
+  an expired discovery finishing resolution cannot make an unsubscribed GitHub read.
+- Configured former repository names are normalized before discovery. Recipient collection
+  unions former-name and current-name subscriptions and deduplicates session IDs; records,
+  GraphQL requests, payloads and notification identities retain the current canonical name.
+- Only canonical positive GraphQL `Int` numbers (1 through 2,147,483,647) can start discovery
+  or join a read batch. Invalid stored input cannot poison a valid pull request's shared query.
+
+
+The claim-clock projection uses ten-second ticks. Two earlier five-PR chunks each complete in
+20 seconds; the final chunk starts 40 seconds after the pass began. `readStart` acquires the
+persisted owner/deadline, and a competing reader uses that deadline for eligibility. With a fresh
+clock its claim expires at 70 seconds and the competitor cannot start a second in-flight read.
+The `claim-from-pass-clock` fault instead persists a deadline of 30 seconds: the competing
+transition really acquires the claim and appends a second read, breaking `freshChunkClaims`.
+The projection reuses A for the two completed earlier chunks and B for the final chunk; it does
+not combine claim-clock interleavings with delivery scenarios. `TestMergeStateClaimClockAgreesWithTheModel`
+replays its seven states against the production scheduler with eleven distinct pull requests.
+
+## Model and replay
+
+`stall_notice_envoy.qnt` models owed reads, in-flight answers, confirmation, per-session inboxes,
+per-head sent history, terminal/reopen transitions, returning SHAs, stream expiry after receipt,
+closed-record retirement, crashes, and late recovery. Obligations and actual receipts include
+session identity. S1's receipt of H does not discharge S2's obligation for H.
+
+Each modeled pull request has one active session at a time, plus retained receipts from prior
+sessions. The Go publication-race test also keeps S1 subscribed while S2 joins. The bounded
+namespace projection `repository_identity_test.qnt` checks discovery generations and session
+transfer. The main model also carries the catalog, rename mapping, selected canonical targets,
+and actual read/publication addresses. `namespace_test.qnt` drives those operational actions
+for dotted names, ambiguous topics, former names and GraphQL-number boundaries.
+
+The number inputs are the four raw strings `1`, `2147483647`, `0`, and `2147483648`. The
+namespace scenarios classify these bounded inputs rather than implement another numeric parser;
+the Go boundary tests exercise the production validator. Keeping the inputs as strings also
+avoids TLC's signed-integer limit without dropping its first-out-of-range case.
+
+The fast profile uses `stall_notice_envoy_fast` in `stall_notice_envoy_checks.qnt`. Its unrestricted
+cases explore one head push **or** one base push, from both clean/conflicting and
+subscribed/unsubscribed starts, with and without the reader. Additional reachable guided
+prefixes cover publication retries, a recurring conflict, compaction, late subscribers,
+inactive base triggers, offline delivery, canonical namespace inputs, and the three-chunk
+claim clock. These prefixes stop after their case; they do not claim exhaustive coverage of
+every continuation. Deep retains the original scenario unions and the larger histories.
+
+The fast liveness instance uses ordinary initial states and finite, reachable session prefixes:
+the actual model actions first deliver H to S1, then replace it with S2. From that frontier,
+TLC explores **every continuation**, including storing S2's copy, with the original fairness
+premises. It does not force a fair infinite delivery schedule. Its ordinary starts
+cover a conflicting head, code before the change, a clean head with one possibly lost base push,
+and unbounded scans. Prefixes avoid re-exploring every ordering of S1's already-tested delivery.
+Deep still explores those orderings from the original initial states.
+
+| Check or case | Fast `ci` | `deep` |
+| --- | --- | --- |
+| Every declared safety property | Unrestricted single-head and single-base cases plus bounded edge-case prefixes | Every original scenario and its original continuation bounds |
+| Both Told forms and all eleven paired assumption controls | Stable-head initial states and reachable S1/S2 frontiers; all continuations | Full deep union; the equivalent current form, with the session-specific late-copy control still paired |
+| All ten witnesses and all fourteen planted faults | Seeded simulation plus TLC, at the smallest case that reaches or refutes each | Larger seeded simulation plus the full deep TLC union |
+| Canonical names, ambiguous topics, former names, number boundaries, fresh chunk clocks | Guided operational cases, unit tests and real-consumer Go replays | The same checks plus unrestricted namespace continuations |
+| New head and clean/conflicting base changes | Every interleaving within one head-push case or one base-push case | Three heads, three base pushes and the original joint head/base case |
+| Crash, return to an old SHA, compaction, disconnect and replacement combinations | Deterministic model tests and production replays; bounded prefixes for individual cases | Original unrestricted returning-SHA, crash/replacement, inactive head/base/reopen, and larger histories |
+| Production scheduler and actual per-session receipts | All four deterministic delivery/retirement replays, four seeded random traces, canonical-discovery and claim-clock replays | The same deterministic replays and the original 100 random traces from 1,000 samples |
+
+No property, witness, fault or original deep scenario is removed. Deep simulation retains
+200,000 samples of 120 steps over three pull requests, and draws a new random seed for each
+simulator run. The CI seed is fixed at `0x51a7`;
+its smaller simulation is a search aid, not a replacement for TLC's exhaustive safety run.
+
+The ten fast witnesses are declared as Quint `observation`s. One seeded simulator run counts
+them together instead of starting a process for each. Directed stale-answer, repeated-base and
+identity-pruning prefixes also let the seeded fault runs find their own original-property
+counterexamples. A sample that finds nothing still defers to TLC; it never proves a fault caught.
+
+Reader fairness includes the listener's discovery request and Dispatch's catalog resolution,
+not only merge-state reads of records that already exist. Otherwise a valid dotted-name topic
+can wait forever before its first record is created while every record-read fairness condition
+holds. Namespace delivery obligations apply only to the valid inputs in the model's bounded
+number domain; a subscription to `0` or `2147483648` is not a subscription to a real pull request.
+
+**Told's two temporal forms.** The original `toldWhileStuck` quantifies each `(PR, head,
+session)` and requires `eventually(always(stuckAt(PR,head) and session==S))` to imply an eventual
+receipt for that identity. A replaced head or departed session that never becomes current again
+has a false antecedent: it does not leave an unpaid receipt obligation. Returning to an earlier
+head can make that identity current again; its retained receipt still counts.
+
+`toldCurrentWhileStuck` says that eventually every current conflicting `(PR, head, session)`
+stays told. It implies the original form directly. Conversely, head/base/repeat/close/subscribe/
+leave counters bound all changes to those matching predicates, and receipt history only grows.
+After the last identity change, the original form gives each remaining identity its receipt.
+Taking the latest of those times over the finite identity set gives the current form. Thus the
+forms agree on these bounds; no environment case, head or session was removed for this rewrite.
+
+CI keeps `told` as the original form and checks `toldCurrent` beside it. Each CI premise control
+is `originalControl or currentControl`: a TLC counterexample must refute both on the same trace.
+The late-copy control also retains its requirement that S1 received the head while S2 did not.
+Deep exports the current form as `told` and `toldCurrent`, and uses its premise controls; the
+late-copy control stays paired so its counterexample still includes S1's actual receipt.
+
+Deep retains the original larger scenario bounds. Its recorded combined safety check visited
+2,363,713 states in 139.39 seconds; the two current-form Told exports took 607.96 and 566.12
+seconds. The paired late-copy control was refuted after 293,632 states in 324.94 seconds.
+These measurements set a per-kind allowance: five minutes for safety, witnesses, ordinary
+violations and planted faults, and fifteen minutes for temporal checks. No per-property
+timeout is needed. These are checker allowances, not predictions of the full deep duration.
+
+Each entry's transpile to TLA+ (`quint compile --target=tlaplus`) has its own bound,
+`timeouts.transpile`, from measurement rather than the stage's timeout: 15.8 to 28.4 s per
+entry on GitHub's runners (runs
+[46590748250](https://github.com/cybermonklabs/legion/actions/runs/46590748250) and
+[46582859485](https://github.com/cybermonklabs/legion/actions/runs/46582859485)) and about
+21 s per planted fault on the 4-vCPU ci leg (run
+[46646751357](https://github.com/cybermonklabs/legion/actions/runs/46646751357)). At ci it is
+2 minutes, about four times the slowest. At deep it is 1 minute, twice the slowest: the
+validator counts fifteen transpiles there, and at 2 minutes the deep sum is 21,300 s, over the
+job's 21,000 s; at 1 minute it is 20,400 s. A transpile past its bound fails every check of its
+entry with NORESULT naming the bound, so a slow transpile cannot pass a check.
+
+`TestMergeStateAgreesWithTheModel` drives production `Reader.Pass`, `readChunk`, claim and answer
+application, webhook observation, subscription scans, and publication. Its GitHub boundary
+waits between starting and completing the modeled query. Publishes go through a real embedded
+JetStream stream; each session has an actual durable pull consumer. Delivery steps fetch and
+acknowledge real messages and compare `(PR, session, head)` receipts. A reachable deterministic
+scenario guarantees coverage of a late copy and a crash retry. A second scenario replays a
+closed record's compaction, reopening at the same SHA without another receipt, and a merge.
+A third races an open answer against a close and reopens before compaction. Compaction resets
+only the transient confirmation streak, matching production's cleared `First`; received and
+decided identities survive. Its next decision needs two new reads a minute apart. A Go unit
+test also checks that a subscription scan cannot recreate a retired merged record.
+A fourth scenario stores S2's late copy without consuming it, advances through closed retirement,
+and verifies that transport expiry does not invent a receipt for S2 or erase S1's receipt.
+Deterministic scenarios run before random trace generation, so a planted publication fault
+fails at its publication step without first generating the sampling corpus.
+The retirement macro advances only that record's eligibility clock. It expires that pull
+request's actual stored messages and buffered copies and models forgotten transport duplicate
+IDs without shortening NATS's real 72-hour window. Receipt identities and counts never reset.
+`TestReplayTransportExpiryDoesNotHideDuplicateReceipt` injects an actual second message after
+transport expiry and requires a count of two for the same `(PR, session, head)` identity.
+Seeded traces also explore two pull requests.
+Consumer pending counts are snapshots, not receipt evidence. The replay pulls actual messages
+even when that count is zero, waits for the requested copy, and buffers unrelated copies.
+Its Go controls force a stale zero count with real queued messages and withhold the requested
+copy while another pull request's copy arrives.
+It fails when pinned Quint is unavailable. Envoy's ordinary Go CI legs skip this test by name;
+the formal-models job runs it with the tools installed. Go tests do not declare model files as
+`//ci:reads`; the formal-models gate declares those reads.
+
+`TestMergeStateCanonicalDiscoveryAgreesWithTheModel` replays operational namespace traces
+through the production resolver, `Reader.Pass`, listener, real stream and session consumer.
+It compares actual GraphQL repository targets, stored copies and receipts for both ambiguous
+matches. The planted wrong-target transition changes the addresses used by real modeled reads;
+its trace must fail the Go comparison at `readPass`. Separate namespace regressions also check
+later subscribers and one discovery per session without extra merge-state reads.
+
+The run-test files separate historical examples, review regressions, publication-state mapping,
+interest expiry, and terminal-interest cleanup. Planted faults cover omitted and repeated
+notices, early confirmation, forgotten clean observations, missing base reads, unsubscribed
+reads, missing late copies, stale-answer loss, missing publication deduplication, and guessed
+repository names. The exhaustive controls remove delivery and fairness assumptions individually.
+
+### Review regressions
+
+| Finding | Model check | Go check |
+| --- | --- | --- |
+| Publication crash and subscription race | `crashThenNewSessionTest`, per-session `onceForEachHead` | `TestReviewCrashThenNewSubscriberGetsOwnCopy`, `TestReviewSubscribeDuringPublicationHasNoBroadcastRace` |
+| Stale terminal answer | `reopenedSurvivesClosedAnswerTest`, `noTriggerLost` | `TestReviewStaleTerminalAnswerKeepsReopen` |
+| Returning conflict on a told head | `recurringConflictStandsTest` | `TestReviewRecurrentConflictRestoresStanding` |
+| Lossy repository subject and disconnected property | `canonicalRepositoryIdentity`, `dottedTargetIsActuallyReadTest`, `ambiguousTargetsAreBothReadPublishedAndReceivedTest`, `wrongOperationalLookupIsObservedTest`; the fault changes operational discovery bindings | `TestMergeStateCanonicalDiscoveryAgreesWithTheModel`, `TestReviewCanonicalAndTopicRepositoryHaveSeparateIdentity`, `TestReviewDistinctCanonicalRepositoriesDoNotOverwrite`, plus canonical discovery-generation regressions |
+| New session after completed discovery | `laterSessionRefreshesCatalogTest` | `TestReviewLaterSessionRefreshesCanonicalDiscovery`; the real-consumer namespace regression also checks one discovery per session without extra merge-state reads |
+| Expiry, a return to an old SHA, and closed compaction | `normalStreamExpiryKeepsSentIdentityTest`, `returningShaKeepsSentIdentityTest`, `closedCompactionKeepsReopenIdentityTest`, `closedRetirementKeepsReceiptObserverTest`, `closedIdentityLossCannotHideDuplicateReceiptTest` | `TestReviewMergeIdentityRetentionAndScanRefresh`, `TestReviewReturningSHAKeepsDeliveryHistory`, `TestReviewClosedRetirementKeepsHeadSessionIdentityAcrossRestart`, `TestReviewRetirementCompactsClosedStateWithoutDeletingAnObservedReopen`, `TestReplayTransportExpiryDoesNotHideDuplicateReceipt` |
+| S1's receipt cannot tell S2 | `told`, `toldWithoutLateCopies`, `firstReceiptDoesNotTellSecondSessionTest` | `TestMergeStateAgreesWithTheModel` checks actual per-session consumer receipts; `TestReplayReceivesActualCopyDespiteStaleConsumerCount` and `TestReplayDoesNotInventAMissingCopyFromOtherCopies` check the receipt probe |
+| New subscriber after a clean read | `newSubscriberRefreshesCleanRecordTest` | `TestReviewLaterSubscriberRefreshesCleanRecord` |
+| Known trigger while unsubscribed | `knownTriggersBlockStaleCopies`, `inactiveHeadPushCannotHideANewHeadFromNextSessionTest`, `inactiveBasePushCannotCopyAClearedConflictTest`, `inactiveObservedReopenCancelsRetirementTest` | `TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession`, `TestReviewUnsubscribedObservedReopenCancelsRetirement`; no GitHub call is permitted before renewed interest |
+| Retry and interest lifetime | `twentyFiveUnknownAnswersKeepInterestTest`, `noSubscribersStopRetriesAfterLeaseTest`, `departureBeforeFirstScanStopsUnknownRetriesTest` | `TestReviewUnknownNeverAbandonsInterestedRead`, `TestReviewInterestExpiryStopsUnknownAndFailedReads`, `TestReviewDepartureBeforeFirstScanStopsRetries` |
+| Stale pass clock on a later chunk | `claim_clock_test.qnt`, operational `freshChunkClaims`: three claimed chunks, advancing time, and a competing reader; the planted fault changes the persisted deadline and permits a second read | `TestMergeStateClaimClockAgreesWithTheModel` replays all seven clock states through an eleven-PR, three-chunk `Reader.Pass`; the two earlier queries each take 20 seconds, within their 25-second deadline |
+| Configured former repository names | `formerSubjectFindsCurrentCanonicalTargetTest` | `TestMergeStateFormerNameSubscriberReceivesExactlyOneCanonicalNotice` consumes one canonical notice with only former-name interest, then checks union/deduplication |
+| GraphQL number domain | `zeroRejectedBeforeDiscoveryTest`, `oversizedIntRejectedBeforeDiscoveryTest`, `maximumPositiveIntStartsDiscoveryTest` | `TestReviewPullRequestNumberUsesPositiveGraphQLInt`, `TestReviewInvalidNumberCannotPoisonValidReadOrStartDiscovery` |
+| Confirmation clock across closed compaction | `closedCompactionRestartsConfirmationClockTest`, `toldInTime` | `TestMergeStateAgreesWithTheModel` includes the 24-state compacted-confirmation trace |
+| Consumption before retention | `consumedBeforeExpiry`, `toldWithoutRetention`, `unreadExpiryIsObservableTest` | `TestMergeStateAgreesWithTheModel` includes the 18-state unread-expiry trace with real per-session consumers |
+
+Repository moves freeze the former canonical record before merging its sent and queued
+identities into a configured, canonically known current record. The destination is committed
+before the source is marked moved; retries union identities and retain each queued copy's
+original stream identity, so a crash after an old-name publish cannot create a new-name duplicate.
+A later configured return reactivates the prior canonical address and owes a fresh read,
+without discarding that address's or the current source's sent identities and queued stream keys.
+Current repository matching is case-insensitive; former subscription subjects remain case-sensitive.
+`TestMergeStateMoveRetainsSentAndQueuedIdentity` covers recorded sends and a crash before the
+sent mark with real consumer receipts. `TestRereviewMoveBackMustBecomeReadable` covers A to B
+and back to A, both histories and queued keys, and confirmation and publication of a new head.
+`TestRereviewReadinessGapMustRefreshStanding` covers accepted head and base triggers before
+readiness and a restart that receives neither trigger again, through the production readiness
+loop, scans, and `Reader.Pass`. Startup readiness is outside the bounded model; this Go probe
+checks that accepted pre-readiness triggers become retained read obligations. Repository-address
+changes preserve the model's abstract pull-request identity; the migration regressions check
+that abstraction boundary.
+
+The operational clock property checks the competing reader's acquisition decision, not a
+standalone arithmetic helper. The fault changes the deadline actually stored at acquisition;
+the seven-state scheduler replay compares each production claim deadline and the final
+competing acquisition against that execution.
+The late-copy temporal control requires S1 to have received H, then keeps S2 on that same H while
+withholding its copy. Its conclusion and `told` share the session-specific `received` predicate.
+The unit control fails if that predicate accepts S1's receipt for S2, and the temporal control
+then fails because its required counterexample disappears. Copy witnesses exclude an already
+stored publication and do not attribute a publication after record expiry to an earlier copy.
+
+## GraphQL budget
+
+For S subscribed pull requests in one repository and one due cohort, let Q = ceil(S / 5).
+An already standing conflict costs Q queries per base push. A new or recurrent conflict needs
+at most two known-answer rounds, or 2Q queries per push. Initial subscription, head pushes,
+errors, and `UNKNOWN` retries are additional traffic.
+
+Each listener start also refreshes N subscribed canonical records, including retained standing
+conflicts. With five records per query in one repository and due cohort, that costs ceil(N / 5)
+initial queries per start, and at most another ceil(N / 5) for known-answer conflict confirmation.
+For N=50 this is 10 initial queries, at most 20 over both rounds; for N=525 it is 105, at most 210.
+Across repositories, sum ceil(N_r / 5); without batching, the initial cost is N queries, at most
+2N over both rounds. This refresh does not rearm resolved topic-discovery records; ordinary scan
+discovery and failed or `UNKNOWN` answers add traffic, so these known-answer costs are not hard caps.
+
+The query has no connections. GitHub's documented cost formula predicts the minimum **one
+point per call**; this is a calculated budget, not a live `rateLimit.cost` measurement.
+[GitHub's rate-limit documentation](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
+gives a baseline of 5,000 points per hour per App installation, with higher limits in some cases.
+
+| Subscribed PRs | Base pushes/hour | Standing conflict | Two-round budget | Two-round share of 5,000 |
+| --- | --- | --- | --- | --- |
+| 50 | 4, median | 40 | 80 | 1.6% |
+| 50 | 6, p90 | 60 | 120 | 2.4% |
+| 50 | 11, maximum | 110 | 220 | 4.4% |
+| 525 | 4, median | 420 | 840 | 16.8% |
+| 525 | 6, p90 | 630 | 1,260 | 25.2% |
+| 525 | 11, maximum | 1,155 | 2,310 | 46.2% |
+
+Batching is within a repository and pass, not across repositories. With no batching, two rounds
+cost 2SB: 400/600/1,100 points at S=50 and 4,200/6,300/11,550 at S=525. Continuous `UNKNOWN`
+answers at 30-second intervals cost up to 120Q calls/hour for aligned cohorts: 1,200 at S=50
+and 12,600 at S=525. Thus the base-push table is not a hard cap on GitHub traffic.
+
+## Commands
+
+From the repository root:
+
+```sh
+export MODELS_TOOLS_DIR="$HOME/.cache/legion-models-tools"
+export PATH="$MODELS_TOOLS_DIR/quint-0.35.0:$PATH"
+export QUINT_HOME="$MODELS_TOOLS_DIR/quint-home"
+MODELS_JAVA=1 go -C tools run ./models/cmd/models run stall-notice-envoy --depth ci --jobs 2
+```
+
+From `packages/envoy`:
+
+```sh
+go vet -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
+go test -count=1 -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
+go test -count=1 -p 2 ./cmd/listener -run '^TestMergeState'
+```
+
+For the publication negative control, plant a no-op publication decision in the listener and
+run `TestMergeStateAgreesWithTheModel`. The deterministic scenario must fail at its named
+publication step rather than accept an empty publication set. Restore the production decision
+before running the positive check.
