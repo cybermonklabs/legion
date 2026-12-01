@@ -23,8 +23,9 @@ package api
 // none (whose step is 5, the place of the default steps' acceptance), passes as its sign-off and
 // fails as a move back, naming the run the report named. Every other report is the completion of
 // the place's role, keyed by the run it names and what it reports, so the same report sent again
-// once the daemon took it answers `409 HANDOFF_ALREADY_RECORDED` and records nothing, as a worker's
-// completion sent again does. Why: a step whose key is owner, whatever its role, is done by the
+// once the daemon took it answers, where its run stays open, `409 HANDOFF_ALREADY_RECORDED` and
+// records nothing, as a worker's completion sent again does; where the report ended its run, the
+// repeat names a run that is not open and is refused `409 OWNER_STEP_NOT_RUNNING`. Why: a step whose key is owner, whatever its role, is done by the
 // owner, so no worker's completion ends it, and the notice that tells it names the run, so the
 // report of a run that ended changes nothing; the daemon records the commit and compares it, as
 // spelled, with the heads a merge forward names, so a commit of another spelling would pass a

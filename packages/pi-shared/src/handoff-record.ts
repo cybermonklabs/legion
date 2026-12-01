@@ -405,7 +405,7 @@ function missingRecord(issue: string, word: string): string {
 
 /** The report of a completion that names no record: the commit the workspace stands on, `@-`, or
  * the one it stood on when the call began where the caller read it then (`standing`). */
-export async function standingReport(
+async function standingReport(
   env: NodeJS.ProcessEnv,
   jj: JjRunner,
   standing: string | undefined
@@ -465,7 +465,7 @@ async function leftRecordReport(
  * wherever the issue stands, as `findHandoffReport` reports it at a phase the role left: the report
  * of its file-backed phase (`FILE_BACKED`, `leftRecordReport`), the commit the workspace stands on
  * for a role with none, and nothing for the fresh agent of acceptance. */
-export async function leftPhaseReport(
+async function leftPhaseReport(
   input: Omit<HandoffReportInput, "phase">
 ): Promise<HandoffReport> {
   if (input.role === "acceptance") return {};

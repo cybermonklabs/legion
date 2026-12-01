@@ -42,12 +42,13 @@ func (e *Engine) ownersRetroUntold(ctx context.Context, tx pgx.Tx, issue record.
 // start of its step row (startStep, the one place a run of the owner's is told), and a retro whose
 // owner-step reached no session yet drops the run's queued owner-step and tells the retro after the
 // close in its place (tellOwnersRetroAgain), so the owner hears it once, with the task of the
-// closed issue (ownersRetroAfterCloseTask). A running retro is told nothing: its turn goes on.
+// closed issue (retroAfterCloseTaskOn with ownersRetroReport). A running retro is told nothing:
+// its turn goes on.
 func (e *Engine) openOwnersRetroAfterClose(ctx context.Context, tx pgx.Tx, issue, stood record.Issue, plan retroClosePlan, w Walk, pr *record.PullRequest) error {
 	var task string
 	if plan.handsTask() {
 		var err error
-		if task, err = e.ownersRetroAfterCloseTask(ctx, tx, issue, stood, w, pr); err != nil {
+		if task, err = e.retroAfterCloseTaskOn(ctx, tx, issue, stood, w, pr, ownersRetroReport); err != nil {
 			return err
 		}
 	}
@@ -57,19 +58,11 @@ func (e *Engine) openOwnersRetroAfterClose(ctx context.Context, tx pgx.Tx, issue
 	return e.tellOwnersRetroAgain(ctx, tx, issue, stood, w, plan.starts, task)
 }
 
-// ownersRetroAfterCloseTask is the task of the owner's retro after the close of issue, stood being
-// issue as it stood in the retro of the run that owes it and w that run's walk, with pr, the issue's
-// pull request row (nil for none): the task of every retro after a close (retroAfterCloseTaskOn),
-// reported with complete_step (ownersRetroReport).
-func (e *Engine) ownersRetroAfterCloseTask(ctx context.Context, tx pgx.Tx, issue, stood record.Issue, w Walk, pr *record.PullRequest) (string, error) {
-	return e.retroAfterCloseTaskOn(ctx, tx, issue, stood, w, pr, ownersRetroReport)
-}
-
 // tellOwnersRetroAgain tells the owner of issue, closed with the retro of stood's run open, that
 // retro as the retro after the close: the run's queued owner-step, which named the retro of an
 // issue still in the workflow, is dropped (record.Store.DropOwnerSteps), and one owner-step of the
 // same run, its count of starts starts, is queued with task, the retro's task after the close
-// (ownersRetroAfterCloseTask), through the one writer of the notice (tellOwner), in the close's
+// (retroAfterCloseTaskOn with ownersRetroReport), through the one writer of the notice (tellOwner), in the close's
 // transaction.
 func (e *Engine) tellOwnersRetroAgain(ctx context.Context, tx pgx.Tx, issue, stood record.Issue, w Walk, starts int64, task string) error {
 	step, ok := retroStep(w, stood)

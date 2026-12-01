@@ -205,7 +205,7 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	} else {
 		var pr *record.PullRequest
 		if pr, err = e.store.PullRequestRow(ctx, tx, issue.Key); err == nil {
-			task, err = e.ownersRetroAfterCloseTask(ctx, tx, issue, stood, w, pr)
+			task, err = e.retroAfterCloseTaskOn(ctx, tx, issue, stood, w, pr, ownersRetroReport)
 		}
 	}
 	if err != nil {

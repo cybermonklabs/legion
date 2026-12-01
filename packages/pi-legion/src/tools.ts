@@ -1196,7 +1196,7 @@ export function createLegionTool(deps: {
         "sends the task back, to return_to or to the first implementation step before it. The daemon refuses a report from any " +
         "architect but the issue's own (NOT_THE_OWNER), and one of a step or a run that does not run now or is not yours " +
         "(OWNER_STEP_NOT_RUNNING, naming where the task stands); a report that lacks task or run is refused too, and so is a " +
-        "report it already took, sent again (HANDOFF_ALREADY_RECORDED). None of these refusals changes anything. " +
+        "report it already took, sent again: OWNER_STEP_NOT_RUNNING where that report ended its run, HANDOFF_ALREADY_RECORDED where the run stays open. None of these refusals changes anything. " +
         "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
         "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
         "under it now. Unless the ancestor's pull request has merged, ask the role that works its phase to take it back with " +
