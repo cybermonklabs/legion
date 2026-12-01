@@ -529,11 +529,22 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        ts_headline('english', src.text, q.tsq, $5) as headline, src.text
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
-  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut,
-  -- and every other kind's version in the keyword table, which its arm matched.
+  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
+  -- ask's text from the asks shadow, as the present reads it, and every other kind's version in
+  -- the keyword table, which its arm matched.
   left join lateral (
     select case r.kind
       when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
+      when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options, case when k.node_kind is null then k.answer when (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answer_state' and t.to_kind = 'value'
+			order by t.kind, t.seq desc) f where f.asserted offset 0) = 'answered' then jsonb_build_object('text', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answer' and t.to_kind = 'value'
+			order by t.kind, t.seq desc) f where f.asserted offset 0), 'selected', ((select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'selected' and t.to_kind = 'value'
+			order by t.kind, t.seq desc) f where f.asserted offset 0))::jsonb) end) from asks k where k.id = r.id::uuid)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
   ) txt on true
