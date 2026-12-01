@@ -305,12 +305,33 @@ An issue takes a slot when the daemon starts it — a root at its admission, whi
 architect, a child at the start of its first phase. An issue holds one of the cap's slots while it
 stands in a phase that keeps one, from the moment the daemon starts it until it is done or Dispatch
 takes it out of the workflow, except while it waits on another issue there.
-`accepting`, `retro` and `merging` hold none (in the default steps, the phases after the review),
-and a step after `accepting` whose phase keeps a slot waits for one again.
+An issue whose head the reviewer approved keeps its slot in `accepting`, `retro` and `merging` (in
+the default steps, the phases after the review), until it closes or Dispatch takes it out of the
+workflow.
+The approval that keeps it is the effective one: the approval of the head the reviewer's round
+reviewed, which moves the issue past its review, and the daemon records it with the issue, its
+generation, its task, its pull request and that head.
+An issue that holds no slot when that approval comes, because it gave its slot back for a wait,
+takes one at the approval, before its next start, and that slot counts against the cap, so no new
+issue starts while the count stands at or above the cap.
+A send-back of the same task after the approval starts at once on the slot the issue kept.
+An issue that reached `accepting`, `retro` or `merging` with no such approval holds no slot there,
+and its acceptance, retro and merge run on none: a task with no review step, an owner's acceptance
+before the review, and work that already stood past its review when the daemon started a release
+that keeps the slot.
+Such an issue's work sent back from there waits for a slot again, and so does a step after
+`accepting` whose phase keeps a slot.
+A new pull request, a restart or a replacement of the task, and a new generation of the issue end
+what the approval keeps; a forward merge of the base does not.
 So an issue holds its slot through the other waits in a phase that keeps one: on a person, and on a
-review. In `accepting`, `retro` and `merging` no phase worker writes the change, so the acceptance,
-the retro and the merge run on no slot at all, and an issue there that waits on another issue has
-no slot to give back.
+review.
+An issue past its approval that waits on another issue keeps its slot: it gives none back for the
+wait.
+A parent that its open children stop moves into `awaiting_children` and gives its slot back, also
+after its approval, and comes back through the line.
+A parent that Legion holds before its retro for the issues beneath it holds no slot while the hold
+stands; when its retro starts, a parent whose head the reviewer approved takes one again before
+that start runs.
 
 A wait on another issue in a phase that keeps a slot is the exception: a started issue that Dispatch shows
 blocked by an issue that is not `done`, or whose own first phase waits on an open child under
@@ -337,17 +358,18 @@ A parent whose phases started and that an open child holds is different: its pha
 waits in `awaiting_children` with no slot and in no line until no child under it is open, as
 "The children do the work first" above says.
 
-An issue holding a slot starts its next phase whatever the cap says, and a start into `accepting`,
-`retro` or `merging`, which hold none, runs at once. An issue that holds none and is owed a start
-into a phase that keeps one, a child an architect has just released or a step after `accepting`
-among them, waits in line while the project stands at the cap.
+An issue holding a slot starts its next phase whatever the cap says, an approved issue in
+`accepting`, `retro` or `merging` among them, and a start into one of those three phases of an
+issue with no approval, which holds none there, runs at once. An issue that holds none and is owed
+a start into a phase that keeps one, a child an architect has just released or a step after
+`accepting` among them, waits in line while the project stands at the cap.
 A slot stops
 nothing either way: every worker of a waiting issue stays live in the issue's pod and answers
 questions until the issue closes, and giving a slot back for a wait stops nothing either — no
 claim is suspended, no session ends, no phase moves, and no Dispatch status is written.
 The worker at work goes on, but every start of a phase worker of the issue into a phase that keeps
 a slot, its next phase's or a restart of its current one, waits until the issue holds a slot again;
-a start of `retro` or `merging` takes no slot and runs at once.
+a start of `retro` or `merging` of an issue with no approval takes no slot and runs at once.
 `legion state` names such an issue under `admission.waiting` and under `admission.blocked` and
 never under `admission.active`, which is how you tell it from an issue a person parked, which is
 in none of the three.
@@ -755,8 +777,8 @@ left of the issue to develop. A root whose tree still runs, and a child with an 
 still in the workflow, are the issues the merge does not close at once: the daemon records the
 merge, and the issue stays in `merging` with its workers while the issues beneath it reach their
 own merges.
-It stands there on no admission slot, as `accepting` and `retro` do, so no wait of it changes the
-cap.
+An issue whose head the reviewer approved keeps its admission slot there until that close, and one
+with no such approval stands there on no slot; no wait of it gives a slot back or takes one.
 Its architect is told once which issues the close waits for,
 and the close comes when the last of them is done or parked. What is
 left after the close is to see the change work in production, and that is
