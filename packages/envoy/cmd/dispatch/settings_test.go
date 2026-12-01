@@ -2143,6 +2143,15 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_RECONCILE_AT_START": "1"}, "DISPATCH_TEST_HOOKS=1 required")
 		},
+		"DISPATCH_TEST_HOLD_DECISIONS_STEP": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}); !boot.HoldDecisionsStep {
+				t.Error("DISPATCH_TEST_HOLD_DECISIONS_STEP=1: HoldDecisionsStep false")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "true"}); boot.HoldDecisionsStep {
+				t.Error("DISPATCH_TEST_HOLD_DECISIONS_STEP=true: HoldDecisionsStep true, want only 1 to set it")
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+		},
 		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.ArchitectureImportAtStart {
 				t.Error("DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START unset: ArchitectureImportAtStart true")
@@ -2532,29 +2541,57 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Error("unset: CreateStaged true")
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
-			// A process started with the hook can create the shipped manifest's staged
-			// check.branches attribute. The same process without the hook refuses it.
+			// The shipped manifest reads decision and check.branches but creates them
+			// only with the hook. It creates plan_task.merges with or without the hook.
+			// TestATestProcessCreatesAStagedElementOnlyWhenTold tests the hook on a
+			// made-up element.
 			t.Run("process", func(t *testing.T) {
-				document, err := json.Marshal(map[string]string{
+				decision, err := json.Marshal(map[string]string{
+					"name":    "decision.md",
+					"content": "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				verification, err := json.Marshal(map[string]string{
 					"name":    "verification.md",
 					"content": ":::check{#part branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n",
 				})
 				if err != nil {
 					t.Fatal(err)
 				}
+				plan, err := json.Marshal(map[string]string{
+					"name":    "plan.md",
+					"content": ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
 				for _, run := range []struct {
-					env    map[string]string
-					status int
+					env     map[string]string
+					status  int
+					refusal string
 				}{
-					{env: nil, status: http.StatusBadRequest},
+					{env: nil, status: http.StatusBadRequest, refusal: `this Dispatch build reads typed block "decision" but cannot write it yet`},
 					{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
 				} {
 					database := storetest.Open(t)
 					process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
 					process.waitHealthy(t)
 					process.createProject(t, "ACME", "Acme")
-					key, _ := process.createIssueIn(t, "ACME", "A check of a part", "Ship it.")
-					process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(document), run.status)
+					key, _ := process.createIssueIn(t, "ACME", "A decision in a document of its own", "Ship it.")
+					answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(decision), asUser(dispatchTestLogin))
+					process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(verification), run.status)
+					var refused struct {
+						Error string `json:"error"`
+					}
+					if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, run.refusal) {
+						t.Errorf("%v: the post of a document holding a decision answered %s, want %d %q", run.env, answer, run.status, run.refusal)
+					}
+					planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(plan), asUser(dispatchTestLogin))
+					if planned.status != http.StatusCreated {
+						t.Errorf("%v: the post of a plan that puts merges into a document that holds none answered %s, want %d: this build creates merges", run.env, planned, http.StatusCreated)
+					}
 				}
 			})
 		},
