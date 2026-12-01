@@ -18,6 +18,27 @@ type Model struct {
 	Faults        []Fault
 	Inputs        []Input
 	Depths        map[string]Depth
+	root          string // The repository root with its symlinks resolved, for LinkTargets.
+}
+
+// LinkTargets returns the repository path each of paths resolves to through symlinks, where that
+// differs from the path. Validation and the scratch copy follow such a link, so its target is as much
+// the model's as the link. A model not read from a manifest has none.
+func (m Model) LinkTargets(paths []string) []string {
+	if m.root == "" {
+		return nil
+	}
+	var targets []string
+	for _, p := range paths {
+		resolved, err := resolve(filepath.Join(m.root, p), 0)
+		if err != nil {
+			continue
+		}
+		if rel, err := filepath.Rel(m.root, resolved); err == nil && filepath.IsLocal(rel) && rel != filepath.Clean(p) {
+			targets = append(targets, rel)
+		}
+	}
+	return targets
 }
 
 type Quint struct {
@@ -63,6 +84,10 @@ type Search struct {
 
 // Models returns the validated settings used by the runner, in manifest order.
 func (m Manifest) Models() []Model {
+	root, err := filepath.EvalSymlinks(m.root)
+	if err != nil {
+		root = "" // LinkTargets then finds none.
+	}
 	return objects(m.models, func(o object) Model {
 		q, l, depths := o.obj("quint"), o.obj("lean"), o.obj("depths")
 		profiles := map[string]Depth{"ci": runnerDepth(depths.obj("ci")), "deep": runnerDepth(depths.obj("deep"))}
@@ -94,7 +119,7 @@ func (m Manifest) Models() []Model {
 			Faults: array(o, "faults", func(t object) Fault {
 				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage"), Timeout: t.text("timeout")}
 			}),
-			Depths: profiles,
+			Depths: profiles, root: root,
 		}
 	})
 }

@@ -92,6 +92,7 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 				keys = append(keys, ".github/scripts/postgres-service-settings.sh")
 			}
 		}
+		keys = append(keys, model.LinkTargets(keys)...)
 		matched := slices.ContainsFunc(changed, func(p string) bool {
 			return slices.ContainsFunc(keys, func(key string) bool { return pathsOverlap(key, p) })
 		})
