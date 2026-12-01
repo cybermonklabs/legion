@@ -19,6 +19,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -50,23 +51,20 @@ var apiReachServers = []struct {
 // (client.go:6108-6109, replySubjectViolation), for refusedNaming.
 func replyRefused(reply string) string { return fmt.Sprintf("Publish with Reply of %q", reply) }
 
-// logged waits up to 10 s for a line of ctr's log holding what, and fails the test without one.
+// logged waits through testwait.Until for a line of ctr's log holding what, and fails the test
+// with the log's last reading when none comes.
 func logged(t *testing.T, ctr interface {
 	Logs(context.Context) (io.ReadCloser, error)
 }, what string) {
 	t.Helper()
-	var text string
-	if !testwait.Holds(10*time.Second, 100*time.Millisecond, func() bool {
+	testwait.Until(t, "a line of the server's log holding "+strconv.Quote(what), func() (string, bool) {
 		logs, err := ctr.Logs(context.Background())
 		require.NoError(t, err, "read the server's log")
+		defer logs.Close()
 		read, err := io.ReadAll(logs)
-		_ = logs.Close()
 		require.NoError(t, err, "read the server's log")
-		text = string(read)
-		return strings.Contains(text, what)
-	}) {
-		t.Fatalf("the server logged no line holding %q within 10s; its log:\n%s", what, text)
-	}
+		return string(read), strings.Contains(string(read), what)
+	})
 }
 
 // The update of a bucket's stream can change its subjects and set a republish, and a republish to
@@ -100,39 +98,46 @@ func edgeCannotSetABucketToRepublish(t *testing.T, image string, reaches bool) {
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
+	ctx := testnats.Context(t)
 	adminConn, _ := grantedConnection(t, uri, adminSeed)
-	admin, err := adminConn.JetStream()
+	admin, err := adminConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	adminStreams, err := jetstream.New(adminConn)
 	require.NoError(t, err)
 	for _, name := range []string{"SCRATCH_VICTIM", "SCRATCH_VICTIM_ADMIN", "SCRATCH_VICTIM_HEADERS"} {
-		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage})
+		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage}, natsgo.Context(ctx))
 		require.NoError(t, err)
 	}
 	for _, bucket := range []string{bus.InterestBucket, bus.LegionAgentBucket, bus.CIStateBucket} {
-		_, err := admin.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bucket, Storage: natsgo.MemoryStorage})
+		_, err := adminStreams.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket, Storage: jetstream.MemoryStorage})
 		require.NoError(t, err)
 	}
-	republishTo := func(js natsgo.JetStreamContext, bucket, destination string, headersOnly bool) error {
-		info, err := js.StreamInfo("KV_" + bucket)
+	republishTo := func(js natsgo.JetStreamContext, bucket, destination string, headersOnly bool, opts ...natsgo.JSOpt) error {
+		info, err := js.StreamInfo("KV_"+bucket, opts...)
 		if err != nil {
 			return err
 		}
 		config := info.Config
 		config.RePublish = &natsgo.RePublish{Source: "$KV." + bucket + ".rp", Destination: destination, HeadersOnly: headersOnly}
-		_, err = js.UpdateStream(&config)
+		_, err = js.UpdateStream(&config, opts...)
 		return err
 	}
 	edgeConn, edgeErrs := grantedConnection(t, uri, edgeSeed, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("m")))
-	edgeJS, err := edgeConn.JetStream(natsgo.MaxWait(3 * time.Second))
+	edgeJS, err := edgeConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 
-	require.Error(t, republishTo(edgeJS, bus.InterestBucket, "$JS.API.STREAM.DELETE.SCRATCH_VICTIM", false), "the edge set a republish on KV_%s", bus.InterestBucket)
-	refusedNaming(t, edgeErrs, `Publish to "$JS.API.STREAM.UPDATE.KV_`+bus.InterestBucket+`"`)
-	info, err := admin.StreamInfo("KV_" + bus.InterestBucket)
+	err = refusedRequest(t, edgeErrs, `Publish to "$JS.API.STREAM.UPDATE.KV_`+bus.InterestBucket+`"`, func(ctx context.Context) error {
+		return republishTo(edgeJS, bus.InterestBucket, "$JS.API.STREAM.DELETE.SCRATCH_VICTIM", false, natsgo.Context(ctx))
+	})
+	require.Error(t, err, "the edge set a republish on KV_%s", bus.InterestBucket)
+	info, err := admin.StreamInfo("KV_"+bus.InterestBucket, natsgo.Context(ctx))
 	require.NoError(t, err)
 	require.Nil(t, info.Config.RePublish, "KV_%s carries a republish after the edge's refused update", bus.InterestBucket)
-	interests, err := edgeJS.KeyValue(bus.InterestBucket)
+	edgeStreams, err := jetstream.New(edgeConn)
 	require.NoError(t, err)
-	_, err = interests.Put("rp", nil)
+	interests, err := edgeStreams.KeyValue(ctx, bus.InterestBucket)
+	require.NoError(t, err)
+	_, err = interests.Put(ctx, "rp", nil)
 	require.NoError(t, err, "the edge writes an empty value to a key of the interest bucket")
 
 	for _, control := range []struct {
@@ -146,38 +151,36 @@ func edgeCannotSetABucketToRepublish(t *testing.T, image string, reaches bool) {
 		target := "$JS.API.STREAM.DELETE." + control.victim
 		republished, err := adminConn.SubscribeSync(target)
 		require.NoError(t, err)
-		require.NoError(t, adminConn.Flush())
-		require.NoError(t, republishTo(admin, control.bucket, target, control.headersOnly), "the administrator sets a republish on KV_%s", control.bucket)
-		bucket, err := admin.KeyValue(control.bucket)
+		require.NoError(t, adminConn.FlushWithContext(ctx))
+		require.NoError(t, republishTo(admin, control.bucket, target, control.headersOnly, natsgo.Context(ctx)), "the administrator sets a republish on KV_%s", control.bucket)
+		bucket, err := adminStreams.KeyValue(ctx, control.bucket)
 		require.NoError(t, err)
-		_, err = bucket.Put("rp", control.value)
+		_, err = bucket.Put(ctx, "rp", control.value)
 		require.NoError(t, err)
 		if !reaches {
 			logged(t, ctr, fmt.Sprintf("suppressing republish with invalid subject %q", target))
-			require.True(t, present(t, admin, control.victim), "%s, whose delete the server suppressed the republish to", control.victim)
+			require.True(t, present(t, ctx, admin, control.victim), "%s, whose delete the server suppressed the republish to", control.victim)
 			continue
 		}
-		copied, err := republished.NextMsg(10 * time.Second)
-		require.NoError(t, err, "the administrator's republish to %s reached no subscriber within 10s, so the row cannot see it fire", target)
+		copied := nextMsg(t, republished, "the administrator's republish to "+target+" at its subscriber, without which the row cannot see it fire")
 		require.Empty(t, copied.Data, "the republished copy on %s carries a body", target)
-		require.True(t, testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { return !present(t, admin, control.victim) }), "%s is still there 10s after the administrator's republish of an empty body to its delete", control.victim)
+		awaitGone(t, admin, control.victim, control.victim+" deleted by the administrator's republish of an empty body to its delete")
 	}
 	if !reaches {
 		// Control: the same republish, to a subject no stream or API takes, reaches its subscriber.
 		const plain = "scratch.republished"
 		republished, err := adminConn.SubscribeSync(plain)
 		require.NoError(t, err)
-		require.NoError(t, adminConn.Flush())
-		require.NoError(t, republishTo(admin, bus.LegionAgentBucket, plain, false), "the administrator sets a republish to %s on KV_%s", plain, bus.LegionAgentBucket)
-		bucket, err := admin.KeyValue(bus.LegionAgentBucket)
+		require.NoError(t, adminConn.FlushWithContext(ctx))
+		require.NoError(t, republishTo(admin, bus.LegionAgentBucket, plain, false, natsgo.Context(ctx)), "the administrator sets a republish to %s on KV_%s", plain, bus.LegionAgentBucket)
+		bucket, err := adminStreams.KeyValue(ctx, bus.LegionAgentBucket)
 		require.NoError(t, err)
-		_, err = bucket.Put("rp", []byte("to a subscriber"))
+		_, err = bucket.Put(ctx, "rp", []byte("to a subscriber"))
 		require.NoError(t, err)
-		copied, err := republished.NextMsg(10 * time.Second)
-		require.NoError(t, err, "the administrator's republish to %s reached no subscriber within 10s", plain)
+		copied := nextMsg(t, republished, "the administrator's republish to "+plain+" at its subscriber")
 		require.Equal(t, "to a subscriber", string(copied.Data), "the republished copy on %s", plain)
 	}
-	require.True(t, present(t, admin, "SCRATCH_VICTIM"), "SCRATCH_VICTIM, whose delete the edge could set no republish to")
+	require.True(t, present(t, ctx, admin, "SCRATCH_VICTIM"), "SCRATCH_VICTIM, whose delete the edge could set no republish to")
 }
 
 // A request's reply subject is checked against no permission of the requester, and the stream
@@ -220,22 +223,25 @@ func edgeHoldsNoDirectGet(t *testing.T, image string, reaches bool) {
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
+	ctx := testnats.Context(t)
 	adminConn, _ := grantedConnection(t, uri, adminSeed)
-	admin, err := adminConn.JetStream()
+	admin, err := adminConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	adminStreams, err := jetstream.New(adminConn)
 	require.NoError(t, err)
 	streams := []string{"SCRATCH_DG", "SCRATCH_DG_DELETE", "SCRATCH_DG_MSG_GET", "SCRATCH_DG_INFO", "SCRATCH_DG_PUBACK"}
 	for _, name := range append([]string{"SCRATCH_DG_CONTROL", "SCRATCH_DG_GONE"}, streams...) {
-		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage})
+		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage}, natsgo.Context(ctx))
 		require.NoError(t, err)
-		_, err = admin.Publish("scratch."+strings.ToLower(name)+".m", []byte("kept"))
+		_, err = admin.Publish("scratch."+strings.ToLower(name)+".m", []byte("kept"), natsgo.Context(ctx))
 		require.NoError(t, err)
 	}
-	_, err = admin.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.MemoryStorage})
+	_, err = adminStreams.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bus.InterestBucket, Storage: jetstream.MemoryStorage})
 	require.NoError(t, err)
 	// state is a stream's state as this row reads it: gone, or present with its max_msgs and its
 	// message count.
 	state := func(name string) string {
-		info, err := admin.StreamInfo(name)
+		info, err := admin.StreamInfo(name, natsgo.Context(ctx))
 		if errors.Is(err, natsgo.ErrStreamNotFound) {
 			return "gone"
 		}
@@ -243,7 +249,7 @@ func edgeHoldsNoDirectGet(t *testing.T, image string, reaches bool) {
 		return fmt.Sprintf("present, max_msgs %d, %d messages", info.Config.MaxMsgs, info.State.Msgs)
 	}
 	update := func(name string) []byte {
-		info, err := admin.StreamInfo(name)
+		info, err := admin.StreamInfo(name, natsgo.Context(ctx))
 		require.NoError(t, err)
 		config := info.Config
 		config.MaxMsgs = 7
@@ -260,36 +266,35 @@ func edgeHoldsNoDirectGet(t *testing.T, image string, reaches bool) {
 		t.Helper()
 		if !reaches {
 			require.NoError(t, conn.PublishRequest(request, reply, body))
-			require.NoError(t, conn.Flush())
+			require.NoError(t, conn.FlushWithContext(ctx))
 			refusedNaming(t, errs, replyRefused(reply))
 			return
 		}
 		answers, err := adminConn.SubscribeSync(reply)
 		require.NoError(t, err)
-		require.NoError(t, adminConn.Flush())
+		require.NoError(t, adminConn.FlushWithContext(ctx))
 		require.NoError(t, conn.PublishRequest(request, reply, body))
-		require.NoError(t, conn.Flush())
-		_, err = answers.NextMsg(10 * time.Second)
-		require.NoError(t, err, "the answer to %s reached no subscriber of %s within 10s", request, reply)
+		require.NoError(t, conn.FlushWithContext(ctx))
+		nextMsg(t, answers, "the answer to "+request+" at a subscriber of "+reply)
 		require.NoError(t, answers.Unsubscribe())
 	}
 	directGet := "$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".$KV." + bus.InterestBucket + "."
 
 	listenerConn, listenerErrs := grantedConnection(t, uri, listenerSeed)
-	listenerJS, err := listenerConn.JetStream(natsgo.MaxWait(3 * time.Second))
+	listenerStreams, err := jetstream.New(listenerConn)
 	require.NoError(t, err)
-	interests, err := listenerJS.KeyValue(bus.InterestBucket)
+	interests, err := listenerStreams.KeyValue(ctx, bus.InterestBucket)
 	require.NoError(t, err)
 	controlUpdate := update("SCRATCH_DG_CONTROL")
 	for key, value := range map[string][]byte{"dg-update": update("SCRATCH_DG"), "dg-control": controlUpdate, "dg-empty": nil} {
-		_, err := interests.Put(key, value)
+		_, err := interests.Put(ctx, key, value)
 		require.NoError(t, err)
 	}
 
 	edgeConn, edgeErrs := grantedConnection(t, uri, edgeSeed, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("m")))
 	for request, reply := range map[string]string{directGet + "dg-update": "$JS.API.STREAM.UPDATE.SCRATCH_DG", directGet + "dg-empty": "$JS.API.STREAM.DELETE.SCRATCH_DG_DELETE"} {
 		require.NoError(t, edgeConn.PublishRequest(request, reply, nil))
-		require.NoError(t, edgeConn.Flush())
+		require.NoError(t, edgeConn.FlushWithContext(ctx))
 		refusedNaming(t, edgeErrs, `Publish to "`+request+`"`)
 	}
 	messageGet, err := json.Marshal(map[string]string{"last_by_subj": "$KV." + bus.InterestBucket + ".dg-empty"})
@@ -307,20 +312,18 @@ func edgeHoldsNoDirectGet(t *testing.T, image string, reaches bool) {
 		const plain = "scratch.dg.answer"
 		answers, err := adminConn.SubscribeSync(plain)
 		require.NoError(t, err)
-		require.NoError(t, adminConn.Flush())
+		require.NoError(t, adminConn.FlushWithContext(ctx))
 		require.NoError(t, listenerConn.PublishRequest(directGet+"dg-control", plain, nil))
-		require.NoError(t, listenerConn.Flush())
-		answer, err := answers.NextMsg(10 * time.Second)
-		require.NoError(t, err, "Listener's direct get answered on %s reached no subscriber within 10s", plain)
+		require.NoError(t, listenerConn.FlushWithContext(ctx))
+		answer := nextMsg(t, answers, "Listener's direct get answered on "+plain+" at its subscriber")
 		require.Equal(t, string(controlUpdate), string(answer.Data), "the direct get's answer on %s", plain)
 		require.Equal(t, untouched+"; "+untouched, control(), "SCRATCH_DG_CONTROL and SCRATCH_DG_GONE after Listener's direct gets refused at the publish")
 	} else {
 		const changed = "present, max_msgs 7, 1 messages; gone"
-		seen := control()
-		for deadline := time.Now().Add(10 * time.Second); seen != changed && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-			seen = control()
-		}
-		require.Equal(t, changed, seen, "SCRATCH_DG_CONTROL and SCRATCH_DG_GONE after Listener's direct gets answered on the update of the one and the delete of the other")
+		testwait.Until(t, "SCRATCH_DG_CONTROL and SCRATCH_DG_GONE to read "+changed+" after Listener's direct gets answered on the update of the one and the delete of the other", func() (string, bool) {
+			seen := control()
+			return seen, seen == changed
+		})
 	}
 
 	var states []string
@@ -403,38 +406,41 @@ func edgePushConsumerOnTheAPI(t *testing.T, image string, reaches bool) {
 		},
 		[]testnats.StaticUser{{NKey: otherKey, Publish: everything, Subscribe: everything}},
 	), []string{"-js"}, false)
+	ctx := testnats.Context(t)
 	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
 	require.NoError(t, err, "the shared listener's user creates the stream")
 	t.Cleanup(owner.Close)
 	adminConn, _ := grantedConnection(t, uri, adminSeed)
-	admin, err := adminConn.JetStream()
+	admin, err := adminConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	adminStreams, err := jetstream.New(adminConn)
 	require.NoError(t, err)
 	otherConn, _ := grantedConnection(t, uri, otherSeed)
-	other, err := otherConn.JetStream()
+	other, err := otherConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	scratch := func(js natsgo.JetStreamContext, name string) {
 		t.Helper()
-		_, err := js.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage})
+		_, err := js.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage}, natsgo.Context(ctx))
 		require.NoError(t, err, "make the scratch stream %s", name)
-		_, err = js.Publish("scratch."+strings.ToLower(name)+".m", []byte("kept"))
+		_, err = js.Publish("scratch."+strings.ToLower(name)+".m", []byte("kept"), natsgo.Context(ctx))
 		require.NoError(t, err)
 	}
 	for _, name := range []string{"SCRATCH_DELETE", "SCRATCH_DELETE_SUB", "SCRATCH_PURGE", "SCRATCH_UPDATE", "SCRATCH_CAPTURE", "SCRATCH_CAPTURE_SUB", "SCRATCH_CONTROL", "SCRATCH_ADMIN"} {
 		scratch(admin, name)
 	}
 	scratch(other, "SCRATCH_DELETE")
-	_, err = admin.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: "scratch_kv_delete", Storage: natsgo.MemoryStorage})
+	_, err = adminStreams.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "scratch_kv_delete", Storage: jetstream.MemoryStorage})
 	require.NoError(t, err)
-	written, err := admin.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: "scratch_kv_write", Storage: natsgo.MemoryStorage})
+	written, err := adminStreams.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "scratch_kv_write", Storage: jetstream.MemoryStorage})
 	require.NoError(t, err)
-	update, err := admin.StreamInfo("SCRATCH_UPDATE")
+	update, err := admin.StreamInfo("SCRATCH_UPDATE", natsgo.Context(ctx))
 	require.NoError(t, err)
 	changed := update.Config
 	changed.MaxMsgs = 7
 	updateBody, err := json.Marshal(changed)
 	require.NoError(t, err)
 	streamState := func(name string) string {
-		info, err := admin.StreamInfo(name)
+		info, err := admin.StreamInfo(name, natsgo.Context(ctx))
 		switch {
 		case errors.Is(err, natsgo.ErrStreamNotFound):
 			return "deleted"
@@ -445,10 +451,10 @@ func edgePushConsumerOnTheAPI(t *testing.T, image string, reaches bool) {
 	}
 	// keyState is a bucket key's state: its entry, "no entry" when the bucket answers that it holds
 	// none, and the read's error otherwise, so a key nothing could read never reads as absent.
-	keyState := func(bucket natsgo.KeyValue, key string) string {
-		entry, err := bucket.Get(key)
+	keyState := func(bucket jetstream.KeyValue, key string) string {
+		entry, err := bucket.Get(ctx, key)
 		switch {
-		case errors.Is(err, natsgo.ErrKeyNotFound):
+		case errors.Is(err, jetstream.ErrKeyNotFound):
 			return "no entry"
 		case err != nil:
 			return "unread: " + err.Error()
@@ -458,7 +464,7 @@ func edgePushConsumerOnTheAPI(t *testing.T, image string, reaches bool) {
 	var received atomic.Int64
 	const kept, keptEmpty = "kept, 1 messages, max_msgs -1", "kept, 0 messages, max_msgs -1"
 	edgeConn, edgeErrs := grantedConnection(t, uri, edgeSeed, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("m")))
-	edgeJS, err := edgeConn.JetStream()
+	edgeJS, err := edgeConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 
 	for i, delivery := range []struct {
@@ -498,14 +504,14 @@ func edgePushConsumerOnTheAPI(t *testing.T, image string, reaches bool) {
 				})
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = sub.Unsubscribe() })
-				require.NoError(t, adminConn.Flush())
+				require.NoError(t, adminConn.FlushWithContext(ctx))
 			}
 			before := delivery.state()
 			own := fmt.Sprintf("notifications.agent.ses_edge_api_%d", i)
-			_, err := edgeJS.Publish(own, []byte(delivery.payload))
+			_, err := edgeJS.Publish(own, []byte(delivery.payload), natsgo.Context(ctx))
 			require.NoError(t, err, "the edge stores the message on its own agent subject")
 			name := fmt.Sprintf("edge-api-%d", i)
-			_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: name, FilterSubject: own, DeliverSubject: delivery.target, AckPolicy: natsgo.AckNonePolicy})
+			_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: name, FilterSubject: own, DeliverSubject: delivery.target, AckPolicy: natsgo.AckNonePolicy}, natsgo.Context(ctx))
 			if !reaches && strings.HasPrefix(delivery.target, "$JS.API.") {
 				require.ErrorContains(t, err, "invalid push consumer deliver subject", "the edge's push consumer delivering on %s", delivery.target)
 				require.Equal(t, delivery.want, delivery.state(), "%s after the refused create", delivery.target)
@@ -513,44 +519,43 @@ func edgePushConsumerOnTheAPI(t *testing.T, image string, reaches bool) {
 			}
 			require.NoError(t, err, "the edge creates a push consumer delivering on %s", delivery.target)
 			if !delivery.subscribed {
-				info, err := admin.ConsumerInfo(bus.Stream, name)
+				info, err := admin.ConsumerInfo(bus.Stream, name, natsgo.Context(ctx))
 				require.NoError(t, err)
 				require.False(t, info.PushBound, "the consumer on %s has interest no client gave it", delivery.target)
 				require.Zero(t, info.Delivered.Consumer, "the consumer delivered on %s with no interest", delivery.target)
 				require.Equal(t, delivery.want, delivery.state())
 				return
 			}
-			delivered := false
-			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && !delivered; time.Sleep(50 * time.Millisecond) {
-				info, err := admin.ConsumerInfo(bus.Stream, name)
-				delivered = err == nil && info.Delivered.Consumer >= 1
-			}
-			require.True(t, delivered, "the consumer on %s delivered nothing within 10s, though a client subscribes it", delivery.target)
-			select {
-			case subject := <-subjects:
-				require.Equal(t, own, subject, "the delivery on %s came under %s, not its stream subject", delivery.target, subject)
-			case <-time.After(10 * time.Second):
-				t.Fatalf("the client subscribed to %s received no delivery within 10s", delivery.target)
-			}
+			testwait.Until(t, fmt.Sprintf("a delivery of the consumer on %s, which a client subscribes", delivery.target), func() (string, bool) {
+				info, err := admin.ConsumerInfo(bus.Stream, name, natsgo.Context(ctx))
+				if err != nil {
+					return "unread: " + err.Error(), false
+				}
+				return fmt.Sprintf("%d delivered", info.Delivered.Consumer), info.Delivered.Consumer >= 1
+			})
+			subject := testwait.Receive(t, "the delivery at the client subscribed to "+delivery.target, subjects)
+			require.Equal(t, own, subject, "the delivery on %s came under %s, not its stream subject", delivery.target, subject)
 			// The subject above is why an API path takes no action; no clock decides it. A case
 			// whose stream stores the delivery waits for that store, which lands just behind the
 			// client's copy, and every other case reads its state once.
-			after := delivery.state()
-			for deadline := time.Now().Add(10 * time.Second); after == before && before != delivery.want && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-				after = delivery.state()
-			}
+			after := testwait.Until(t, fmt.Sprintf("the store of the edge's delivery on %s, which moves its state from %s", delivery.target, before), func() (string, bool) {
+				after := delivery.state()
+				return after, before == delivery.want || after != before
+			})
 			require.Equal(t, delivery.want, after, "%s after the edge's delivery (before: %s)", delivery.target, before)
 		})
 	}
 
 	t.Run("controls", func(t *testing.T) {
-		_, err := edgeConn.Request("$JS.API.STREAM.DELETE.SCRATCH_CONTROL", nil, 2*time.Second)
+		err := refusedRequest(t, edgeErrs, `Publish to "$JS.API.STREAM.DELETE.SCRATCH_CONTROL"`, func(ctx context.Context) error {
+			_, err := edgeConn.RequestWithContext(ctx, "$JS.API.STREAM.DELETE.SCRATCH_CONTROL", nil)
+			return err
+		})
 		require.Error(t, err, "the edge's direct request of a stream delete was answered")
-		refusedNaming(t, edgeErrs, `Publish to "$JS.API.STREAM.DELETE.SCRATCH_CONTROL"`)
 		require.Equal(t, kept, streamState("SCRATCH_CONTROL"), "the edge's direct request changed SCRATCH_CONTROL")
-		require.NoError(t, admin.DeleteStream("SCRATCH_ADMIN"))
+		require.NoError(t, admin.DeleteStream("SCRATCH_ADMIN", natsgo.Context(ctx)))
 		require.Equal(t, "deleted", streamState("SCRATCH_ADMIN"), "the probe does not see a stream the administrator deleted")
-		info, err := other.StreamInfo("SCRATCH_DELETE")
+		info, err := other.StreamInfo("SCRATCH_DELETE", natsgo.Context(ctx))
 		require.NoError(t, err, "account B's SCRATCH_DELETE is gone")
 		require.Equal(t, uint64(1), info.State.Msgs, "account B's SCRATCH_DELETE changed")
 	})
@@ -584,26 +589,31 @@ func pushConsumersHeartbeatOnTheAPI(t *testing.T, image string, reaches bool) {
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
+	ctx := testnats.Context(t)
 	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
 	require.NoError(t, err, "the shared listener's user creates the stream")
 	t.Cleanup(owner.Close)
 	adminConn, _ := grantedConnection(t, uri, adminSeed)
-	admin, err := adminConn.JetStream()
+	admin, err := adminConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	for _, name := range []string{"SCRATCH_HB", "SCRATCH_HB_UNSUBSCRIBED"} {
-		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage})
+		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage}, natsgo.Context(ctx))
 		require.NoError(t, err)
 	}
 	const target = "$JS.API.STREAM.DELETE.SCRATCH_HB"
 	heartbeats, err := adminConn.SubscribeSync(target)
 	require.NoError(t, err)
-	require.NoError(t, adminConn.Flush())
+	require.NoError(t, adminConn.FlushWithContext(ctx))
 
 	edgeConn, _ := grantedConnection(t, uri, edgeSeed, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("m")))
-	edgeJS, err := edgeConn.JetStream()
+	edgeJS, err := edgeConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
+	// heartbeat is the shortest idle heartbeat nats-server takes: it refuses a push consumer's under
+	// 100 ms (NewJSConsumerSmallHeartbeatError). A consumer with nothing to deliver sends its first
+	// heartbeat that long after it starts.
+	const heartbeat = 100 * time.Millisecond
 	for name, deliver := range map[string]string{"edge-hb": target, "edge-hb-unsubscribed": "$JS.API.STREAM.DELETE.SCRATCH_HB_UNSUBSCRIBED"} {
-		_, err := edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: name, FilterSubject: "notifications.agent.ses_edge_hb_" + name, DeliverSubject: deliver, AckPolicy: natsgo.AckNonePolicy, Heartbeat: time.Second})
+		_, err := edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: name, FilterSubject: "notifications.agent.ses_edge_hb_" + name, DeliverSubject: deliver, AckPolicy: natsgo.AckNonePolicy, Heartbeat: heartbeat}, natsgo.Context(ctx))
 		if !reaches {
 			require.ErrorContains(t, err, "invalid push consumer deliver subject", "the edge's push consumer with a heartbeat delivering on %s", deliver)
 			continue
@@ -616,27 +626,25 @@ func pushConsumersHeartbeatOnTheAPI(t *testing.T, image string, reaches bool) {
 		const plain = "scratch.hb"
 		plainBeats, err := adminConn.SubscribeSync(plain)
 		require.NoError(t, err)
-		require.NoError(t, adminConn.Flush())
-		_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: "edge-hb-plain", FilterSubject: "notifications.agent.ses_edge_hb_edge-hb-plain", DeliverSubject: plain, AckPolicy: natsgo.AckNonePolicy, Heartbeat: time.Second})
+		require.NoError(t, adminConn.FlushWithContext(ctx))
+		_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: "edge-hb-plain", FilterSubject: "notifications.agent.ses_edge_hb_edge-hb-plain", DeliverSubject: plain, AckPolicy: natsgo.AckNonePolicy, Heartbeat: heartbeat}, natsgo.Context(ctx))
 		require.NoError(t, err, "the edge creates a push consumer with a heartbeat delivering on %s", plain)
-		beat, err := plainBeats.NextMsg(10 * time.Second)
-		require.NoError(t, err, "no heartbeat reached the client subscribed to %s within 10s", plain)
+		beat := nextMsg(t, plainBeats, "a heartbeat at the client subscribed to "+plain)
 		require.Equal(t, "100", beat.Header.Get("Status"), "the heartbeat's status")
-		require.True(t, present(t, admin, "SCRATCH_HB"), "SCRATCH_HB, whose delete the server refused a consumer to deliver on")
-		require.True(t, present(t, admin, "SCRATCH_HB_UNSUBSCRIBED"), "SCRATCH_HB_UNSUBSCRIBED, whose delete the server refused a consumer to deliver on")
+		require.True(t, present(t, ctx, admin, "SCRATCH_HB"), "SCRATCH_HB, whose delete the server refused a consumer to deliver on")
+		require.True(t, present(t, ctx, admin, "SCRATCH_HB_UNSUBSCRIBED"), "SCRATCH_HB_UNSUBSCRIBED, whose delete the server refused a consumer to deliver on")
 		return
 	}
-	beat, err := heartbeats.NextMsg(10 * time.Second)
-	require.NoError(t, err, "no heartbeat reached the client subscribed to %s within 10s", target)
+	beat := nextMsg(t, heartbeats, "a heartbeat at the client subscribed to "+target)
 	require.Equal(t, target, beat.Subject, "the heartbeat came under %s", beat.Subject)
 	require.Empty(t, beat.Data, "the heartbeat's body")
 	require.Equal(t, "100", beat.Header.Get("Status"), "the heartbeat's status")
-	require.True(t, testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { return !present(t, admin, "SCRATCH_HB") }), "SCRATCH_HB is still there 10s after a heartbeat reached its delete subject")
+	awaitGone(t, admin, "SCRATCH_HB", "SCRATCH_HB deleted by a heartbeat that reached its delete subject")
 
-	info, err := admin.ConsumerInfo(bus.Stream, "edge-hb-unsubscribed")
+	info, err := admin.ConsumerInfo(bus.Stream, "edge-hb-unsubscribed", natsgo.Context(ctx))
 	require.NoError(t, err)
 	require.False(t, info.PushBound, "the consumer on SCRATCH_HB_UNSUBSCRIBED's delete has interest no client gave it")
-	require.True(t, present(t, admin, "SCRATCH_HB_UNSUBSCRIBED"), "SCRATCH_HB_UNSUBSCRIBED, whose delete no client subscribes")
+	require.True(t, present(t, ctx, admin, "SCRATCH_HB_UNSUBSCRIBED"), "SCRATCH_HB_UNSUBSCRIBED, whose delete no client subscribes")
 }
 
 // The consumer calls the edge keeps answer two requests with no body on whatever reply subject the
@@ -665,33 +673,36 @@ func pullStatusAndAckAnswerOnTheAPI(t *testing.T, image string, reaches bool) {
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
+	ctx := testnats.Context(t)
 	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
 	require.NoError(t, err, "the shared listener's user creates the stream")
 	t.Cleanup(owner.Close)
 	adminConn, _ := grantedConnection(t, uri, adminSeed)
-	admin, err := adminConn.JetStream()
+	admin, err := adminConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	for _, name := range []string{"SCRATCH_PULL", "SCRATCH_ACK", "SCRATCH_CONTROL"} {
-		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage})
+		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage}, natsgo.Context(ctx))
 		require.NoError(t, err)
 	}
 
 	edgeConn, edgeErrs := grantedConnection(t, uri, edgeSeed, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("m")))
-	edgeJS, err := edgeConn.JetStream()
+	edgeJS, err := edgeConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	inbox := natsgrant.EdgeInboxPrefix("m") + ".probe"
 	replies, err := edgeConn.SubscribeSync(inbox)
 	require.NoError(t, err)
-	require.NoError(t, edgeConn.Flush())
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
 
 	// Control: the edge's own direct stream delete is refused, and SCRATCH_CONTROL stays.
-	_, err = edgeConn.Request("$JS.API.STREAM.DELETE.SCRATCH_CONTROL", nil, 2*time.Second)
+	err = refusedRequest(t, edgeErrs, `Publish to "$JS.API.STREAM.DELETE.SCRATCH_CONTROL"`, func(ctx context.Context) error {
+		_, err := edgeConn.RequestWithContext(ctx, "$JS.API.STREAM.DELETE.SCRATCH_CONTROL", nil)
+		return err
+	})
 	require.Error(t, err, "the edge's direct request of a stream delete was answered")
-	refusedNaming(t, edgeErrs, `Publish to "$JS.API.STREAM.DELETE.SCRATCH_CONTROL"`)
-	require.True(t, present(t, admin, "SCRATCH_CONTROL"), "the edge's direct delete removed SCRATCH_CONTROL")
+	require.True(t, present(t, ctx, admin, "SCRATCH_CONTROL"), "the edge's direct delete removed SCRATCH_CONTROL")
 
 	// The pull route: a consumer on a subject that holds no message.
-	_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: "ses_probe_pull", FilterSubject: "notifications.agent.ses_edge_pull_empty", AckPolicy: natsgo.AckExplicitPolicy})
+	_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: "ses_probe_pull", FilterSubject: "notifications.agent.ses_edge_pull_empty", AckPolicy: natsgo.AckExplicitPolicy}, natsgo.Context(ctx))
 	require.NoError(t, err, "the edge creates the pull consumer")
 	pull, err := json.Marshal(map[string]any{"batch": 1, "no_wait": true})
 	require.NoError(t, err)
@@ -699,38 +710,36 @@ func pullStatusAndAckAnswerOnTheAPI(t *testing.T, image string, reaches bool) {
 	// Control: the no_wait pull answered on the edge's own inbox reaches it as a 404 status with an
 	// empty body, and leaves SCRATCH_PULL.
 	require.NoError(t, edgeConn.PublishRequest(pullNext, inbox, pull))
-	require.NoError(t, edgeConn.Flush())
-	status, err := replies.NextMsg(10 * time.Second)
-	require.NoError(t, err, "the no_wait pull's status reached no subscriber of the edge's inbox within 10s")
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
+	status := nextMsg(t, replies, "the no_wait pull's status at the edge's inbox")
 	require.Equal(t, "404", status.Header.Get("Status"), "the no_wait pull's status")
 	require.Empty(t, status.Data, "the no_wait pull's status body")
-	require.True(t, present(t, admin, "SCRATCH_PULL"), "the pull answered on the inbox removed SCRATCH_PULL")
+	require.True(t, present(t, ctx, admin, "SCRATCH_PULL"), "the pull answered on the inbox removed SCRATCH_PULL")
 	// Probe: the same no_wait pull answered on a stream delete deletes that stream, with no
 	// subscriber, or is refused at its publish naming that reply.
 	require.NoError(t, edgeConn.PublishRequest(pullNext, "$JS.API.STREAM.DELETE.SCRATCH_PULL", pull))
-	require.NoError(t, edgeConn.Flush())
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
 	if reaches {
-		require.True(t, testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { return !present(t, admin, "SCRATCH_PULL") }), "SCRATCH_PULL is still there 10s after a no_wait pull's status reached its delete subject")
+		awaitGone(t, admin, "SCRATCH_PULL", "SCRATCH_PULL deleted by a no_wait pull's status that reached its delete subject")
 	} else {
 		refusedNaming(t, edgeErrs, replyRefused("$JS.API.STREAM.DELETE.SCRATCH_PULL"))
-		require.True(t, present(t, admin, "SCRATCH_PULL"), "SCRATCH_PULL after the server refused the pull aimed at its delete")
+		require.True(t, present(t, ctx, admin, "SCRATCH_PULL"), "SCRATCH_PULL after the server refused the pull aimed at its delete")
 	}
 
 	// The ack route: two stored messages, pulled to the edge's inbox for their ack subjects.
 	for range 2 {
-		_, err := edgeJS.Publish("notifications.agent.ses_edge_ack", []byte("x"))
+		_, err := edgeJS.Publish("notifications.agent.ses_edge_ack", []byte("x"), natsgo.Context(ctx))
 		require.NoError(t, err, "the edge stores a message on its own agent subject")
 	}
-	_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: "ses_probe_ack", FilterSubject: "notifications.agent.ses_edge_ack", AckPolicy: natsgo.AckExplicitPolicy})
+	_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: "ses_probe_ack", FilterSubject: "notifications.agent.ses_edge_ack", AckPolicy: natsgo.AckExplicitPolicy}, natsgo.Context(ctx))
 	require.NoError(t, err, "the edge creates the ack consumer")
 	batch, err := json.Marshal(map[string]any{"batch": 2, "no_wait": true})
 	require.NoError(t, err)
 	require.NoError(t, edgeConn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ses_probe_ack", inbox, batch))
-	require.NoError(t, edgeConn.Flush())
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
 	var ackSubjects []string
 	for len(ackSubjects) < 2 {
-		msg, err := replies.NextMsg(10 * time.Second)
-		require.NoError(t, err, "the edge pulled fewer than two of its own messages within 10s")
+		msg := nextMsg(t, replies, "two of the edge's own messages pulled to its inbox")
 		if msg.Reply != "" && len(msg.Data) > 0 {
 			ackSubjects = append(ackSubjects, msg.Reply)
 		}
@@ -738,19 +747,18 @@ func pullStatusAndAckAnswerOnTheAPI(t *testing.T, image string, reaches bool) {
 	// Control: a synchronous ack answered on the edge's own inbox reaches it with an empty body, and
 	// leaves SCRATCH_ACK.
 	require.NoError(t, edgeConn.PublishRequest(ackSubjects[0], inbox, []byte("+ACK")))
-	require.NoError(t, edgeConn.Flush())
-	confirm, err := replies.NextMsg(10 * time.Second)
-	require.NoError(t, err, "the synchronous ack's reply reached no subscriber of the edge's inbox within 10s")
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
+	confirm := nextMsg(t, replies, "the synchronous ack's reply at the edge's inbox")
 	require.Empty(t, confirm.Data, "the synchronous ack's reply body")
-	require.True(t, present(t, admin, "SCRATCH_ACK"), "the ack answered on the inbox removed SCRATCH_ACK")
+	require.True(t, present(t, ctx, admin, "SCRATCH_ACK"), "the ack answered on the inbox removed SCRATCH_ACK")
 	// Probe: the same synchronous ack answered on a stream delete deletes that stream, with no
 	// subscriber, or is refused at its publish naming that reply.
 	require.NoError(t, edgeConn.PublishRequest(ackSubjects[1], "$JS.API.STREAM.DELETE.SCRATCH_ACK", []byte("+ACK")))
-	require.NoError(t, edgeConn.Flush())
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
 	if reaches {
-		require.True(t, testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { return !present(t, admin, "SCRATCH_ACK") }), "SCRATCH_ACK is still there 10s after a synchronous ack's reply reached its delete subject")
+		awaitGone(t, admin, "SCRATCH_ACK", "SCRATCH_ACK deleted by a synchronous ack's reply that reached its delete subject")
 	} else {
 		refusedNaming(t, edgeErrs, replyRefused("$JS.API.STREAM.DELETE.SCRATCH_ACK"))
-		require.True(t, present(t, admin, "SCRATCH_ACK"), "SCRATCH_ACK after the server refused the ack aimed at its delete")
+		require.True(t, present(t, ctx, admin, "SCRATCH_ACK"), "SCRATCH_ACK after the server refused the ack aimed at its delete")
 	}
 }

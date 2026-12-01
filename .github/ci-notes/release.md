@@ -203,6 +203,14 @@ workflow's one concurrency group keeps one run of main at a time, so no other ru
 tag between this step and the plugins' build jobs. publish's "legion: Check the linked
 plugin pair" refuses to release this legion unless npm then carries exactly this pair.
 
+## How legion_build stamps the contract order
+
+The checkout fetches full history so `daemon-contract-order.sh --stamp HEAD` can read main's
+merge order before dependency code runs. The build links that stamp into the archive.
+The smoke test checks the version, commit and linked plugins, then checks the contract
+count and every entry's number and slug against the stamp. An unstamped archive reports
+`order id`; the smoke test requires `order stamped`, even with no entries.
+
 ## What the legion build writes and why it is static
 
 CGO_ENABLED=0: a static binary, as the worker image builds it, so a linux archive runs on any
@@ -216,12 +224,9 @@ publish writes SHA256SUMS over the archives it accepts.
 
 ## What legion_names checks
 
-The private-name check of the changelog entries legion_build rendered, over the very file
-publish writes into the GitHub release's body, through
-.github/workflows/release-notes-names.yaml, whose header says why it is a job of its own and
-what it runs. It runs whenever legion_build released, and checks when that release rendered
-entries. publish needs this job, and its legion steps run only when it succeeded, so a finding
-releases nothing of legion.
+legion_names uses .github/actions/private-names-release-notes on the rendered changelog if
+legion_build produced one. It has its own job so the term list never reaches the build.
+The publish steps for Legion require it to succeed.
 
 ## What pi_envoy_build hands to publish
 
@@ -337,14 +342,12 @@ repository, and the Environment's branch policy admits runs from main alone. A p
 dispatched run of any other branch runs that branch's own workflow files, and a pull request's
 jobs run its own, so a repository secret could be printed by any change that edits a workflow
 before a person reviews it; an Environment secret reaches a job only when the run is on main,
-whose workflow files came through review and the merge queue. So publish, claude_envoy_names,
-release-notes-names.yaml's job (which legion_names, pi_envoy_names and pi_legion_names call, and
-release-envoy-listener.yaml's release_names), the listener's release_publish and envoy-infra's
-publish each name `environment: release`, with `deployment: false`, which reads the
-Environment's secrets and records no deployment. A caller passes no secret to the called
-workflow: `on.workflow_call` cannot pass an Environment's secret, and the called job reads it
-itself. .github/scripts/check-workflow-secrets.py holds every workflow to this; the Environment and
-its branch policy are repository settings.
+whose workflow files came through review and the merge queue.
+Each names and publish job that reads a stored secret names `environment: release` itself,
+with `deployment: false`. The names jobs call the scanner action from their own steps:
+an Environment secret resolves to an empty string in a reusable workflow if the caller does
+not pass it. .github/scripts/check-workflow-secrets.py disallows forwarding stored secrets.
+The Environment and its branch policy are repository settings.
 
 ## What the publish job runs, and why one job publishes all four packages
 
@@ -360,6 +363,8 @@ private-name rules (.github/private-names.toml, from this checkout)
 over every write this job's steps make to a public repository and refuses the write when they match. That
 binary reads what is about to be published and nothing else, and it is a pinned upstream
 release, not code from a build job.
+The fetch also retries connection resets, up to three retries. If it cannot fetch the archive
+or verify its pinned digest, the script refuses the write.
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
 

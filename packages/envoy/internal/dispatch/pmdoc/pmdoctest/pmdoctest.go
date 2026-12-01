@@ -13,11 +13,12 @@ import (
 )
 
 // ReleaseBeforeSchemaVersion and ReleaseBeforeSchemaCreatable are the schema numbers a process of
-// the release before registers (processes.Register): the version its pmdoc/schema/blocks.json
-// reads, one below this build's, and the highest version it creates. A test registers a process
-// with them so that the fleet guard (docs' anotherBuildServes) is driven at the real boundary, a
-// process one version below this build's. A renumber of this build's block schema moves them with
-// the bump.
+// the release before the one that took an ask's answer out of the markdown registers
+// (processes.Register): the version its pmdoc/schema/blocks.json reads, one below the `decision`
+// type's since, and the highest version it creates. A test registers a process with them so that
+// the fleet guard (docs' anotherBuildServes) is driven at its real boundary: the guard counts a
+// process below the `decision` type's since (docs' answersLeftTheMarkdown) as another build, and
+// that since does not move when this build's version does.
 const (
 	ReleaseBeforeSchemaVersion   = 11
 	ReleaseBeforeSchemaCreatable = 8

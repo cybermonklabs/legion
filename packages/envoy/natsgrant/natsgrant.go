@@ -892,6 +892,37 @@ func JSRead() Permissions {
 	}
 }
 
+// StepDownInbox is the leader step-down service's inbox prefix (nats.CustomInboxPrefix), the one
+// subscribe of its grant (StepDown), as the deployment repository's static user envoy-stepdown
+// names it. It is outside ReplyRoot: the client only sends requests, and a request's reply needs
+// no export.
+const StepDownInbox = "_INBOX_envoy_stepdown"
+
+// StepDown is the grant of the leader step-down service, a BROKER_NATS_SERVICES entry of kind
+// stepdown, which the deployment repository deploys today as the static user envoy-stepdown (its
+// envoy-cluster/hub.go, hubStepDownPublish and hubStepDownSubscribe, at
+// f206b8db55546f2ea0ddc46412486932929b3f96), whose lists this grant copies entry for entry. It
+// moves the leadership of the notification stream (bus.Stream) off a server that nears its memory
+// kill, by a brief leader election rather than the kernel's kill. Publish: the leader step-down of
+// the notification stream and the leader step-down of any of its consumers. It reads nothing: it
+// holds no stream info, which it refuses on purpose, so a client sends the step-down request
+// alone, as the deployment's hub-stepdown command does, and natscli's nats stream cluster
+// step-down, which asks the stream's info first, is refused. It reads no message, calls on no
+// other stream, and holds no create, update, delete or purge of a stream or consumer. As every
+// grant that holds a JetStream API request, it can have the server publish a JetStream answer on a
+// reply subject of its choosing; operatorReleased's comment says what that reaches. Subscribe: its
+// own inbox prefix alone (StepDownInbox), never _INBOX.>, where other clients' replies arrive. It
+// has no deny list.
+func StepDown() Permissions {
+	return Permissions{
+		Publish: []string{
+			jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
+			jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
+		},
+		Subscribe: []string{StepDownInbox + ".>"},
+	}
+}
+
 // ReplyRoot is the subject token Envoy's reply prefixes move under, so that a render that moves
 // JetStream into an account of its own exports one reply root to the clients' account rather than
 // a prefix for each client: a push or ordered consumer's deliveries and a stream's republish are
