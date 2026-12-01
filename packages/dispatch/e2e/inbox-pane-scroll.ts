@@ -26,6 +26,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { replyRowId } from "./inbox-threads";
+import { isLiveSocketUrl } from "./live-socket-watch";
 
 /** The session that writes as somebody else: the author of every reply these rows read and of
  *  every edit a drive makes. */
@@ -532,7 +533,7 @@ export interface LiveGap {
 export async function watchLiveGap(page: Page): Promise<LiveGap> {
   let force = false;
   let opens = 0;
-  await page.routeWebSocket(/\/ws\/live$/u, (route) => {
+  await page.routeWebSocket(isLiveSocketUrl, (route) => {
     opens += 1;
     const rewrite = force && opens > 1;
     const server = route.connectToServer();

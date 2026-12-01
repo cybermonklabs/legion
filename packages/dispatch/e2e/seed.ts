@@ -194,6 +194,54 @@ export async function clearIssueCreator(issueKey: string): Promise<void> {
   await sql(`UPDATE issues SET created_by = 'null'::jsonb WHERE key = ${sqlLiteral(issueKey)}`);
 }
 
+/** The table `retireTheServedBuild` keeps the served build's own dashboard_builds values in until
+ *  a reset puts them back (`restoreRetiredBuildsBlock`). A table in the stack's database rather
+ *  than values in the row's memory, so a row that times out, or whose worker dies, before its
+ *  `finally` still leaves them where the next row's reset reads them, in whichever worker it runs;
+ *  and written only when it is not there yet, so a retry that retires the build again keeps the
+ *  values the build had before the first retire, not the retired ones. */
+const retiredBuildsTable = "e2e_retired_builds";
+
+/** PL/pgSQL that puts back every dashboard_builds value `retireTheServedBuild` changed and drops
+ *  the table that kept them, where there is one. Every reset runs it (`resetDatabaseOnce`), and a
+ *  row that retired the build runs it again in its `finally` (`restoreRetiredBuilds`). */
+const restoreRetiredBuildsBlock = `
+        IF to_regclass('public.${retiredBuildsTable}') IS NOT NULL THEN
+          UPDATE dashboard_builds b SET entry = kept.entry, first_started_at = kept.first_started_at
+            FROM ${retiredBuildsTable} kept WHERE b.build = kept.build;
+          DROP TABLE ${retiredBuildsTable};
+        END IF;`;
+
+/**
+ * Retires the build this stack serves for every page that opens a live socket after it: the
+ * dashboard_builds row of each build a live process serves names another entry chunk and a first
+ * start two hours ago, which, with no other build served in the hour, is a retired build to
+ * Dispatch (`retiredBuild`, `api/dashboard_builds.go`). The values it changes are kept first, in a
+ * table no reset empties, and the next reset puts them back whatever became of the row that
+ * retired the build (`retiredBuildsTable`). Answers how many builds it retired.
+ */
+export async function retireTheServedBuild(): Promise<number> {
+  await sql(`DO $$
+    BEGIN
+      IF to_regclass('public.${retiredBuildsTable}') IS NULL THEN
+        CREATE TABLE ${retiredBuildsTable} AS
+          SELECT build, entry, first_started_at FROM dashboard_builds
+          WHERE build IN (SELECT dashboard_build FROM server_processes
+            WHERE heartbeat_at > now() - interval '15 seconds');
+      END IF;
+      UPDATE dashboard_builds b
+        SET entry = '/assets/index-retired-by-e2e.js', first_started_at = now() - interval '2 hours'
+        FROM ${retiredBuildsTable} kept WHERE b.build = kept.build;
+    END
+  $$`);
+  return Number(await sql(`SELECT count(*) FROM ${retiredBuildsTable}`));
+}
+
+/** Puts back what `retireTheServedBuild` changed, as the next reset would. */
+export async function restoreRetiredBuilds(): Promise<void> {
+  await sql(`DO $$ BEGIN ${restoreRetiredBuildsBlock} END $$`);
+}
+
 // The reset's delete locks its tables one at a time, in its own order, waiting for each while it
 // holds the ones before it. A transaction that reads two of those tables in another order can
 // close a cycle with it (the Inbox reads asks before comments, the sidebar issues before
@@ -475,6 +523,9 @@ ${storeDeletes
         INSERT INTO user_sessions (login, generation) VALUES ${resetLogins
           .map((login) => `(${sqlLiteral(login)}, 0)`)
           .join(", ")};
+        -- The served build, as it was before a row retired it (retireTheServedBuild): this is
+        -- what puts it back after a row that never reached its own finally.
+        ${restoreRetiredBuildsBlock}
         -- The reset's last line, one per reset that ended, which
         -- .github/scripts/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
         -- lines of these words as the resets and orders them by the block's time, so a change of

@@ -301,7 +301,7 @@ type settingsSave struct {
 // resolve is an attempt's work before its transaction, holding no lock: the save as the stored
 // settings fill it (merged), refused where no reader could read it (delivery.ValidateProjectSettings,
 // then the targets), the GitHub App's read of each repository its github_workflow sources read
-// proved while delivery is on (checkSourceAccess), and the register write of each target the body
+// proved while delivery is on (checkDeliverySourceAccess), and the register write of each target the body
 // names that its eval does not hold already (deliveryTargetChanges).
 func (save *settingsSave) resolve(ctx context.Context) ([]evals.Registration, error) {
 	s := save.server
@@ -316,7 +316,7 @@ func (save *settingsSave) resolve(ctx context.Context) ([]evals.Registration, er
 		return nil, save.targetRefusal
 	}
 	if merged.Delivery {
-		denied, err := s.checkSourceAccess(ctx, merged, defaultRepo, save.proved)
+		denied, err := s.checkDeliverySourceAccess(ctx, merged, defaultRepo, save.proved)
 		if err != nil {
 			return nil, err
 		}
@@ -583,14 +583,14 @@ func parseDeliveryTargets(raw json.RawMessage) (map[string]*float64, error) {
 	return targets, nil
 }
 
-// checkSourceAccess proves the GitHub App can read the repository of each github_workflow source
+// checkDeliverySourceAccess proves the GitHub App can read the repository of each github_workflow source
 // of save (delivery.SourceRepoOf over the project's default repository defaultRepo) that proved,
 // the repositories an earlier attempt of the save proved, by lower-case name, does not hold, and
 // adds each it proves to proved. It runs before the save's transaction opens, so no lock waits on
 // GitHub: a repository it cannot read is the refusal it answers, 409 DELIVERY_SETTINGS_ACCESS
 // naming the source. A source that reads no repository is left to the save, which refuses it
 // DELIVERY_NO_DEFAULT_REPOSITORY.
-func (s *server) checkSourceAccess(ctx context.Context, save delivery.ProjectSettingsInput, defaultRepo *string, proved map[string]bool) (*delivery.SettingsError, error) {
+func (s *server) checkDeliverySourceAccess(ctx context.Context, save delivery.ProjectSettingsInput, defaultRepo *string, proved map[string]bool) (*delivery.SettingsError, error) {
 	for i, source := range save.Sources {
 		repo, reads := delivery.SourceRepoOf(delivery.DeploySource{Kind: source.Kind, Repo: source.Repo}, defaultRepo)
 		if !reads || proved[strings.ToLower(repo)] {

@@ -12,17 +12,25 @@
 // change it applied with the revisions it holds and the event feed from the last event it applied,
 // and Dispatch answers what changed since. Dispatch rotates every socket once it reaches its age,
 // or, behind Identity-Aware Proxy, once the assertion its upgrade carried expires (close 4001); the
-// page reopens at once, with a fresh assertion, and shows nothing of it. A page of the Evals tab
-// opens its socket from its head, before its code has loaded, and subscribes the tab's first views
-// there (`live-boot.ts`); the page's socket takes that socket over as the page starts
-// (`adoptLiveBoot`), and gives each view's query the head's subscription of it.
-import { type AgentStreamResponder, LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
+// page reopens at once, with a fresh assertion, and shows nothing of it. The socket's address names
+// the page's build, since a browser sets no header on a websocket, and Dispatch closes the socket of
+// a retired build with 4002: the page stops reconnecting and asks the shell for a reload. A page of
+// the Evals tab opens its socket from its head, before its code has loaded, and subscribes the
+// tab's first views there (`live-boot.ts`); the page's socket takes that socket over as the page
+// starts (`adoptLiveBoot`), and gives each view's query the head's subscription of it.
+import {
+  type AgentStreamResponder,
+  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
+  LIVE_SOCKET_MAX_AGE_CLOSE,
+} from "@legion/contracts";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
+import { runningBuild } from "./build";
 import { ApiError } from "./client";
+import { requireBuildReload } from "./event-compatibility";
 import { type LiveBoot, liveSocketUrl, takeLiveBoot } from "./live-boot";
 import { askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
@@ -87,6 +95,7 @@ const REPLACED = 4000;
  *  handling (`isDeliveryNotConfigured`, the shared retry policy) reads a live refusal as it read
  *  the route's. Any other code is the server's own failure. */
 const ERROR_STATUS: Readonly<Partial<Record<string, number>>> = {
+  BUILD_RETIRED: 410,
   DELIVERY_NOT_CONFIGURED: 404,
   EVAL_NOT_FOUND: 404,
   INVALID_FRAME: 400,
@@ -95,6 +104,15 @@ const ERROR_STATUS: Readonly<Partial<Record<string, number>>> = {
   LEGION_NOT_CONFIGURED: 404,
   NOT_FOUND: 404,
   PROJECT_NOT_FOUND: 404,
+};
+
+/** What each subscription of a page whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`)
+ *  fails with, as Dispatch's refusal of it would read: no socket carries it again until the page
+ *  reloads. */
+const BUILD_RETIRED: LiveError = {
+  type: "error",
+  code: "BUILD_RETIRED",
+  message: "This page runs a version of Dispatch that is retired: reload it to receive updates",
 };
 
 export type LiveSocketConnection = "connecting" | "open" | "reconnecting" | "closed";
@@ -314,6 +332,9 @@ export function createLiveSocket(
   let stopSilenceCheck: (() => void) | undefined;
   let cancelStuck: (() => void) | undefined;
   let idleClose = false;
+  // Set once Dispatch closed a socket because the page's build is retired: every later socket would
+  // be closed the same way, so none opens.
+  let retired = false;
   let attempt = 0;
   let lastFrameAt = 0;
   let signInCheckedAt = Number.NEGATIVE_INFINITY;
@@ -509,6 +530,19 @@ export function createLiveSocket(
       fetchFailureReason: failure,
       status: "error",
     });
+  };
+
+  /** Fails `sub` as Dispatch's refusal of it would (`BUILD_RETIRED`), once the page's build is
+   *  retired: a delivery view's first load rejects and an answered one reads as a failed refetch,
+   *  keeping its data (`failDelivery`), and an agent view is let go and told it is unavailable. The
+   *  event feed holds no load to fail; the shell offers Reload. */
+  const failRetired = (sub: Subscription) => {
+    if (sub.kind === "delivery") {
+      failDelivery(sub, BUILD_RETIRED);
+    } else if (sub.kind === "agent") {
+      remove(sub, false);
+      sub.handlers.onUnavailable(BUILD_RETIRED.code, BUILD_RETIRED.message);
+    }
   };
 
   const onError = (frame: LiveError) => {
@@ -729,12 +763,22 @@ export function createLiveSocket(
 
   const open = () => {
     cancelReconnect = undefined;
-    attach(new WebSocket(liveSocketUrl()));
+    attach(new WebSocket(liveSocketUrl(runningBuild())));
   };
 
   const lost = (code: number) => {
     const wasOpen = isOpen;
     detach();
+    if (code === LIVE_SOCKET_BUILD_RETIRED_CLOSE) {
+      // The page's build is retired: no reconnect, no listener to bring one back, every
+      // subscription fails so its view draws its failed line, and the shell offers Reload, or
+      // reloads a page nobody is looking at.
+      retired = true;
+      shutDown();
+      for (const sub of [...subs.values()]) failRetired(sub);
+      requireBuildReload();
+      return;
+    }
     if (wasOpen && code === LIVE_SOCKET_MAX_AGE_CLOSE) {
       // Dispatch rotated a socket that reached its age, or whose upgrade's assertion expired: every
       // subscription resumes on the next, nothing was missed, and nothing shows.
@@ -800,6 +844,11 @@ export function createLiveSocket(
   const add = (sub: Subscription) => {
     subs.set(sub.id, sub);
     if (sub.kind === "agent") reportAgentSubscriptions();
+    if (retired) {
+      // No socket opens for a retired page, so a subscription it makes after fails at once.
+      failRetired(sub);
+      return;
+    }
     if (socket !== null) {
       sendSubscribe(sub);
     } else if (cancelReconnect === undefined) {

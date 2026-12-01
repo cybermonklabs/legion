@@ -1394,13 +1394,16 @@ const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: `project is not a project key: ${PROJECT_KEY_RULE}`,
 };
 
-/** A GitHub repository as `owner/name`, as `dispatch architecture-sync --repo` sends it in the
- *  path of `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`. A name of `.` or
- *  `..` would resolve away as a path segment, so it is refused here rather than sent; the server
- *  holds the rest of GitHub's rule (`parseSourceRepo`). The owner takes an underscore, since a
- *  managed user's login ends in `_<shortcode>` (`mona-cat_octo`): the server saves a source in
- *  such an account, and a refusal here would leave it saved and never synced. */
-const ARCHITECTURE_SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
+/** A GitHub repository as `owner/name`, as the two source commands send it in a request path:
+ *  `dispatch architecture-sync --repo` in
+ *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`, and
+ *  `dispatch spec-source --repo` in `/api/v1/projects/{key}/spec-sources/{owner}/{repo}`. A name
+ *  of `.` or `..` would resolve away as a path segment, so it is refused here rather than sent;
+ *  the server holds the rest of GitHub's rule (`parseSourceRepo`) for both kinds of source. The
+ *  owner takes an underscore, since a managed user's login ends in `_<shortcode>`
+ *  (`mona-cat_octo`): the server takes a source in such an account, and a refusal here would put
+ *  it out of reach of the command, an architecture source saved and never synced. */
+const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
 export const API_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
 
@@ -3464,9 +3467,54 @@ export const dispatchToolSpecs = [
     validation: {
       check: (value) => {
         const { repo } = value as { readonly repo?: unknown };
-        return typeof repo !== "string" || ARCHITECTURE_SOURCE_REPO_PATTERN.test(repo);
+        return typeof repo !== "string" || SOURCE_REPO_PATTERN.test(repo);
       },
       message: "repo is not a repository: give it as owner/name, such as acme/infra.",
+    },
+    strict: true,
+  },
+  {
+    name: "dispatch_spec_source",
+    example: { action: "add", project: "CORE", repo: "acme/app", branch: "main" },
+    description:
+      "Name, list or remove the spec sources of a project: the repositories whose approved spec it holds. " +
+      "action add names repo a spec source read from branch, or moves it to that branch; list prints each " +
+      "source; remove takes repo off the list. add is 409 SOURCE_ACCESS when the GitHub App cannot read " +
+      "repo or branch is not the name of one of its branches (a SHA, HEAD or a refs/ path included). " +
+      "remove, and an add that moves a source to another branch, need the person scope: a credential " +
+      "without it, such as the shared token, is refused with 403 OAUTH_SCOPE_REQUIRED. 404 " +
+      "SOURCE_NOT_FOUND when remove names no source of the project.",
+    arguments: (z) => ({
+      action: z.enum(["add", "list", "remove"]).describe("add, list or remove."),
+      project: z
+        .string()
+        .describe("Project key whose spec sources to change or list, such as CORE."),
+      repo: z
+        .string()
+        .describe(
+          "The repository, owner/name, that add names or remove takes off; list takes none."
+        )
+        .optional(),
+      branch: z
+        .string()
+        .describe("The branch whose files The Spec of the repository is read from; add needs it.")
+        .optional(),
+    }),
+    validation: {
+      check: (value) => {
+        const { action, repo, branch } = value as {
+          readonly action?: unknown;
+          readonly repo?: unknown;
+          readonly branch?: unknown;
+        };
+        if (action === "list") return repo === undefined && branch === undefined;
+        if (typeof repo !== "string" || !SOURCE_REPO_PATTERN.test(repo)) return false;
+        return action === "add"
+          ? typeof branch === "string" && branch.trim() !== ""
+          : branch === undefined;
+      },
+      message:
+        "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
     },
     strict: true,
   },
