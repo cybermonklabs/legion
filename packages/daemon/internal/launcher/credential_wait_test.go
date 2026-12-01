@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -24,9 +25,9 @@ import (
 // waits on. A start already past its bound, or already stopped, starts nothing even where its
 // files hold the credential, and nor does a start whose stop is read after its wait found the
 // credential and before its child starts. A start whose stop and connection's end both stand is
-// refused as stopped, and so is the same start sent again. A start that names no credential
-// starts at once. A
-// launcher whose configuration names its gh directory (Config.GHDir) reads the files there and
+// refused as stopped, even where the stop is read between the asks of the two, and so is the same
+// start sent again. A start that names no credential starts at once. A launcher whose
+// configuration names its gh directory (Config.GHDir) reads the files there and
 // not under the start's LEGION_GH_OWNERS_DIR. Each case has its own files and its own launcher,
 // and no case reads the clock against a span of its own: each waits for an answer, or for a read
 // the start made, under the test binary's deadline (testwait) and reads what the answer says.
@@ -153,6 +154,31 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 		// The same start sent again on a later connection, which neither stopped it nor ended: the
 		// stop's refusal is remembered under its id, so it is refused as stopped and never runs,
 		// though its files hold the credential.
+		again := c.start(context.Background(), 1, root, credential, startMark{received: time.Now(), stopped: make(chan struct{}), connectionEnded: make(chan struct{})})
+		if again.OK || !strings.Contains(again.Error, "stop of generation 1") {
+			t.Fatalf("the same start sent again = %+v, want the remembered refusal naming the stop of generation 1", again)
+		}
+		c.requireNoChild(t)
+	})
+
+	t.Run("a start stopped between the asks of its stop and of its connection's end", func(t *testing.T) {
+		t.Parallel()
+		c := newCredentialCase(t, Config{})
+		root := credentialFiles(t, "ghs_review", "review")
+		// The connection's end stands, and the stop is read once the first ask of the stop found
+		// none, as a reader that reads a stop just before the connection's end closes both
+		// between the two asks: the stop decides.
+		stopped, ended := make(chan struct{}), make(chan struct{})
+		close(ended)
+		var once sync.Once
+		c.m.stopAsked = func() { once.Do(func() { close(stopped) }) }
+		credential := credentialFor("ghs_review", time.Hour)
+		got := c.start(context.Background(), 1, root, credential, startMark{received: time.Now(), stopped: stopped, connectionEnded: ended})
+		if got.OK || !strings.Contains(got.Error, "stop of generation 1") {
+			t.Fatalf("the start = %+v, want the refusal naming the stop of generation 1", got)
+		}
+		// The same start sent again on a later connection is refused as stopped, from the refusal
+		// remembered under its id, and never runs, though its files hold the credential.
 		again := c.start(context.Background(), 1, root, credential, startMark{received: time.Now(), stopped: make(chan struct{}), connectionEnded: make(chan struct{})})
 		if again.OK || !strings.Contains(again.Error, "stop of generation 1") {
 			t.Fatalf("the same start sent again = %+v, want the remembered refusal naming the stop of generation 1", again)
@@ -374,6 +400,64 @@ func TestAStopReadBeforeAnAnswerTheLauncherCannotWriteEndsItsGeneration(t *testi
 	conn.send(shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000})
 	if err := testwait.Receive(t, "serve's return once the start's answer cannot be written", served); err == nil || !strings.HasPrefix(err.Error(), "answer ") {
 		t.Fatalf("serve returned %v, want the failed write of the start's answer", err)
+	}
+	testwait.Eventually(t, "the stopped generation to end", func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.child == nil && m.lastExit != nil && m.lastExit.Generation == 1
+	})
+}
+
+// A stop the reader has decoded but not yet queued as serve returns still ends its generation:
+// the daemon sends a start that names no credential, a frame the launcher does not handle, and the
+// start's stop. The reader holds the stop it decoded until the launcher has closed the
+// connection, and the start's child starts only once the reader holds it, so serve returns on the
+// frame it does not handle with that stop not yet in its queue. Serve closes the connection and
+// waits for its reader to queue its last frame before it takes the stops left in its queue.
+func TestAStopTheReaderDecodedAsServeReturnsEndsItsGeneration(t *testing.T) {
+	t.Parallel()
+	token := ownToken("launcher-token")
+	end := listenForLauncher(t, token)
+	managers, err := newManagers(Config{Connect: "tcp://" + end.Addr().String(), Token: token, Sandbox: "legion-legion-legion-208",
+		Role: "tester", PodUID: "pod-1", PrivateDir: shortTempDir(t), Stderr: &lockedBuffer{}, StopGrace: time.Second}, &pidGuard{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := managers[0]
+	t.Cleanup(m.stopActive)
+	held, release := make(chan struct{}), make(chan struct{})
+	m.frameDecoded = func(frame shimwire.Frame) {
+		if _, ok := frame.(shimwire.LauncherStop); ok {
+			close(held)
+			<-release
+		}
+	}
+	m.childStarting = func(startMark) { <-held }
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	served := make(chan error, 1)
+	go func() { served <- m.serve(ctx, end.Addr().String()) }()
+	conn := acceptRole(t, end)
+	conn.acknowledge()
+	conn.send(shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exec sleep 600"},
+		Env: []string{"LEGION_WORKSPACE=" + filepath.Join(t.TempDir(), "workspace")}})
+	conn.send(shimwire.LauncherHelloAck{})
+	conn.send(shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000})
+	// The reader is let go once the launcher has closed the connection: the case reads what the
+	// launcher writes until its read fails.
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		for {
+			if _, err := conn.reader.ReadBytes('\n'); err != nil {
+				return
+			}
+		}
+	}()
+	testwait.Receive(t, "the launcher's close of its connection", closed)
+	close(release)
+	if err := testwait.Receive(t, "serve's return on the frame it does not handle", served); err == nil || !strings.Contains(err.Error(), "command: got shimwire.LauncherHelloAck") {
+		t.Fatalf("serve returned %v, want its refusal of the frame it does not handle", err)
 	}
 	testwait.Eventually(t, "the stopped generation to end", func() bool {
 		m.mu.Lock()
