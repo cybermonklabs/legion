@@ -293,6 +293,17 @@
       "jj": false
     },
     {
+      "script": "live-rig-smoke.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "LIVE_RIG_SMOKE_EVIDENCE_DIR",
+      "timeout_minutes": 45,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, jj 0.38 or later, awk, tar, python3 and bun (after bun install), as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/live-rig-smoke.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the script installs the nats-server it needs with go install, fetches the pinned listener's and grants' commits from the public repository with no credential, since the checkout is one commit deep, and builds that listener itself, and every pane's model is the driver's own scripted stand-in, so it needs no secret, no model route, no tmux and no container",
+      "jj": true
+    },
+    {
       "script": "plan-ratings.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

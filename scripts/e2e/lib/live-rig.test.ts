@@ -1,0 +1,306 @@
+import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { type Dirent, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { hostGate } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { ownGroup, untilExecDone } from "./own-group";
+import { procRootOf } from "./proc-root";
+import { libRowBoundMs, rowWaits, untilGone } from "./row-waits";
+import {
+  expectNoMissingHelpers,
+  nameMissingHelpers,
+  scriptAssignments,
+  scriptFunctions,
+} from "./script-functions";
+
+// lib/live-rig.sh's three reads that decide a rig run before its driver runs, each taken from the
+// library by name and run under the entry scripts' `set -euo pipefail`: live_rig_model, the model
+// a proof's panes take and the inputs it refuses with exit 2; live_rig_fetch_source and
+// live_rig_fetch, where a pinned commit is fetched from and that a fetch from the checkout leaves
+// the checkout's git as it was; and live_rig_leftovers, the teardown's read of the processes that
+// carry the run's mark (marked_processes, lib/process-tree.sh). The fetch rows read a scratch
+// repository of their own, and none reaches the network: the public repository's row only reads
+// what live_rig_fetch_source prints.
+
+const lib = join(import.meta.dir, "live-rig.sh");
+const processTree = join(import.meta.dir, "process-tree.sh");
+const fn = scriptFunctions(lib);
+const assigned = scriptAssignments(lib);
+
+// Every row's bound (rowWaits sets it), registered before the hooks of temporaryDirectories, whose
+// removals run under it (run-processes.test.ts says why).
+const waits = rowWaits(libRowBoundMs);
+const scratch = temporaryDirectories("live-rig-test");
+// perl: the row that starts a process starts it in a group of its own (ownGroup, lib/own-group.ts).
+const host = hostGate({ programs: ["bash", "git", "perl", "sleep"] });
+
+/** Runs BODY under the entry scripts' options with the functions NAMES of live-rig.sh above it
+ * and, when SOURCES is given, those libraries sourced first, in an environment of PATH and ENV
+ * alone, so no variable of the host's (an issue pod's ANTHROPIC_BASE_URL among them) reaches it. */
+function harness(
+  names: readonly string[],
+  body: string,
+  env: Record<string, string> = {},
+  sources: readonly string[] = []
+) {
+  const script = `set -euo pipefail
+${nameMissingHelpers(lib)}
+${sources.map((source) => `. ${JSON.stringify(source)}`).join("\n")}
+${assigned("live_rig_repository")}
+${names.map(fn).join("\n")}
+${body}`;
+  const result = Bun.spawnSync(["bash", "-c", script], {
+    env: { PATH: process.env.PATH ?? "", ...env },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const run = {
+    code: result.exitCode,
+    out: result.stdout.toString(),
+    err: result.stderr.toString(),
+  };
+  expectNoMissingHelpers(run.out, run.err);
+  return run;
+}
+
+/** live_rig_model MODEL under ENV: its status, what it printed and its reason. */
+function model(name: string, env: Record<string, string> = {}) {
+  return harness(["live_rig_model"], `live_rig_model ${JSON.stringify(name)}`, env);
+}
+
+host.describe("live_rig_model", () => {
+  const base = { LEGION_E2E_MODEL_BASE_URL: "http://127.0.0.1:9/v1" };
+
+  test("takes the stand-in for either when the run names no key", () => {
+    expect(model("either")).toEqual({ code: 0, out: "standin\n", err: "" });
+  });
+
+  test("takes the gateway for either when the run names a key file", () => {
+    const keyFile = join(scratch(), "key");
+    writeFileSync(keyFile, "a key\n");
+    expect(model("either", { ...base, LEGION_E2E_MODEL_KEY_FILE: keyFile })).toEqual({
+      code: 0,
+      out: "gateway\n",
+      err: "",
+    });
+  });
+
+  test("takes the gateway for either when the run names a key command", () => {
+    expect(model("either", { ...base, LEGION_E2E_MODEL_KEY_COMMAND: "!printf key" })).toEqual({
+      code: 0,
+      out: "gateway\n",
+      err: "",
+    });
+  });
+
+  test("takes ANTHROPIC_BASE_URL as the gateway's base URL where the run names none", () => {
+    expect(
+      model("gateway", {
+        ANTHROPIC_BASE_URL: "http://127.0.0.1:9/v1",
+        LEGION_E2E_MODEL_KEY_COMMAND: "!printf key",
+      })
+    ).toEqual({ code: 0, out: "gateway\n", err: "" });
+  });
+
+  test("refuses the gateway with exit 2 for a run that names no base URL", () => {
+    const run = model("gateway", { LEGION_E2E_MODEL_KEY_COMMAND: "!printf key" });
+    expect(run.code).toBe(2);
+    expect(run.out).toBe("");
+    expect(run.err).toContain("names no base URL");
+    expect(run.err).toContain("LEGION_E2E_MODEL_BASE_URL");
+  });
+
+  test("refuses the gateway with exit 2 for a run that names no key", () => {
+    const run = model("gateway", base);
+    expect(run.code).toBe(2);
+    expect(run.out).toBe("");
+    expect(run.err).toContain("names no key");
+    expect(run.err).toContain("LEGION_E2E_MODEL_KEY_COMMAND");
+    expect(run.err).toContain("LEGION_E2E_MODEL_KEY_FILE");
+  });
+
+  test("refuses the stand-in with exit 2 for a run that names a key", () => {
+    const run = model("standin", { LEGION_E2E_MODEL_KEY_FILE: "/nonexistent/key" });
+    expect(run.code).toBe(2);
+    expect(run.out).toBe("");
+    expect(run.err).toContain("reads no key");
+  });
+
+  test("refuses a model it does not know with exit 2", () => {
+    const run = model("bogus", { ...base, LEGION_E2E_MODEL_KEY_COMMAND: "!printf key" });
+    expect(run.code).toBe(2);
+    expect(run.out).toBe("");
+    expect(run.err).toBe(
+      "the proof asks for the model 'bogus': it is standin, gateway or either\n"
+    );
+  });
+});
+
+/** A git command in DIR's own environment (versionControlEnvironment), which throws on failure. */
+function git(home: string, args: readonly string[], input?: string): string {
+  const result = Bun.spawnSync(["git", ...args], {
+    env: {
+      PATH: process.env.PATH ?? "",
+      ...versionControlEnvironment(home),
+      GIT_AUTHOR_NAME: "Legion Test",
+      GIT_AUTHOR_EMAIL: "legion-test@example.invalid",
+      GIT_COMMITTER_NAME: "Legion Test",
+      GIT_COMMITTER_EMAIL: "legion-test@example.invalid",
+    },
+    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(`git ${args.join(" ")} exited ${result.exitCode}: ${result.stderr.toString()}`);
+  }
+  return result.stdout.toString().trim();
+}
+
+/**
+ * A scratch checkout under DIR: a repository on `main` of two commits, each with a file of its own,
+ * made with git's plumbing (no `git commit`, which an issue pod's git wrapper hands to Legion).
+ * The first commit is no ref's tip, as a pinned commit is none of the checkout's.
+ */
+function scratchCheckout(dir: string) {
+  const home = join(dir, "home");
+  mkdirSync(home);
+  const checkout = join(dir, "checkout");
+  git(home, ["init", "--quiet", "--initial-branch=main", checkout]);
+  const commit = (content: string, parent?: string) => {
+    const blob = git(home, ["-C", checkout, "hash-object", "-w", "--stdin"], content);
+    const tree = git(home, ["-C", checkout, "mktree"], `100644 blob ${blob}\tREADME\n`);
+    const made = git(home, [
+      "-C",
+      checkout,
+      "commit-tree",
+      ...(parent === undefined ? [] : ["-p", parent]),
+      "-m",
+      content,
+      tree,
+    ]);
+    git(home, ["-C", checkout, "update-ref", "refs/heads/main", made]);
+    return made;
+  };
+  const pinned = commit("the pinned commit\n");
+  const tip = commit("the checkout's head\n", pinned);
+  return { home, checkout, pinned, tip };
+}
+
+/** Everything a checkout's git holds: its refs, its objects, and each file under .git by its
+ * path and the hash of its bytes, so a write of any kind there shows. */
+function gitState(home: string, checkout: string) {
+  const gitDir = join(checkout, ".git");
+  const entries: Dirent[] = readdirSync(gitDir, { recursive: true, withFileTypes: true });
+  const files = entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      return `${relative(gitDir, path)} ${createHash("sha256").update(readFileSync(path)).digest("hex")}`;
+    })
+    .sort();
+  return {
+    head: git(home, ["-C", checkout, "symbolic-ref", "HEAD"]),
+    refs: git(home, ["-C", checkout, "for-each-ref", "--format=%(objectname) %(refname)"]),
+    objects: git(home, [
+      "-C",
+      checkout,
+      "cat-file",
+      "--batch-all-objects",
+      "--batch-check=%(objectname) %(objecttype)",
+    ]),
+    files,
+  };
+}
+
+host.describe("where the run fetches a pinned commit from", () => {
+  test("is the checkout for a commit its git holds", () => {
+    const { home, checkout, pinned } = scratchCheckout(scratch());
+    const run = harness(
+      ["live_rig_fetch_source"],
+      `live_rig_fetch_source ${JSON.stringify(checkout)} ${pinned}`,
+      versionControlEnvironment(home)
+    );
+    expect(run).toEqual({ code: 0, out: "checkout\n", err: "" });
+  });
+
+  test("is the public repository for a commit the checkout's git does not hold", () => {
+    const { home, checkout } = scratchCheckout(scratch());
+    const absent = "0123456789abcdef0123456789abcdef01234567";
+    const run = harness(
+      ["live_rig_fetch_source"],
+      `live_rig_fetch_source ${JSON.stringify(checkout)} ${absent}`,
+      versionControlEnvironment(home)
+    );
+    expect(run).toEqual({ code: 0, out: "https://github.com/cybermonklabs/legion.git\n", err: "" });
+  });
+
+  test("and a fetch from the checkout checks the commit out in the run's own repository and leaves the checkout's git as it was", () => {
+    const dir = scratch();
+    const { home, checkout, pinned } = scratchCheckout(dir);
+    const before = gitState(home, checkout);
+    const repo = join(dir, "work", "pinned");
+    const tree = join(dir, "work", "listener-src");
+    const run = harness(
+      ["live_rig_fetch_source", "live_rig_fetch"],
+      `git init --quiet ${JSON.stringify(repo)}
+live_rig_fetch ${JSON.stringify(repo)} ${JSON.stringify(checkout)} ${pinned} ${JSON.stringify(tree)}`,
+      versionControlEnvironment(home)
+    );
+    expect(run).toEqual({ code: 0, out: "checkout\n", err: "" });
+    expect(git(home, ["-C", tree, "rev-parse", "HEAD"])).toBe(pinned);
+    expect(readFileSync(join(tree, "README"), "utf8")).toBe("the pinned commit\n");
+    // Detached, one commit deep, and in the run's own repository, not the checkout's.
+    expect(git(home, ["-C", tree, "rev-parse", "--abbrev-ref", "HEAD"])).toBe("HEAD");
+    expect(git(home, ["-C", repo, "rev-parse", "--is-shallow-repository"])).toBe("true");
+    expect(git(home, ["-C", tree, "rev-parse", "--path-format=absolute", "--git-common-dir"])).toBe(
+      join(repo, ".git")
+    );
+    expect(gitState(home, checkout)).toEqual(before);
+  });
+});
+
+host.describe("live_rig_leftovers, the teardown's read", () => {
+  test("names a process that carries the run's mark, and none once it has ended", async () => {
+    const dir = scratch();
+    const work = join(dir, "work");
+    mkdirSync(work);
+    // The teardown's read as the run makes it, in a shell that marks its own run, over a proc
+    // root of the row's own processes (lib/proc-root.ts).
+    const body = `export LEGION_E2E_RUN=$WORK
+live_rig_leftovers "$WORK"`;
+    const child = Bun.spawn(ownGroup(["sleep", "600"]), {
+      env: { PATH: process.env.PATH ?? "", LEGION_E2E_RUN: work },
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    try {
+      // The walk names the process only once its exec of sleep has laid out its environment
+      // (untilExecDone, lib/own-group.ts).
+      await untilExecDone(child.pid, "sleep", waits.end());
+      const alive = harness(
+        ["live_rig_leftovers"],
+        body,
+        { WORK: work, proc_root: procRootOf(dir, [child.pid, process.pid]) },
+        [processTree]
+      );
+      expect(alive.err).toBe("");
+      expect(alive.code).toBe(0);
+      expect(alive.out).toMatch(
+        new RegExp(`^${child.pid} ppid \\d+ pgid ${child.pid} .*: sleep 600\\n$`)
+      );
+    } finally {
+      child.kill("SIGKILL");
+    }
+    await untilGone(child.pid, "the marked sleep", waits.end());
+    const ended = harness(
+      ["live_rig_leftovers"],
+      body,
+      { WORK: work, proc_root: procRootOf(dir, [child.pid, process.pid]) },
+      [processTree]
+    );
+    expect(ended).toEqual({ code: 0, out: "", err: "" });
+  });
+});
