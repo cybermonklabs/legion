@@ -1,13 +1,20 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // acceptanceRoute is one of the two routes that write an acceptance's status in Dispatch ahead of
@@ -25,14 +32,31 @@ var acceptanceRoutes = []acceptanceRoute{
 		body: map[string]any{"reason": "The human decided no change is needed."}},
 }
 
-// Every refusal sign_off and close_root answer once their judgement passed names its cause and what
-// the architect does next, for each act: a move of the issue the daemon has not taken, a move since
-// the act's read, a change under each write, each read or write of Dispatch that failed or that
-// Dispatch left unsettled, Dispatch's refusal under its own code or none, and a child that holds
-// the act. A read after Dispatch refused the write ISSUE_CHANGED that fails is answered as that
-// read's failure, DISPATCH_FAILED, whatever code the read carries: Dispatch refused no write for
-// it. Dispatch shows LEGION-208 in needs_review at sequence 7 to each act, and the record has
-// taken that event (newAcceptanceHarness), until a row's arrange changes it.
+// setBackUnqueued is a record store whose every queue of an outbox row fails with err
+// (EnqueueID). An acceptance queues no row before its request's set-back (queueSetBack), so the
+// set-back is the queue that fails.
+type setBackUnqueued struct {
+	record.Store
+	err error
+}
+
+func (s setBackUnqueued) EnqueueID(context.Context, pgx.Tx, record.OutboxRow) (int64, error) {
+	return 0, s.err
+}
+
+// Every refusal sign_off and close_root answer from their read of Dispatch on (acceptStatus), the
+// workflow's own refusal aside, names its cause and what the architect does next, for each act: a
+// read of the record to judge the act that failed, a move of the issue the daemon has not taken, a
+// move since the act's read, a change under each write, each read or write of Dispatch that failed
+// or that Dispatch left unsettled, Dispatch's refusal under its own code or none, a child that
+// holds the act, a set-back that could not be queued, and a fact that could not be applied, its
+// write back made or failed. A read after Dispatch refused the write ISSUE_CHANGED that fails is
+// answered as that read's failure, DISPATCH_FAILED, whatever code the read carries: Dispatch
+// refused no write for it. Dispatch shows LEGION-208 in needs_review at sequence 7 to each act, and
+// the record has taken that event (newAcceptanceHarness), until a row's arrange changes it. A fact
+// whose apply fails is none the fake keeps (factRecorder.err), so every row holds that no fact was
+// applied. A refusal that loses its cause still has its step checked, so a row reports each one it
+// lost.
 func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 	refusedConnection := errors.New("dial tcp 127.0.0.1:8080: connect: connection refused")
 	unavailable := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is starting"}
@@ -68,11 +92,15 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 		name string
 		// only, when set, is the one act the row drives; it drives both otherwise.
 		only string
-		// arrange sets what the fake Dispatch shows and answers before the act.
-		arrange     func(statuses *statusRecorder)
-		status      int
-		code        string
-		cause, step string
+		// arrange, when set, sets what the fake Dispatch shows and answers before the act.
+		arrange func(statuses *statusRecorder)
+		// judgeErr, when set, fails the judgement's read of the record (acceptanceJudge.err);
+		// setBackErr, the queue of the request's set-back (setBackUnqueued); and applyErr, the
+		// apply of the act's fact (factRecorder.err).
+		judgeErr, setBackErr, applyErr error
+		status                         int
+		code                           string
+		cause, step                    string
 	}{
 		{name: "a person's move the daemon has not taken yet", arrange: movedUntaken,
 			status: http.StatusConflict, code: "ISSUE_CHANGED",
@@ -177,6 +205,25 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",
 			cause: "these Dispatch children of it are not done: LEGION-209 (LEGION, in_progress). Dispatch's parent status rule refused the {writes} write",
 			step:  "{again} once each one is done"},
+
+		{name: "the judgement's read of the record fails", judgeErr: errors.New("the read of the record failed"),
+			status: http.StatusInternalServerError, code: "RECORD_UNAVAILABLE",
+			cause: "the daemon could not read its record of LEGION-208 to judge this {act}, so nothing was written or recorded. The daemon's log names the cause",
+			step:  "retry {act}"},
+		{name: "the request's set-back cannot be queued", setBackErr: errors.New("the queue of the set-back failed"),
+			status: http.StatusInternalServerError, code: "RECORD_UNAVAILABLE",
+			cause: "could not queue the set-back of the {act} of LEGION-208 before its {writes} write, so nothing was written or recorded",
+			step:  "retry {act}"},
+		{name: "the fact's apply fails, and its write back is made", applyErr: errors.New("the apply of the fact failed"),
+			status: http.StatusInternalServerError, code: "FACT_APPLY_FAILED",
+			cause: "the daemon could not record the {act} of LEGION-208, and the daemon's log names the cause; the retry is safe",
+			step:  "retry {act}"},
+		{name: "the fact's apply fails, and so does its write back", applyErr: errors.New("the apply of the fact failed"), arrange: func(statuses *statusRecorder) {
+			statuses.writeBackErr = refusedConnection
+		}, status: http.StatusInternalServerError, code: "FACT_APPLY_FAILED",
+			cause: "the daemon could not record the {act} of LEGION-208, and the daemon's log names the cause. " +
+				"Dispatch shows LEGION-208 {writes}, which the daemon does not record, since writing needs_review back failed: " + refusedConnection.Error(),
+			step: "retry {act}"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, route := range acceptanceRoutes {
@@ -184,8 +231,20 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 					continue
 				}
 				t.Run(route.act, func(t *testing.T) {
-					h, facts, statuses := newAcceptanceHarness(t, &acceptanceJudge{}, nil)
-					row.arrange(statuses)
+					judge := &acceptanceJudge{err: row.judgeErr}
+					h, facts, statuses := newAcceptanceHarness(t, judge, nil)
+					facts.err = row.applyErr
+					if row.setBackErr != nil {
+						// newAcceptanceHarness's server, over a record store that queues no set-back.
+						h.handler = NewServer("127.0.0.1", 8437, Options{
+							Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
+							Grants: credential.New(nil), Pool: h.store.Pool(), Record: setBackUnqueued{Store: record.NewStore(), err: row.setBackErr},
+							Handlers: []intake.Handler{facts}, Dispatch: statuses, Acceptance: judge, AcceptanceRetryWait: time.Millisecond,
+						}).Handler
+					}
+					if row.arrange != nil {
+						row.arrange(statuses)
+					}
 					architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 					body := map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}
 					for key, value := range route.body {
@@ -194,10 +253,10 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 					message := refused(t, h.request(http.MethodPost, route.path, body, nil), row.status, row.code)
 					say := strings.NewReplacer("{act}", route.act, "{writes}", route.writes, "{again}", route.again).Replace
 					if cause := say(row.cause); !strings.Contains(message, cause) {
-						t.Fatalf("the %s refusal says %q, want it naming its cause, %q", row.code, message, cause)
+						t.Errorf("the %s refusal says %q, want it naming its cause, %q", row.code, message, cause)
 					}
 					if step := say(row.step); !strings.Contains(message, step) {
-						t.Fatalf("the %s refusal says %q, want it naming the next step, %q", row.code, message, step)
+						t.Errorf("the %s refusal says %q, want it naming the next step, %q", row.code, message, step)
 					}
 					if got := facts.recorded(); len(got) != 0 {
 						t.Fatalf("facts = %#v, want none applied", got)

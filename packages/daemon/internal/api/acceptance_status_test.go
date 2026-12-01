@@ -31,11 +31,13 @@ import (
 
 // acceptanceJudge is a stand-in for the workflow's judgement of sign_off and close_root
 // (AcceptanceJudge): refusal, nil to take each act; laterStep, a sign-off its plan moves to a
-// later step, which accepts nothing; and every issue it was asked of, each asked in a read-only
-// transaction, which judged records, with the fact it was handed.
+// later step, which accepts nothing; err, when set, the judgement's error, a read of the record
+// under it that failed; and every issue it was asked of, each asked in a read-only transaction,
+// which judged records, with the fact it was handed.
 type acceptanceJudge struct {
 	refusal   *intake.Refusal
 	laterStep bool
+	err       error
 	asked     []string
 	judged    []bool
 	facts     []intake.Fact
@@ -49,11 +51,11 @@ func (j *acceptanceJudge) judge(tx pgx.Tx, act, issue string, fact intake.Fact) 
 }
 
 func (j *acceptanceJudge) SignOffRefusal(_ context.Context, tx pgx.Tx, fact intake.SignOff) (*intake.Refusal, bool, error) {
-	return j.judge(tx, "sign_off", fact.Issue, fact), !j.laterStep, nil
+	return j.judge(tx, "sign_off", fact.Issue, fact), !j.laterStep, j.err
 }
 
 func (j *acceptanceJudge) CloseRootRefusal(_ context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error) {
-	return j.judge(tx, "close_root", fact.Issue, fact), nil
+	return j.judge(tx, "close_root", fact.Issue, fact), j.err
 }
 
 // newAcceptanceHarness is newArchitectHarness with judge as the workflow's judgement of sign_off

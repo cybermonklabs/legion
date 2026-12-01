@@ -1743,20 +1743,23 @@ type acceptAct struct {
 //  2. It reads the status Dispatch shows the issue in, and then, in one read-only transaction, the
 //     daemon's record of the issue and the workflow's judgement of the act's fact (a.judge), the
 //     fences of the architect's request among it (its claim, generation and run), answering the
-//     workflow's refusal before anything is written. Where the judgement says the act writes no
-//     status ahead (a sign-off its plan moves to a later step), the fact is applied as any fact,
-//     and nothing more is done in Dispatch here. Where Dispatch shows a status the record has not
-//     taken (moveNotTaken), a person's close or park whose event the consumer has not applied yet,
-//     nothing is written over it and the act is answered 409 ISSUE_CHANGED: written over, a close
-//     would be reopened as the act's status, and the close's own event, once applied, would take
-//     the record out of the workflow while Dispatch kept that status, which the status repair,
-//     reading only issues in the workflow, would never put back.
+//     workflow's refusal before anything is written; a read of the record, the judgement's
+//     included, that fails is answered 500 RECORD_UNAVAILABLE, and nothing is written. Where
+//     the judgement says the act writes no status ahead (a sign-off its plan moves to a later
+//     step), the fact is applied as any fact, and nothing more is done in Dispatch here. Where
+//     Dispatch shows a status the record has not taken (moveNotTaken), a person's close or park
+//     whose event the consumer has not applied yet, nothing is written over it and the act is
+//     answered 409 ISSUE_CHANGED: written over, a close would be reopened as the act's status,
+//     and the close's own event, once applied, would take the record out of the workflow while
+//     Dispatch kept that status, which the status repair, reading only issues in the workflow,
+//     would never put back.
 //  3. It queues, before each request it sends, the request's set-back (queueSetBack): the status
 //     step 2 read written back over a.status, observed at the sequence the request is fenced on.
 //     The fact, taken, drops it in its own transaction; every end that leaves the write unsettled
 //     or unrecorded leaves it standing, for the outbox to run once this act releases the issue's
 //     lock: a daemon that stopped between the write and the fact, an answer Dispatch never
-//     settled, and a write back that failed.
+//     settled, and a write back that failed. A set-back that cannot be queued is answered 500
+//     RECORD_UNAVAILABLE: its request is not sent, and nothing is written or recorded.
 //  4. It writes a.status with refuse_open_foreign_children (dispatch.Client.SetAcceptanceStatus),
 //     at the sequence of the read of step 2, under an Idempotency-Key of the request's own
 //     (sendAcceptance), and reads Dispatch's answer as the agents' client reads a keyed answer
@@ -1773,13 +1776,15 @@ type acceptAct struct {
 //     send a new request, under a new key, at a fresh read's sequence, and a fresh read that fails
 //     is answered 502 DISPATCH_FAILED as that read's failure, not as a refusal of the write. A write
 //     Dispatch did not settle within the act is answered 502, its set-back left to the outbox; any
-//     other refusal of Dispatch's is answered 502 under its code, naming the next step.
+//     other refusal of Dispatch's is answered 502 under its code, or DISPATCH_FAILED where it
+//     names none, naming the next step.
 //  5. It tells the test seam, if any, and applies the act's fact. From the write on, the act runs
 //     on a context its caller's going away does not cancel: a write that may have landed in
 //     Dispatch is the daemon's to record, or to write back, whoever is still listening.
 //  6. A fact the workflow refuses, or that fails, leaves Dispatch showing an acceptance the daemon
 //     does not record, so the status read in step 2 is written back over the act's own write, and
-//     over nothing written after it (writeBack), and the refusal or the failure is answered. That
+//     over nothing written after it (writeBack), and the refusal is answered, or 500
+//     FACT_APPLY_FAILED for the failure, each naming a write back that could not be made. That
 //     read is the one to write back, not the status of the phase the issue stands in
 //     (workflow.PhaseStatus), which is none for admitted and awaiting_person, the two phases
 //     close_root takes.
@@ -1806,7 +1811,9 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 	}
 	recorded, refusal, writes, err := s.readAndJudge(r.Context(), a.issue, a.judge)
 	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not judge the %s of %s", a.act, a.issue))
+		s.log.Error("api: an acceptance's record could not be read to judge it; nothing was written or recorded", "issue", a.issue, "act", a.act, "error", err)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE",
+			fmt.Sprintf("the daemon could not read its record of %s to judge this %s, so nothing was written or recorded. The daemon's log names the cause; retry %s", a.issue, a.act, a.act))
 		return
 	}
 	if refusal != nil {
@@ -1888,6 +1895,10 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, a.response)
 		return
 	}
+	if err != nil {
+		// The cause is logged before the write back's own lines, which follow from it.
+		s.log.Error("api: an acceptance's status is written in Dispatch, and its fact could not be applied", "issue", a.issue, "act", a.act, "error", err)
+	}
 	back := s.writeBack(ctx, a, shown, written)
 	if back == "" {
 		// The status the write back settled is what Dispatch shows now, so the request's set-back
@@ -1895,7 +1906,13 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 		s.retireSetBack(ctx, a, pending)
 	}
 	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact"+back)
+		if back != "" {
+			// The write back's sentence follows the cause's.
+			back = "." + back
+		}
+		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED",
+			fmt.Sprintf("the daemon could not record the %s of %s, and the daemon's log names the cause%s; the retry is safe, since the daemon refuses a second %s if it did record this one after all: retry %s",
+				a.act, a.issue, back, a.act, a.act))
 		return
 	}
 	s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message+back)
