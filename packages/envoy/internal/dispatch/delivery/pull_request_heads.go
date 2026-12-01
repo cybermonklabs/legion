@@ -639,7 +639,7 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 
 var headAttributedToSelect = `
 	select exists (
-		select 1 from attributed a join heads h on h.j_repo = a.repo and h.j_number = a.number
+		select 1 from credited a join heads h on h.j_repo = a.repo and h.j_number = a.number
 		` + owedReadJoin + `
 		where a.issue_key = $1 and h.head_sha = $2 and h.state in ('open', 'merged') and o.reason is null
 	)`
@@ -779,7 +779,7 @@ var headsAttributedToSelect = `
 		h.merged_at, coalesce(h.attribution_rule, 0),
 		coalesce(h.state = 'merged' and row_number() over (
 			partition by h.state = 'merged' order by h.merged_at desc nulls last, a.number desc) = 1, false)
-	from attributed a left join heads h on h.j_repo = a.repo and h.j_number = a.number
+	from credited a left join heads h on h.j_repo = a.repo and h.j_number = a.number
 	` + owedReadJoin + `
 	where a.issue_key = $1 and (h.repo is null or h.state in ('open', 'merged'))
 	order by h.repo is null or o.reason is not null,
@@ -837,7 +837,7 @@ func (a *Attributor) NewestPullRequestHead(ctx context.Context, q Querier, issue
 // issue: the merged rows in newestMergeFirst's order, after the open ones by number.
 var newestPullRequestHeadSelect = `
 	select a.repo, a.number, h.head_sha, h.state, o.reason is not null
-	from attributed a join heads h on h.j_repo = a.repo and h.j_number = a.number
+	from credited a join heads h on h.j_repo = a.repo and h.j_number = a.number
 	` + owedReadJoin + `
 	where a.issue_key = $1 and h.state in ('open', 'merged')
 	order by a.linked, h.state = 'open' desc, h.merged_at desc nulls last, a.number desc

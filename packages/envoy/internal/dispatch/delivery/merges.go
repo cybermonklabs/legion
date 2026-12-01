@@ -111,7 +111,7 @@ func (a *Attributor) MergeOfIssue(ctx context.Context, q Querier, issueKey strin
 // mergeOfIssueSelect is MergeOfIssue's select over the statement's terms by issue.
 const mergeOfIssueSelect = `
 	select a.repo, a.number, h.base_ref, h.head_sha, h.merge_commit_sha, h.merged_at, h.attribution_rule
-	from attributed a join heads h on h.j_repo = a.repo and h.j_number = a.number
+	from credited a join heads h on h.j_repo = a.repo and h.j_number = a.number
 	where a.issue_key = $1 and not a.linked and h.state = 'merged'
 	order by h.merged_at desc nulls last, a.number desc`
 
@@ -134,7 +134,7 @@ func (a *Attributor) MergeIn(ctx context.Context, q Querier, issueKey, repoFull 
 // mergeInSelect is MergeIn's select over the statement's terms by issue.
 const mergeInSelect = `
 	select a.repo, a.number, h.base_ref, h.head_sha, h.merge_commit_sha, h.merged_at, h.attribution_rule
-	from attributed a join heads h on h.j_repo = a.repo and h.j_number = a.number
+	from credited a join heads h on h.j_repo = a.repo and h.j_number = a.number
 	where a.issue_key = $1 and a.linked and lower(a.repo) = lower($2::text) and h.state = 'merged'
 	order by h.merged_at desc nulls last, a.number desc`
 

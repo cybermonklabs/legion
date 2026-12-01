@@ -151,7 +151,10 @@ const attributionCandidateBound = 25
 // pull request (0), the cited issues (1), the branch (2), the body's trailer lines (3) and the
 // title and the body (4). A pull request whose first naming source ranks above it is decided
 // whether or not its messages are read, since the walk never reaches them.
-const commitTrailerRank = 5
+const (
+	bodyTrailerRank   = 3
+	commitTrailerRank = 5
+)
 
 // attributionHeld is the condition a candidate of every source but the issue's own link to the
 // pull request's URL passes to be the pull request's issue (attributionHeldFor): it
@@ -394,6 +397,8 @@ func attributedTermsOver(schema string, renames refs.Renames, judged, texts stri
 	// coalesce, since a pull request whose sources name no issue has no rank: its messages decide,
 	// read or not, and f.rank is null for it.
 	hasFacts := `b.texts_current and (b.messages_read or coalesce(f.rank < ` + strconv.Itoa(commitTrailerRank) + `, false))`
+	// Keep the primary issue for readers and writes that still use one issue key.
+	// The by-issue readers also include the other eligible keys from the winning trailer source.
 	heldAs := `lower(` + canonicalOver("pr_own", "k.repo") + `)`
 	held := attributionHeldAs(canonicalOver("issue_rename", refs.IssueRepoResolved), "c.pr_held_as")
 	urlSpellings := refs.URLSpellingsSQL(renames, "u.url")
@@ -467,7 +472,7 @@ func attributedTermsOver(schema string, renames refs.Renames, judged, texts stri
 		from batch src cross join lateral unnest(src.branch_keys) with ordinality u(key, n) join issues i on i.key = u.key
 		where src.texts_current and src.own_head
 		union all
-		select src.repo, src.number, src.held_as, u.key, '` + string(sourceTitleBody) + `', 3, u.n
+		select src.repo, src.number, src.held_as, u.key, '` + string(sourceTitleBody) + `', ` + strconv.Itoa(bodyTrailerRank) + `, u.n
 		from batch src cross join lateral unnest(src.body_trailer_keys) with ordinality u(key, n) join issues i on i.key = u.key
 		where src.texts_current and src.own_head
 		union all
@@ -517,6 +522,13 @@ func attributedTermsOver(schema string, renames refs.Renames, judged, texts stri
 			coalesce(` + hasFacts + ` and not p.in_repo, false) as linked
 		from batch b left join picked p on p.pr_repo = b.repo and p.pr_number = b.number
 			left join first_named f on f.pr_repo = b.repo and f.pr_number = b.number
+	), credited as (
+		select a.repo, a.number, a.names, a.issue_key, a.linked from attributed a
+		union all
+		select distinct a.repo, a.number, a.names, h.key, false
+		from attributed a join held h on h.pr_repo = a.repo and h.pr_number = a.number
+		where a.has_facts and h.rank in (` + strconv.Itoa(bodyTrailerRank) + `, ` + strconv.Itoa(commitTrailerRank) + `)
+			and h.key <> a.issue_key
 	)`
 }
 
@@ -567,7 +579,7 @@ func byIssueJudged(renames refs.Renames, is, names func(string) string) string {
 var pullRequestsOfIssuesSelect = `
 	select ` + PullRequestColumns + `, answer from (
 		select d.*, a.issue_key as answer
-		from attributed a join delivery_pull_requests d
+		from credited a join delivery_pull_requests d
 			on d.number = a.number and lower(d.repo) = any(a.names)
 		where a.issue_key = any($1::text[])) x
 	order by answer, number, repo`

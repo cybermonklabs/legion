@@ -499,6 +499,50 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 	}
 }
 
+func TestBothTrailerIssuesSeeTheSamePullRequest(t *testing.T) {
+	fastPageRetries(t)
+	pool, ctx := deliveryTestPool(t)
+	issues := seedFirstSourceIssues(t, ctx, pool)
+	weaker := seedGadgetsIssue(t, ctx, pool, 648)
+	trailers := "Dispatch: " + issues.own + "\nDispatch: " + issues.bystander
+	for _, tc := range []struct {
+		number     int
+		body       string
+		commits    []string
+		wantSecond bool
+	}{
+		{410, trailers, []string{"Work\n\nDispatch: " + weaker}, true},
+		{411, "Dispatch: " + issues.own, []string{"Work\n\nDispatch: " + weaker}, false},
+		{412, "", []string{"Work\n\n" + trailers}, true},
+	} {
+		pull := firstSourcePull{title: "feat: the work", body: tc.body, branch: "topic", commits: tc.commits, merged: true}
+		attributeEachWay(t, ctx, pool, tc.number, pull)
+		reads, err := unrenamed().ListPullRequestsOfIssues(ctx, pool, []string{issues.own, issues.bystander, weaker})
+		if err != nil {
+			t.Fatal(err)
+		}
+		timeline := map[string]int{}
+		for _, read := range reads {
+			if read.Repo == "acme/gadgets" && read.Number == tc.number && read.IssueKey != nil {
+				timeline[*read.IssueKey]++
+			}
+		}
+		for _, entry := range []struct {
+			key  string
+			want bool
+		}{
+			{issues.own, true}, {issues.bystander, tc.wantSecond}, {weaker, false},
+		} {
+			if got := headSetHolds(t, ctx, pool, entry.key, tc.number); got != entry.want {
+				t.Errorf("issue %s compares with #%d: %v, want %v", entry.key, tc.number, got, entry.want)
+			}
+			if n := timeline[entry.key]; (n == 1) != entry.want || n > 1 {
+				t.Errorf("issue %s has %d timeline rows for #%d, want one: %v", entry.key, n, tc.number, entry.want)
+			}
+		}
+	}
+}
+
 // TestATruncatedEnvelopeBodyIsNoSourceOfTheAttribution: a `pull_request` envelope carries only the
 // first part of a long body, as the listener's normalizer cuts it (envelopePayload), so a trailer
 // past the cut is not in it. Under the first-source walk a mention before the cut would decide: an
