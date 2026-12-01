@@ -58,6 +58,17 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const deliveryTestParallelism = 4
 
+// deliveryTestAccounts is how many accounts the package's shared NATS server declares when it
+// starts (TestMain, testnats.Accounts). A run asks for about 400, one for each test and subtest that
+// calls testnats.URL, and each pass of -count asks again, since no account is handed out twice. A
+// server that starts with fewer declares more by a reload, and a reload holds every client of the
+// process at the end of an operation until every connection has reached one (testnats' relay, hold
+// and enter). The link of a StallRelay row's holder stalls part-way through a PUB
+// (stopWithAnUnconfirmedHandBack's 64 KiB filler) and reaches no such end until nats-server closes
+// it as stale, about four minutes on: a reload during the run would stop every client of the
+// process until then.
+const deliveryTestAccounts = 1024
+
 // tunings holds each running test's intake tuning, by the test's name (tuningFor).
 var tunings = struct {
 	sync.Mutex
@@ -131,12 +142,13 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 }
 
 // TestMain sets the package's default -parallel, and removes the NATS server the package's tests
-// share (testnats.Main) and the databases their pools are cloned on (storetest.Run).
+// share (testnats.Main, started with deliveryTestAccounts accounts) and the databases their pools
+// are cloned on (storetest.Run).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(deliveryTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(storetest.Run(func() int { return testnats.Main(m) }))
+	os.Exit(storetest.Run(func() int { return testnats.Main(m, testnats.Accounts(deliveryTestAccounts)) }))
 }
 
 // deliveryTestPool returns the pool of a database of the test's own, with the test's context:

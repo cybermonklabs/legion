@@ -144,7 +144,7 @@ func TestALostHoldSeversAPendingHandBackBehindAConnectedRead(t *testing.T) {
 	pendingAtSever := row.handBackPending()
 	lapseHoldRow(t, row.pool, row.holder.intake.holder)
 	row.standby.untilDelivering(t, "the standby to take over the hold the holder lost")
-	waitFor(t, func() bool { return slices.Contains(row.recorded.since(row.from), durableCreated) }, func() string {
+	row.recorded.waitFor(t, func() bool { return slices.Contains(row.recorded.since(row.from), durableCreated) }, func() string {
 		return fmt.Sprintf("the standby did not take over the lapsed hold and create the durable: %q; %s", row.recorded.since(row.from), consumerState(row.publisher))
 	})
 	row.thaw()
@@ -259,7 +259,7 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 		connectionClosed(holderConn))
 	lapseHoldRow(t, pool, holder.intake.holder)
 	standby.untilDelivering(t, "the standby to take over the hold the holder lost")
-	waitFor(t, func() bool { return slices.Contains(recorded.since(from), durableCreated) }, func() string {
+	recorded.waitFor(t, func() bool { return slices.Contains(recorded.since(from), durableCreated) }, func() string {
 		return fmt.Sprintf("the standby did not take over the lapsed hold and create the durable: %q; %s", recorded.since(from), consumerState(publisher))
 	})
 	thaw()

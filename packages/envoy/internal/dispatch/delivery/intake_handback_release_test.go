@@ -27,11 +27,17 @@ import (
 // server sends a creation's advisory after the new consumer already takes answers, so the rows also
 // read that consumer itself (requireDeliveredOnceAfterTakeOver). A third subscription takes the
 // watch's own barrier messages (barrier), which say that every earlier event has been recorded.
+// The watch's connection never reconnects (testnats.Connect): once nats.go or the server gives it
+// up, as stale or otherwise, it is closed and the watch records nothing more, so each wait on an
+// event the watch records then fails at once, naming the lost connection (waitFor).
 type durableEvents struct {
 	conn     *natsgo.Conn
 	mu       sync.Mutex
 	events   []string
 	barriers map[string]bool
+	// lost is set once the watch's connection has closed and every message it received has been
+	// recorded: nothing is recorded after it.
+	lost bool
 }
 
 const durableCreated = "created"
@@ -43,6 +49,13 @@ func watchDurableEvents(t *testing.T, uri string) *durableEvents {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	arrived := make(chan *natsgo.Msg, 4096)
+	// nats.go calls the closed handler once its close has marked every subscription of the
+	// connection closed, and puts a message on a subscription's channel only while that
+	// subscription is open (Conn.close and processMsg, nats.go v1.55.0 nats.go:6285-6334 and
+	// :3975-4095): once it runs, arrived holds the last messages the watch will ever receive. A
+	// connection that closed before the handler was set fails the subscribes below.
+	closed := make(chan struct{})
+	conn.SetClosedHandler(func(*natsgo.Conn) { close(closed) })
 	for _, subject := range []string{
 		"$JS.ACK." + bus.Stream + "." + bus.DispatchDeliveryDurable + ".>",
 		"$JS.EVENT.ADVISORY.CONSUMER.CREATED." + bus.Stream + "." + bus.DispatchDeliveryDurable,
@@ -56,21 +69,41 @@ func watchDurableEvents(t *testing.T, uri string) *durableEvents {
 		t.Fatalf("flush the durable's watch: %v", err)
 	}
 	recorded := &durableEvents{conn: conn, barriers: map[string]bool{}}
-	go func() {
-		for msg := range arrived {
-			recorded.mu.Lock()
-			switch {
-			case msg.Subject == durableEventsBarrier:
-				recorded.barriers[string(msg.Data)] = true
-			case strings.HasPrefix(msg.Subject, "$JS.EVENT."):
-				recorded.events = append(recorded.events, durableCreated)
-			default:
-				recorded.events = append(recorded.events, string(msg.Data))
-			}
-			recorded.mu.Unlock()
-		}
-	}()
+	go recorded.record(arrived, closed)
 	return recorded
+}
+
+// record records each message of arrived in the order it came, until the watch's connection has
+// closed (closed), and then records what arrived still holds and marks the watch lost.
+func (r *durableEvents) record(arrived <-chan *natsgo.Msg, closed <-chan struct{}) {
+	for {
+		select {
+		case msg := <-arrived:
+			r.add(msg)
+		case <-closed:
+			for len(arrived) > 0 {
+				r.add(<-arrived)
+			}
+			r.mu.Lock()
+			r.lost = true
+			r.mu.Unlock()
+			return
+		}
+	}
+}
+
+// add records msg: a barrier of the watch's own, a creation of the durable, or an answer to it.
+func (r *durableEvents) add(msg *natsgo.Msg) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case msg.Subject == durableEventsBarrier:
+		r.barriers[string(msg.Data)] = true
+	case strings.HasPrefix(msg.Subject, "$JS.EVENT."):
+		r.events = append(r.events, durableCreated)
+	default:
+		r.events = append(r.events, string(msg.Data))
+	}
 }
 
 // since is every event recorded from the from'th on.
@@ -86,17 +119,38 @@ func (r *durableEvents) count() int {
 	return len(r.events)
 }
 
+// waitFor is the package's waitFor for a condition that holds once the watch has recorded an event,
+// asked on the goroutine of t, the test that waits. Once the watch is lost, with done still false,
+// the event can no longer be recorded, so the wait fails t at once, naming the watch's lost
+// connection and what it waited for, rather than at the shared give-up. lost is read before done,
+// so a done that reads the watch then reads everything the watch recorded before the loss.
+func (r *durableEvents) waitFor(t *testing.T, done func() bool, failure func() string) {
+	t.Helper()
+	waitFor(t, func() bool {
+		r.mu.Lock()
+		lost := r.lost
+		r.mu.Unlock()
+		if done() {
+			return true
+		}
+		if lost {
+			t.Fatalf("the durable's watch lost its connection to NATS (last error: %v), so it records no more events and this wait cannot end: %s", r.conn.LastError(), failure())
+		}
+		return false
+	}, failure)
+}
+
 // barrier waits until the watch has recorded every event the server had handled when barrier
 // began: it publishes a message of its own on the watch's connection and waits until the watch
-// records it. The server sends the watch each event as it handles the publish that makes it, and
-// handles this one later, so the watch receives it after them, in order on its one channel.
+// records it (waitFor). The server sends the watch each event as it handles the publish that makes
+// it, and handles this one later, so the watch receives it after them, in order on its one channel.
 func (r *durableEvents) barrier(t *testing.T) {
 	t.Helper()
 	id := natsgo.NewInbox()
 	if err := r.conn.Publish(durableEventsBarrier, []byte(id)); err != nil {
 		t.Fatalf("publish the durable watch's barrier: %v", err)
 	}
-	waitFor(t, func() bool {
+	r.waitFor(t, func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		return r.barriers[id]
@@ -423,7 +477,7 @@ func holdLive(t *testing.T, pool *store.Pool, holder uuid.UUID) bool {
 // standby's consumer delivered one of the row's messages (sequences) more than once.
 func requireHandBackBeforeCreation(t *testing.T, recorded *durableEvents, from int, publisher *bus.Client, sequences []uint64) {
 	t.Helper()
-	waitFor(t, func() bool {
+	recorded.waitFor(t, func() bool {
 		events := recorded.since(from)
 		return slices.Contains(events, "-NAK") && slices.Contains(events, durableCreated)
 	}, func() string {
@@ -493,7 +547,7 @@ func requireDeliveredOnceAfterTakeOver(t *testing.T, publisher *bus.Client, sequ
 // connection never reaches the server, which is allowed: the message stays with the durable.
 func requireNoHandBackAfterCreation(t *testing.T, recorded *durableEvents, from int, publisher *bus.Client, sequences []uint64) {
 	t.Helper()
-	waitFor(t, func() bool { return slices.Contains(recorded.since(from), durableCreated) }, func() string {
+	recorded.waitFor(t, func() bool { return slices.Contains(recorded.since(from), durableCreated) }, func() string {
 		return fmt.Sprintf("the standby did not create the durable: %q; %s", recorded.since(from), consumerState(publisher))
 	})
 	if events := recorded.since(from); handBackAfterCreation(events) {

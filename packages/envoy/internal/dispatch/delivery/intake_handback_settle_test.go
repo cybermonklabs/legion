@@ -183,7 +183,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 			return "control: the standby did not start the message the holder left: " + consumerState(client)
 		})
 		releasePublish()
-		waitFor(t, func() bool {
+		recorded.waitFor(t, func() bool {
 			return handBackAfterCreation(recorded.since(from)) || loggedMessage(logs(), handBackSealed)
 		}, func() string {
 			return fmt.Sprintf("the callback's hand-back neither reached the server nor was withheld once released: %q; logged %q", recorded.since(from), loggedMessages(logs()))
@@ -319,7 +319,7 @@ func TestAHandBackPendingWhenTheHoldIsLostNeverReachesTheStandbysDurable(t *test
 			}
 			lapseHoldRow(t, row.pool, row.holder.intake.holder)
 			row.standby.untilDelivering(t, "the standby to take over the hold the holder lost")
-			waitFor(t, func() bool { return slices.Contains(row.recorded.since(row.from), durableCreated) }, func() string {
+			row.recorded.waitFor(t, func() bool { return slices.Contains(row.recorded.since(row.from), durableCreated) }, func() string {
 				return fmt.Sprintf("the standby did not take over the lapsed hold and create the durable: %q; %s", row.recorded.since(row.from), consumerState(row.publisher))
 			})
 			row.thaw()

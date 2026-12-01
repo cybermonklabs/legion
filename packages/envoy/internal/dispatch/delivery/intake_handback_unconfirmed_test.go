@@ -298,7 +298,7 @@ func requireHandBackStillOnTheHolder(t *testing.T, relay *testnats.StallRelay) {
 func moveAndRequireNoLateHandBack(t *testing.T, row unconfirmedHandBack) {
 	t.Helper()
 	row.standby.untilDelivering(t, "the standby to take over the released hold")
-	waitFor(t, func() bool { return slices.Contains(row.recorded.since(row.from), durableCreated) }, func() string {
+	row.recorded.waitFor(t, func() bool { return slices.Contains(row.recorded.since(row.from), durableCreated) }, func() string {
 		return fmt.Sprintf("the standby did not take over the released hold and create the durable: %q; %s", row.recorded.since(row.from), consumerState(row.publisher))
 	})
 	row.relay.Move()
