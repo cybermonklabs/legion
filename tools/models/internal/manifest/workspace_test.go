@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -130,10 +131,79 @@ func TestGoWorkReplacementStandsOverTheGoModReplacementsGoSkips(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// fork is a module of the scratch workspace, so it resolves
-			// example.com/lib with no replace line.
-			if text := string(data); !slices.Equal(w.Directories, []string{"app", "fork"}) || !strings.Contains(text, "\"/scratch/fork\"") || strings.Contains(text, "gone") {
-				t.Fatalf("closure %v and scratch workspace:\n%s\nwant app and fork, and no go.mod replacement", w.Directories, text)
+			if text := string(data); !slices.Equal(w.Directories, []string{"app", "fork"}) || !strings.Contains(text, "replace \"example.com/lib\" => \"/scratch/fork\"") || strings.Contains(text, "gone") {
+				t.Fatalf("closure %v and scratch workspace:\n%s\nwant app and fork, with the go.work replacement alone", w.Directories, text)
+			}
+		})
+	}
+}
+
+// goTestValue runs app's TestLib under the workspace at work ("" for the one Go
+// finds above app) and returns the value it logs, or Go's error.
+func goTestValue(t *testing.T, root, work string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "go", "test", "-v", "-count=1", ".")
+	cmd.Dir = filepath.Join(root, "app")
+	cmd.Env = append(os.Environ(), "GOWORK="+work, "GOTOOLCHAIN=local", "GOFLAGS=")
+	out, _ := cmd.CombinedOutput()
+	if _, value, ok := strings.Cut(string(out), "value "); ok {
+		value, _, _ = strings.Cut(value, "\n")
+		return value
+	}
+	return OneLine(string(out))
+}
+
+// The workspace Go builds has as members the test's module and the modules
+// the root go.work uses; a replacement's target is reached through its replace
+// line alone, and only a member's go.mod replacements apply. So the generated
+// workspace uses only the members and writes only their replacements, though
+// the walk still reads and copies every target.
+func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
+	const test = "package app\nimport (\"testing\";\"example.com/lib\")\nfunc TestLib(t *testing.T) { t.Log(\"value\", lib.Value) }\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"two versions of one module", map[string]string{
+			"go.work":    "go 1.23\n\nuse ./app\n\nreplace example.com/lib v1.2.3 => ./a\n",
+			"app/go.mod": "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.4\nreplace example.com/lib v1.2.4 => ../b\n",
+			"a/go.mod":   "module example.com/lib\ngo 1.23\n",
+			"a/lib.go":   "package lib\nconst Value = \"a\"\n",
+			"b/go.mod":   "module example.com/lib\ngo 1.23\n",
+			"b/lib.go":   "package lib\nconst Value = \"b\"\n",
+		}, "b"},
+		{"a target's own replacement", map[string]string{
+			"go.work":      "go 1.23\n\nuse ./app\n",
+			"app/go.mod":   "module example.com/app\ngo 1.23\nrequire (\n\texample.com/lib v0.0.0\n\texample.com/dep v0.0.0\n)\nreplace example.com/lib => ../lib\nreplace example.com/dep => ../dep\n",
+			"lib/go.mod":   "module example.com/lib\ngo 1.23\nrequire example.com/dep v0.0.0\nreplace example.com/dep => ../other\n",
+			"lib/lib.go":   "package lib\nimport \"example.com/dep\"\nconst Value = dep.Value\n",
+			"dep/go.mod":   "module example.com/dep\ngo 1.23\n",
+			"dep/dep.go":   "package dep\nconst Value = \"dep\"\n",
+			"other/go.mod": "module example.com/dep\ngo 1.23\n",
+			"other/dep.go": "package dep\nconst Value = \"other\"\n",
+		}, "dep"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, text := range tc.files {
+				put(t, root, name, text)
+			}
+			put(t, root, "app/app_test.go", test)
+			if got := goTestValue(t, root, ""); got != tc.want {
+				t.Fatalf("control: the original workspace builds with %q, want %q", got, tc.want)
+			}
+			w, err := Workspace(t.Context(), root, "app")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree := t.TempDir()
+			if err := w.Write(tree, root); err != nil {
+				t.Fatalf("the generated workspace: %v", err)
+			}
+			if got := goTestValue(t, root, filepath.Join(tree, "go.work")); got != tc.want {
+				data, _ := os.ReadFile(filepath.Join(tree, "go.work"))
+				t.Fatalf("the generated workspace builds with %q, want %q as the original does:\n%s", got, tc.want, data)
 			}
 		})
 	}

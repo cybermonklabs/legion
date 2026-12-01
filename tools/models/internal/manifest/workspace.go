@@ -19,10 +19,13 @@ import (
 
 // GoWorkspace is the repository-local module closure needed by a Go check.
 // Directories are repository-relative; Go is the highest module/workspace version.
+// Directories holds every module the walk reached; the members among them are
+// the modules the caller named and those the root go.work uses, as Go builds.
 type GoWorkspace struct {
 	Directories  []string
 	Inputs       []string
 	Go           string
+	members      map[string]bool // the directories the workspace uses
 	replacements []goReplacement // from the go.mod files of the closure
 	workReplaces []goReplacement // from the root go.work, which Go applies over those
 	modulePaths  map[string]string
@@ -41,6 +44,7 @@ type goReplacement struct {
 	path, version string     // the module replaced; an empty version replaces every version
 	directory     string     // the repository-local directory it is replaced by, if any
 	module        modVersion // the module version it is replaced by, when not local
+	from          string     // the directory whose go.mod declares it; "" for the go.work
 }
 
 func (r goReplacement) key() string { return r.path + "\x00" + r.version }
@@ -260,7 +264,7 @@ func (w *GoWorkspace) Resolve(name string) (string, error) {
 }
 
 func workspace(ctx context.Context, root, original string, fill func(string) ([]string, error), modules ...string) (GoWorkspace, error) {
-	result := GoWorkspace{modulePaths: map[string]string{}, links: map[string]string{}, left: map[string]bool{}, fill: fill, roots: modules}
+	result := GoWorkspace{members: map[string]bool{}, modulePaths: map[string]string{}, links: map[string]string{}, left: map[string]bool{}, fill: fill, roots: modules}
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return result, err
@@ -391,21 +395,25 @@ func workspace(ctx context.Context, root, original string, fill func(string) ([]
 			if err != nil {
 				return "", err
 			}
-			result.replacements = append(result.replacements, goReplacement{path: replace.Old.Path, version: replace.Old.Version, directory: directory})
+			result.replacements = append(result.replacements, goReplacement{path: replace.Old.Path, version: replace.Old.Version, directory: directory, from: local})
 		}
 		return local, nil
 	}
 	for _, module := range modules {
-		if _, err := visit(module); err != nil {
+		local, err := visit(module)
+		if err != nil {
 			return result, err
 		}
+		result.members[local] = true
 	}
 	// The root workspace's own modules come after the requested ones, so
 	// Directories[0] stays the module the caller named.
 	for _, use := range work.Use {
-		if _, err := visit(use.DiskPath); err != nil {
+		local, err := visit(use.DiskPath)
+		if err != nil {
 			return result, err
 		}
+		result.members[local] = true
 	}
 	for _, replace := range work.Replace {
 		entry := goReplacement{path: replace.Old.Path, version: replace.Old.Version, module: replace.New}
@@ -456,18 +464,28 @@ func (w GoWorkspace) CopyLinks(tree string) error {
 
 // Write places a workspace at tree, naming each module directory under base:
 // the tree's own copies for a scratch tree, the source modules for a caller
-// that reads the repository in place, such as the Go package listing.
+// that reads the repository in place, such as the Go package listing. It uses
+// the members alone, and reaches every other module through a replace line,
+// as Go does: two replacement targets that declare one module path, for two
+// versions, would make a workspace Go refuses if both were members. Only the
+// go.work's and the members' replacements apply; Go reads no replacement in
+// the go.mod of a module it reached through one.
 func (w GoWorkspace) Write(tree, base string) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "go %s\n\nuse (\n", w.Go)
 	for _, module := range w.Directories {
-		fmt.Fprintf(&text, "\t%s\n", strconv.Quote(filepath.ToSlash(filepath.Join(base, module))))
+		if w.members[module] {
+			fmt.Fprintf(&text, "\t%s\n", strconv.Quote(filepath.ToSlash(filepath.Join(base, module))))
+		}
 	}
 	text.WriteString(")\n")
 	replaced := map[string]string{}
 	write := func(replacements []goReplacement) error {
 		for _, replace := range replacements {
-			if replace.directory != "" && w.modulePaths[replace.directory] == replace.path {
+			if replace.from != "" && !w.members[replace.from] {
+				continue
+			}
+			if replace.directory != "" && w.members[replace.directory] && w.modulePaths[replace.directory] == replace.path {
 				continue // Workspace membership already resolves this identity locally.
 			}
 			if previous, ok := replaced[replace.key()]; ok {
