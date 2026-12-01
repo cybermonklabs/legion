@@ -335,7 +335,7 @@ chmod 0700 stamped/b
 for archive in stamped1.tar stamped2.tar; do
   t --create --file="$archive" --directory=stamped --no-recursion --mtime=2024-05-06T07:08:09Z \
     --mode=a+rX,go-w --owner=0 --group=0 --numeric-owner --format=ustar a b || fail "tar --mtime --mode --owner --group --format=ustar exited $?"
-  sleep 1
+  [ "$archive" = stamped2.tar ] || sleep 1
 done
 cmp -s stamped1.tar stamped2.tar || fail "two runs gave different bytes"
 [ "$(magic stamped1.tar 8 257)" = 7573746172003030 ] || fail "the header's magic is $(magic stamped1.tar 8 257), not ustar's 7573746172003030"

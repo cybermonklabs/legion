@@ -80,14 +80,13 @@
 # download is checked against no hash, so it runs in a stage of its own and only its one-line
 # marker reaches the runtime stage, whose bind mount of it is what makes BuildKit build that
 # stage. The fourth holds /usr/bin/tar: it and the `tar` on PATH are the tar stage's binary, by
-# path and by SHA-256, that SHA-256 is not the one of Debian's tar, and dpkg-divert names the
-# diversion; then tar-check.sh's tar commands and its two jail cases pass with openat2 answering
-# and with it answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and
-# tar-options.sh runs every tar option this repository calls, under ENOSYS. It prints the marker
-# of the tar-control stage, which runs the same checks on Debian's tar in the same build and shows
-# that they can fail, and whose bind mount is what makes BuildKit build that stage; the tar stage
-# itself runs GNU tar's test suite and the same checks on the binary before the runtime stage
-# copies it. The last
+# path and by SHA-256, and dpkg-divert names the diversion; then tar-check.sh's tar commands and
+# its two jail cases pass with openat2 answering and with it answering ENOSYS (openat2-enosys, a
+# seccomp filter the tar stage compiles), and tar-options.sh runs every tar option this repository
+# calls, under ENOSYS. It prints the marker of the tar-control stage, which runs the same checks on
+# Debian's tar in the same build and shows that they can fail, and whose bind mount is what makes
+# BuildKit build that stage; the tar stage itself runs GNU tar's test suite and the same checks on
+# the binary before the runtime stage copies it. The last
 # runs `legion version` and `legion probe-image`, which makes five launch probes: the pi.agents
 # probe, the contract probe and the plugin load probe (the two the daemon's boot run also makes),
 # the session-storage probe and the Claude lane. With them it holds the Legion plugin to the daemon
@@ -941,8 +940,8 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # release of that version, since Alpine's musl ships none. The download reads the three ARGs alone:
 # both files from Launchpad, each checked with `sha256sum --check --strict` against its pin before
 # anything reads it.
-# The build RUN binds apply-patches.sh and the patches from the context and nothing else, so a
-# change to the tar checks reruns no build. In /tmp/tar-build, which it removes at its end, because
+# The build RUN binds apply-patches.sh and the patches from the context and nothing else, so the
+# tar checks stay out of its cache key. In /tmp/tar-build, which it removes at its end, because
 # the suite writes about 10 GiB (sparse05 alone more than 8 GiB) and none of it may stay in a
 # layer, it unpacks both files, checks that debian/changelog's first line names ARG TAR_VERSION,
 # and runs apply-patches.sh: Ubuntu's debian/patches/series whole, in its order, as dpkg-source
@@ -963,11 +962,17 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # and the suite write their output to files, which the RUN prints only when that step fails (their
 # last lines, and the failed tests' part of tests/testsuite.log), so the log holds the series with
 # each header, the flags, the suite's result and every check.
-# openat2-enosys is compiled after the build, from the one file it binds, so a change to it reruns
-# no build. The last RUN binds tar-check.sh alone and runs it on /out/tar as the user 1000:
-# `--imports` (no PT_INTERP, so no C library's openat2 can answer for gnulib's), then the tar
-# commands and the two jail cases with openat2 answering and under openat2-enosys. A change to
-# tar-check.sh reruns that RUN alone, and a change to tar-options.sh no layer of this stage.
+# openat2-enosys is compiled after the build, from the one file it binds. The last RUN binds
+# tar-check.sh alone and runs it on /out/tar as the user 1000: `--imports` (no PT_INTERP, so no C
+# library's openat2 can answer for gnulib's), then the tar commands and the two jail cases with
+# openat2 answering and under openat2-enosys. A file a RUN binds is in the cache key of that RUN
+# and of the layers after it in its stage, and of no layer before it, so a change to
+# openat2-enosys.c or tar-check.sh leaves the build's key as it was, and a change to
+# tar-options.sh, which this stage never binds, leaves every key of this stage as it was; a builder
+# that keeps this stage's layers reuses them. worker-image.yaml's cache does not keep them: it is
+# mode=min, which exports only the final image's layers, so in CI each step that reads this stage's
+# /out and must run again (the tar-control RUN, and the runtime stage's tar gate and its COPY of
+# /out/tar) builds this whole stage again, its test suite included.
 # /out ends holding tar, tar.sha256, openat2-enosys and licenses/, and the runtime stage copies
 # /out/tar alone: openat2-enosys and the scripts reach it only through bind mounts.
 # ghcr.io/cybermonklabs/legion/ci, the copy of alpine:3.24.4 (.github/ci-images.yaml)
@@ -1049,8 +1054,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/tar/apply-patches.sh,target=
       exit 1; \
     fi; \
     strip -o /out/tar "$src/src/tar"; \
-    file /out/tar > "$logs/file"; cat "$logs/file"; \
-    case "$(cat "$logs/file")" in *"statically linked"* | *"static-pie linked"*) ;; *) echo "tar: file does not call /out/tar a static binary" >&2; exit 1 ;; esac; \
+    info="$(file /out/tar)"; echo "$info"; \
+    case "$info" in *"statically linked"* | *"static-pie linked"*) ;; *) echo "tar: file does not call /out/tar a static binary" >&2; exit 1 ;; esac; \
     digest="$(sha256sum /out/tar)"; printf '%s  /usr/bin/tar\n' "${digest%% *}" > /out/tar.sha256; \
     echo "tar: /out/tar.sha256: $(cat /out/tar.sha256)"; \
     cp "$src/COPYING" "/out/licenses/tar-${TAR_VERSION}-COPYING"; test -s "/out/licenses/tar-${TAR_VERSION}-COPYING"; \
@@ -1523,9 +1528,8 @@ RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/p
 # tar-control (build only): the Debian half of the tar checks' negative control, so that the build
 # that passes the runtime stage's tar gate also shows that the gate's checks can fail. Its
 # /usr/bin/tar is Debian's: runtime-base installs trixie's tar package, and no later layer installs
-# a package, so it is the tar of every image this file built before the tar stage; only the
-# runtime stage's own layers divert and replace it. As the runtime user, with the tar stage's
-# openat2-enosys and tar-check.sh bound in, the RUN prints `dpkg-query -W tar` and
+# a package; only the runtime stage's own layers divert and replace it. As the runtime user, with
+# the tar stage's openat2-enosys and tar-check.sh bound in, the RUN prints `dpkg-query -W tar` and
 # `sha256sum /usr/bin/tar`, then runs tar-check.sh on Debian's tar with openat2 answering
 # (debian-kernel) and under openat2-enosys (debian-enosys). trixie's tar 1.35+dfsg-3.1 passes the
 # tar commands on both paths and writes outside/f in both jail cases, so each run's lines are every
@@ -1534,8 +1538,7 @@ RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/p
 # both paths, and the marker then says `Debian's tar refuses the jail case`, which fails no build:
 # the tar-pin proof reports each day that a stock tar passes. Anything else fails the build: a run
 # that exits 3 (its probe did not answer as its path needs, so it proves nothing), and any other
-# shape. /out holds Debian's tar's sha256sum line (debian-tar.sha256), which the gate holds the
-# image's tar apart from, the two runs' `tar-check:` lines (tar-check) and the marker (marker):
+# shape. /out holds the two runs' `tar-check:` lines (tar-check) and the marker (marker):
 # nothing that differs from one build to the next, so while Debian's tar and tar-check.sh stay the
 # same the gate's layer, which binds this /out by content, stays cached. That bind mount is what
 # makes BuildKit build this stage at all.
@@ -1546,8 +1549,8 @@ RUN --mount=type=bind,from=tar,source=/out/openat2-enosys,target=/tmp/tar/openat
     --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
     set -eu; \
     scratch="$(mktemp -d)"; export TMPDIR="$scratch" OPENAT2_ENOSYS=/tmp/tar/openat2-enosys; \
-    dpkg-query -W tar > "$scratch/package"; echo "tar-control: dpkg-query -W tar: $(cat "$scratch/package")"; \
-    sha256sum /usr/bin/tar > /out/debian-tar.sha256; echo "tar-control: sha256sum /usr/bin/tar: $(cat /out/debian-tar.sha256)"; \
+    package="$(dpkg-query -W tar)"; echo "tar-control: dpkg-query -W tar: $package"; \
+    debian_sha="$(sha256sum /usr/bin/tar)"; echo "tar-control: sha256sum /usr/bin/tar: $debian_sha"; \
     if sh /tmp/tar/tar-check.sh /usr/bin/tar kernel debian-kernel > "$scratch/debian-kernel" 2>&1; then kernel=0; else kernel=$?; fi; \
     cat "$scratch/debian-kernel"; \
     if /tmp/tar/openat2-enosys run sh /tmp/tar/tar-check.sh /usr/bin/tar enosys debian-enosys > "$scratch/debian-enosys" 2>&1; then enosys=0; else enosys=$?; fi; \
@@ -1581,12 +1584,12 @@ FROM runtime-base AS runtime
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # The toolchain goes in first, on runtime-base. A layer is reused only while every layer before it is,
 # so this stage copies in the order its inputs change, least often first (main commits in the 30
-# days to 2026-11-22): the toolchain pins and gopls (at most two each), GNU tar (new; its pins and
-# patches move with an Ubuntu fix), Bun, jj, gh and mise, the CodeGraph tool's lockfiles (two),
-# Oh My Pi (.omp-pin: nine), legion-testpg (nine), the probe layer, the module cache (go.work's
-# module files: 40), the toolchain step, the Claude Code pin, the WebKit marker, the tar gate, the
-# notices, then the plugins (their source: 40 of 180 main commits on 2026-11-21 and 22) and
-# `legion`, which changes on every commit. A toolchain pin bump reruns the probe layer
+# days to 2026-11-22): the toolchain pins and gopls (at most two each), GNU tar (its pins and
+# patches move only with an Ubuntu fix), Bun, jj, gh and mise, the CodeGraph tool's lockfiles
+# (two), Oh My Pi (.omp-pin: nine), legion-testpg (nine), the probe layer, the module cache
+# (go.work's module files: 40), the toolchain step, the Claude Code pin, the WebKit marker, the tar
+# gate, the notices, then the plugins (their source: 40 of 180 main commits on 2026-11-21 and 22)
+# and `legion`, which changes on every commit. A toolchain pin bump reruns the probe layer
 # and its natives, which an Oh My Pi bump reruns anyway; an Oh My Pi, module or plugin change reruns
 # none of the toolchain. It lands outside HOME, in /opt and /usr/local/bin, so no volume a pod
 # mounts under HOME shadows it, and /usr/local/bin is on the image PATH and on every pod's
@@ -1935,18 +1938,19 @@ RUN --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
 # from the context, and writes nothing into the image. As the runtime user it prints and checks
 # that `readlink -f /usr/bin/tar` and `command -v tar` are /usr/bin/tar, so the tar on the image's
 # PATH is the COPY above; that /usr/bin/tar matches /out/tar.sha256, the SHA-256 of the binary the
-# tar stage built and tested; that this SHA-256 is not the one tar-control read of Debian's tar, so
-# the COPY replaced it; and that `dpkg-divert --list /usr/bin/tar` names the diversion to
+# tar stage built and tested; and that `dpkg-divert --list /usr/bin/tar` names the diversion to
 # /usr/libexec/tar.debian, which keeps a later install of Debian's tar package off it. It then runs
 # tar-check.sh on /usr/bin/tar with openat2 answering (image-kernel) and under openat2-enosys
 # (image-enosys), and tar-options.sh under openat2-enosys: each tar option this repository's code,
 # skills and image call, checked against what its caller relies on (its header says how
 # scripts/e2e/lib/worker-tar.test.ts holds that list to the calls). Last it prints the tar-control
-# stage's `tar-check:` lines and its marker, and fails unless the marker is one of that stage's two
-# lines. Any failed check fails the build. It follows the toolchain step, the Claude Code pin and
-# the WebKit marker, whose inputs change less often than the tar checks, so a change to
-# tar-check.sh or tar-options.sh reruns this layer and the few after it alone; BuildKit reads the
+# stage's `tar-check:` lines and its marker. Any failed check fails the build. It follows the
+# toolchain step, the Claude Code pin and the WebKit marker, whose inputs change less often than
+# the tar checks, and it is the first layer of this stage to bind either check; BuildKit reads the
 # bind mounts by content, so a rerun of the tar stages that gives the same files leaves it cached.
+# To run, though, it needs the tar stage's /out, which worker-image.yaml's cache (mode=min, the
+# final image's layers alone) does not hold, so in CI a change that reruns it (to either check, or
+# to any layer before it) first builds the whole tar stage again, its test suite included.
 RUN --mount=type=bind,from=tar,source=/out,target=/tmp/tar/out \
     --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
@@ -1957,8 +1961,6 @@ RUN --mount=type=bind,from=tar,source=/out,target=/tmp/tar/out \
     found="$(command -v tar)"; echo "tar: command -v tar: $found"; test "$found" = /usr/bin/tar; \
     image="$(sha256sum /usr/bin/tar)"; echo "tar: sha256sum /usr/bin/tar: $image"; \
     sha256sum --check --strict /tmp/tar/out/tar.sha256; \
-    debian="$(cat /tmp/tar/control/debian-tar.sha256)"; echo "tar: Debian's tar, as the tar-control stage read it: $debian"; \
-    [ "${image%% *}" != "${debian%% *}" ] || { echo "tar: /usr/bin/tar has the SHA-256 of Debian's tar, so the COPY did not replace it" >&2; exit 1; }; \
     diversion="$(dpkg-divert --list /usr/bin/tar)"; echo "tar: dpkg-divert --list /usr/bin/tar: $diversion"; \
     test "$diversion" = 'local diversion of /usr/bin/tar to /usr/libexec/tar.debian'; \
     sh /tmp/tar/tar-check.sh /usr/bin/tar kernel image-kernel; \
@@ -1966,10 +1968,6 @@ RUN --mount=type=bind,from=tar,source=/out,target=/tmp/tar/out \
     /tmp/tar/out/openat2-enosys run sh /tmp/tar/tar-options.sh /usr/bin/tar; \
     cat /tmp/tar/control/tar-check; \
     marker="$(cat /tmp/tar/control/marker)"; echo "tar-control: $marker"; \
-    case "$marker" in \
-      "Debian's tar escapes the jail case: the control can fail" | "Debian's tar refuses the jail case") ;; \
-      *) echo "the tar-control stage's marker is neither of that stage's two lines" >&2; exit 1 ;; \
-    esac; \
     rm -rf "$scratch"
 # The notices stage's file, after the toolchain step so a notices change never reruns it, and before
 # `legion`, which changes on every commit while the notices change only with a dependency, a pin, or

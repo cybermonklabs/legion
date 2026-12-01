@@ -218,7 +218,7 @@ describe("the pin, worker.Dockerfile's three ARG TAR_ lines", () => {
 });
 
 describe("the fixtures of the controls", () => {
-  // When the first e2e.yaml run's lines replace a fixture, these say whether its shape moved.
+  // When a new run's lines replace a fixture, these say whether its shape moved.
   test.each([
     ["debian-kernel.txt", "1", "escapes"],
     ["debian-enosys.txt", "1", "escapes"],

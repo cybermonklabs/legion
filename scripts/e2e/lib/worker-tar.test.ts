@@ -281,11 +281,16 @@ const tarCallLines = [
   ":!docs/solutions/**",
   ...harness,
 ];
+// Each program a `caller` line may name, by the part of the second command that finds its call.
+const programs: Record<string, RegExp> = {
+  "kubectl cp": /kubectl[^|;]* cp |kubectl\("cp"/,
+  "dpkg-deb -x": /dpkg-deb +-(x|X|-extract|-vextract)/,
+};
 const programCallLines = [
   "-n",
   "-I",
   "-E",
-  String.raw`kubectl[^|;]* cp |kubectl\("cp"|dpkg-deb +-(x|X|-extract|-vextract)|dpkg-source +-x`,
+  [...Object.values(programs).map((pattern) => pattern.source), "dpkg-source +-x"].join("|"),
   "--",
   ".",
   ":!docs/plans/**",
@@ -293,11 +298,6 @@ const programCallLines = [
   ":!**/CHANGELOG.md",
   ...harness,
 ];
-// Each program a `caller` line may name, by the part of the second command that finds its call.
-const programs: Record<string, RegExp> = {
-  "kubectl cp": /kubectl[^|;]* cp |kubectl\("cp"/,
-  "dpkg-deb -x": /dpkg-deb +-(x|X|-extract|-vextract)/,
-};
 
 type Match = { file: string; line: number; text: string };
 

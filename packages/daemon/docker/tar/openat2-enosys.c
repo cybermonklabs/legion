@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
+#include <linux/openat2.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -37,15 +38,8 @@
 #define SYS_openat2 437
 #endif
 
-/* struct open_how of linux/openat2.h, which a C library's headers need not carry. */
-struct open_how_v0 {
-  unsigned long long flags;
-  unsigned long long mode;
-  unsigned long long resolve;
-};
-
 static int probe(void) {
-  struct open_how_v0 how = {O_RDONLY | O_DIRECTORY, 0, 0};
+  struct open_how how = {.flags = O_RDONLY | O_DIRECTORY};
   long fd = syscall(SYS_openat2, AT_FDCWD, ".", &how, sizeof how);
   int error = errno;
   if (fd >= 0) {

@@ -159,8 +159,8 @@ tar_pin_sha256() {
 }
 
 # tar_pin_answer ANSWER KEY prints the value of the one line `KEY <value>` of ANSWER, a file
-# tar-pin.sh wrote from dpkg's answer (newest.txt or newest-updates.txt), and answers 1 when it
-# holds no such line or more than one.
+# tar-pin.sh wrote (newest.txt or newest-updates.txt, from dpkg's answer, or statuses.txt), and
+# answers 1 when it holds no such line or more than one.
 tar_pin_answer() {
   [ -r "$1" ] || return 1
   KEY=$2 awk '
@@ -254,17 +254,7 @@ tar_pin_imports() {
 
 # tar_pin_status DIR RUN prints the exit status statuses.txt of DIR gives RUN, or `none` when it
 # gives none, or more than one.
-tar_pin_status() {
-  [ -r "$1/statuses.txt" ] || {
-    echo none
-    return 0
-  }
-  RUN=$2 awk '
-    /^#/ { next }
-    NF == 2 && $1 == ENVIRON["RUN"] { status = $2; found++ }
-    END { print (found == 1 ? status : "none") }
-  ' < "$1/statuses.txt"
-}
+tar_pin_status() { tar_pin_answer "$1/statuses.txt" "$2" || echo none; }
 
 # tar_pin_probe FILE says what the probe of a run of tar-check.sh answered, from the run's output
 # FILE: `the probe answered <answer>`, or, for a run that printed no answer (one whose
@@ -339,22 +329,22 @@ tar_pin_updates() {
 tar_pin_pocket() {
   local version=$1 orig=$2 debian=$3 dir=$4 index versions newest against
   local orig_file debian_file orig_index debian_index missing='' differ=''
-  local failed="the read of resolute-security main failed"
+  local read_failed="the read of resolute-security main failed"
   tar_pin_updates "$version" "$dir"
   if ! index=$(tar_pin_index_file "$dir/indextargets.txt" resolute-security main); then
-    tar_pin_error "$failed: apt-get indextargets names no resolute-security main Sources file, or more than one (indextargets.txt)"
+    tar_pin_error "$read_failed: apt-get indextargets names no resolute-security main Sources file, or more than one (indextargets.txt)"
     return 1
   fi
   versions=$(tar_pin_versions "$dir/sources-tar.txt")
   if [ -z "$versions" ]; then
-    tar_pin_error "$failed: its Sources index $index holds no Package: tar stanza (sources-tar.txt)"
+    tar_pin_error "$read_failed: its Sources index $index holds no Package: tar stanza (sources-tar.txt)"
     return 1
   fi
   if ! newest=$(tar_pin_answer "$dir/newest.txt" newest) ||
     ! against=$(tar_pin_answer "$dir/newest.txt" against-pin) ||
     ! grep -qxF -e "$newest" <<< "$versions" ||
     ! [[ $against =~ ^(newer|equal|older)$ ]]; then
-    tar_pin_error "$failed: newest.txt holds no answer of dpkg --compare-versions (\`newest <one of the stanzas' versions>\`, then \`against-pin newer\`, \`equal\` or \`older\`) for the stanzas' versions ${versions//$'\n'/ }"
+    tar_pin_error "$read_failed: newest.txt holds no answer of dpkg --compare-versions (\`newest <one of the stanzas' versions>\`, then \`against-pin newer\`, \`equal\` or \`older\`) for the stanzas' versions ${versions//$'\n'/ }"
     return 1
   fi
   if [ "$against" = older ]; then
@@ -366,7 +356,7 @@ tar_pin_pocket() {
   orig_index=$(tar_pin_sha256 "$dir/sources-tar.txt" "$newest" "$orig_file") || missing+=" and $orig_file"
   debian_index=$(tar_pin_sha256 "$dir/sources-tar.txt" "$newest" "$debian_file") || missing+=" and $debian_file"
   if [ -n "$missing" ]; then
-    tar_pin_error "$failed: the stanza of tar $newest holds no SHA-256 line for ${missing# and } (sources-tar.txt)"
+    tar_pin_error "$read_failed: the stanza of tar $newest holds no SHA-256 line for ${missing# and } (sources-tar.txt)"
     return 1
   fi
   if [ "$against" = newer ]; then
