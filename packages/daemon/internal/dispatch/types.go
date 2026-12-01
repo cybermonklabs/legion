@@ -65,9 +65,10 @@ type Client interface {
 	// 405 is ErrNoChangesRoute.
 	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (ArtifactChanges, error)
 	// ApprovedVersionBefore is the highest version of the document below version that a review
-	// approved (GET /api/v1/artifacts/{id}/reviews), 0 when no review approved one. A Dispatch
-	// that answers 404 ARTIFACT_NOT_FOUND there is ErrDocumentNotFound.
-	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, error)
+	// approved (GET /api/v1/artifacts/{id}/reviews), 0 when no review approved one, and every
+	// approved review below version that is no person's (Review.ByPerson), which the reader passes
+	// over. A Dispatch that answers 404 ARTIFACT_NOT_FOUND there is ErrDocumentNotFound.
+	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error)
 	Handoff(ctx context.Context, id string) (Handoff, error)
 	// PutGatedSteps publishes the design-gate steps the deployment gates onto project's Dispatch
 	// project row, in the order it gates them; an empty list is a deployment that gates none.
@@ -345,6 +346,18 @@ type Actor struct {
 
 func (a Actor) Person() bool { return a.Kind == "user" }
 
+// ByPerson is the one rule of who approved (R2 of dispatch://INFRA-6845): whether a review that
+// actor made, of kind, is a person's. kind is the review's kind as Dispatch records it, nil only
+// where the record holds no `kind` key. It is a person's where actor is of kind `user` and names
+// an id, and kind is absent, which reads as `person`, the default of Dispatch's column, or is the
+// string `person`. A `user` with no id names no person, as record.PersonActor holds, and a kind
+// that is present and anything but `person` (`plan_review`, the empty string that a null or a
+// value that is no string reads as, any other word) is no person's. Actor.Person, which the ask
+// rules read, is not this rule.
+func ByPerson(actor Actor, kind *string) bool {
+	return false
+}
+
 // Name is the actor as `<kind>:<id>`, the form a claim's holder takes and Legion's notices name a
 // decision's author in (record.Notice.Actor), or empty for no actor.
 func (a Actor) Name() string {
@@ -366,7 +379,9 @@ var SettlementActor = Actor{Kind: "system", ID: "document-settlement"}
 // shares, since one transaction writes both), and Seq that event's sequence on the issue. Each is
 // zero when Dispatch gave none: At when the document has no review, Seq also for a review Dispatch
 // recorded before it kept the sequence, and from a Dispatch that predates it. By is who gave the
-// review State shows (an approval or a changes request), zero when Dispatch names nobody.
+// review State shows (an approval or a changes request), zero when Dispatch names nobody. Kind,
+// CarriesVersion and CarryKnown are that review's, as Review holds them, and ByPerson reads By and
+// Kind.
 //
 // CurrentSHA256 and DigestOwed are Dispatch's hash-gate verdict on the latest version (R1 of
 // dispatch://INFRA-6065): the latest version's digest, nil while it is owed and from a Dispatch
@@ -394,6 +409,15 @@ type Approval struct {
 	Slug          string
 	CurrentSHA256 *string
 	DigestOwed    *bool
+	// Kind is the review's kind: nil only where Dispatch's record holds no `kind` key; where the
+	// key is present, a pointer to the string it holds, and a pointer to the empty string where it
+	// holds null or any value that is no string.
+	Kind *string
+	// CarriesVersion is the version of the person's approval that the review is Dispatch's carry
+	// of (`carries_version`), nil for a review that is no carry, and CarryKnown whether Dispatch
+	// sent the `carries_version` key at all.
+	CarriesVersion *int
+	CarryKnown     bool
 }
 
 // ArtifactRoleVerification and ArtifactRoleDecisions are two of the parts Dispatch records a
@@ -438,6 +462,29 @@ func (a Approval) Stands() bool {
 		return a.State == "approved" && !*a.DigestOwed
 	}
 	return a.ApprovedLatest() != 0
+}
+
+// ByPerson says whether the review the approval shows is a person's (ByPerson of By and Kind). An
+// approval that names nobody, the zero actor or a `user` with no id, is no person's.
+func (a Approval) ByPerson() bool {
+	return false
+}
+
+// CarryOpens is the rule of a step that waits on version of a document and opens on Dispatch's
+// carry of a person's approval of it. It looks only at an approval that stands (Stands), is
+// `approved`, is a carry (CarriesVersion set) and is a person's (ByPerson), at a version V above
+// version, with CarriesVersion O. Where O is version, it opens, with no reviews read. Where O is
+// below version, it opens only where the person's newest approved review of version, older than
+// the carry, is a carry whose CarriesVersion is O: Dispatch carried the same approval onto
+// version. It scans reviews, the document's whole list newest first, from the review after the
+// carry, for the first review of version that is `approved`, whose actor is the carry's (the same
+// kind and id) and which is a person's (Review.ByPerson), so a `plan_review` by the same `user` is
+// never the person's review; that review opens the step only where it is a carry of O. Where O is
+// above version, it does not open. passed is each `approved` review that is no person's which the
+// scan visits, whatever its version: from the review after the carry down to the review the scan
+// takes, or to the end of the list where it takes none.
+func CarryOpens(approval Approval, reviews []Review, version int) (opens bool, passed []Review) {
+	return false, nil
 }
 
 // OwesDigest says whether Dispatch sends digest_owed and still owes the digest of the latest
@@ -497,6 +544,20 @@ type Review struct {
 	Actor   Actor
 	At      time.Time
 	Reason  string
+	// Kind is the review's kind: nil only where Dispatch's record holds no `kind` key; where the
+	// key is present, a pointer to the string it holds, and a pointer to the empty string where it
+	// holds null or any value that is no string.
+	Kind *string
+	// CarriesVersion is the version of the person's approval that the review is Dispatch's carry
+	// of (`carries_version`), nil for a review that is no carry, and CarryKnown whether Dispatch
+	// sent the `carries_version` key at all.
+	CarriesVersion *int
+	CarryKnown     bool
+}
+
+// ByPerson says whether the review is a person's (ByPerson of Actor and Kind).
+func (r Review) ByPerson() bool {
+	return false
 }
 
 // Artifact is one document or file an issue holds, as Dispatch lists it: its id, the slug Dispatch

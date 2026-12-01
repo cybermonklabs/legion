@@ -382,8 +382,8 @@ func (d *pilotDispatch) WebhookAppInstalled(context.Context, string) (bool, erro
 func (d *pilotDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *pilotDispatch) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *pilotDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 func (d *pilotDispatch) PutGatedSteps(context.Context, string, []string) error { return nil }
 func (d *pilotDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
@@ -460,8 +460,8 @@ func (d *filteringDispatch) WebhookAppInstalled(context.Context, string) (bool, 
 func (d *filteringDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *filteringDispatch) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *filteringDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 func (d *filteringDispatch) PutGatedSteps(context.Context, string, []string) error {
 	return nil

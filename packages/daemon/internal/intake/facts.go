@@ -382,6 +382,15 @@ type DispatchArtifact struct {
 	// person's (Actor.Person()) approval of a parked labelled root's primary document is what has
 	// the workflow queue that root; a review a session or Dispatch itself wrote queues nothing.
 	Actor dispatch.Actor
+	// ReviewKind, CarriesVersion and CarryKnown are Dispatch's record of the review, decoded from
+	// the payload of artifact.approved and artifact.changes_requested as dispatch.Review holds its
+	// Kind, CarriesVersion and CarryKnown: the review's kind (nil only where the payload holds no
+	// `kind` key), the version of the person's approval the review is Dispatch's carry of (nil for
+	// a review that is no carry), and whether the payload holds the `carries_version` key at all.
+	// Kind above keeps its meaning: an approval, a changes request, a version or a digest.
+	ReviewKind     *string
+	CarriesVersion *int
+	CarryKnown     bool
 	// Issue is Dispatch's view of the issue the review is on, read when the fact is prepared by
 	// the daemon's workflowRuntime.prepareArtifact, for a person's approval that is not a carried
 	// one (CarriedApproval), outside the fact lock: the issue's row in the listing of its project's
@@ -502,6 +511,13 @@ func ReadApproval(approval dispatch.Approval, since int64, readAt time.Time, car
 	return read
 }
 
+// NotAPersonsApprovalLine is the line that names an approval Dispatch does not record as a
+// person's (dispatch.ByPerson): it opens no gate, ends no wait and queues no root. One cause has
+// one message text, whichever reader passes over such an approval, so the constant lives here,
+// beside ReadApproval: the workflow, the outbox and api all write it, and api does not import
+// the workflow.
+const NotAPersonsApprovalLine = "intake: an approval Dispatch does not record as a person's opens nothing"
+
 // CarriedApprovalReasonPrefix opens the reason of a carried approval: the review Dispatch writes
 // in a person's name when their answer to a decision block was the whole change since the version
 // they approved, when a later version's text is the text of the version they approved, or when a
@@ -527,6 +543,19 @@ func (a DispatchArtifact) CarriedApproval() bool {
 // side and the deciding side test one predicate.
 func (a DispatchArtifact) PersonApproval() bool {
 	return a.Kind == DispatchArtifactApproved && a.Actor.Person() && !a.CarriedApproval()
+}
+
+// OpensGate says whether the review is an approval that opens a gate: an approval that Dispatch
+// records as a person's (dispatch.ByPerson of Actor and ReviewKind), the person's own or
+// Dispatch's carry of it, since a carry keeps the actor and the kind of the approval it carries.
+// An approval that is no person's opens nothing (NotAPersonsApprovalLine).
+func (a DispatchArtifact) OpensGate() bool {
+	return false
+}
+
+// Carry says whether the review is Dispatch's carry of an earlier approval: CarriesVersion is set.
+func (a DispatchArtifact) Carry() bool {
+	return false
 }
 
 // MayQueueHandover says whether the review is a person's approval (PersonApproval) of the primary
@@ -591,6 +620,11 @@ type BasisRead struct {
 	Approval dispatch.Approval
 	Ancestor AncestorRead
 	Closed   *BasisClose
+	// Reviews is every review of the document, newest first (dispatch.Client.Reviews), read where
+	// Approval is a person's carry that stands at a version above the basis version and carries a
+	// version below it, for dispatch.CarryOpens to find whether Dispatch carried the same approval
+	// onto the basis version; nil for every other read.
+	Reviews []dispatch.Review
 }
 
 // BasisClose is the close of the approval request a step waits on, read from Dispatch by the ask's

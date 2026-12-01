@@ -39,8 +39,9 @@ var reconcilePair = record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}
 // changeSetDispatch is a Dispatch that answers the two reads the reconcile of a tree's news makes,
 // and records each: what changed between two versions (answer, which defaults to one section and
 // one requirement changed) and the version approved before one (before, which refuses by default,
-// so a case that does not expect the review history read fails if it is made). It shows every
-// document's approval standing, as the read before a merger's start asks it
+// so a case that does not expect the review history read fails if it is made), beside the
+// approved reviews that are no person's which that read passed over (passed, nil where a case sets
+// none). It shows every document's approval standing, as the read before a merger's start asks it
 // (designGateStandsInDispatch), so the record's gate alone holds the merger here. Every other call
 // reaches the nil Client it embeds.
 type changeSetDispatch struct {
@@ -48,6 +49,7 @@ type changeSetDispatch struct {
 	mu      sync.Mutex
 	answer  func(pair record.VersionPair) (dispatch.ArtifactChanges, error)
 	before  func(artifact string, version int) (int, error)
+	passed  []dispatch.Review
 	changes []record.VersionPair
 	history []int
 }
@@ -65,14 +67,15 @@ func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, 
 		Blocks:   []dispatch.BlockChange{{ID: "r2", Type: "requirement", Change: dispatch.ChangeChanged}}}, nil
 }
 
-func (d *changeSetDispatch) ApprovedVersionBefore(_ context.Context, artifact string, version int) (int, error) {
+func (d *changeSetDispatch) ApprovedVersionBefore(_ context.Context, artifact string, version int) (int, []dispatch.Review, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.history = append(d.history, version)
 	if d.before == nil {
-		return 0, errors.New("this case reads no review history")
+		return 0, nil, errors.New("this case reads no review history")
 	}
-	return d.before(artifact, version)
+	approved, err := d.before(artifact, version)
+	return approved, d.passed, err
 }
 
 func (d *changeSetDispatch) Approval(ctx context.Context, artifact string) (dispatch.Approval, error) {

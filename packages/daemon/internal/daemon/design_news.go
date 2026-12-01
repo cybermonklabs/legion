@@ -202,7 +202,7 @@ func (r *outbox) resolveBaselines(ctx context.Context, row record.OutboxRow, ite
 			question := item.Question()
 			got, asked := answers[question]
 			if !asked {
-				got.version, got.err = r.dispatch.ApprovedVersionBefore(ctx, question.ArtifactID, question.To)
+				got.version, _, got.err = r.dispatch.ApprovedVersionBefore(ctx, question.ArtifactID, question.To)
 				answers[question] = got
 				if got.err == nil {
 					resolved.answered = append(resolved.answered, question)

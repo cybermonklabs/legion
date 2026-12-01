@@ -758,18 +758,18 @@ func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, fro
 // none did: the version a holder whose told version the record does not know is taken to have
 // worked from. It takes the highest such version wherever it stands in the list, so the answer
 // rests on no order of the list: a changes request names no approved version, and a review of a
-// version at or above the one asked about is not before it. A 404 ARTIFACT_NOT_FOUND is
-// ErrDocumentNotFound wrapped around Dispatch's own refusal, as ArtifactChanges answers it: a
-// document deleted since its gate recorded it, whose review history the caller records unread at
-// once rather than read again on its backoff.
-func (c *HTTPClient) ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, error) {
+// version at or above the one asked about is not before it. It answers no review passed over (a
+// nil list). A 404 ARTIFACT_NOT_FOUND is ErrDocumentNotFound wrapped around Dispatch's own
+// refusal, as ArtifactChanges answers it: a document deleted since its gate recorded it, whose
+// review history the caller records unread at once rather than read again on its backoff.
+func (c *HTTPClient) ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error) {
 	var reviews []reviewResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/reviews", nil, &reviews); err != nil {
 		var refusal *Error
 		if errors.As(err, &refusal) && artifactNotFound(refusal) {
-			return 0, documentNotFound(err)
+			return 0, nil, documentNotFound(err)
 		}
-		return 0, err
+		return 0, nil, err
 	}
 	approved := 0
 	for _, review := range reviews {
@@ -777,7 +777,7 @@ func (c *HTTPClient) ApprovedVersionBefore(ctx context.Context, artifactID strin
 			approved = review.Version
 		}
 	}
-	return approved, nil
+	return approved, nil, nil
 }
 
 func documentNotFound(err error) error {

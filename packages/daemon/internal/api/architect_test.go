@@ -302,8 +302,8 @@ func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, err
 func (r *statusRecorder) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (r *statusRecorder) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (r *statusRecorder) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 
 func (r *statusRecorder) PutGatedSteps(_ context.Context, project string, _ []string) error {

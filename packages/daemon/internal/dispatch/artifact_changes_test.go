@@ -209,7 +209,7 @@ func TestApprovedVersionBeforeReadsTheHighestApprovalBelowTheVersion(t *testing.
 			}))
 			defer server.Close()
 
-			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", tc.version)
+			got, _, err := New(server.URL, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", tc.version)
 			if err != nil {
 				t.Fatalf("read the review history: %v", err)
 			}
@@ -228,7 +228,7 @@ func TestApprovedVersionBeforeReportsAFailedRead(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if got, err := New(server.URL, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", 5); err == nil {
+	if got, _, err := New(server.URL, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", 5); err == nil {
 		t.Fatalf("approved version before 5 against a 503 = %d with no error, want the failure", got)
 	}
 }
@@ -254,7 +254,7 @@ func TestApprovedVersionBeforeNamesADocumentDispatchNoLongerHolds(t *testing.T) 
 			}))
 			defer server.Close()
 
-			_, err := New(server.URL, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", 5)
+			_, _, err := New(server.URL, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", 5)
 			if err == nil {
 				t.Fatalf("read the review history against a %d = no error, want one", tc.status)
 			}

@@ -37,6 +37,17 @@ func withStreamPosition(ctx context.Context, position *streamPosition) context.C
 	return context.WithValue(ctx, streamPositionKey{}, *position)
 }
 
+type dispatchMarkKey struct{}
+
+// WithDispatchMark is ctx carrying eventID, `dispatch-<id>` of an event in Dispatch's feed, for
+// ApplyFact to mark processed under source dispatch in the fact's own transaction, after the
+// fact's own mark (record.Postgres.MarkProcessed), so a later live delivery of that event is a
+// duplicate. It is for the boot's catch-up, which applies a fact under a mark of its own, and only
+// for a fact the live path applies with no preparation.
+func WithDispatchMark(ctx context.Context, eventID string) context.Context {
+	return context.WithValue(ctx, dispatchMarkKey{}, eventID)
+}
+
 // recordStreamPosition records the stream position ctx carries (withStreamPosition), in tx, so it
 // commits with the fact or not at all. A context with no position (a fact from the API or
 // supervision) records nothing.

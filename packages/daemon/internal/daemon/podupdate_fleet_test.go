@@ -553,8 +553,8 @@ func (d *fleetHandoffs) WebhookAppInstalled(context.Context, string) (bool, erro
 func (d *fleetHandoffs) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *fleetHandoffs) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *fleetHandoffs) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 func (d *fleetHandoffs) PutGatedSteps(context.Context, string, []string) error { return nil }
 func (d *fleetHandoffs) PutStep(context.Context, string, string, dispatch.StepWrite) error {

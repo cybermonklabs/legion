@@ -119,8 +119,8 @@ func (d *gatePublishDispatch) WebhookAppInstalled(context.Context, string) (bool
 func (d *gatePublishDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *gatePublishDispatch) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *gatePublishDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 func (d *gatePublishDispatch) PutGatedSteps(context.Context, string, []string) error { return nil }
 

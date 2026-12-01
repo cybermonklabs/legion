@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -230,6 +231,14 @@ type ConsumerSpec struct {
 	// nak delay (nakDelay) rather than applied without it. No preparer (a test) applies the fact
 	// as decoded, with no view, which queues nothing.
 	PrepareArtifact func(ctx context.Context, artifact DispatchArtifact) (DispatchArtifact, error)
+	// ReadDispatchEvent reads back one Dispatch event by the issue key of the delivery's subject
+	// and id, the n of the envelope's event_id `dispatch-<n>` (Dispatch's GET
+	// /api/v1/issues/{key}/events?ids={id}): the event as Dispatch stores it and true, false where
+	// Dispatch stores no event of that id on the issue, and an error for a read that failed. It is
+	// for a delivered Dispatch fact to apply only as Dispatch stores it: the stored event's fact
+	// takes the place of the delivered one, and a fact of an event Dispatch does not store applies
+	// nothing.
+	ReadDispatchEvent func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
 }
 
 // RetryLater is an error that asks for the delivery to be nacked with a delay of After, whole, or
@@ -904,6 +913,13 @@ const DroppedSettlementsKept = 4096
 // applied. Hence the workflow prefix on a line intake writes too: it is the workflow's verdict
 // that the settlement has no pull request to apply to, read early.
 const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no pull request is recorded for it"
+
+// DispatchEventNotStoredLine is the warning that names a delivered Dispatch fact dropped because
+// its read-back (ConsumerSpec.ReadDispatchEvent) shows Dispatch stores no event of its id on the
+// subject's issue, or because its event_id names no event Dispatch could store. The fact is
+// recorded nowhere and applies nothing. It is one constant because the production check and the
+// troubleshooting page match its text.
+const DispatchEventNotStoredLine = "intake: a Dispatch event that Dispatch does not store was dropped"
 
 // SettlementIdentity is a checks settlement as the lines that name its drop key it: its pull
 // request, and the head, generation and snapshot the listener's line that published it names.
