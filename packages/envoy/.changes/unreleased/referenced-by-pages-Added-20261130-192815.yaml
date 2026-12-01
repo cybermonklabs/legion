@@ -15,8 +15,10 @@ body: |-
   the count is one statement that counts the list's rows from each link's ids, with every check the
   whole read makes and no read of a node. The migration `20261130175202_block_refs_node_link` builds
   `block_refs_node_link` on `block_refs (node_kind, node_address, kind, to_kind, to_id)`
-  concurrently, so `graph_edges`' tuple arm reads the one `block_refs` row each of a node's block
-  links asks for, where it read every block link into the node once for each; it changes no answer.
+  concurrently, and the migration `20261201004700_graph_edges_node_link_probe` states `graph_edges`
+  again with its tuple arm's `block_refs` probe written so that only that index can serve it, so the
+  arm reads the one `block_refs` row each of a node's block links asks for, where it read every block
+  link into the node once for each; neither changes an answer.
   Every existing route answers as before.
 time: 2026-11-30T19:28:15Z
 custom:
