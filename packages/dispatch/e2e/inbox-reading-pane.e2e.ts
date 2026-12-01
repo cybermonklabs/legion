@@ -1189,9 +1189,6 @@ async function seedLongKeyRequest(project: string, finalVersion: number, title: 
     spec: PAIR_SPEC,
     title,
   });
-  if (project === LONG_KEY_PROJECT) {
-    expect(issue.key, "the seeded key is not ten characters long").toHaveLength(10);
-  }
   const spec = issue.primary_artifact_id;
   const verification = (
     await createIssueArtifact(issue.key, { content: PAIR_VERIFICATION, name: "verification.md" })

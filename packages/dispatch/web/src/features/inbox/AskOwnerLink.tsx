@@ -9,37 +9,37 @@ import { referenceTriggerProps } from "../refs/RefPreview";
 import { buildIssuePath, buildProjectPath } from "../refs/routes";
 import { askIssueKey } from "./ask-name";
 import { threadOwner } from "./list-row";
-import { graphemes, StripMeasure, StripText, stripTextLine } from "./strip-text";
+import { firstGrapheme, StripMeasure, StripText, stripTextLine } from "./strip-text";
 
 // A zero width keeps the full label out of the grid's min-content width.
 // The percentage minimum fills the sized cell and overrides the link's 44 px touch floor.
 const stripTitleWidth = "w-0 min-w-full!";
 
-/** A strip prefix ends with an ellipsis. Its one-character form keeps the first grapheme intact. */
-function stripPrefix(label: string, length: 1 | 3): string {
-  const prefix =
-    length === 1 ? (graphemes.segment(label).containing(0)?.segment ?? "") : label.slice(0, 3);
-  return `${prefix}…`;
+/** A strip label's floor: its first three characters and "…" ("INF…"). */
+function stripPrefix(label: string): string {
+  return `${label.slice(0, 3)}…`;
 }
 
-/** Two invisible copies size the title's grid cell. The nowrap minimum sets its min-content
- *  width; the breakable floor sets its max-content width. The real label fills the cell without
- *  sizing it, and the generated text adds nothing to the label or its accessible name. */
+/** Two invisible copies size the title's grid cell. The minimum, the floor's first character
+ *  and "…" without wrapping, sets its min-content width; the floor, which may break anywhere,
+ *  sets its max-content width. The real label fills the cell without sizing it, and the
+ *  generated text adds nothing to the label or its accessible name. */
 function StripTitle({
   children,
   floor,
-  minimum,
   weight = "font-semibold",
 }: {
   children: ReactNode;
   floor: string;
-  minimum: string;
   weight?: string;
 }): ReactNode {
   return (
     <span className="grid min-w-0 grow items-center *:col-start-1 *:row-start-1">
       {children}
-      <StripMeasure className={`whitespace-nowrap pe-px text-sm ${weight}`} text={minimum} />
+      <StripMeasure
+        className={`whitespace-nowrap pe-px text-sm ${weight}`}
+        text={`${firstGrapheme(floor)}…`}
+      />
       <StripMeasure
         className={`whitespace-normal pe-px text-sm [overflow-wrap:anywhere] ${weight}`}
         text={floor}
@@ -110,15 +110,11 @@ export function AskOwnerLink({
         )}
       </Link>
     );
-    if (!fitStrip) return link;
-    // "TSK-4" stays whole until the mark reaches its minimum: "TSK…" would save about 3 px
-    // and drop the number that names the item.
-    const floor = key.length <= 5 ? key : stripPrefix(key, 3);
-    return (
-      <StripTitle floor={floor} minimum={stripPrefix(key, 1)}>
-        {link}
-      </StripTitle>
-    );
+    // A key of five characters or fewer ("TSK-4") is its own floor: "TSK…" would free about
+    // 3 px and drop the number that names the item
+    // (dispatch://INFRA-6757/comment/71f8c958-3a73-4c7a-9251-fc0d8c8c7c3f).
+    const floor = key.length <= 5 ? key : stripPrefix(key);
+    return fitStrip ? <StripTitle floor={floor}>{link}</StripTitle> : link;
   }
   const document = owner.document;
   // An owner with neither arm names nothing to link to; the Inbox list draws no link for it.
@@ -141,13 +137,7 @@ export function AskOwnerLink({
       <TruncatedText>{label}</TruncatedText>
     </Link>
   );
-  return fitStrip ? (
-    <StripTitle floor={stripPrefix(label, 3)} minimum={stripPrefix(label, 1)}>
-      {link}
-    </StripTitle>
-  ) : (
-    link
-  );
+  return fitStrip ? <StripTitle floor={stripPrefix(label)}>{link}</StripTitle> : link;
 }
 
 /** An Inbox row's owner, which opens the row's ask. A row read without its issue object names
@@ -172,11 +162,7 @@ export function InboxOwnerLink({
   if (owner === null) {
     const label = "Document ask";
     return fitStrip ? (
-      <StripTitle
-        floor={stripPrefix(label, 3)}
-        minimum={stripPrefix(label, 1)}
-        weight="font-normal"
-      >
+      <StripTitle floor={stripPrefix(label)} weight="font-normal">
         <TruncatedText className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`} title={label}>
           {label}
         </TruncatedText>

@@ -20,7 +20,12 @@ export function StripMeasure({ className, text }: { className: string; text: str
   );
 }
 
-export const graphemes = new Intl.Segmenter();
+const graphemes = new Intl.Segmenter();
+
+/** A text's first grapheme, whole: an accent or an emoji is never split from its letter. */
+export function firstGrapheme(text: string): string {
+  return graphemes.segment(text).containing(0)?.segment ?? "";
+}
 
 /** Two invisible measurements set the minimum to the first letter plus an ellipsis and the
  *  maximum to the full text. The real text fills the grid cell without sizing it. A wrapping
@@ -31,7 +36,7 @@ export function StripText({ children }: { children: string }): ReactNode {
   const text = children.trim();
   const separator = text.startsWith("· ") ? "· " : "";
   const word = text.slice(separator.length);
-  const first = graphemes.segment(word).containing(0)?.segment ?? "";
+  const first = firstGrapheme(word);
   const minimum = word === first ? text : `${separator}${first}…`;
   return (
     <span className="grid max-w-max grow basis-[min-content] *:col-start-1 *:row-start-1">
