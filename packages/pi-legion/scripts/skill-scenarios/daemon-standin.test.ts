@@ -398,6 +398,45 @@ test.skipIf(skipGo)(
   GO_BOUND
 );
 
+// Catches: a worker that completed its phase still told it owes that phase. The real daemon moves
+// the phase on a completion, so a deployment's phase reminder names no work after it; told it
+// still owes, the rig's worker takes reminder turns until its run's bound. A completion the
+// stand-in refuses changes nothing, so that worker still owes its phase.
+test.skipIf(skipGo)(
+  "claims/owed answers that a worker whose completion answered 200 owes nothing, and one whose completion was refused still owes",
+  async () => {
+    await withStandin(freshDir(), [PROJECT, "LWEVAL-4", "tester", ...REPO], async (standin) => {
+      const claim = await register(standin);
+      const owed = async () => {
+        const ask = { claimToken: claim.claimToken, sessionId: SESSION, secret: claim.secret };
+        const answered = await post(standin, "/legion/v1/claims/owed", ask);
+        expect(answered.status).toBe(200);
+        return LegionOwedResponse.parse(await answered.json());
+      };
+      const architect = "legion-skillsstandin-lweval-4-architect";
+      const owesTesting = { owes: true, work: "the testing phase of LWEVAL-4", architect };
+      expect(await owed()).toEqual(owesTesting);
+      const refusedCompletion = await post(standin, "/legion/v1/handoff/complete", {
+        grantId: await grant(standin, claim),
+        summary: "the tests pass",
+        verdict: "pass",
+      });
+      expect(refusedCompletion.status).toBe(400);
+      expect(await owed()).toEqual(owesTesting);
+      const completion = await post(standin, "/legion/v1/handoff/complete", {
+        grantId: await grant(standin, claim),
+        summary: "the tests pass",
+        verdict: "pass",
+        handoffId: "handoff-1",
+        handoffVersion: 1,
+      });
+      expect(completion.status).toBe(200);
+      expect(await owed()).toEqual({ owes: false, work: "", architect });
+    });
+  },
+  GO_BOUND
+);
+
 // Catches: a change that breaks rig.sh's tester call (run_tester_proof: eight arguments, the
 // world's repository and default branch last, and no option), which serves a tester's one issue in
 // its own tree, on that repository and branch, with the rig's own contract; and a call that leaves

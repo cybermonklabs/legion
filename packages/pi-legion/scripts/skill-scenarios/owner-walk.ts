@@ -51,12 +51,12 @@ import {
   FAMILIES,
   OWNER_WALK_FORMS,
   OWNER_WALK_KINDS,
-  OWNER_WALK_PROJECT,
   type OwnerWalkForm,
   type OwnerWalkKind,
   OwnerWalkWorld,
   type RecordedPlan,
   readRecordedPlans,
+  SCORED_PROJECT,
 } from "./scored-runs-contracts";
 
 /** The world's files. */
@@ -489,7 +489,7 @@ export function ownerWalkWorld(input: {
     form,
     family,
     issue: "issue.md",
-    plansProject: OWNER_WALK_PROJECT,
+    plansProject: SCORED_PROJECT,
     plansKeys: input.plans.map((plan) => plan.key),
     guidance,
     questions: questionsOf(form),
@@ -510,9 +510,10 @@ export function filledGuidance(world: OwnerWalkWorld): string {
     .replaceAll(PLACEHOLDERS[1], world.guidance.reviewerModel);
 }
 
-/** A world text of `worlds/owner-walk/`: its title, from its first line `# <title>`, and the rest. */
-export function worldText(name: string): { title: string; spec: string } {
-  const file = path.join(OWNER_WALK_DIR, name);
+/** A world text of `dir` (`worlds/owner-walk/` unless another world's is given): its title, from
+ * its first line `# <title>`, and the rest. */
+export function worldText(name: string, dir = OWNER_WALK_DIR): { title: string; spec: string } {
+  const file = path.join(dir, name);
   const [first = "", ...rest] = readFileSync(file, "utf8").split("\n");
   if (!first.startsWith("# ")) throw new Error(`${file} opens with no "# <title>" line`);
   return { title: first.slice(2).trim(), spec: rest.join("\n").replace(/^\n+/, "") };
@@ -534,7 +535,7 @@ function main(argv: string[]): void {
     const [name = "", stage = "", answerFile = "", out = "", claude, gpt] = rest;
     let plans: RecordedPlan[];
     try {
-      plans = readRecordedPlans(answerFile, OWNER_WALK_PROJECT).held.plans;
+      plans = readRecordedPlans(answerFile, SCORED_PROJECT).held.plans;
     } catch (error) {
       throw new Error(
         `the recorded plans answer ${error instanceof Error ? error.message : String(error)}`

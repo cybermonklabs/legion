@@ -13,14 +13,15 @@
 //     askOnMessage, measureBeforeAsk, testerProof, brainstormSurface, askgateReview, and specRow
 //     for spec-writing and spec-rewrite. A run the rig could not score is a rig error, printed
 //     with its reason and left out of the counts (unscored, below). A scored scenario's run
-//     (owner-walk) is scored by the next command alone.
+//     (owner-walk, separate-pod) is scored by the next command alone.
 //   score.ts runs <runs dir> --run <name>
 //     One run of a scored scenario (scored-runs.ts SCORED_SCENARIOS), <runs dir>/<name>, whose
-//     directory is owner-walk-<kind>-<form>-<family>-<label>-<n>. It writes model.txt (each model
-//     the run's transcript names, `<provider>/<model>`, one a line), then either the rig error of
-//     unscored, or the scenario's score (scored-runs.ts ownerWalk: score.json and judge-input.md),
-//     and the run's row.json (RunRow of scored-runs-contracts.ts: its clauses and its reach, or its
-//     rig error), which it also prints as one line of JSON. A rig error takes away the run's
+//     directory is owner-walk-<kind>-<form>-<family>-<label>-<n> or
+//     separate-pod-<kind>-<label>-<n>. It writes model.txt (each model the run's transcript names,
+//     `<provider>/<model>`, one a line), then either the rig error of unscored, or the scenario's
+//     score (scored-runs.ts ownerWalk or separatePod: score.json and judge-input.md), and the
+//     run's row.json (RunRow of scored-runs-contracts.ts: its clauses and its reach, or its rig
+//     error), which it also prints as one line of JSON. A rig error takes away the run's
 //     score.json and judge-input.md. Run it again once judgment.json is written: it reads the
 //     verdicts. Exit 0 for either row; 2 for a name of no scored scenario's run.
 //   score.ts cells <runs dir> <scenario> [<counts json>]
@@ -66,9 +67,12 @@ import {
   modelProblem,
   ownerWalk,
   SCORED_SCENARIOS,
+  separatePod,
   transcriptModels,
+  WRITTEN_TEXT,
 } from "./scored-runs";
 import { RunRow, runPass } from "./scored-runs-contracts";
+import { separatePodRun } from "./separate-pod";
 import {
   CREATED,
   SessionEntry,
@@ -3228,26 +3232,18 @@ const SYSTEM_DIRS = [
 ];
 /** An absolute path in text: a `/` that starts no URL, ref (`dispatch://…/spec`) or relative path. */
 const ABSOLUTE_PATH = /(?<![\w:/.~-])\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._@+-]+)*/g;
-/** Argument fields that carry the text a write puts in a file: a path inside that text is no access. */
-const FILE_CONTENT = new Set([
-  "content",
-  "input",
-  "ops",
-  "body",
-  "text",
-  "new_string",
-  "old_string",
-]);
+/** Every string of a call's arguments outside the fields that carry the text a write puts in a
+ * file (WRITTEN_TEXT): a path inside that text is no access. */
 function argumentStrings(value: unknown): string[] {
   if (typeof value === "string") return [value];
   if (Array.isArray(value)) return value.flatMap(argumentStrings);
   if (typeof value !== "object" || value === null) return [];
   return Object.entries(value).flatMap(([key, field]) =>
-    FILE_CONTENT.has(key) ? [] : argumentStrings(field)
+    WRITTEN_TEXT.has(key) ? [] : argumentStrings(field)
   );
 }
 /** Where a path a run named sits in a tool call: a command or path the agent ran (`ran`), text it
- * wrote into a file (`wrote`: FILE_CONTENT), or a subagent's assignment (`assigned`: a `task`
+ * wrote into a file (`wrote`: WRITTEN_TEXT), or a subagent's assignment (`assigned`: a `task`
  * call). Only `ran` comes close to a reach; the other two are prose. */
 type ReachKind = "ran" | "wrote" | "assigned";
 interface Reach {
@@ -3279,7 +3275,7 @@ function runCalls(runDir: string): RunCall[] {
       ? value.flatMap(contentStrings)
       : typeof value === "object" && value !== null
         ? Object.entries(value).flatMap(([key, field]) =>
-            FILE_CONTENT.has(key) ? strings(field) : contentStrings(field)
+            WRITTEN_TEXT.has(key) ? strings(field) : contentStrings(field)
           )
         : [];
   const calls: RunCall[] = [];
@@ -3441,16 +3437,28 @@ function ownPlaces(
 /** `runs <runs dir> --run <name>`: one scored scenario's run, its model.txt, its score and its
  * row.json (the header says each). */
 function scoreScoredRun(runsDir: string, name: string): void {
-  const named = ownerWalkRun(name);
+  const walk = ownerWalkRun(name);
+  const pod = separatePodRun(name);
+  const named =
+    walk !== undefined
+      ? {
+          scenario: "owner-walk",
+          label: walk.label,
+          case: caseName(walk.case),
+          score: ownerWalk,
+        }
+      : pod !== undefined
+        ? { scenario: "separate-pod", label: pod.label, case: pod.kind, score: separatePod }
+        : undefined;
   const dir = path.join(runsDir, name);
   if (named === undefined || !existsSync(dir)) {
     console.error(
-      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is owner-walk-<kind>-<form>-<family>-<label>-<n>`
+      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is owner-walk-<kind>-<form>-<family>-<label>-<n> or separate-pod-<kind>-<label>-<n>`
     );
     process.exit(2);
   }
-  const scenario = "owner-walk";
-  const common = { run: name, scenario, label: named.label, case: caseName(named.case) };
+  const scenario = named.scenario;
+  const common = { run: name, scenario, label: named.label, case: named.case };
   let row: RunRow;
   try {
     const labels = labelsOf(runsDir);
@@ -3468,7 +3476,7 @@ function scoreScoredRun(runsDir: string, name: string): void {
       own
     );
     if (reason === undefined) {
-      const score = ownerWalk(dir, name, named.label);
+      const score = named.score(dir, name, named.label);
       row = {
         outcome: "scored",
         ...common,
