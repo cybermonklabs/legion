@@ -84,6 +84,7 @@ import type {
   SpecCheckResultInput,
   SpecCheckResults,
   SpecFormRead,
+  SpecSource,
   StatusChangeAnswer,
   StatusChangeInput,
   Suggestions,
@@ -145,6 +146,15 @@ export type {
   CredentialSession,
   DispatchServiceErrorShape,
 } from "@legion/contracts";
+
+/** The owner and the name of a repository written `owner/name`, refused in any other form. */
+function ownerAndName(repo: string): [string, string] {
+  const [owner, name, ...rest] = repo.split("/");
+  if (!owner || !name || rest.length > 0) {
+    throw new Error(`repository must be owner/name, got ${JSON.stringify(repo)}`);
+  }
+  return [owner, name];
+}
 
 /** The stored bytes of one version of an uploaded file, and the MIME type Dispatch serves them as. */
 export interface ArtifactFileVersion {
@@ -2538,15 +2548,45 @@ export class DispatchClient {
    *  its components or its previous ones stay up. 404 SOURCE_NOT_FOUND when the project has no
    *  such source. */
   async syncArchitectureSource(project: string, repo: string): Promise<ArchitectureSource> {
-    const [owner, name, ...rest] = repo.split("/");
-    if (!owner || !name || rest.length > 0) {
-      throw new Error(`repository must be owner/name, got ${JSON.stringify(repo)}`);
-    }
+    const [owner, name] = ownerAndName(repo);
     return this.#write(
       "POST",
       ["api", "v1", "projects", project, "architecture-sources", owner, name, "sync"],
       WRITE_ROWS.syncArchitectureSource
     );
+  }
+
+  /** `GET /api/v1/projects/{key}/spec-sources`: the repositories whose approved spec the project
+   *  holds, by repository; [] when it names none. */
+  async listSpecSources(project: string): Promise<SpecSource[]> {
+    return this.#json("GET", ["api", "v1", "projects", project, "spec-sources"]);
+  }
+
+  /** `PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: name `repo` (`owner/name`) a spec
+   *  source of the project, read from `branch`, or move it to that branch. A source stays on until
+   *  it is removed. 409 SOURCE_ACCESS when the GitHub App cannot read `repo` or `branch` is not
+   *  one of its branches; a move to another branch needs the person scope (403
+   *  OAUTH_SCOPE_REQUIRED otherwise). */
+  async putSpecSource(
+    project: string,
+    repo: string,
+    branch: string,
+    actor: Actor
+  ): Promise<SpecSource> {
+    const [owner, name] = ownerAndName(repo);
+    return this.#json("PUT", ["api", "v1", "projects", project, "spec-sources", owner, name], {
+      branch,
+      actor,
+    });
+  }
+
+  /** `DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: remove `repo` from the
+   *  project's spec sources; 404 SOURCE_NOT_FOUND when it is none. The route needs the person
+   *  scope, so a credential without it is 403 OAUTH_SCOPE_REQUIRED, and its writer is the person
+   *  the credential acts for. */
+  async deleteSpecSource(project: string, repo: string): Promise<void> {
+    const [owner, name] = ownerAndName(repo);
+    await this.#json("DELETE", ["api", "v1", "projects", project, "spec-sources", owner, name]);
   }
 
   async resolveAsk(id: string, input: ResolveAskInput): Promise<AskWithTrees> {
