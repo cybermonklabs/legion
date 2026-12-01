@@ -113,12 +113,51 @@ func TestGolangciUnreadNamesAChangedFileTheDefaultTagsLeaveOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unread, err := golangciUnread(context.Background(), repo, side.Files, calls)
+	_, unread, err := golangciFilterCalls(context.Background(), repo, side.Files, calls)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(unread, []string{tagged}) {
-		t.Fatalf("golangciUnread = %v, want [%s]", unread, tagged)
+		t.Fatalf("unread = %v, want [%s]", unread, tagged)
+	}
+}
+
+// TestGolangciSkipsAPackageTheDefaultTagsLeaveOut checks that golangci-lint gets only the
+// untagged package's pattern and the tagged package's changed file is unread.
+func TestGolangciSkipsAPackageTheDefaultTagsLeaveOut(t *testing.T) {
+	const tagged = "app/smoke/smoke.go"
+	const untagged = "app/p/p.go"
+	repo := testgit.Init(t, map[string]string{
+		".gitattributes": golangciAttributes,
+		"app/go.mod":     golangciGoMod("example.com/app"),
+		tagged:           "//go:build smoke\n\npackage smoke\n",
+		untagged:         "package p\n",
+	})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	head := testgit.Commit(t, repo, map[string]string{
+		tagged:   "//go:build smoke\n\npackage smoke\n\nconst smoke = true\n",
+		untagged: "package p\n\nconst p = true\n",
+	}, nil, "edit both packages")
+	env := golangciTestEnv(t, repo, base, head)
+	side := run.Side{Name: "head", Root: repo, Files: []string{tagged, untagged}}
+	ctx := context.Background()
+	plan, err := NewGolangci().Plan(ctx, env, nil, side.Files, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, err := golangciCalls(ctx, env, side, plan.Units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, unread, err := golangciFilterCalls(ctx, repo, side.Files, calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []golangciCall{{Module: "app", Patterns: []string{"./p"}, GoWork: "off"}}; !reflect.DeepEqual(calls, want) {
+		t.Fatalf("golangci-lint calls = %+v, want %+v", calls, want)
+	}
+	if !reflect.DeepEqual(unread, []string{tagged}) {
+		t.Fatalf("unread = %v, want [%s]", unread, tagged)
 	}
 }
 
@@ -142,11 +181,20 @@ func TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt(t *testing.T) {
 	}
 }
 
-func TestGolangciIgnoredReadsGoList(t *testing.T) {
-	out := "/r/app/p\tp_e2e_test.go\tp_windows.go\n/r/app/q\n"
-	got := golangciIgnored([]byte(out))
-	want := map[string]bool{"/r/app/p/p_e2e_test.go": true, "/r/app/p/p_windows.go": true}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("golangciIgnored = %v, want %v", got, want)
+// TestGolangciReadGoList distinguishes packages with some ignored files from packages with
+// only ignored files. A package without any listed files is not treated as excluded.
+func TestGolangciReadGoList(t *testing.T) {
+	out := "/r/app/p\ttrue\tp_e2e_test.go\tp_windows.go\n/r/app/q\tfalse\tq_smoke_test.go\n/r/app/r\tfalse\n"
+	ignored, excluded := map[string]bool{}, map[string]bool{}
+	golangciReadGoList([]byte(out), ignored, excluded)
+	wantIgnored := map[string]bool{
+		"/r/app/p/p_e2e_test.go": true,
+		"/r/app/p/p_windows.go":  true,
+	}
+	if !reflect.DeepEqual(ignored, wantIgnored) {
+		t.Errorf("ignored = %v, want %v", ignored, wantIgnored)
+	}
+	if want := map[string]bool{"/r/app/q": true}; !reflect.DeepEqual(excluded, want) {
+		t.Errorf("excluded = %v, want %v", excluded, want)
 	}
 }
