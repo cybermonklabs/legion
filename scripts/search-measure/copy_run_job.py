@@ -511,7 +511,10 @@ class CopyJob:
             target = self.work / "bin" / commit / (filename or program)
             target.parent.mkdir(parents=True, exist_ok=True)
             with self.stage("build", commit=commit, program=program):
-                self.command(["go", "build", "-o", target, f"./cmd/{program}"], cwd=tree / "packages/envoy")
+                # A Dispatch server names the commit it serves on /healthz, as the image build stamps
+                # it (packages/envoy/cmd/dispatch/main.go, buildCommit); checkout holds commit to a SHA.
+                stamp = ["-ldflags", f"-X main.buildCommit={commit}"] if program == "dispatch" else []
+                self.command(["go", "build", *stamp, "-o", target, f"./cmd/{program}"], cwd=tree / "packages/envoy")
             self.binaries[key] = target
         return self.binaries[key]
 

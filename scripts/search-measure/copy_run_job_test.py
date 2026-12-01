@@ -625,6 +625,25 @@ class RoundTripRewriteTest(JobFixture):
         self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
 
 
+class BuildTest(JobFixture):
+    def test_only_the_dispatch_server_is_stamped_with_the_commit_it_serves(self):
+        run = self.job()
+        run.trees[self.commit] = self.tool
+        builds = []
+
+        def command(args, **_):
+            builds.append(args)
+            return 0, ""
+
+        with patch.object(run, "command", side_effect=command), run.stage("builds"):
+            run.build(self.commit, "dispatch", "envoy-dispatch")
+            run.build(self.commit, "dispatch-migrate")
+        self.assertEqual(builds[0][:4], ["go", "build", "-ldflags", f"-X main.buildCommit={self.commit}"])
+        self.assertEqual(builds[0][-1], "./cmd/dispatch")
+        self.assertEqual(builds[1][:3], ["go", "build", "-o"])
+        self.assertNotIn("-ldflags", builds[1])
+
+
 class RoundTripTest(unittest.TestCase):
     def test_only_the_named_version_inside_copy_is_removed(self):
         with tempfile.TemporaryDirectory() as directory:
