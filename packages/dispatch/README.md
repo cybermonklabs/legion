@@ -98,9 +98,8 @@ requests at a broker the caller runs, as the secrets broker's docs rig
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
-It names one server, which one stack owns: a run of more than one worker names a
-nats-server binary in `DISPATCH_E2E_NATS_BIN` instead, and each stack runs one
-of its own (stacks, below).
+It names one server, which one stack owns: a bus run of more than one worker
+names none, and each of its stacks starts a bus of its own (stacks, below).
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
@@ -272,7 +271,7 @@ lacks.
 provider start each stack's server with Postgres's statement log on, in
 jsonlog, at `stack-<i>/postgres.json` under it: every statement with its
 duration and the parameters it was bound with, as `evalbench/job.sh` logs the
-bench's Postgres. k28's row (`e2e/evals-admission.e2e.ts`) reads it when
+bench's Postgres. k28's row (`e2e/evals-admission.bus.e2e.ts`) reads it when
 `EVALS_K28_MEASURE_CMD` names `e2e/k28-measure.sh` and a `measure` binary
 (`go build ./internal/dispatch/evals/evalbench/measure` in `packages/envoy`):
 for each chart's items view, the script starts a server of its own on the
@@ -287,22 +286,24 @@ every statement of the run then writes a line; the image provider refuses it.
 ```bash
 cd packages/dispatch
 (cd ../envoy && go build -o "$TMPDIR/measure" ./internal/dispatch/evals/evalbench/measure)
-DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_NATS_BIN=<nats-server> \
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
   DISPATCH_E2E_PG_STATEMENT_LOG="$TMPDIR/pglog" \
   DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY="$(openssl rand -hex 32)" \
   EVALS_K28_MEASURE_CMD="bash $PWD/e2e/k28-measure.sh --measure $TMPDIR/measure" \
-  bun run e2e -- --project=chromium-nats --grep '@evals k28' e2e/evals-admission.e2e.ts
+  bun run e2e:bus -- --grep '@evals k28'
 ```
 
 A run of more than one worker is one stack per worker, each with a Postgres, a
-file-store bucket and ports of its own, so six variables that name one of
-those are refused before anything starts:
+file-store bucket, ports and, in a bus run, a bus of its own, so six variables
+that name one of those are refused before anything starts:
 
 - `DATABASE_URL`, because each stack runs its own Postgres, whose URL the
   harness hands its servers and its psql,
-- `DISPATCH_E2E_NATS_URLS`, because every stack's server binds the same
-  durables on the one NATS it names: the first holds them, and the other
-  stacks' intakes deliver nothing (`e2e/harness-nats.ts`),
+- `DISPATCH_E2E_NATS_URLS`, because each stack of a bus run runs its own
+  JetStream server, whose stream and buckets that stack's server and fake
+  listener read and whose durables that server binds: on one bus the first
+  server would hold the durables, the other stacks' intakes would deliver
+  nothing, and every stack's listener would read the other stacks' frames,
 - `PLAYWRIGHT_BASE_URL`, because a deployed run has one server every stack
   would share,
 - `DISPATCH_E2E_REUSE_SERVERS`, because the servers a person started are one
@@ -313,13 +314,10 @@ those are refused before anything starts:
 
 Run instead a Postgres provider with those six unset: `DISPATCH_E2E_PG_BIN`, a
 directory holding `initdb` and `pg_ctl`, or `DISPATCH_E2E_PG_IMAGE`, each of
-which is a Postgres per stack. A run whose rows need a bus names a nats-server
-binary in `DISPATCH_E2E_NATS_BIN` (`go build -o <path>
-github.com/nats-io/nats-server/v2` in `packages/envoy`), and each stack runs
-one with JetStream, its store under the stack's `worker-<i>` directory, and
-hands its URL to that stack's processes as `DISPATCH_E2E_NATS_URLS`. The other
-way is one worker, which the config defaults to and the one case that takes a
-`DATABASE_URL` or a `DISPATCH_E2E_NATS_URLS`.
+which is a Postgres per stack; a bus run starts each stack's bus itself
+(`e2e/harness-bus.ts`), its store under the stack's `worker-<i>` directory.
+The other way is one worker, which the config defaults to and the one case
+that takes a `DATABASE_URL` or a `DISPATCH_E2E_NATS_URLS`.
 `e2e/global-setup.ts` refuses the run before it starts anything, naming the
 variable and the reason, so you meet a sentence rather than an `EADDRINUSE`.
 The refusal is the harness's own rule, not one caller's habit: a run of more
@@ -1308,9 +1306,9 @@ every recording no row writes any more.
 ## Projects
 
 The suite has seventeen projects. `chromium` runs every spec except the two plain-HTTP specs, the
-three the `-alone` projects below take (`aloneProjects` in `e2e/playwright.config.ts`), the one
-`chromium-nats` takes, the one `chromium-k21` takes and the
-stubbed layer's own ("The stubbed layer" above), which the last two projects of the list run.
+three the `-alone` projects below take (`aloneProjects` in `e2e/playwright.config.ts`), the two
+`chromium-bus` takes (below), the one `chromium-k21` takes and the stubbed layer's own ("The
+stubbed layer" above), which the last two projects of the list run.
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
 only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface
@@ -1322,11 +1320,11 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
 13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
-same projects but the two stubbed ones and the three `-alone` ones, so its `iphone` project also
-runs only the `@phone` tests, and it holds no wall-clock row: that command names no project, and
-the three wall-clock projects are out of the default selection. Listed at this head, a deployed
-run holds 1,302 rows in 169 files, and the other 51 are a wall-clock run of its own, under the
-same base URL:
+same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
+`iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
+names no project, and the three wall-clock projects are out of the default selection. A deployed
+run holds every row of its projects but the wall-clock ones, which are a run of their own, under
+the same base URL:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
 which is `bun run e2e:clock` less the SPA build that script runs first and a deployed run has
 no use for. `bunx` and not a bare `playwright`, which is on no PATH here (`command -v
@@ -1360,16 +1358,6 @@ upstream once a page has closed. `chromium-plain-http-sign-out` runs the sign-ou
 `e2e/keyed-writes.e2e.ts` on that same origin, where the browser has no `navigator.locks`, so a
 tab holds the person's writes for another tab's sign-out on a renewed lease rather than on that
 tab's lock.
-`chromium-nats` runs every row of the specs whose rows feed Dispatch's Legion intake over NATS,
-`e2e/evals-admission.e2e.ts` today (`natsSpecNames` in `e2e/configurations.ts`, which
-`e2e/__tests__/nats-specs.test.ts` holds to the specs that call `requireNats`), in Chromium. A
-run's bus is every stack's or none, and the other projects' rows run on a server with NATS
-disabled, so these rows are a project of their own. A run of it names a nats-server in
-`DISPATCH_E2E_NATS_BIN`, which the harness starts one of for each stack (stacks, above):
-`go build -o <path> github.com/nats-io/nats-server/v2` in `packages/envoy`, then
-`DISPATCH_E2E_NATS_BIN=<path> bun run e2e -- --project=chromium-nats`. It is in the default
-selection, where its rows fail by `requireNats`'s message without that variable. CI runs it on the
-full lane, on a leg of the alone job of its own.
 `chromium-k21` runs every row of the specs that read the documents of check k21 from the
 directory `EVALS_K21_DIR` names, `e2e/evals-declared-k21.e2e.ts` today (`k21SpecNames` in
 `e2e/configurations.ts`, which `e2e/__tests__/k21-specs.test.ts` holds to the specs that read
@@ -1378,8 +1366,7 @@ which are private: this repository never holds them and no CI run has them, so t
 project of their own, which no CI leg names, and the rest of k21's rows, in
 `e2e/evals-declared.e2e.ts`, stay in `chromium`. A run of it names the directory a build-farm
 Job staged the documents in: `EVALS_K21_DIR=<directory> bun run e2e -- --project=chromium-k21`.
-It is in the default selection, as `chromium-nats` is, where its rows fail naming the unset
-variable.
+It is in the default selection, where its rows fail naming the unset variable.
 The three `-alone` projects run the rows whose claim is a wall-clock time, with the machine to
 themselves: `chromium-alone` runs `e2e/heavy-bodies.e2e.ts` and `e2e/nested-directive.e2e.ts`
 (a card draws without holding the main thread for a second)
@@ -1403,6 +1390,25 @@ beside them; one file in one engine is
 worker count itself rather than taking the configuration's default, and which writes the project
 as `--project=<name>`, since the option is variadic and would read the file after a space as a
 second project name.
+`chromium-bus` runs the bus specs (`busSpecPattern` in `e2e/configurations.ts`), the rows whose
+claim rests on what the server does only where it has NATS. `e2e/answer-parties.bus.e2e.ts`
+holds the ones whose claim is a delivery the server's outbox makes: an answer reaching each agent
+its text names, an agent the answer named getting the next reply in the ask's thread, and the
+writing list's answer box (`BUS_BOXES`, `e2e/writing-boxes.ts`), whose answer is held to the copy
+its party gets and which `e2e/writing-surfaces.e2e.ts` therefore leaves out.
+`e2e/evals-admission.bus.e2e.ts` holds the ones that feed Dispatch's Legion intake a daemon's
+state lane over the bus (`requireNats` in `e2e/legion-state-feed.ts`, and
+`e2e/__tests__/nats-specs.test.ts` holds each spec that calls it to a bus file). A run of that
+project is a bus run: `globalSetup` gives each stack a natsd of its own before its harness
+(`e2e/harness-bus.ts`; `natsd` of `DISPATCH_E2E_BROKER_BIN_DIR` where that is set, otherwise one
+it builds into `packages/envoy/out/dispatch-e2e-bus`), whose address the stack carries as
+`DISPATCH_E2E_NATS_URLS` for its server, for its fake Envoy, which reads the frames the outbox
+publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus), and for a row's
+state feed. A bus changes the server for every row of its stack, so the project sets
+`default: false`, `workers: 1` and `retries: 0`, and a run that names it beside another project
+is refused before anything starts, while a row of it in any other run fails by name: the read of
+the frames answers 409, and `requireNats` names the variable. `bun run e2e:bus` runs it; CI runs
+it as a leg of the alone job.
 `bun run e2e:install` installs all three browsers.
 
 ## Accessibility and visual review

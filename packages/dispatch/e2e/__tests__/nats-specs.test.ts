@@ -1,12 +1,15 @@
-/** The specs whose rows need a NATS, held to the one list that puts them in `chromium-nats`
- *  (`natsSpecNames`, e2e/configurations.ts, which says why those rows are a project of their own).
+/** The specs whose rows need a NATS, held to the bus files, the ones a bus project runs
+ *  (`busSpecPattern`, e2e/configurations.ts, which says why those rows are projects of their own).
  *
  *  A row needs the bus where it calls `requireNats` (e2e/legion-state-feed.ts), or a function of
- *  that module that calls it first (`openStateFeed`). A spec that does so and is missing from the
- *  list stays in `chromium`, whose CI legs start no NATS, so its rows fail there by
- *  `requireNats`'s message; a name the list holds that no such spec answers to is a project
- *  selecting nothing. Both fail here, and so does a project other than `chromium-nats` that would
- *  select one of those files, and a CI that runs the project on no leg.
+ *  that module that calls it first (`openStateFeed`). A spec that does so and is no bus file
+ *  stays in `chromium`, whose stacks run no bus, so its rows fail there by `requireNats`'s
+ *  message. That fails here, and so does a project other than a bus project that would select
+ *  one of those specs, and a CI that runs a bus project on no leg of the alone job.
+ *
+ *  The listings hold the rest of what a bus row rests on: that no project but a bus project lists
+ *  a row of a bus file (e2e/__tests__/row-configurations.test.ts), and that no shard leg holds
+ *  one (e2e/__tests__/shard-split.test.ts).
  *
  *  It reads the specs' source, the configuration it imports and two files of .github, and starts
  *  nothing. */
@@ -16,7 +19,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 
-import { natsProjectName, natsSpecNames, natsSpecPattern } from "../configurations";
+import { busProjectNames, busSpecPattern } from "../configurations";
 import { harnessProcessCount } from "../harness-processes";
 import { specFiles } from "../no-browser-rows";
 import realConfig from "../playwright.config";
@@ -113,41 +116,39 @@ function needsTheBus(path: string): boolean {
   return calls(source, locals, namespaces, busFunctions);
 }
 
-test("the specs that call requireNats are natsSpecNames, each once", () => {
-  expect(busFunctions.has("openStateFeed")).toBe(true);
-  const needing = specFiles(e2eDirectory)
-    .filter((file) => needsTheBus(join(e2eDirectory, file)))
-    .map((file) => file.replace(/\.e2e\.ts$/, ""));
-  expect(
-    needing,
-    "These specs call requireNats, or a function of e2e/legion-state-feed.ts that calls it, and " +
-      "`natsSpecNames` (e2e/configurations.ts) does not list each of them, or lists a name no such " +
-      "spec has. A spec missing there stays in `chromium`, whose CI legs start no NATS, and its " +
-      "rows fail by requireNats's message; write each such spec's name there, and only those."
-  ).toEqual([...natsSpecNames].sort());
-});
+/** The specs that call `requireNats`, or a function of e2e/legion-state-feed.ts that calls it. */
+const needing = specFiles(e2eDirectory).filter((file) => needsTheBus(join(e2eDirectory, file)));
 
-test("the pattern selects each listed spec and no other spec", () => {
-  const selected = specFiles(e2eDirectory).filter((file) =>
-    natsSpecPattern.test(join(e2eDirectory, file))
-  );
-  expect(selected).toEqual(natsSpecNames.map((name) => `${name}.e2e.ts`).sort());
+test("the specs that call requireNats are bus files", () => {
+  expect(busFunctions.has("openStateFeed")).toBe(true);
+  // The control: the scan finds a spec that calls one of them.
+  expect(needing.length).toBeGreaterThan(0);
+  expect(
+    needing.filter((file) => !busSpecPattern.test(join(e2eDirectory, file))),
+    "These specs call requireNats, or a function of e2e/legion-state-feed.ts that calls it, and " +
+      "are no bus file (`busSpecPattern`, e2e/configurations.ts). Such a spec stays in " +
+      "`chromium`, whose stacks run no bus, and its rows fail by requireNats's message: name the " +
+      "file `<name>.bus.e2e.ts` and write `<name>.bus` in `busSpecNames` there."
+  ).toEqual([]);
 });
 
 // Two-process mode declares the multiprocess project alone, which selects none of these files.
-test("chromium-nats alone selects the NATS specs", () => {
-  for (const name of natsSpecNames) {
+test("the bus projects alone select the specs that call requireNats", () => {
+  for (const file of needing) {
     expect(
-      selectingProjects(realConfig, join(e2eDirectory, `${name}.e2e.ts`)),
-      `the projects of e2e/playwright.config.ts that select ${name}.e2e.ts: every project but ` +
-        `${natsProjectName} that would see the file names natsSpecPattern in its testIgnore`
-    ).toEqual(harnessProcessCount === 1 ? [natsProjectName] : []);
+      selectingProjects(realConfig, join(e2eDirectory, file)),
+      `the projects of e2e/playwright.config.ts that select ${file}: every project but a bus ` +
+        "project that would see the file names busSpecPattern in its testIgnore"
+    ).toEqual(harnessProcessCount === 1 ? [...busProjectNames] : []);
   }
 });
 
-test("CI runs chromium-nats on a leg of the alone job and on no shard leg", () => {
-  expect(aloneLegProjects()).toContain(natsProjectName);
+test("CI runs each bus project on a leg of the alone job and on no shard leg", () => {
+  const aloneLegs = aloneLegProjects();
   const laneProjects = shardLaneProjects();
   expect(laneProjects.length).toBeGreaterThan(0);
-  expect(laneProjects).not.toContain(natsProjectName);
+  for (const project of busProjectNames) {
+    expect(aloneLegs).toContain(project);
+    expect(laneProjects).not.toContain(project);
+  }
 });

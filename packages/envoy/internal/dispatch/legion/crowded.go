@@ -46,9 +46,12 @@ func crowdedKey(project string) string {
 // queues one call.
 //
 // A subscription's stop hands back each message that still waits, which never reaches deliver,
-// and drops each call still queued, which never runs (delivery.HeldDurable.Queue). So messageKey
-// starts a new state at the first message of another subscription, and a message keyed or a call
-// queued under the state before is counted down or cleared in none.
+// and drops each call still queued, which never runs (delivery.HeldDurable.Queue). So each
+// subscription starts a new state, and a message keyed or a call queued under the state before is
+// counted down or cleared in none. The durable's callback for each subscription a take-over makes
+// starts one that names no subject, before the server can deliver that subscription a message
+// (subscribing), and messageKey starts one at the first message of another subscription than the
+// state names, that subscription's first message included.
 //
 // The take-over's callback (takenOver) does not start it. A take-over subscribes before it
 // creates the durable, which delivers to the new subscription from its create on, and it runs the

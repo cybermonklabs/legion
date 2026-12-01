@@ -17,10 +17,11 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     # why: .github/ci-notes/ci.md#dispatch_ui-the-script-whose-references-arm-lists-the-references-lanes-spec-files
     (".github/scripts/dispatch-browser-shard-suite.sh",
      f"`packages/dispatch/e2e/reference-lane.ts#laneArm` reads each lane's arm at `packages/dispatch/e2e/reference-lane.ts#LANE_SCRIPT` and `packages/dispatch/e2e/reference-lane.ts#laneValue` an arm's assignments; `packages/dispatch/e2e/reference-lane.ts#referencesLaneFiles` supplies the reference spec list to the reading walk test that {DISPATCH_UI_HARNESS} runs and the surface list test that {at('dispatch-ui', 'Test dispatch dashboard')} runs; "
-     f"packages/dispatch/e2e/__tests__/pull-request-lane.test.ts reads the full and pull-request arms through laneArm and laneValue for the containment check that {DISPATCH_UI_HARNESS} runs; `packages/dispatch/e2e/__tests__/nats-specs.test.ts#CI runs chromium-nats on a leg of the alone job and on no shard leg` reads the projects its lanes name, and {DISPATCH_UI_HARNESS} runs it"),
+     f"packages/dispatch/e2e/__tests__/pull-request-lane.test.ts reads the full and pull-request arms through laneArm and laneValue for the containment check that {DISPATCH_UI_HARNESS} runs; "
+     f"`packages/dispatch/e2e/__tests__/shard-split.test.ts#shardSuiteScript` reads it at a new URL and holds it to naming no bus project, and `packages/dispatch/e2e/__tests__/nats-specs.test.ts#CI runs each bus project on a leg of the alone job and on no shard leg` reads the projects its lanes name; {DISPATCH_UI_HARNESS} runs both suites"),
     (".github/workflows/dispatch-browser.yaml",
      "`packages/dispatch/e2e/__tests__/shard-split.test.ts#shardLegs` reads the shard job's matrix out of it at a new URL, the leg count "
-     "that file's listings prove the split over, and `packages/dispatch/e2e/__tests__/nats-specs.test.ts#CI runs chromium-nats on a leg of the alone job and on no shard leg` "
+     "that file's listings prove the split over, and `packages/dispatch/e2e/__tests__/nats-specs.test.ts#CI runs each bus project on a leg of the alone job and on no shard leg` "
      f"reads the alone job's legs out of it; {DISPATCH_UI_HARNESS} runs both"),
     # why: .github/ci-notes/ci.md#dispatch_references-the-reference-rows-preview-dispatch-references-the-eleven-spec-files
     (".github/ci-gates/dispatch-references.py", f"`packages/dispatch/web/src/features/refs/surface-lists.test.ts#referenceFilter` reads the dispatch_references filter's hand-kept patterns out of it, at the path `packages/dispatch/web/src/features/refs/surface-lists.test.ts#REFERENCE_GATE` names, patterns every covered box's file must match, and {at('dispatch-ui', 'Test dispatch dashboard')} runs it"),

@@ -242,10 +242,11 @@ type Intake struct {
 	reported map[reportKey]time.Time
 	// pruned is when this process last pruned legion_reads.
 	pruned time.Time
-	// subscription is what the intake keeps for the subscription of the durable that delivered the
-	// latest message: the messages that wait on each project's runner, and each project whose call
-	// for the owed read waits on its runner (subscriptionState). That subscription's first message
-	// starts it again (messageKey).
+	// subscription is what the intake keeps for the subscription of the durable that delivers now:
+	// the messages that wait on each project's runner, and each project whose call for the owed
+	// read waits on its runner (subscriptionState). Each subscription starts it again before the
+	// server can deliver it a message (subscribing), and so does the first message of another
+	// subscription than the one it names (messageKey).
 	subscription subscriptionState
 	// reading is the whole read in flight on each project's runner (readWhole, readInFlight).
 	reading map[string]readInFlight
@@ -322,7 +323,7 @@ type reportKey struct {
 // each signal of settingsWake: in the server, the shared listener's wake on SettingsChannel.
 func NewIntake(natsClient *bus.Client, pool *store.Pool, admissions Admissions, leases delivery.DurableLeases, settingsWake <-chan struct{}) *Intake {
 	in := newIntake(pool, admissions, settingsWake)
-	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.takenOver)
+	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver)
 	return in
 }
 
@@ -418,12 +419,27 @@ func (in *Intake) SettingsChanged(ctx context.Context) {
 	}
 }
 
+// subscribing is the durable's callback for each subscription a take-over makes
+// (delivery.NewHeldDurable), which runs before the server can deliver that subscription a message.
+// It starts again, empty and naming no subject, the state the intake keeps for one subscription
+// (subscription): the subscription before handed back each message that still waited on a runner,
+// and dropped each call for the owed read that was still queued, when it stopped. So each message
+// the new subscription delivers is counted under the state deliver counts it down in (finished),
+// a message it delivers before the take-over's callback (takenOver) included. That subscription's
+// first message starts the state once more, under the subscription's subject (messageKey).
+func (in *Intake) subscribing() {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.subscription = newSubscriptionState("")
+}
+
 // takenOver is the durable's take-over callback (delivery.NewHeldDurable): once a take-over has
 // bound the durable, its first creation included, it queues SettingsChanged on settingsKey's
 // runner. The callback runs on the durable's run loop, which waits for it, so it only queues the
 // settings read and does not make it. It starts no state of the new subscription's
-// (subscription): the durable delivers to that subscription before the callback runs, and the
-// subscription's first message starts it (messageKey, subscriptionState).
+// (subscription): the durable delivers to that subscription before the callback runs, so the
+// state starts before the subscription is sent (subscribing) and at the subscription's first
+// message (messageKey, subscriptionState).
 func (in *Intake) takenOver() {
 	in.durable.Queue(settingsKey, in.SettingsChanged)
 }

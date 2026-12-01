@@ -3,15 +3,15 @@
 // daemon publishes them on (`legionStateSubject`), into the stream Dispatch's intake reads its
 // durable from, each one as the daemon writes it.
 //
-// The bus is the harness's: DISPATCH_E2E_NATS_URLS, which e2e/run-server.sh hands the server as its
+// The bus is its stack's: DISPATCH_E2E_NATS_URLS, which e2e/run-server.sh hands the server as its
 // NATS_URLS, which turns its publisher and its Legion intake on (e2e/fake-envoy.ts reads the same
-// variable). A run of more than one stack gives each stack a NATS of its own, from
-// DISPATCH_E2E_NATS_BIN (e2e/harness-nats.ts), so the feed reads its own stack's
+// variable). A bus run gives each stack a JetStream server of its own (e2e/harness-bus.ts) and
+// writes its address into the stack's record of the manifest, so the feed reads its own stack's
 // (`stackValue`): a feed on another stack's bus would publish to a server whose intake holds no
-// setting of the row's project. A run that names none has no intake, and `requireNats` fails the
-// row by that name. A spec whose rows call `requireNats` is listed in `natsSpecNames`
-// (e2e/configurations.ts), which puts it in the `chromium-nats` project, the one CI runs with the
-// bus; e2e/__tests__/nats-specs.test.ts fails on a spec that calls it and is not listed.
+// setting of the row's project. A run that is no bus run has no intake, and `requireNats` fails
+// the row by that name. A spec whose rows call `requireNats` is a bus spec (`busSpecPattern`,
+// e2e/configurations.ts), which puts it in the `chromium-bus` project, the one whose stacks run a
+// bus; e2e/__tests__/nats-specs.test.ts fails on a spec that calls it and is no bus spec.
 //
 // Each message is the daemon's shape, read from packages/contracts/fixtures/daemon-api/
 // state-events.json and the intake's decoder (packages/envoy/internal/dispatch/legion/
@@ -33,7 +33,6 @@ import { EnvelopeSchema, legionProjectToken, legionStateSubject } from "@legion/
 import { legionStateMessage } from "@legion/contracts/legion-api";
 import { connect, StringCodec } from "nats";
 
-import { natsBinVariable, natsUrlsVariable } from "./harness-nats";
 import { stackValue } from "./harness-ports";
 import {
   type AdmissionRecords,
@@ -62,6 +61,9 @@ const IN_FLIGHT = 8;
  *  ENTRIES_PER_MESSAGE readings is one transaction of the intake's, and the bound is many of them. */
 const INTAKE_WAIT_MS = 180_000;
 
+/** The bus of this worker's stack, as the stack's processes are handed it. */
+const natsUrlsVariable = "DISPATCH_E2E_NATS_URLS";
+
 /** The servers this worker's stack names in DISPATCH_E2E_NATS_URLS, failing the row by that name
  *  where it names none. */
 export function requireNats(): string[] {
@@ -71,7 +73,7 @@ export function requireNats(): string[] {
     .filter((server) => server !== "");
   if (servers.length === 0) {
     throw new Error(
-      `${natsUrlsVariable} names no NATS server: this row feeds Dispatch's Legion intake, which runs only where e2e/run-server.sh hands the server a NATS: ${natsBinVariable}, a nats-server binary the harness starts for each stack, or for a run of one worker ${natsUrlsVariable}, a nats-server with JetStream`
+      `${natsUrlsVariable} names no NATS server: this row feeds Dispatch's Legion intake, which runs only where e2e/run-server.sh hands the server a bus. A bus run starts one for each stack (e2e/harness-bus.ts): run \`bun run e2e:bus\`, which names --project=chromium-bus and no other project, or for a run of one worker of that project name a nats-server with JetStream in ${natsUrlsVariable}`
     );
   }
   return servers;

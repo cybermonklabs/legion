@@ -146,8 +146,10 @@ test("harnessPorts resolves the stack's ports and keeps both of its refusals", (
 test("a run of more than one stack refuses every variable one stack owns, by name", () => {
   const refused: Record<string, string> = {
     DATABASE_URL: "postgres://localhost/dispatch",
-    // One NATS, on which every stack's server would bind the same durables, so the stack whose
-    // server bound one first would keep it and the others' intakes would deliver nothing.
+    // A bus run gives each stack a JetStream server of its own (e2e/harness-bus.ts). On one bus
+    // named for the run every stack's server would bind the same durables, so the first would
+    // keep them and the others' intakes would deliver nothing, and every stack's fake listener
+    // would read the other stacks' frames.
     DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:4222",
     DISPATCH_E2E_PROCESSES: "2",
     DISPATCH_E2E_REUSE_SERVERS: "1",

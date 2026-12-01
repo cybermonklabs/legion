@@ -14,10 +14,11 @@
  *  `stopStacks` removes. A run of one stack with `DATABASE_URL` set uses that database and starts
  *  no Postgres, as this harness always has.
  *
- *  Each stack's NATS, where the run has one, comes from `DISPATCH_E2E_NATS_BIN`
- *  (`e2e/harness-nats.ts`, which says why two stacks cannot share one), with its store under the
- *  stack's directory of the run, and reaches that stack's processes as `DISPATCH_E2E_NATS_URLS`.
- *  A run of one stack with `DISPATCH_E2E_NATS_URLS` set uses that server and starts none.
+ *  A bus run (`StackPoolOptions.bus`) gives each stack a JetStream server of its own as well
+ *  (`e2e/harness-bus.ts`), started after its Postgres and before its harness, whose address the
+ *  stack carries as `DISPATCH_E2E_NATS_URLS`: e2e/run-server.sh hands it to the server and
+ *  e2e/fake-envoy.ts reads its frames off it. A bus run of one stack with `DISPATCH_E2E_NATS_URLS`
+ *  set uses that bus and starts none, as it uses a `DATABASE_URL` it was given.
  *
  *  WHY NO CHECK COMPARES THE STACKS' PORTS WITH EACH OTHER. The wrapper this replaced held every
  *  lane itself and started the Playwright command afterwards, so it could compare every lane's
@@ -32,7 +33,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { natsStoreDirectory, natsUrlsVariable, type StackNats, stackNats } from "./harness-nats";
+import { type StackBus, stackBus } from "./harness-bus";
 import {
   pgBinVariable,
   pgDataDirectory,
@@ -48,7 +49,8 @@ import { armsStopListener } from "./signal-ignores";
 const named = "e2e/harness-pool.ts";
 
 /** One started stack as its callers read it: the index a worker selects it by, and every variable
- *  it carries - its ports, its `DATABASE_URL`, its file-store bucket, its NATS. */
+ *  it carries - its ports, its `DATABASE_URL`, its file-store bucket and, in a bus run, its
+ *  `DISPATCH_E2E_NATS_URLS`. */
 export interface Stack {
   readonly index: number;
   readonly env: Readonly<Record<string, string>>;
@@ -56,19 +58,22 @@ export interface Stack {
 
 export interface StackPoolOptions {
   /** Where this run's own inputs are read: `DATABASE_URL`, the file store, the Postgres provider
-   *  (`e2e/harness-postgres.ts`) and the NATS (`e2e/harness-nats.ts`). This process's environment
+   *  (`e2e/harness-postgres.ts`) and the bus (`e2e/harness-bus.ts`). This process's environment
    *  when absent, which is what both callers pass; a test names one of its own to reach a refusal
    *  whatever the machine it runs on has. The harness itself always starts from this process's
    *  environment with the stack's own variables on top (`e2e/harness-start.ts`). */
   readonly env?: NodeJS.ProcessEnv;
+  /** Whether each stack runs a bus (`e2e/harness-bus.ts`): the run's projects are all bus
+   *  projects (`busRunOf`, e2e/configurations.ts), which `e2e/global-setup.ts` reads. */
+  readonly bus?: boolean;
 }
 
 /** One stack and what it takes to stop it. */
 interface Running extends Stack {
   readonly database: StackDatabase | undefined;
-  /** Its NATS server, unset where the run names no binary or a run of one stack names a server
-   *  of its own (`DISPATCH_E2E_NATS_URLS`). */
-  readonly nats: StackNats | undefined;
+  /** Its bus, unset where the run is no bus run or a bus run of one stack names a bus of its own
+   *  (`DISPATCH_E2E_NATS_URLS`). */
+  readonly bus: StackBus | undefined;
   readonly harness: Harness;
   /** Where its processes write their output, unset for a run of one stack, which writes to this
    *  process's stderr as it always has. */
@@ -240,9 +245,9 @@ async function stackBucket(
 
 /** Removes the run's own directory, which holds every stack's data directory. `keepLogs` keeps
  *  the stacks' logs, the only record of what their servers said, and loses the data directories,
- *  which are the bulk of it, and each stack's NATS store; a directory a stack's Postgres made as
- *  another user (the image provider's container) can outlive the run rather than fail its exit
- *  status. */
+ *  which are the bulk of it - each stack's Postgres data and, in a bus run, its bus's JetStream
+ *  store; a directory a stack's Postgres made as another user (the image provider's container)
+ *  can outlive the run rather than fail its exit status. */
 function clearRunDir(keepLogs: boolean): void {
   if (runDir === "") return;
   const root = runDir;
@@ -254,7 +259,7 @@ function clearRunDir(keepLogs: boolean): void {
   const removed = keep
     ? readdirSync(root).flatMap((entry) => [
         join(root, entry, pgDataDirectory),
-        join(root, entry, natsStoreDirectory),
+        join(root, entry, "nats-store"),
       ])
     : [root];
   for (const path of removed) {
@@ -311,23 +316,24 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           `${pgBinVariable} (a directory holding initdb and pg_ctl) must name one.`
       );
     }
-    // A run of one stack on the NATS the caller named starts none, as one on the database the
-    // caller named starts no Postgres; a run of more than one refuses that variable before it
-    // gets here (`refuseStackConflicts`, e2e/harness-ports.ts).
-    const nats =
-      count === 1 && (env[natsUrlsVariable] ?? "").trim() !== ""
-        ? undefined
-        : stackNats({ dir: runDir, env });
+    // A bus run of one stack against the bus the caller named starts none, as one against the
+    // database it named starts no Postgres; a run of more stacks that names one is refused
+    // before it gets here (`refuseStackConflicts`, e2e/harness-ports.ts).
+    const givenBus = (env.DISPATCH_E2E_NATS_URLS ?? "").trim();
+    const bus =
+      options.bus === true && !(count === 1 && givenBus !== "")
+        ? stackBus({ dir: runDir, env })
+        : undefined;
     const startStack = async (index: number): Promise<void> => {
       const logDir = count === 1 ? undefined : join(runDir, `worker-${index}`, "log");
       const database =
         postgres === undefined ? undefined : await postgres.start(index, stopping.signal);
-      let bus: StackNats | undefined;
-      // Everything from here on runs with a server of this stack's own up, so each of them — the
-      // NATS and the bucket the file store makes as much as the harness — stops it rather than
-      // leave it behind.
+      // Everything from here on runs with a server of this stack's own up, so each of them - the
+      // bus, the bucket the file store makes and the harness - stops it rather than leave it
+      // behind, and stops the bus too once that is up.
+      let stackOwnBus: StackBus | undefined;
       try {
-        bus = nats === undefined ? undefined : await nats.start(index, logDir, stopping.signal);
+        stackOwnBus = await bus?.start(index, logDir, stopping.signal);
         const own: Record<string, string> = {};
         // How many stacks share this machine, which each stack's own server reads: it divides the
         // machine's CPUs by this for its GOMAXPROCS, so four servers on a four-vCPU runner take
@@ -336,20 +342,22 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         own.DISPATCH_E2E_STACK_COUNT = String(count);
         const url = database?.url ?? given;
         if (url !== "") own.DATABASE_URL = url;
-        if (bus !== undefined) own[natsUrlsVariable] = bus.url;
+        // The stack's own bus, which e2e/run-server.sh hands the server as its NATS_URLS and
+        // e2e/fake-envoy.ts reads its frames off, both inheriting it from the harness.
+        if (stackOwnBus !== undefined) own.DISPATCH_E2E_NATS_URLS = stackOwnBus.url;
         const bucket = await stackBucket(index, count, env);
         if (bucket !== undefined) own.DISPATCH_E2E_FILE_STORE_BUCKET = bucket;
         const harness = await startHarness({ env: own, logDir, signal: stopping.signal });
         stacks.push({
+          bus: stackOwnBus,
           database,
           env: { ...own, ...harness.env },
           harness,
           index,
           logDir,
-          nats: bus,
         });
       } catch (error) {
-        await bus?.stop();
+        await stackOwnBus?.stop();
         await database?.stop(true);
         throw error;
       }
@@ -364,16 +372,18 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
 
     if (postgres !== undefined)
       console.error(`${named}: each stack's Postgres is ${postgres.name}`);
-    if (nats !== undefined) console.error(`${named}: each stack's NATS is ${nats.name}`);
+    if (bus !== undefined) console.error(`${named}: each stack's bus is ${bus.name}`);
     for (const stack of stacks) {
       const ports = Object.entries(stack.harness.env)
         .map(([variable, port]) => `${variable}=${port}`)
         .join(" ");
       const postgresSocket =
         stack.database === undefined ? "" : `POSTGRES_SOCKET=${stack.database.socketDirectory} `;
-      const bus = stack.nats === undefined ? "" : `${natsUrlsVariable}=${stack.nats.url} `;
+      const busUrl = stack.bus === undefined ? "" : `DISPATCH_E2E_NATS_URLS=${stack.bus.url} `;
       const output = stack.logDir ?? "its output is on this process's stderr";
-      console.error(`${named}: stack ${stack.index}: ${postgresSocket}${bus}${ports} (${output})`);
+      console.error(
+        `${named}: stack ${stack.index}: ${postgresSocket}${busUrl}${ports} (${output})`
+      );
     }
     // The two numbers a reader of a CI log reads this line for. One stack per worker is the
     // invariant: a start that could not give a worker its own stack throws above rather than
@@ -381,15 +391,12 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     // are up and the second is the workers they were started for.
     console.error(`${named}: ${stacks.length} stacks for ${count} workers`);
 
-    // A harness process or a NATS server that stops by itself is named, so rows failing against a
-    // server that died say why, and every stack is watched, since a row runs in whichever stack
-    // its worker took.
+    // A harness process that stops by itself is named, so rows failing against a server that died
+    // say why, and every stack is watched, since a row runs in whichever stack its worker took.
     for (const stack of stacks) {
-      for (const exit of [stack.harness.firstExit(), stack.nats?.firstExit()]) {
-        exit?.catch((error: Error) => {
-          if (!stopped) console.error(`${named}: stack ${stack.index}: ${error.message}`);
-        });
-      }
+      stack.harness.firstExit().catch((error: Error) => {
+        if (!stopped) console.error(`${named}: stack ${stack.index}: ${error.message}`);
+      });
     }
     // The stacks are up, so there is a run for Playwright's runner to tear down, and its own
     // Ctrl-C handling is the whole answer from here (the listeners above say why). SIGTERM
@@ -405,12 +412,11 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
 /** The stop under way, which a second call of `stopStacks` waits for. */
 let stoppingStacks: Promise<void> | undefined;
 
-/** Stops every harness, every NATS server and every database, clears the run's directory and
- *  takes the pool's signal listeners off again. `keepLogs` is the one decision this cannot make
- *  for itself: the logs are what a failed run is read from, and this module never learns whether
- *  the run passed (`e2e/run-outcome.ts`). `printContainerLogs`, which follows it unless said
- *  otherwise, is whether each stack's Postgres container prints its log before it goes
- *  (`StackDatabase.stop`).
+/** Stops every harness, every bus and every database, clears the run's directory and takes the
+ *  pool's signal listeners off again. `keepLogs` is the one decision this cannot make for itself:
+ *  the logs are what a failed run is read from, and this module never learns whether the run
+ *  passed (`e2e/run-outcome.ts`). `printContainerLogs`, which follows it unless said otherwise, is
+ *  whether each stack's Postgres container prints its log before it goes (`StackDatabase.stop`).
  *
  *  A call while a stop is under way waits for that stop, whatever it is given, and stops nothing
  *  a second time. Two callers can answer one signal: `e2e/harness-up.ts` stops its stack on a
@@ -432,7 +438,8 @@ export function stopStacks(
 async function stopEveryStack(keepLogs: boolean, printContainerLogs: boolean): Promise<void> {
   stopped = true;
   await Promise.allSettled(stacks.map((stack) => stack.harness.stop()));
-  await Promise.allSettled(stacks.map((stack) => stack.nats?.stop()));
+  // After the harnesses, whose server and fake listener are the bus's clients.
+  await Promise.allSettled(stacks.map((stack) => stack.bus?.stop()));
   await Promise.allSettled(stacks.map((stack) => stack.database?.stop(printContainerLogs)));
   clearRunDir(keepLogs);
   stacks.length = 0;

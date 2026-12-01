@@ -316,21 +316,84 @@ export const clockSpecNames: readonly string[] = [
  *  modules those specs import and no project may select them as test files. */
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
 
-/** The project whose rows feed Dispatch's Legion intake over NATS (`e2e/legion-state-feed.ts`).
- *  A run's bus is every stack's or none (`e2e/harness-nats.ts` starts one for each stack where
- *  `DISPATCH_E2E_NATS_BIN` names a nats-server), and the rest of the suite runs on a server with
- *  NATS disabled - rows of `agents.e2e.ts` and `delivery-queued.e2e.ts` read the queue its test
- *  hook keeps, which a server with a bus answers `404 QUEUED_ON_BUS` - so these rows are a project
- *  of their own, which CI runs on a machine of its own with the bus (the alone job of
- *  `.github/workflows/dispatch-browser.yaml`, through `.github/scripts/dispatch-browser-alone-suite.sh`)
- *  and no shard leg names. */
-export const natsProjectName = "chromium-nats";
+/** The projects whose stack runs a bus: a JetStream server of its own (`natsd`, started by
+ *  e2e/harness-bus.ts), which the stack's Dispatch server publishes its events through and reads
+ *  each project's Legion state lane from, and which its fake listener reads
+ *  (`GET /__fixture/bus-frames`, e2e/fake-envoy.ts). Their rows are the ones whose claim rests on
+ *  what the server does only with a bus. One kind is a delivery the outbox makes - an answer
+ *  reaching each agent its text names, and a later reply in the ask's thread reaching the agent
+ *  that replied there - and the outbox runs only with a bus (`OutboxPublishes`,
+ *  packages/envoy/cmd/dispatch). The other is what Dispatch's Legion intake makes of the state
+ *  lane a row feeds it over the bus (`e2e/legion-state-feed.ts`), and that intake runs only with
+ *  a bus too.
+ *  A bus changes the server for every row of a run: a mention's send waits for the events before
+ *  it, and `GET /api/v1/messages/_test/queued` answers 404. So these rows are projects of their
+ *  own, out of the default selection, and `e2e/global-setup.ts` refuses a run that selects one of
+ *  them beside a project of any other kind (`busRunOf` below).
+ *
+ *  A list of their own rather than entries of `clockProjectNames` above: their rows read no
+ *  clock, and the readers of that list hold it to the wall-clock files and to `bun run
+ *  e2e:clock`. The accountings that read the projects out of the default selection - the
+ *  duplicate-row and ownership guard (`e2e/__tests__/row-configurations.test.ts`), the
+ *  browser-row scan (`e2e/__tests__/no-browser-rows.test.ts`) and the row map
+ *  (`e2e/tools/row-map.ts`) - name both lists in one listing. */
+export const busProjectNames: readonly string[] = ["chromium-bus"];
+
+/** The specs the bus projects run, each by the part of its file name that is its own. Every row
+ *  of these files reads what its stack's bus carried - the frames the fake listener took off it,
+ *  or what the server's Legion intake made of the state lane the row fed over it - and a bus
+ *  project selects whole files, so the file a row is written in is what decides that it runs
+ *  with a bus. A spec that calls `requireNats` (e2e/legion-state-feed.ts) is one of these files,
+ *  which `e2e/__tests__/nats-specs.test.ts` holds. */
+const busSpecNames: readonly string[] = ["answer-parties.bus", "evals-admission.bus"];
+
+/** The files no project but a bus project may run: the `testIgnore` of `chromium`, `iphone`,
+ *  `webkit` and `firefox`, which would otherwise see them, and the `testMatch` of `chromium-bus`,
+ *  both this one value built from `busSpecNames`, so the files the one drops are the files the
+ *  other takes. Each name's dots are escaped, so `answer-parties.bus` matches that file alone. A
+ *  row of such a file on a stack with no bus reads the fake listener's 409, or fails by
+ *  `requireNats`'s message, so a default project that took one would fail it rather than skip
+ *  it. */
+export const busSpecPattern = new RegExp(
+  `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`
+);
+
+/** Whether a run of `projects` - the names of Playwright's `config.filteredProjects`, the
+ *  projects the run selected - is a bus run: true when every one of them is a bus project
+ *  (`busProjectNames`), false when none is. A run that selects both kinds is refused, naming
+ *  both: the bus is the stack's, and the stack is every row's, so the other rows would run
+ *  against a server the outbox publishes for, which is not the server they are written for. */
+export function busRunOf(projects: readonly string[]): boolean {
+  const bus = projects.filter((name) => busProjectNames.includes(name));
+  if (bus.length === 0) return false;
+  const others = projects.filter((name) => !busProjectNames.includes(name));
+  if (others.length > 0) {
+    throw new Error(
+      `This run selects the bus project ${bus.join(", ")} beside ${others.join(", ")}, which ` +
+        "run without a bus. A bus project's stack runs a JetStream server its Dispatch server " +
+        "publishes every event through, and that changes the server for every row of the run: a " +
+        "mention's send waits for the events before it, and GET /api/v1/messages/_test/queued " +
+        "answers 404. Run the bus projects in a run of their own (`bun run e2e:bus` in " +
+        "packages/dispatch), and the others without them."
+    );
+  }
+  return true;
+}
+
+/** The project whose rows read the documents of check k21 that a build-farm Job stages in
+ *  `EVALS_K21_DIR`: four evals' chart declarations and readings, which are private, so this public
+ *  repository never holds them and no CI run has them. Its rows are a project of their own, so
+ *  that every other row of their check stays in `chromium`: no CI leg names it (the shard legs of
+ *  `.github/scripts/dispatch-browser-shard-suite.sh` and the alone job's legs of
+ *  `.github/workflows/dispatch-browser.yaml` each name their projects), and a farm Job that
+ *  stages the documents runs it by name. */
+export const k21ProjectName = "chromium-k21";
 
 /** The specs that project runs, each by the part of its file name that is its own: every spec
- *  whose rows call `requireNats` (`e2e/legion-state-feed.ts`), and no other, which
- *  `e2e/__tests__/nats-specs.test.ts` holds. Spelled once here and read by the pattern below, as
- *  `clockSpecNames` is, so a spec that starts to call `requireNats` is one edit of this list. */
-export const natsSpecNames: readonly string[] = ["evals-admission"];
+ *  that reads `EVALS_K21_DIR`, and no other, which `e2e/__tests__/k21-specs.test.ts` holds.
+ *  Spelled once here and read by the pattern below, as `clockSpecNames` is, so a spec that
+ *  starts to read that variable is one edit of this list. */
+export const k21SpecNames: readonly string[] = ["evals-declared-k21"];
 
 /** The files of the specs `names` lists, each by the part of its file name that is its own:
  *  anchored at a path separator, so a file whose name only ends in one of these is not selected
@@ -339,30 +402,10 @@ function anchoredSpecPattern(names: readonly string[]): RegExp {
   return new RegExp(`(^|/)(${names.join("|")})\\.e2e\\.ts$`);
 }
 
-/** The files the NATS project selects, which is its `testMatch` in `e2e/playwright.config.ts` and
- *  the `testIgnore` of the four parallel projects that would otherwise see them - `chromium`,
- *  `iphone`, `webkit` and `firefox` - built from `natsSpecNames` by `anchoredSpecPattern`, as
- *  `clockSpecPattern` is built from its list, but anchored at a path separator. */
-export const natsSpecPattern = anchoredSpecPattern(natsSpecNames);
-
-/** The project whose rows read the documents of check k21 that a build-farm Job stages in
- *  `EVALS_K21_DIR`: four evals' chart declarations and readings, which are private, so this public
- *  repository never holds them and no CI run has them. Its rows are a project of their own, as
- *  `chromium-nats`'s are, so that every other row of their check stays in `chromium`: no CI leg
- *  names it (the shard legs of `.github/scripts/dispatch-browser-shard-suite.sh` and the alone
- *  job's legs of `.github/workflows/dispatch-browser.yaml` each name their projects), and a farm
- *  Job that stages the documents runs it by name. */
-export const k21ProjectName = "chromium-k21";
-
-/** The specs that project runs, each by the part of its file name that is its own: every spec
- *  that reads `EVALS_K21_DIR`, and no other, which `e2e/__tests__/k21-specs.test.ts` holds.
- *  Spelled once here and read by the pattern below, as `natsSpecNames` is. */
-export const k21SpecNames: readonly string[] = ["evals-declared-k21"];
-
 /** The files the k21 project selects, which is its `testMatch` in `e2e/playwright.config.ts` and
  *  the `testIgnore` of the four parallel projects that would otherwise see them - `chromium`,
  *  `iphone`, `webkit` and `firefox` - built from `k21SpecNames` by `anchoredSpecPattern`, as
- *  `natsSpecPattern` is built from its list. */
+ *  `clockSpecPattern` is built from its list, but anchored at a path separator. */
 export const k21SpecPattern = anchoredSpecPattern(k21SpecNames);
 
 /** The wall-clock spec file a Playwright command names as a positional filter while naming no

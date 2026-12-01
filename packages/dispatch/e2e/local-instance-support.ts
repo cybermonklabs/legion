@@ -1,12 +1,13 @@
-/** What `e2e/local-instance.ts` and `e2e/harness-start.ts` run on: the processes they start and
- *  stop, the copy of a process's output to its log (`pipeOutput`), the refusal of a database the
- *  command must not truncate, the quoting of the commands it prints and the hand-over it prints
+/** What `e2e/local-instance.ts`, `e2e/harness-start.ts` and `e2e/harness-bus.ts` run on: the
+ *  processes they start and stop, the reading of a started process's output and the wait for it to
+ *  come up (`watchOutput`, `startCheck`, `startRefusal`), the refusal of a database the command
+ *  must not truncate, the quoting of the commands it prints and the hand-over it prints
  *  (`handOverMessage`); and the waits the command and the seed (`e2e/workspace.ts`) make for the
- *  fact they read next, each until a bound its caller sets: PostgreSQL's answer
- *  (`awaitPostgres`), the spec's decision block (`awaitDecisionBlock`) and the Inbox rows the seed
- *  declares (`awaitSeededInbox`), each a read repeated until a deadline (`awaitFact`), and the
- *  live view's first frame (`agentViewRefusal`). Nothing here runs on import, and of the other e2e
- *  modules only e2e/pg-url.ts is imported, which imports nothing and opens nothing, so
+ *  fact they read next, each until a bound its caller sets: PostgreSQL's answer (`awaitPostgres`),
+ *  the spec's decision block (`awaitDecisionBlock`) and the Inbox rows the seed declares
+ *  (`awaitSeededInbox`), each a read repeated until a deadline (`awaitFact`), and the live view's
+ *  first frame (`agentViewRefusal`). Nothing here runs on import, and of the other e2e modules
+ *  only e2e/pg-url.ts is imported, which imports nothing and opens nothing, so
  *  `e2e/__tests__/local-instance-support.test.ts` drives it without a server. */
 import { type ChildProcess, spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
@@ -20,7 +21,7 @@ export class Interrupted extends Error {}
 /** `step`, or Interrupted as soon as `signal` aborts; `step` itself with no signal. `step`'s own
  *  outcome is always handled, so a step the abort outruns settles later into nothing rather than
  *  an unhandled rejection. */
-export function untilAborted<T>(step: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+function untilAborted<T>(step: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return step;
   const { promise, resolve, reject } = Promise.withResolvers<T>();
   const onAbort = () => reject(new Interrupted("interrupted"));
@@ -43,39 +44,6 @@ interface Running {
 /** A process started by `startPiped`: its output is the caller's to read. */
 export interface PipedRunning extends Running {
   readonly child: ChildProcess & { readonly stdout: Readable; readonly stderr: Readable };
-}
-
-/** Copies `running`'s output, both its streams, byte for byte to the file `log` or, with none, to
- *  this process's stderr, and hands each line of it to `see`. Settles once the process has closed
- *  both streams and every byte is written: both write the one file, so it ends only then. The
- *  streams are `node:child_process`'s, so they are iterated rather than read through a web
- *  reader; their chunks are Buffers, which `write` and `TextDecoder` both take as they are. */
-export function pipeOutput(
-  running: PipedRunning,
-  log: string | undefined,
-  see: (line: string) => void
-): Promise<void> {
-  const file = log === undefined ? undefined : createWriteStream(log);
-  const pump = async (stream: Readable): Promise<void> => {
-    const decoder = new TextDecoder();
-    let partial = "";
-    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
-      if (file === undefined) process.stderr.write(chunk);
-      else file.write(chunk);
-      const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
-      partial = lines.pop() ?? "";
-      for (const line of lines) see(line);
-    }
-    partial += decoder.decode();
-    if (partial !== "") see(partial);
-  };
-  const { child } = running;
-  return Promise.allSettled([pump(child.stdout), pump(child.stderr)]).then(() => {
-    if (file === undefined) return;
-    const closed = Promise.withResolvers<void>();
-    file.end(closed.resolve);
-    return closed.promise;
-  });
 }
 
 /** Every process the command starts, as the leader of a process group of its own, and the one
@@ -199,6 +167,100 @@ export class Supervisor {
     clearTimeout(forceKill);
     return forced;
   }
+}
+
+/** How many of a process's last lines a refusal quotes. */
+const tailLines = 20;
+
+/** A process started by `startPiped`, whose output `watchOutput` reads. */
+export interface WatchedOutput {
+  readonly child: ChildProcess;
+  /** The file its output goes to, or undefined when it goes to this process's stderr. */
+  readonly log: string | undefined;
+  /** Its last lines of output. */
+  readonly tail: readonly string[];
+  /** Settles once the process has closed its output and all of it is written. */
+  readonly drained: Promise<void>;
+}
+
+/** Copies `running`'s output to the file `log` or, unset, this process's stderr, and hands each
+ *  line to `see`, which reads it for what its caller waits on: a listener's report
+ *  (e2e/harness-start.ts), natsd's client port and its readiness (e2e/harness-bus.ts). */
+export function watchOutput(
+  running: PipedRunning,
+  log: string | undefined,
+  see: (line: string) => void
+): WatchedOutput {
+  const file = log === undefined ? undefined : createWriteStream(log);
+  const tail: string[] = [];
+  const read = (line: string) => {
+    tail.push(line);
+    if (tail.length > tailLines) tail.shift();
+    see(line);
+  };
+  // The process's own bytes reach the log file or this process's stderr unchanged, and the same
+  // bytes are cut into lines for `see`, which is what finds what the caller waits on. The
+  // stream is `node:child_process`'s, so it is iterated rather than read through a web reader;
+  // its chunks are Buffers, which `write` and `TextDecoder` both take as they are.
+  const pump = async (stream: Readable) => {
+    const decoder = new TextDecoder();
+    let partial = "";
+    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
+      if (file === undefined) process.stderr.write(chunk);
+      else file.write(chunk);
+      const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
+      partial = lines.pop() ?? "";
+      for (const line of lines) read(line);
+    }
+    partial += decoder.decode();
+    if (partial !== "") read(partial);
+  };
+  const { child } = running;
+  // Both streams write the one file, so it ends only once the process has closed both.
+  const drained = Promise.allSettled([pump(child.stdout), pump(child.stderr)]).then(() => {
+    const ended = Promise.withResolvers<void>();
+    if (file === undefined) ended.resolve();
+    else file.end(ended.resolve);
+    return ended.promise;
+  });
+  return { child, drained, log, tail };
+}
+
+/** The refusal for a process of the harness that did not come up: `head` names it and what it
+ *  did, and the refusal names its log file, where it has one, and quotes its last lines. */
+export function startRefusal(watched: WatchedOutput, head: string): Error {
+  const where = watched.log === undefined ? "" : ` (${watched.log})`;
+  return new Error(
+    `The Dispatch e2e harness cannot start: ${head}${where}. Its last lines:\n` +
+      watched.tail.join("\n")
+  );
+}
+
+/** The check a wait for a starting process makes between two looks at whether it is up, bounded
+ *  by `boundMs` from this call. Once the process has exited it throws `refuse`'s refusal for
+ *  "exited <code or signal> <before>", so a process whose build failed is reported at once rather
+ *  than when the wait runs out; once the bound has passed it throws the refusal for "did not
+ *  <toDo> within <seconds> s"; otherwise it sleeps 100 ms, or throws Interrupted as soon as
+ *  `supervisor` stops. */
+export function startCheck(
+  watched: WatchedOutput,
+  supervisor: Supervisor,
+  boundMs: number,
+  refuse: (reason: string) => Error
+): (before: string, toDo: string) => Promise<void> {
+  const { child } = watched;
+  const deadline = Date.now() + boundMs;
+  return async (before, toDo) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      // The last lines are the reason; let the output reach the tail first.
+      await Promise.race([watched.drained, sleep(1000)]);
+      throw refuse(`exited ${child.exitCode ?? child.signalCode} ${before}`);
+    }
+    if (Date.now() > deadline) throw refuse(`did not ${toDo} within ${boundMs / 1000} s`);
+    // A starter's pause before it reads the output of the process it launched again, which the
+    // deadline above bounds and no row of the suite spends.
+    await supervisor.untilInterrupted(sleep(100));
+  };
 }
 
 const loopbackHosts = ["127.0.0.1", "localhost", "[::1]", "::1"];

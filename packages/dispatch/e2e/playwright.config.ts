@@ -2,13 +2,12 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
 import { baseUrl } from "./api";
 import {
+  busSpecPattern,
   clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
   k21ProjectName,
   k21SpecPattern,
-  natsProjectName,
-  natsSpecPattern,
   stubProjectNames,
   tagged,
 } from "./configurations";
@@ -295,12 +294,12 @@ const readersPlaceRows =
 const visualSpecs = /visual\.e2e\.ts$/;
 
 // What `chromium`, `iphone`, `webkit` and `firefox` each ignore: the specs other projects own
-// (the plain-HTTP, multiprocess, clock-read, NATS, k21, visual and stubbed ones).
+// (the plain-HTTP, multiprocess, clock-read, bus, k21, visual and stubbed ones).
 const parallelIgnores = [
   plainHttpSpecs,
   multiprocessSpecs,
   clockSpecPattern,
-  natsSpecPattern,
+  busSpecPattern,
   k21SpecPattern,
   visualSpecs,
   stubSpecs,
@@ -308,9 +307,13 @@ const parallelIgnores = [
 
 // Every project that runs as wide as the run's own workers.
 const parallelProjects = [
-  // The desktop half of the pair: every row of the suite except the two kinds this project is
-  // not the one for. A `@phone-only` row has no desktop case to make, and the one row of
-  // `delivery-live.e2e.ts` that `webkit-iphone` owns has none either.
+  // The desktop half of the pair: every row of the suite except the four kinds this project is
+  // not the one for. A `@phone-only` row has no desktop case to make, the one row of
+  // `delivery-live.e2e.ts` that `webkit-iphone` owns has none either, a row whose claim rests on
+  // a bus - a delivery the outbox makes over it, or what the Legion intake makes of a state lane
+  // fed over it - is in a file of its own that this project's `testIgnore` holds
+  // (`busSpecPattern`, e2e/configurations.ts), which `chromium-bus` runs, and a row that reads
+  // the private documents of check k21 is in a file `chromium-k21` runs (`k21SpecPattern`).
   {
     name: "chromium",
     testIgnore: parallelIgnores,
@@ -412,11 +415,11 @@ const parallelProjects = [
   // one drag row, which drags a row of the priorities table by its grip and reads the order back.
   // Without a `testMatch` the project would see every spec in this directory, so it names the
   // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
-  // clock-read, NATS or k21 spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That
+  // clock-read, bus or k21 spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That
   // ignore is what keeps the three clock-read files to the `-alone` projects at the end of this
-  // list and out of every project above them (sjawhar/legion#2612), the NATS specs to
-  // `chromium-nats` and the k21 specs to `chromium-k21`, here and in the three other projects
-  // that name them.
+  // list and out of every project above them (sjawhar/legion#2612), the bus specs to
+  // `chromium-bus` and the k21 specs to `chromium-k21`, here and in the three other projects
+  // that name it.
   {
     name: "webkit",
     testIgnore: parallelIgnores,
@@ -558,27 +561,12 @@ const parallelProjects = [
       launchOptions: { args: [`--host-resolver-rules=MAP ${plainHttpHost} 127.0.0.1`] },
     },
   },
-  // The rows that feed Dispatch's Legion intake over NATS (`natsSpecNames`,
-  // e2e/configurations.ts, which says why they are a project of their own): every row of those
-  // files, in Chromium, and in no other project, since the four above that name a `testIgnore`
-  // ignore them. A run of this project needs the bus: `DISPATCH_E2E_NATS_BIN` naming a nats-server
-  // (`go build -o <path> github.com/nats-io/nats-server/v2` in packages/envoy), or for one worker
-  // `DISPATCH_E2E_NATS_URLS`, which its rows' `requireNats` names where neither is set. It stays
-  // in the default selection; the shard legs name their projects and leave it out, and CI runs it
-  // in the alone job (.github/scripts/dispatch-browser-alone-suite.sh), the one leg that starts the
-  // bus.
-  {
-    name: natsProjectName,
-    testMatch: natsSpecPattern,
-    use: { ...devices["Desktop Chrome"] },
-  },
   // The rows that read the private documents of check k21 a build-farm Job stages in
   // `EVALS_K21_DIR` (`k21SpecNames`, e2e/configurations.ts, which says why they are a project of
   // their own): every row of those files, in Chromium, and in no other project, since the four
-  // above that name a `testIgnore` ignore them. It stays in the default selection, as
-  // `chromium-nats` does, where its rows fail by naming the unset variable; no CI leg names it,
-  // since no CI run holds the documents, and a Job that stages them runs it by name
-  // (`--project=chromium-k21`).
+  // above that name a `testIgnore` ignore them. It stays in the default selection, where its
+  // rows fail by naming the unset variable; no CI leg names it, since no CI run holds the
+  // documents, and a Job that stages them runs it by name (`--project=chromium-k21`).
   {
     name: k21ProjectName,
     testMatch: k21SpecPattern,
@@ -672,6 +660,38 @@ const aloneProjects = [
     default: false,
     testMatch: /heavy-bodies\.e2e\.ts/,
     use: { ...devices["Desktop Safari"] },
+    workers: 1,
+    retries: 0,
+  },
+] satisfies Project[];
+
+/**
+ * The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose
+ * claim rests on what the server does only where it has NATS - a delivery Dispatch's outbox
+ * makes, and what its Legion intake makes of a state lane a row feeds it
+ * (e2e/legion-state-feed.ts). `e2e/global-setup.ts` sees it among the run's projects and has the
+ * pool start a JetStream server for each stack before its harness (e2e/harness-bus.ts), and
+ * hands the stack its address as `DISPATCH_E2E_NATS_URLS`, which e2e/run-server.sh gives the
+ * server as its `NATS_URLS`, e2e/fake-envoy.ts reads its frames from and a row's state feed
+ * publishes to (`requireNats`). A bus changes the server for every row of the run, so that hook
+ * refuses a run that selects this project beside any other, and every project above that would
+ * otherwise see its files ignores them (`busSpecPattern`).
+ *
+ * `default: false`, so a run that names no project holds no row of it, and `bun run e2e:bus`
+ * names it; Desktop Chrome, the configuration `chromium` runs the rest of the suite in. `workers:
+ * 1`, which is one stack and one bus: each row reads the frames of one fake listener, and two
+ * rows on one stack would empty each other's frames as they empty each other's database.
+ * `retries: 0`, against the one retry the run takes on CI: a delivery these rows read missing
+ * once and present on a second attempt is a copy the outbox lost or sent late, which is the
+ * defect they exist to find, and a retry would report it `flaky` and leave the run green. It is
+ * the project's, so the rows that feed the Legion intake take no retry either.
+ */
+const busProjects = [
+  {
+    name: "chromium-bus",
+    default: false,
+    testMatch: busSpecPattern,
+    use: { ...devices["Desktop Chrome"] },
     workers: 1,
     retries: 0,
   },
@@ -857,8 +877,9 @@ export default defineConfig({
   // `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
   // publishes its flake rate from. Locally a retry would hide a failure the developer is looking
   // at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-  // none of its own: the three `-alone` projects, the two `visual` ones, the two stubbed ones
-  // and the multiprocess one each set `retries: 0`, each for a reason its own comment gives.
+  // none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the two
+  // stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its own
+  // comment gives.
   retries: process.env.CI ? 1 : 0,
   // `failure-reporter.ts` writes nothing and prints nothing, and is the one way `globalTeardown`
   // learns how this run's rows ended, which is what decides whether its stack logs are kept
@@ -952,6 +973,7 @@ export default defineConfig({
       : [
           ...parallelProjects,
           ...aloneProjects,
+          ...busProjects,
           // Both are declared in every run, as their comment says.
           ...visualProjects,
           ...(stub.declared ? stubProjects : []),

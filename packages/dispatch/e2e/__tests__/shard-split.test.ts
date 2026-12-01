@@ -39,6 +39,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  busProjectNames,
+  busSpecPattern,
   type Listing,
   pullRequestLaneProjects,
   rowsOfListing,
@@ -371,6 +373,44 @@ for (const [name, listed] of Object.entries(selections)) {
     rowLimit(...Array.from({ length: legs + 1 }, () => "listing" as const))
   );
 }
+
+/** The shard job's browser step's script, which this file holds to naming no bus project. */
+const shardSuiteScript = readFileSync(
+  new URL("../../../../.github/scripts/dispatch-browser-shard-suite.sh", import.meta.url),
+  "utf8"
+);
+
+// The bus project's row of the split, which is that it has none. Its rows read the frames their
+// stack's bus carried, and a shard leg's stacks have no bus: a run that selected the bus project
+// beside the lane's other projects would be refused before it started (`busRunOf`,
+// e2e/configurations.ts). So it is out of the default selection, every default project that
+// would see a bus file ignores it (`busSpecPattern`), and it runs on a leg of its own, the alone
+// job's `chromium-bus`; neither selection the legs above split holds a row of it or of its files,
+// and no lane of the shard job's script names it.
+test(
+  "no leg of the shard job holds a row of the bus project or of a bus file",
+  async () => {
+    for (const project of busProjectNames) {
+      expect(
+        shardSuiteScript.includes(`--project=${project}`),
+        `.github/scripts/dispatch-browser-shard-suite.sh names --project=${project}`
+      ).toBe(false);
+    }
+    for (const [name, listed] of Object.entries(selections)) {
+      const { whole } = await listed;
+      const rows = rowsOfListing(whole);
+      expect(rows.length).toBeGreaterThan(0);
+      expect(
+        rows
+          .filter((row) => busProjectNames.includes(row.project) || busSpecPattern.test(row.file))
+          .map(rowKey),
+        `the rows of ${name} that are the bus project's or in a bus file`
+      ).toEqual([]);
+    }
+  },
+  // Both selections, started together above, each a listing per leg after its whole one.
+  rowLimit(...Array.from({ length: legs + 1 }, () => "listing" as const))
+);
 
 test(
   "a serial describe, a default-mode describe and a file of a project that is not fully parallel each stay on one leg, two serial describes of one title are placed apart, and free rows spread",

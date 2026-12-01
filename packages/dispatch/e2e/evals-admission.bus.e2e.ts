@@ -1,12 +1,15 @@
 /** The admission eval on the Evals tab, check rows k25 and k28 (dispatch://INFRA-2918/artifact/
  *  plan-md, D21 to D23), on the local stack with Dispatch's Legion intake: a stub daemon
  *  (e2e/legion-daemon-stub.ts) answers the project's state_url and a state lane fed over the
- *  harness's NATS (e2e/legion-state-feed.ts) carries its states. The rows stay on the real stack
- *  because the server decides every number they read: the intake reads the daemon whole and applies
- *  its state messages from its durable, registers the eval and writes each admission reading once
- *  by its row key, the items route keeps what the read rule (M4) keeps at a view's buckets and the
- *  reading before each range, the live hub answers the bounded views and the header's daemon read,
- *  and its socket refuses a view past its limit. */
+ *  stack's bus (e2e/legion-state-feed.ts) carries its states. The intake runs only on a server
+ *  that has a bus, so this is a bus file (`busSpecPattern`, e2e/configurations.ts): its rows run
+ *  in `chromium-bus`, whose stacks each run a bus of their own (e2e/harness-bus.ts), and in no
+ *  other project. The rows stay on the real stack because the server decides every number they
+ *  read: the intake reads the daemon whole and applies its state messages from its durable,
+ *  registers the eval and writes each admission reading once by its row key, the items route
+ *  keeps what the read rule (M4) keeps at a view's buckets and the reading before each range, the
+ *  live hub answers the bounded views and the header's daemon read, and its socket refuses a view
+ *  past its limit. */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
