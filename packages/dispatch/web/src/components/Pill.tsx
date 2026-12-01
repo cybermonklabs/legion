@@ -199,7 +199,7 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * the generated CSS resolves in its own order (`pillShapeClassName`).
  *
  * `strip` uses `compact`'s height and the content minimum in the phone reading view's 44 px
- * strip (`ApprovalChip`'s `fitStrip`, `RequestAwaits`). The minimum is `!important`, since
+ * strip (`ApprovalChip` with `size="strip"`, and `RequestAwaits`). The minimum is `!important`, since
  * `styles.css`'s 44 px touch floor is unlayered and would otherwise widen the chip, a button,
  * to 44 px where its content is narrower. The version stays whole. Other text ends in an
  * ellipsis or moves to a clipped line. The full label remains the accessible name and title,

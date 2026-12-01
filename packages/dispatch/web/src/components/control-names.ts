@@ -40,8 +40,8 @@ export type ControlSize = "comfortable" | "compact" | "toolbar";
 export const toolbarHeight = "xl:h-8.5 xl:min-h-0";
 
 /** 44 px: the touch target of the comfortable size. The compact size keeps that target wherever
- *  a finger is the pointer and gives it up only from `md`, where a mouse is. The toolbar size
- *  keeps `styles.css`'s 44 px floor below 1280 px where a pointer of the device is coarse.
+ *  a finger is the pointer and gives it up only from `md`, where a mouse is.
+ *  The toolbar size is 44 px below 1280 px by its own `min-h-11`, with any pointer.
  *  From 1280 px up it stands at one height, 34 px (`toolbarHeight`), whatever its control holds.
  *  The font is each control's own: a chip reads at `text-xs` and a search box at `text-sm`,
  *  and a size that carried one would change every chip in the application. */

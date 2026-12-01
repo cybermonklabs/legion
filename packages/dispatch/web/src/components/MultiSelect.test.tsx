@@ -1254,13 +1254,11 @@ test("a single pick's trigger is named for its list and then for what it shows",
   }
 });
 
-// INFRA-3135, round 12: below 1280 px, where a pointer of the device is coarse, `styles.css`
-// makes buttons flex boxes. Their own text ends in no ellipsis, so a trigger cut a long value
-// mid-word; and no trigger showed that it opens a list. In both modes the trigger's text
-// truncates in its own element, with a hidden chevron after it. A single pick's text carries
-// its whole value as its title and is still what the trigger's name ends in. A host that
-// supplies its own children, such as a badge,
-// draws them alone. `e2e/table-controls.e2e.ts` reads the ellipsis and the chevron in a browser.
+// Below 1280 px with a coarse pointer, buttons are flex boxes, so their own text does not end
+// in an ellipsis. In both modes, the trigger truncates its text in a separate element before
+// a hidden chevron. A single pick's text carries its whole value as its title and still ends
+// the trigger's name. A host that supplies its own children, such as a badge, draws them alone.
+// `e2e/table-controls.e2e.ts` reads the ellipsis and the chevron in a browser.
 test("a trigger's text truncates in its own element before a hidden chevron, unless its host draws a look of its own", () => {
   const view = render(
     <>

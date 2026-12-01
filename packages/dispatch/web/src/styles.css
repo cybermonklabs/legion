@@ -523,9 +523,8 @@ html:has([data-issue-page]) {
   }
 }
 
-/* Below 1280 px, where a pointer of the device is coarse, a row of the new issue page takes
-   none of the floor on its fold control and its inline controls (part G, R1; the floor itself stays as
-   it is on every other page and control). A node's bullet is its fold control, the prototype's
+/* Below 1280 px with a coarse pointer, the new issue page's fold and inline controls in
+   each row are exempt from the floor. A node's bullet is its fold control, the prototype's
    18 by 24 px `.bul`, and 24 by 24 px at 760 px and below (`NODE_ROW_LAYOUT.foldControl`):
    nothing else in its row is a target beside it, so a 24 px circle on it meets no other target
    (WCAG 2.2's 2.5.8), and a 44 px box would push every row's words off their one left edge. A

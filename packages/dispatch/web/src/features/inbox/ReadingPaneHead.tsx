@@ -189,7 +189,7 @@ export function ReadingPaneHead({
   // document is confirmed approved at its requested version.
   const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
   const allApproved = requestDocumentsApproved(requestDocuments);
-  // One document keeps its compact chip. For several, name what waits or show the lead chip
+  // One document keeps its own strip chip. For several, name what waits or show the lead chip
   // only when all are approved. RequestAwaits draws nothing if no read confirms a wait.
   const showChip = requestDocuments.length === 1 || allApproved;
 
@@ -198,7 +198,7 @@ export function ReadingPaneHead({
       // The strip mark is drawn only on a phone.
       mark={
         artifact === undefined || approval === undefined ? undefined : showChip ? (
-          <ApprovalChip artifact={artifact} fitStrip size="compact" />
+          <ApprovalChip artifact={artifact} size="strip" />
         ) : (
           <RequestAwaits documents={requestDocuments} />
         )

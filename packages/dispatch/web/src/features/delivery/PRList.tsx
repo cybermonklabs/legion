@@ -626,11 +626,10 @@ export function PRList({
   );
 }
 
-/** Each cell's box: the 36 px row the list has always drawn (`ROW_HEIGHT_PX`), less the 1 px
- *  rule under it, at every width. A row is as tall as its tallest cell. Below 1280 px, where
- *  a pointer of the device is coarse, `styles.css` gives links and buttons a 44 px floor.
- *  In a box of the row's own height, the control overflows the cell, as it overflowed the row
- *  before the shared table, rather than make the row taller. */
+/** Each cell's box: the list's 36 px row (`ROW_HEIGHT_PX`), less the 1 px rule under it, at
+ *  every width. A row is as tall as its tallest cell. Below 1280 px, where a pointer of the
+ *  device is coarse, `styles.css` gives links and buttons a 44 px floor. In a box of the row's
+ *  own height, the control overflows the cell rather than make the row taller. */
 const CELL_BOX = { height: ROW_HEIGHT_PX - 1 } as const;
 
 /** One pull request's row: its cells, the press that opens its details, and the two keys the

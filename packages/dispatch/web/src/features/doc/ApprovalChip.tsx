@@ -399,10 +399,6 @@ export interface ApprovalChipProps {
    *  alone. Every other host draws both, the default. */
   approve?: boolean;
   artifact: Artifact;
-  /** The phone Inbox strip's form: the version stays whole, and the other words end in an
-   *  ellipsis after at least their first letter or move to a clipped line. The button keeps
-   *  the full label as its accessible name. */
-  fitStrip?: boolean;
   /** `header`: shown on the document header, with an approval-state chip.
    * `list` (default): shown in a compact list row. */
   variant?: "header" | "list";
@@ -418,8 +414,10 @@ export interface ApprovalChipProps {
   /** `compact` draws the chip and its two actions at the size of the new issue page header's
    *  other pills and controls (the prototype's `.pill` and `.hbtn`): 12 px type, and 24 px tall at
    *  every width for the chip and for each action, since each is a target and a 24 px target
-   *  holds at every width. `default` is every other host's. */
-  size?: "compact" | "default";
+   *  holds at every width. `default` is the standard size. In the phone Inbox's `strip` size,
+   *  the version stays whole. Other words end in an ellipsis or move to a clipped line.
+   *  The button keeps the full label as its accessible name. */
+  size?: "compact" | "default" | "strip";
   /** Called beside the chip's own refreshes once the server has recorded the reader's review, so
    *  a host that selected the approval request learns it was reviewed here. */
   onReviewed?(): void;
@@ -447,7 +445,6 @@ export function ApprovalChip({
   actionsDocument,
   approve = true,
   artifact,
-  fitStrip = false,
   keepActionsTogether = false,
   layout = "inline",
   onReviewed,
@@ -574,13 +571,14 @@ export function ApprovalChip({
         };
   const labelParts = approvalLabelParts(approval, page?.CONTROL_LABELS.approval_latest);
   const label = formatVersionedLabel(labelParts);
+  const strip = size === "strip";
 
   return (
     <div
       className={
         layout === "contents"
           ? "contents"
-          : `inline-flex ${fitStrip ? "" : "flex-wrap "}items-center gap-2`
+          : `inline-flex ${strip ? "" : "flex-wrap "}items-center gap-2`
       }
       ref={chipRef}
     >
@@ -591,7 +589,7 @@ export function ApprovalChip({
         // so a key's three characters ("INF…", 41.5 px) and a padded two-digit version, whose
         // separator wraps away with the words (`StripVersionedText`), fit side by side; a wider
         // key gives way below three characters (`PhoneReadingView`'s `ReadingViewTitle`).
-        className={approvalPillClassName(approval.state, fitStrip ? "strip" : size, page !== null)}
+        className={approvalPillClassName(approval.state, size, page !== null)}
         // Inside `NoTooltips`, the document whose approval this is, which an approval request's
         // own address puts the focus on.
         data-approval-artifact={page === null ? undefined : artifact.id}
@@ -602,13 +600,13 @@ export function ApprovalChip({
         title={
           tooltips && approval.state === "stale"
             ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
-            : fitStrip
+            : strip
               ? label
               : undefined
         }
         type="button"
       >
-        {fitStrip ? <StripVersionedText {...labelParts} /> : label}
+        {strip ? <StripVersionedText {...labelParts} /> : label}
       </button>
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>

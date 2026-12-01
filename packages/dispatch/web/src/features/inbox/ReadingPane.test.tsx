@@ -1112,6 +1112,7 @@ test("an Inbox approval refreshes the project document list and reference card",
       client.setQueryData(referenceCard, spec);
     },
   });
+  const invalidateQueries = spyOn(client, "invalidateQueries");
 
   try {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
@@ -1120,9 +1121,24 @@ test("an Inbox approval refreshes the project document list and reference card",
       projectList: client.getQueryState(projectList)?.isInvalidated,
       referenceCard: client.getQueryState(referenceCard)?.isInvalidated,
     }).toEqual({ projectList: true, referenceCard: true });
+    const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
+    const expected = [
+      ["inbox"],
+      ["projects"],
+      projectList,
+      referenceCard,
+      ["artifact-ref", verification.ref_key],
+      ["artifact", spec.id],
+      ["artifact", verification.id],
+      ["artifact-reviews", spec.id],
+      ["artifact-reviews", verification.id],
+    ];
+    expect(keys).toHaveLength(expected.length);
+    expect(keys).toEqual(expect.arrayContaining(expected));
   } finally {
     view.unmount();
     answerAsk.mockRestore();
+    invalidateQueries.mockRestore();
   }
 });
 

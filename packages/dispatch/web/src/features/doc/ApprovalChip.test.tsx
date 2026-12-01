@@ -49,7 +49,7 @@ function renderChip(
   {
     page = false,
     ...options
-  }: Pick<ApprovalChipProps, "fitStrip" | "onReviewed" | "size"> & {
+  }: Pick<ApprovalChipProps, "onReviewed" | "size"> & {
     page?: boolean;
   } = {}
 ) {
@@ -164,7 +164,7 @@ test("the phone strip chip keeps its full label as its title and accessible name
     [{ latest_version: 3, state: "awaiting" }, "Awaiting approval"],
     [{ latest_version: 12, state: "approved", version: 12 }, "Approved v12"],
   ] as const) {
-    const view = renderChip(artifact(approval), "list", { fitStrip: true, size: "compact" });
+    const view = renderChip(artifact(approval), "list", { size: "strip" });
     try {
       const chip = screen.getByRole("button", { name: label });
       expect(chip).toHaveAttribute("title", label);
@@ -177,8 +177,7 @@ test("the phone strip chip keeps its full label as its title and accessible name
 
 test("the phone strip chip of a stale approval still names the latest version in its title", () => {
   const view = renderChip(artifact({ latest_version: 4, state: "stale", version: 3 }), "list", {
-    fitStrip: true,
-    size: "compact",
+    size: "strip",
   });
   try {
     const chip = screen.getByRole("button", { name: "Approved v3 · changed since" });

@@ -2,7 +2,6 @@ import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack
 import type { ReactNode } from "react";
 
 import { ApiError, api, isSpecFormRefusal } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import {
@@ -34,7 +33,7 @@ import { reviewReadKeys } from "../doc/review-reads";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { answerAskInput } from "./answer-ask";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
-import { askArtifactId, invalidateOwnerReads } from "./owner-reads";
+import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
@@ -164,33 +163,23 @@ function approvalFailureMessage(error: Error): string {
   return APPROVAL_REQUEST_WORDS.failed;
 }
 
-/** Refresh the reads that the request's stored reviews make stale, each once: the ask's owner's
- *  (`invalidateOwnerReads`, which also reads the Inbox again) and each document's
- *  (`reviewReadKeys`). A document whose read the client does not hold takes its owner from the
- *  request's lead document, `lead`, which shares it. */
+/** Refresh the ask owner's reads and each reviewed document's reads once per key.
+ *  Use the lead document's owner for any document that is not cached. */
 function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: Artifact): void {
-  invalidateOwnerReads(queryClient, ask);
-  const seen = new Set([hashKey(inboxQuery().queryKey)]);
-  if (ask.issue_key === null) {
-    seen.add(hashKey(["artifact", askArtifactId(ask)]));
-  } else {
-    seen.add(hashKey(["issue", ask.issue_key]));
-    seen.add(hashKey(["asks", ask.issue_key]));
+  const keys = ownerReadKeys(ask);
+  for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
+    const document =
+      queryClient.getQueryData<Artifact>(["artifact", id]) ??
+      (id === lead.id ? lead : { id, issue_key: lead.issue_key, project: lead.project });
+    keys.push(...reviewReadKeys(document));
   }
 
-  for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
-    const document = queryClient.getQueryData<Artifact>(["artifact", id]) ?? {
-      id,
-      issue_key: lead.issue_key,
-      project: lead.project,
-      slug: id === lead.id ? lead.slug : undefined,
-    };
-    for (const queryKey of reviewReadKeys(document)) {
-      const key = hashKey(queryKey);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      void queryClient.invalidateQueries({ queryKey });
-    }
+  const seen = new Set<string>();
+  for (const queryKey of keys) {
+    const key = hashKey(queryKey);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    void queryClient.invalidateQueries({ queryKey });
   }
 }
 
