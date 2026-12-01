@@ -132,7 +132,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 		if rankWatch == nil {
 			return decodedMessage{LegacyName: legacy}, nil
 		}
-		return decodeWatchedForeignIssue(key, legacy, data, rankWatch), nil
+		return decodeWatchedForeignIssue(key, project, legacy, data, rankWatch), nil
 	}
 	var envelope envoyEnvelope
 	if err := json.Unmarshal(data, &envelope); err != nil {
@@ -179,8 +179,24 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 	if err != nil {
 		return decodedMessage{}, err
 	}
-	return decodedMessage{Source: envelope.Source, EventID: envelope.factID(), Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
+	eventID := envelope.factID()
+	if _, rank := fact.(ProjectUpdated); rank {
+		eventID = rankEventID(project, eventID)
+	}
+	return decodedMessage{Source: envelope.Source, EventID: eventID, Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
 		ForeignHead: foreign}, nil
+}
+
+// rankEventID is the processed-event id of a rank input that more than one project's daemon
+// applies: a project's `project.updated`, which its own daemon and each daemon whose decision read
+// its setting hear, and another project's issue event a rank watch takes (ForeignIssue). The
+// processed events of every daemon of one database share one table keyed by source and event id
+// (record.Store.MarkProcessed), so the id names the daemon's own project: without it the first
+// daemon to apply the event would make it a duplicate for the others, and their decisions would
+// stand on an input that moved. An issue event of the daemon's own project keeps Dispatch's id,
+// since one daemon alone applies it.
+func rankEventID(project, eventID string) string {
+	return "rank:" + project + ":" + eventID
 }
 
 func (e envoyEnvelope) valid() error {
@@ -355,8 +371,9 @@ func decodeProjectUpdate(subject, payload string) (Fact, error) {
 // blockers, where watch takes the key or one of its blockers, and no fact otherwise. Another
 // project's message is never a give-up of this daemon's, so a message that does not decode, or
 // whose event names no issue row, is no fact too; an event type other than an issue's own
-// changes no rank.
-func decodeWatchedForeignIssue(key string, legacy bool, data []byte, watch func(string, []string) bool) decodedMessage {
+// changes no rank. daemon is the daemon's own project, which the fact's processed-event id names
+// (rankEventID).
+func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, watch func(string, []string) bool) decodedMessage {
 	none := decodedMessage{LegacyName: legacy}
 	var envelope envoyEnvelope
 	if json.Unmarshal(data, &envelope) != nil || envelope.valid() != nil || envelope.Source != "dispatch" {
@@ -377,7 +394,7 @@ func decodeWatchedForeignIssue(key string, legacy bool, data []byte, watch func(
 	}
 	project, _, _ := strings.Cut(key, "-")
 	fact := ForeignIssue{Key: key, Project: project, Seq: event.Seq, Status: event.Payload.Status, Blockers: event.Payload.Blockers}
-	return decodedMessage{Source: envelope.Source, EventID: envelope.factID(), Fact: fact, LegacyName: legacy}
+	return decodedMessage{Source: envelope.Source, EventID: rankEventID(daemon, envelope.factID()), Fact: fact, LegacyName: legacy}
 }
 
 type dispatchEvent struct {

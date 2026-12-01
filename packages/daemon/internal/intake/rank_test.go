@@ -32,8 +32,8 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 			if (err != nil) != tc.poison || !reflect.DeepEqual(got.Fact, tc.want) {
 				t.Fatalf("decodeMessage = %v, %v, want %v, undecodable %t", got.Fact, err, tc.want, tc.poison)
 			}
-			if tc.want != nil && (got.EventID != "dispatch-206" || got.Source != "dispatch") {
-				t.Errorf("decoded event = %s/%s, want dispatch/dispatch-206", got.Source, got.EventID)
+			if tc.want != nil && (got.EventID != "rank:CAPTURE:dispatch-206" || got.Source != "dispatch") {
+				t.Errorf("decoded event = %s/%s, want dispatch/rank:CAPTURE:dispatch-206", got.Source, got.EventID)
 			}
 		})
 	}
@@ -55,7 +55,7 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 		var want Fact
 		eventID := ""
 		if watched {
-			want, eventID = ForeignIssue{Key: "OTHER-7", Project: "OTHER", Seq: 31, Status: "todo", Blockers: []string{"CAPTURE-3"}}, "dispatch-301"
+			want, eventID = ForeignIssue{Key: "OTHER-7", Project: "OTHER", Seq: 31, Status: "todo", Blockers: []string{"CAPTURE-3"}}, "rank:CAPTURE:dispatch-301"
 		}
 		if err != nil || calls != 1 || got.EventID != eventID || !reflect.DeepEqual(got.Fact, want) {
 			t.Errorf("watched %t: decoded %+v, calls %d, error %v; want %v and one call", watched, got, calls, err, want)
@@ -66,6 +66,35 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	for _, watch := range []func(string, []string) bool{nil, func(string, []string) bool { return true }} {
 		if got, err := decodeMessage(subject, "CAPTURE", nil, []byte("not an envelope"), watch); err != nil || got.Fact != nil {
 			t.Errorf("watch %t: decoded %+v, %v, want no fact and no error", watch != nil, got, err)
+		}
+	}
+}
+
+// A project's update and another project's watched issue event are applied by every daemon that
+// hears them, and the processed events of the daemons of one database share one table, so each
+// daemon's fact is recorded under an id of its own: the first daemon to apply the event does not
+// make it a duplicate for the next. Control: with Dispatch's own id kept, the second decode below
+// names the same id as the first.
+func TestARankInputIsProcessedOncePerDaemon(t *testing.T) {
+	update := envelopeJSON(t, "dispatch-406", "dispatch", `{"id":406,"project":"SHARED","seq":9,"type":"project.updated","payload":{"key":"SHARED"}}`)
+	issue := envelopeJSON(t, "dispatch-407", "dispatch",
+		`{"id":407,"issue_key":"SHARED-2","project":"SHARED","seq":12,"type":"issue.updated","payload":{"key":"SHARED-2","status":"todo","blocked_by":[]}}`)
+	watch := func(string, []string) bool { return true }
+	ids := map[string]string{}
+	for _, daemon := range []string{"ALPHA", "BETA"} {
+		heard, err := decodeMessage("notifications.dispatch.project.SHARED.project.updated", daemon, nil, update, watch)
+		if err != nil || heard.Fact == nil {
+			t.Fatalf("%s decoded the project update to %+v, %v; want a fact", daemon, heard, err)
+		}
+		foreign, err := decodeMessage("notifications.dispatch.issue.SHARED.SHARED-2.issue.updated", daemon, nil, issue, watch)
+		if err != nil || foreign.Fact == nil {
+			t.Fatalf("%s decoded the issue event to %+v, %v; want a fact", daemon, foreign, err)
+		}
+		for _, id := range []string{heard.EventID, foreign.EventID} {
+			if other, seen := ids[id]; seen {
+				t.Errorf("%s and %s record a rank input under one processed-event id %q", other, daemon, id)
+			}
+			ids[id] = daemon
 		}
 	}
 }
