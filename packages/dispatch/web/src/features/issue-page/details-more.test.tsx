@@ -46,12 +46,13 @@ import type {
   IssueDetails,
   LegionIssueResponse,
   Marks,
+  MarkV2,
   MessageDelivery,
   MessageThreadV2,
   StepRecord,
   Subscriber,
 } from "../../api/types";
-import { marksOf } from "../agents/marks-fixture";
+import { markOf, marksOf } from "../agents/marks-fixture";
 import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -340,6 +341,12 @@ function readTo(seq: number): Marks {
   return marksOf("issue", {
     [KEY]: { last_read_seq: seq, pinned: false, pinned_items: [], seq: 0 },
   });
+}
+
+/** The reader's mark of the issue, read through `seq`, with nothing pinned: what a pin reads
+ *  before it writes (`getIssueMark`). */
+function markReadTo(seq: number): MarkV2 {
+  return markOf("issue", KEY, { last_read_seq: seq, pinned: false, pinned_items: [], seq: 0 });
 }
 
 /** An agent subscribed to the issue's own topic, so Unsubscribe can take it off. */
@@ -1321,7 +1328,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
   });
   let comments = [suggested];
   const listComments = spyOn(api, "listComments").mockImplementation(async () => comments);
-  const getMyState = spyOn(api, "getMyState").mockResolvedValue(readTo(0));
+  const getIssueMark = spyOn(api, "getIssueMark").mockResolvedValue(markReadTo(0));
   const putIssueState = spyOn(api, "putIssueState").mockImplementation(async (_key, input) => ({
     id: KEY,
     kind: "issue",
@@ -1424,7 +1431,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
   } finally {
     view.unmount();
     listComments.mockRestore();
-    getMyState.mockRestore();
+    getIssueMark.mockRestore();
     putIssueState.mockRestore();
     resolveComment.mockRestore();
     acceptComment.mockRestore();
@@ -4058,7 +4065,7 @@ async function readerLeftAPlace(place: EarlierPlace) {
     getIssueCoverage,
     names,
     // A pin reads the reader's state of the issue, and writes it with the line pinned.
-    spyOn(api, "getMyState").mockResolvedValue(READ_THROUGH_TWO),
+    spyOn(api, "getIssueMark").mockResolvedValue(markReadTo(2)),
     spyOn(api, "putIssueState").mockResolvedValue({
       id: KEY,
       kind: "issue",
