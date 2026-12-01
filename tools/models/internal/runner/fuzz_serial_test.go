@@ -26,6 +26,9 @@ func TestFuzzConcurrencyMatchesReference(t *testing.T) {
 	active, maximum := 0, 0
 	both := make(chan struct{})
 	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if work := c.Env["GOWORK"]; work != filepath.Join(filepath.Dir(c.Dir), "go.work") || !manifest.RegularFile(work) {
+			t.Errorf("fuzz tree workspace %q is not the tree's own go.work", work)
+		}
 		switch c.Args[1] {
 		case "list":
 			return checker.Output{Text: goPackage + "\n"}

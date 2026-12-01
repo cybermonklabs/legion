@@ -178,10 +178,9 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	mod := filepath.Join(tree, test.Module)
 	pkg, tags := selection.GoPackage(test.Package), selection.GoTags(test.Tags)
 	env := maps.Clone(s.env)
-	env["GOWORK"] = "off"
-	if manifest.RegularFile(filepath.Join(tree, "go.work")) {
-		env["GOWORK"] = filepath.Join(tree, "go.work")
-	}
+	// Every tree a Go check runs in carries its own workspace, written by
+	// tree() for each check and each fault.
+	env["GOWORK"] = filepath.Join(tree, "go.work")
 	env["MODELS_DEPTH"] = s.options.Depth
 	env["LEGION_TEST_MODEL_TRACE_CACHE"] = filepath.Join(s.work, "traces")
 	inputs := s.inputs(m, "go-test-data")

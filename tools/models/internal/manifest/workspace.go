@@ -470,7 +470,9 @@ func (w GoWorkspace) moveCopiedThrough(tree, name string) error {
 	})
 }
 
-// Write places a workspace at tree, referring only to that tree's module copies.
+// Write places a workspace at tree, naming each module directory under base:
+// the tree's own copies for a scratch tree, the source modules for a caller
+// that reads the repository in place, such as the Go package listing.
 func (w GoWorkspace) Write(tree, base string) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "go %s\n\nuse (\n", w.Go)

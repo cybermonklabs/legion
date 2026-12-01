@@ -33,8 +33,8 @@ func TestGoSettingsReachBaselineAndFault(t *testing.T) {
 		if c.Env["MODELS_DEPTH"] != "deep" || c.Env["LEGION_TEST_MODEL_TRACE_CACHE"] != filepath.Join(s.work, "traces") {
 			t.Errorf("Go environment: depth=%q cache=%q", c.Env["MODELS_DEPTH"], c.Env["LEGION_TEST_MODEL_TRACE_CACHE"])
 		}
-		if c.Env["GOWORK"] != filepath.Join(filepath.Dir(c.Dir), "go.work") {
-			t.Errorf("wrong tree workspace: %s", c.Env["GOWORK"])
+		if work := c.Env["GOWORK"]; work != filepath.Join(filepath.Dir(c.Dir), "go.work") || !manifest.RegularFile(work) {
+			t.Errorf("tree workspace %q is not the tree's own go.work", work)
 		}
 		if c.Args[1] == "list" {
 			works = append(works, c.Env["GOWORK"])

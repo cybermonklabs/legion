@@ -475,8 +475,9 @@ func (v validator) goTests(m object, kind string) (set, int, error) {
 			return nil, 0, v.error(field+".postgres", "expected true")
 		}
 		if test.has("parallel") {
-			value, err := strconv.Atoi(number(test, "parallel").String())
-			if !positive(test.get("parallel")) || err != nil || value <= 0 {
+			// positive() accepts [1-9][0-9]* alone, so only a value too large
+			// for an int is left to refuse here.
+			if _, err := strconv.Atoi(number(test, "parallel").String()); !positive(test.get("parallel")) || err != nil {
 				return nil, 0, v.error(field+".parallel", "expected a positive integer")
 			}
 		}
