@@ -13,6 +13,7 @@ import {
   resolveComment,
 } from "./api";
 import { expectUncovered } from "./layout";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -140,7 +141,7 @@ async function pageNetwork(
   page: Page
 ): Promise<{ offline: () => Promise<void>; online: () => Promise<void> }> {
   let away = false;
-  await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+  await page.routeWebSocket(isLiveSocketUrl, async (route) => {
     if (away) {
       await route.close({ code: 1006, reason: "the network is down" });
       return;
@@ -871,7 +872,7 @@ test("on a phone, Jump to latest covers none of the docked composer while the st
     // The socket alone is down, as a server's restart or a proxy leaves it: the page loads over
     // HTTP and the corner shows its pill from the page's first attempt, before the Conversation
     // has drawn the composer the corner then rides above.
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       await route.close({ code: 1006, reason: "the network is down" });
     });
     await page.goto(`/issues/${issue.key}/conversation`);
@@ -961,7 +962,7 @@ test("on a phone, the stuck live-updates pill covers none of the docked composer
     await page.setViewportSize(narrow);
     // Every opening of the live socket fails, as behind a proxy that drops the upgrade.
     let opens = 0;
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       opens += 1;
       await route.close({ code: 1006, reason: "the opening handshake failed" });
     });

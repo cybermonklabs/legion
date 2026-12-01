@@ -220,6 +220,9 @@ GET /api/v1/projects/{key}/related
 POST /api/v1/projects/{key}/related
 GET /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
 POST /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
+GET /api/v1/projects/{key}/spec-sources # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
+DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
+PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
 GET /api/v1/reference-targets # #4178, the reads the new issue page needs
 GET /api/v1/references
 GET /api/v1/references/questions

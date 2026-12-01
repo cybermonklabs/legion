@@ -17,3 +17,6 @@ GET /api/v1/issues/{key}/handoffs/bodies # #5759, the new issue page shows an is
 GET /api/v1/landing # #6299, a cold Dispatch page is drawn from one landing read (post-freeze, awaiting /api/v2)
 GET /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
 POST /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
+GET /api/v1/projects/{key}/spec-sources # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
+DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
+PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
