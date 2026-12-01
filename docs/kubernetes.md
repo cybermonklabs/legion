@@ -1957,6 +1957,15 @@ Then the report ends with a line `unknown` and one of four codes, the error goes
 
 - `empty`: the selection holds no issue.
 
+With `--read-candidates` the command does more than count the record: after it prints the counts, it reads the merge candidates of each `PARTIAL` and `NONE` issue over Dispatch and GitHub, and applies nothing.
+It writes neither the record nor an outbox row, and its reads take the database's one merge read slot, so they stand one at a time with every other reader of it.
+It reads each issue's links and results from Dispatch and each candidate pull request from GitHub, through the file's `dispatch_url`, `dispatch_token_file` and `github_apps`.
+`--progress` names the private file (`0600`) the reads save their progress in and resume from, and is required with `--read-candidates`.
+`--max-gets` bounds how many GETs one run sends, at most one pass's eight, which is also the default; a run that stops short resumes from the progress file at its next run.
+`--github-api` is GitHub's REST root the reads ask, `https://api.github.com` by default.
+The candidate reads print, for `PARTIAL`, `NONE` and their total, the `candidates`, those `answering`, those completed and `unread`, and those `unfinished` (`unfinished_active` where their automatic retries go on, `unfinished_wait` where they stopped), and a `read_cost` line of the `gets`, `retries`, `uncertain` attempts, `passes` and their `passes_lower_bound`, and `token_requests`.
+A run that could not read prints each candidate count `UNKNOWN` and exits 1.
+
 ### Daemon migration identifiers and release order
 
 A migration's version is the leading digits of its file name (`internal/store/migrations`).
