@@ -822,7 +822,9 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
     ).toEqual([]);
     expect(
       beyondShell(reads.requests, shellRoutesOf(shell), shellPolls)
-        .filter((sent) => !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard")))
+        .filter(
+          (sent) => !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard"), "stored")
+        )
         .map((sent) => `${sent.method} ${sent.path}`),
       "the press on Dashboard sent reads R8 does not name"
     ).toEqual([]);

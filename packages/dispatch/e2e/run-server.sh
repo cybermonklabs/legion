@@ -415,13 +415,41 @@ else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
 
+# Per-process DISPATCH_TEST_* settings handed to Dispatch B alone by e2e/harness-listeners.ts from
+# DISPATCH_E2E_B_ENV, read before the sweep below and passed after the sweep under
+# DISPATCH_TEST_HOOKS=1 only. Any setting outside DISPATCH_TEST_* (or DISPATCH_TEST_HOOKS itself)
+# is refused.
+server_test_env=()
+if [ -n "${DISPATCH_E2E_SERVER_TEST_ENV:-}" ]; then
+  while IFS= read -r entry; do
+    [ -z "$entry" ] && continue
+    case "$entry" in
+      DISPATCH_TEST_HOOKS=*)
+        echo "run-server.sh: DISPATCH_E2E_SERVER_TEST_ENV may not override DISPATCH_TEST_HOOKS: $entry" >&2
+        exit 1
+        ;;
+      DISPATCH_TEST_*=*)
+        entry_name="${entry%%=*}"
+        if ! [[ "$entry_name" =~ ^DISPATCH_TEST_[A-Z0-9_]+$ ]]; then
+          echo "run-server.sh: invalid DISPATCH_TEST_* name in DISPATCH_E2E_SERVER_TEST_ENV: $entry" >&2
+          exit 1
+        fi
+        server_test_env+=("$entry")
+        ;;
+      *)
+        echo "run-server.sh: DISPATCH_E2E_SERVER_TEST_ENV accepts only DISPATCH_TEST_* settings, got: $entry" >&2
+        exit 1
+        ;;
+    esac
+  done <<< "$DISPATCH_E2E_SERVER_TEST_ENV"
+fi
+
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
     DISPATCH_* | ENVOY_* | NATS_*) unset "$name" ;;
   esac
 done
-
 # Architecture-source access checks run against the fake GitHub listener with
 # throwaway App credentials: a fresh RSA key per run (nothing secret to
 # commit) beside a fake client id. Identity is the production cookie: the server
@@ -488,6 +516,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \
+  "${server_test_env[@]}" \
   DISPATCH_WEB_DIST="$web_dist" \
   ENVOY_URL="http://127.0.0.1:$fake_envoy_port" \
   ENVOY_ACCOUNT_TOKEN_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fake-listener-account-token" \

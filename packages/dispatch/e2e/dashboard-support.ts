@@ -119,13 +119,19 @@ export async function drawEveryItem(waiting: Locator, seed: DashboardSeed): Prom
   await expect(itemsOf(waiting)).toHaveCount(seed.items.length);
 }
 
-/** Whether a read of Dashboard's first load is one R8 names on this main, for `seed`: the issue,
- *  its open asks, its handoffs, its Legion state, the reader's unread replies of the issue with
- *  no `limit`, the own route of each thread drawn, the decisions and the Changes' comments of
- *  the decisions document, the results and the coverage, the batched reference targets, and a
- *  picture's version with the summary. Where dispatch://INFRA-1253 is on main, its tree read. R8
- *  names one set of reads for both pages. */
-export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boolean {
+/** Whether a read of Dashboard's first load is one R8 names on this main, for `seed`: the issue
+ *  (carrying exactly the mounting page's `referenced_by_count` form: `stored_or_live` on today's
+ *  page, `stored` on the new page), its open asks, its handoffs, its Legion state, the reader's
+ *  unread replies of the issue with no `limit`, the own route of each thread drawn, the decisions
+ *  and the Changes' comments of the decisions document, the results and the coverage, the batched
+ *  reference targets, and a picture's version with the summary. Where dispatch://INFRA-1253 is on
+ *  main, its tree read. */
+export function namedByR8(
+  seed: DashboardSeed,
+  method: string,
+  sent: URL,
+  countForm: "stored" | "stored_or_live"
+): boolean {
   if (method !== "GET") return false;
   const issue = `/api/v1/issues/${seed.key}`;
   const query = [...sent.searchParams]
@@ -135,6 +141,7 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
   const threads = seed.items.filter((item) => item.kind === "thread").map((item) => item.id);
   switch (sent.pathname) {
     case issue:
+      return query === `referenced_by_count=${countForm}`;
     case `${issue}/handoffs`:
     case `${issue}/legion`:
     case `${issue}/decisions`:
