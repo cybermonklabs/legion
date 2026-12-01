@@ -2,7 +2,11 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { NO_ROUTE_RETRY_DELAYS_MS, NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
+import {
+  DISPATCH_AS_OF_HEADER,
+  NO_ROUTE_RETRY_DELAYS_MS,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+} from "@legion/contracts";
 
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
@@ -262,19 +266,21 @@ async function pinApiTo(context: BrowserContext, target: DispatchProcess): Promi
   await context.addCookies([{ name: apiPinCookie, url: baseUrl, value: target }]);
 }
 
-/** What Dispatch B answers a read of alice's, status and code, before the page of the row asks:
- *  the row branches on it, so it keeps passing once B is a release that has what this change
- *  adds. A read written nothing. */
-async function answerOfB(path: string): Promise<{ code: string | undefined; status: number }> {
+/** What Dispatch B answers a read of alice's, status, code and, for a `400 QUERY_KEY_UNKNOWN`, the
+ *  query key it refuses, before the page of the row asks: the row branches on it, so it keeps
+ *  passing once B is a release that has what this change adds. A read written nothing. */
+async function answerOfB(
+  path: string
+): Promise<{ code: string | undefined; key: string | undefined; status: number }> {
   const response = await fetch(new URL(path, baseUrl), {
     headers: { ...(await userHeaders("alice", "b")), ...pinnedTo("b") },
   });
   const body: unknown = await response.json().catch(() => undefined);
-  const code =
-    typeof body === "object" && body !== null && "code" in body && typeof body.code === "string"
-      ? body.code
-      : undefined;
-  return { code, status: response.status };
+  const member = (name: "code" | "key") => {
+    const value = typeof body === "object" && body !== null ? Reflect.get(body, name) : undefined;
+    return typeof value === "string" ? value : undefined;
+  };
+  return { code: member("code"), key: member("key"), status: response.status };
 }
 
 /** What the seed of the first-rollout direction wrote, and what the page must leave as it is, read
@@ -590,12 +596,14 @@ for (const pageProcess of dispatchProcesses) {
 
 // The rollout window (dispatch://INFRA-4771 spec, Design). While the release that ships this
 // change rolls out, a page of this build can reach a server of the release before it, which
-// serves no member, query key or route that R2 to R5 add. The first run's B is that release, and
-// the three rows below show this build's page on its server: Details' history, a Dispatch
-// sign-in's approval and Threads. Each branches on B's first answer, so it keeps passing once the
-// release before this one carries this change: where B serves the key, the member or the route,
-// the row holds the plain path, and the page works on B's server with no error. The first-rollout
-// run's B serves no `/api/v2` at all, which that run's own row above holds.
+// serves no member, query key or route that R2 to R5 add, names no instant on a list answer (R6)
+// and refuses `as_of` and `after` (R7). The first run's B is that release, and the four rows
+// below show this build's page on its server: Details' history, a Dispatch sign-in's approval,
+// Threads, and a list of more than one page. Each branches on B's first answer, so it keeps
+// passing once the release before this one carries this change: where B serves the key, the
+// member, the route or the instant, the row holds the plain path, and the page works on B's server
+// with no error. The first-rollout run's B serves no `/api/v2` at all, which that run's own row
+// above holds.
 const rolloutRowsSkip =
   "the first-rollout run's B serves no /api/v2: its own row holds this build's page there";
 
@@ -621,6 +629,7 @@ test("the issue history of this build's page on the server of the previous build
   if (refuses) {
     expect(read, "B's answer to the history's read").toEqual({
       code: "QUERY_KEY_UNKNOWN",
+      key: "exclude_types",
       status: 400,
     });
   } else {
@@ -793,6 +802,111 @@ test("the threads of this build's page on the server of the previous build show 
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText(comment);
     await expect(notOffered).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// A list of more than one page, read whole by this build's page while a load balancer alternates
+// the two builds' servers: the first page of the issue's comments goes to A, which names the
+// instant of its read, and each later page to B, the release before this change, which declares
+// no `as_of`. B answers a later page at that instant `400 QUERY_KEY_UNKNOWN` naming `as_of`, and
+// the page's read takes the whole list again at the present, where B answers a later page by
+// offset. The row branches on B's own answer, so it keeps passing once the release before this
+// change serves the instant: B then answers the later page at it, and the read goes on at it.
+// Either way the page holds each comment once, and as many as the issue has.
+test("this build's page reads a list of more than one page across the servers of both builds and holds each row once", async ({
+  browser,
+}) => {
+  test.skip(firstRolloutCommit !== undefined, rolloutRowsSkip);
+  test.setTimeout(240_000);
+  const on = { process: "a" } as const;
+  await createProject({ key: "XB", name: "Cross build" }, on);
+  const issue = await createIssue(
+    { project: "XB", spec: "# Cross build\n\nWritten before the read.\n", title: "Pages on B" },
+    on
+  );
+  // More comments than one page of the route holds, which the first answer below says.
+  const bodies = Array.from(
+    { length: 55 },
+    (_, n) => `Comment ${String(n + 1).padStart(3, "0")} of a conversation of two pages.`
+  );
+  for (const body of bodies) {
+    await createComment(issue.key, { body }, on);
+  }
+
+  // The first page as A answers it: the instant it names, which the page's later pages send to B.
+  const route = `/api/v2/issues/${issue.key}/comments`;
+  const firstPage = await fetch(new URL(route, baseUrl), {
+    headers: { ...(await userHeaders("alice", "a")), ...pinnedTo("a") },
+  });
+  const instant = firstPage.headers.get(DISPATCH_AS_OF_HEADER);
+  expect(instant, "the instant A names for the first page").not.toBeNull();
+  const { limit, total } = (await firstPage.json()) as { limit: number; total: number };
+  expect(total, "the comments the issue holds").toBe(bodies.length);
+  expect(total, "a list of more than one page").toBeGreaterThan(limit);
+
+  const later = await answerOfB(
+    `${route}?${new URLSearchParams({ as_of: instant ?? "", offset: String(limit) })}`
+  );
+  const refuses = later.status === 400;
+  if (refuses) {
+    expect(later, "B's answer to a later page at the instant").toEqual({
+      code: "QUERY_KEY_UNKNOWN",
+      key: "as_of",
+      status: 400,
+    });
+  } else {
+    expect(later.status, "B's answer to a later page at the instant").toBe(200);
+  }
+
+  const context = await splitContext(browser, "a", "a");
+  try {
+    // A load balancer that sends the first page to A and each later page to B. The header wins
+    // over the context's pin (e2e/round-robin-proxy.ts).
+    await context.route(
+      (url) => url.pathname === route,
+      async (handled) => {
+        const request = handled.request();
+        const toB = request.method() === "GET" && new URL(request.url()).searchParams.has("offset");
+        await handled.continue({ headers: { ...request.headers(), ...pinnedTo(toB ? "b" : "a") } });
+      }
+    );
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const turns = page.getByRole("list", { name: "Conversation turns" });
+    await expect(turns.locator(":scope > li")).toHaveCount(total, { timeout: 60_000 });
+    for (const body of bodies) {
+      await expect(turns.getByText(body), `the comment ${body}`).toHaveCount(1);
+    }
+
+    // The read crossed the builds: its first pages went to A and its later pages to B, and a later
+    // page sent the instant to B, where B refused it or answered it.
+    const sent = (
+      (await (await fetch(new URL("/_proxy/requests", baseUrl))).json()) as ProxiedRequest[]
+    )
+      .filter(
+        (request) => request.method === "GET" && new URL(request.path, baseUrl).pathname === route
+      )
+      .map((request) => ({
+        params: new URL(request.path, baseUrl).searchParams,
+        upstream: request.upstream,
+      }));
+    const laterPages = sent.filter(({ params }) => params.has("offset"));
+    expect(laterPages.length, "the page asked for a later page").toBeGreaterThan(0);
+    expect(laterPages.filter(({ upstream }) => upstream !== "b")).toEqual([]);
+    expect(sent.filter(({ params }) => !params.has("offset") && params.has("as_of"))).toEqual([]);
+    expect(
+      laterPages.some(({ params }) => params.has("as_of")),
+      "a later page sent the instant to B"
+    ).toBe(true);
+    if (refuses) {
+      // B refused the instant, so the read began again at the present.
+      expect(
+        laterPages.some(({ params }) => !params.has("as_of")),
+        "a later page read at the present"
+      ).toBe(true);
+    }
   } finally {
     await context.close();
   }

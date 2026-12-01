@@ -91,7 +91,7 @@ import {
   type PageAt,
   type PageRead,
   readWhole,
-  refusesAsOf,
+  refusedPage,
   type WholeListHow,
   type WholePage,
 } from "../../web/src/api/whole-list";
@@ -254,14 +254,17 @@ function pageReader(path: string, query: Record<string, string>) {
       // A body that is not JSON is reported as its text.
     }
     if (!response.ok) {
-      const code =
-        typeof body === "object" && body !== null ? Reflect.get(body, "code") : undefined;
-      if (
-        at.as_of !== undefined &&
-        refusesAsOf(response.status, typeof code === "string" ? code : undefined)
-      ) {
-        return { refusedAtACut: true };
-      }
+      const named = (member: "code" | "key") => {
+        const value =
+          typeof body === "object" && body !== null ? Reflect.get(body, member) : undefined;
+        return typeof value === "string" ? value : undefined;
+      };
+      const refused = refusedPage(at, {
+        code: named("code"),
+        key: named("key"),
+        status: response.status,
+      });
+      if (refused !== undefined) return refused;
       throw new Refused({ status: response.status, body });
     }
     return {

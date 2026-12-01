@@ -74,17 +74,59 @@ export interface PageAt {
 
 /** What a read of one page answered: the page, the instant its answer names in `Dispatch-As-Of`
  *  (`null` where it names none) and the members it names in `Dispatch-As-Of-Absent`; or that the
- *  route refused the page's `as_of` (`400 AS_OF_NOT_SERVED` or `400 INVALID_AS_OF`), which a
- *  reader says with `refusesAsOf`. */
+ *  route refused a query key the read sent (`PageRefused`), which a reader says with
+ *  `refusedPage`. */
 export type PageRead<Page> =
   | { readonly asOf: string | null; readonly absent: readonly string[]; readonly page: Page }
-  | { readonly refusedAtACut: true };
+  | PageRefused;
 
-/** Whether an answer of `status` and error `code` is a route refusing the `as_of` of a request:
- *  the cut cannot be read (`INVALID_AS_OF`), or the route cannot answer that query at a cut
- *  (`AS_OF_NOT_SERVED`). */
-export function refusesAsOf(status: number, code: string | undefined): boolean {
-  return status === 400 && (code === DISPATCH_AS_OF_NOT_SERVED || code === DISPATCH_INVALID_AS_OF);
+/** A page refused for the query key the read sent beyond the route's own: its `as_of`, which the
+ *  route cannot answer (`as_of`), or its `after`, which the route does not take (`after`). */
+export interface PageRefused {
+  readonly refused: "as_of" | "after";
+}
+
+/** What a refused page's answer says: its status, the `code` of its body and, where the body
+ *  names one (`QUERY_KEY_UNKNOWN`), the query `key` it refuses. */
+export interface PageRefusal {
+  readonly code: string | undefined;
+  readonly key: string | undefined;
+  readonly status: number;
+}
+
+/** The code of the `400` that refuses a query key the route does not declare. A release before this
+ *  change declares neither `as_of` nor `after` on the list routes a whole-list read sends them to,
+ *  so one of its pods answers each of them with it. The body names the refused key in `key`
+ *  (`queryKeyUnknownBody`, `packages/envoy/internal/dispatch/api/decode_v2.go`), and the message
+ *  lists every key the route declares, so a reader goes by `key` and never by the message. */
+const QUERY_KEY_UNKNOWN = "QUERY_KEY_UNKNOWN";
+
+/** Whether `refusal` is a route refusing the `as_of` of a request: the cut cannot be read
+ *  (`INVALID_AS_OF`), the route cannot answer that query at a cut (`AS_OF_NOT_SERVED`), or the
+ *  route declares no `as_of` (`QUERY_KEY_UNKNOWN` naming it). */
+function refusesAsOf({ code, key, status }: PageRefusal): boolean {
+  return (
+    status === 400 &&
+    (code === DISPATCH_AS_OF_NOT_SERVED ||
+      code === DISPATCH_INVALID_AS_OF ||
+      (code === QUERY_KEY_UNKNOWN && key === "as_of"))
+  );
+}
+
+/** Whether `refusal` is a route refusing the `after` of a request, as a release before this change
+ *  refuses it: `QUERY_KEY_UNKNOWN` naming it. */
+function refusesAfter({ code, key, status }: PageRefusal): boolean {
+  return status === 400 && code === QUERY_KEY_UNKNOWN && key === "after";
+}
+
+/** What a page that `refusal` answers is to the read that sent `at`: a page refused for the
+ *  query key `at` sent that the route refuses as a reader goes on from (`PageRefused`), or
+ *  undefined where the refusal is the read's own error. A refusal of a key the request did not
+ *  send, and a `QUERY_KEY_UNKNOWN` that names another key, are the error they are. */
+export function refusedPage(at: PageAt, refusal: PageRefusal): PageRefused | undefined {
+  if (at.as_of !== undefined && refusesAsOf(refusal)) return { refused: "as_of" };
+  if (at.after !== undefined && refusesAfter(refusal)) return { refused: "after" };
+  return undefined;
 }
 
 /**
@@ -105,7 +147,14 @@ export function refusesAsOf(status: number, code: string | undefined): boolean {
  * - `after`: the list is a log on a key that a row never changes (the agents list, on its session
  *   id). Each page after the first sends `after` with the last `id` the read holds, and `offset`
  *   0, until a page comes back short: a row that joins or leaves before the position moves no later
- *   page, so the read keeps no count against `total` and reads nothing again.
+ *   page, so the read keeps no count against `total` and reads nothing again. A pod of the release
+ *   before this change answers a page that sends no `after` (the first among them) newest heartbeat
+ *   first, and refuses an `after` (`400 QUERY_KEY_UNKNOWN`), so each page is checked: its ids
+ *   ascend, and the first id of a later page sorts after the `after` that page sent (a first page
+ *   shorter than its `limit` holds the whole list and needs no check). A page that fails the check,
+ *   or whose `after` is refused, makes the read take the whole list again by offset at the
+ *   present, keeping each row once by its `id`, as `by key` does, and that read counts toward the
+ *   three.
  */
 export type WholeListHow<Row> =
   | { readonly how: "fixed" }
@@ -129,9 +178,10 @@ export type WholeListReadAs<P extends ListPattern> =
       ? { readonly how: "after"; readonly id: (row: ItemOf<P>) => string }
       : never);
 
-/** How many more times a read of `by key` or `instant` reads the whole list from its first page
- *  when it finds the list changed under it: a list that changes in three reads in a row changes
- *  faster than its pages are read, and a fourth would most likely meet the same change. */
+/** How many more times a read of `by key`, `instant` or `after` reads the whole list from its first
+ *  page when it finds the list changed under it, or (`instant`, `after`) cannot go on as it began:
+ *  a list that changes in three reads in a row changes faster than its pages are read, and a
+ *  fourth would most likely meet the same change. */
 export const READS_AGAIN = 3;
 
 /** What every page shows the reader when a list changed under the read `READS_AGAIN` times in a
@@ -160,11 +210,15 @@ export interface WholeRead<Page, Row> {
 
 /** How one read of the whole list ended: whole, or why it starts again. `unusable cut` is a later
  *  page at a cut that leaves out a member the read's views draw, or that the route refused at a
- *  cut: the next read is at the present, every page. */
+ *  cut: the next read is at the present, every page. `unusable position` is a read by position
+ *  that is no log on the key: a page whose ids do not ascend, whose first id does not sort after
+ *  the `after` it sent, or whose `after` the route refused. The next read is by offset at the
+ *  present, every page, keeping each row once by its key. */
 type Pass<Page, Row> =
   | { readonly kind: "whole"; readonly whole: WholeRead<Page, Row> }
   | { readonly kind: "changed" }
-  | { readonly kind: "unusable cut" };
+  | { readonly kind: "unusable cut" }
+  | { readonly kind: "unusable position" };
 
 /** Whether `page` is the last page of a read that holds `kept` rows: a short page, or one that
  *  brings the rows to the total the route counts. */
@@ -179,8 +233,8 @@ function pageOf<Page>(read: PageRead<Page>): {
   absent: readonly string[];
   page: Page;
 } {
-  if ("refusedAtACut" in read) {
-    throw new Error("a page read at no cut was refused as one read at a cut");
+  if ("refused" in read) {
+    throw new Error(`a page that sent no \`${read.refused}\` was refused for it`);
   }
   return read;
 }
@@ -199,21 +253,58 @@ async function readFixed<Row, Page extends WholePage<Row>>(
   }
 }
 
-async function readAfter<Row, Page extends WholePage<Row>>(
+/** Whether `left` sorts before `right` in byte order, as the agents route sorts the session ids it
+ *  answers (Go's `strings.Compare`). The byte order of UTF-8 is the order of code points, which
+ *  is not the order of UTF-16 code units that `<` compares for a character outside the BMP. */
+function sortsBefore(left: string, right: string): boolean {
+  let at = 0;
+  while (at < left.length && at < right.length) {
+    const leftPoint = left.codePointAt(at) as number;
+    const rightPoint = right.codePointAt(at) as number;
+    if (leftPoint !== rightPoint) return leftPoint < rightPoint;
+    at += leftPoint > 0xffff ? 2 : 1;
+  }
+  return left.length < right.length;
+}
+
+/** Whether `ids` ascend, each sorting after the one before it and the first after `after` where
+ *  the page sent one: the order of a log on the id. */
+function ascends(ids: readonly string[], after: string | undefined): boolean {
+  let before = after;
+  for (const id of ids) {
+    if (before !== undefined && !sortsBefore(before, id)) return false;
+    before = id;
+  }
+  return true;
+}
+
+/** One read of the whole list by position on its `id`: each page after the first sends `after`
+ *  with the last id held, and `offset` 0. The read keeps no count against `total` and reads
+ *  nothing again while every page is a page of a log on the id: a pod of the release before this
+ *  change answers a page that sends no `after`, the first among them, newest heartbeat first, and
+ *  refuses an `after`. So each page is checked: its ids ascend, and the first id of a later page
+ *  sorts after the `after` that page sent. A first page shorter than `limit` holds the whole
+ *  list, in whatever order, and needs no check. */
+async function readAfterPass<Row, Page extends WholePage<Row>>(
   readPage: (at: PageAt) => Promise<PageRead<Page>>,
   id: (row: Row) => string
-): Promise<WholeRead<Page, Row>> {
+): Promise<Pass<Page, Row>> {
   const items: Row[] = [];
   let first: Page | undefined;
   for (;;) {
     const last = items.at(-1);
-    const { page } = pageOf(
-      await readPage(last === undefined ? {} : { after: id(last), offset: 0 })
-    );
+    const after = last === undefined ? undefined : id(last);
+    const answered = await readPage(after === undefined ? {} : { after, offset: 0 });
+    if ("refused" in answered) return { kind: "unusable position" };
+    const { page } = answered;
     first ??= page;
     const rows = page.items ?? [];
+    const short = rows.length === 0 || rows.length < page.limit;
+    if ((after !== undefined || !short) && !ascends(rows.map(id), after)) {
+      return { kind: "unusable position" };
+    }
     items.push(...rows);
-    if (rows.length === 0 || rows.length < page.limit) return { first, items };
+    if (short) return { kind: "whole", whole: { first, items } };
   }
 }
 
@@ -260,7 +351,7 @@ async function readPass<Row, Page extends WholePage<Row>>(
       ...(items.length === 0 ? {} : { offset: items.length }),
       ...(instant === undefined || first === undefined ? {} : { as_of: instant }),
     });
-    if ("refusedAtACut" in answered) return { kind: "unusable cut" };
+    if ("refused" in answered) return { kind: "unusable cut" };
     const { absent, asOf, page } = answered;
     if (first === undefined) {
       first = page;
@@ -303,10 +394,19 @@ async function readPass<Row, Page extends WholePage<Row>>(
  *
  * and, under `instant`, when a later page at the instant leaves out a member the read's views draw
  * (`Dispatch-As-Of-Absent` names it in `drawn`, see `leavesOutDrawn`) or the route refuses its
- * `as_of` (`refusesAsOf`): no page may show a row without a member the reader draws, an ask's
- * question among them, so the read takes the whole list again at the present, every page, with no
- * `as_of`. A page that leaves out only members no view draws is kept. It reads again at most
- * `READS_AGAIN` times, and the read after that which still finds the list changed rejects with
+ * `as_of` (`refusedPage`: `AS_OF_NOT_SERVED`, `INVALID_AS_OF`, or `QUERY_KEY_UNKNOWN` naming it,
+ * as a release before this change answers): no page may show a row without a member the reader
+ * draws, an ask's question among them, so the read takes the whole list again at the present,
+ * every page, with no `as_of`. A first answer that names no instant, as one of that release does,
+ * makes the read at the present too, every page, by key. A page that leaves out only members no
+ * view draws is kept.
+ *
+ * Under `after` the read goes by position until a page proves the route is no log on the key
+ * (`readAfterPass`), and then it takes the whole list again by offset at the present by key, as
+ * `by key` does.
+ *
+ * A read again counts toward the `READS_AGAIN` that the read makes at most, whichever pass asked
+ * for it, and the read after that which still finds the list changed rejects with
  * `ListChangedError`.
  */
 export async function readWhole<Row, Page extends WholePage<Row>>(
@@ -314,12 +414,17 @@ export async function readWhole<Row, Page extends WholePage<Row>>(
   how: WholeListHow<Row>
 ): Promise<WholeRead<Page, Row>> {
   if (how.how === "fixed") return readFixed<Row, Page>(readPage);
-  if (how.how === "after") return readAfter<Row, Page>(readPage, how.id);
+  const key = how.how === "after" ? how.id : how.key;
+  let position = how.how === "after" ? how.id : undefined;
   let drawn = how.how === "instant" ? how.drawn : undefined;
   for (let again = 0; ; again += 1) {
-    const pass = await readPass<Row, Page>(readPage, how.key, drawn);
+    const pass =
+      position === undefined
+        ? await readPass<Row, Page>(readPage, key, drawn)
+        : await readAfterPass<Row, Page>(readPage, position);
     if (pass.kind === "whole") return pass.whole;
     if (pass.kind === "unusable cut") drawn = undefined;
+    if (pass.kind === "unusable position") position = undefined;
     if (again === READS_AGAIN) throw new ListChangedError();
   }
 }

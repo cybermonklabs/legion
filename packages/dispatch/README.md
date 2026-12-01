@@ -19,19 +19,29 @@ From the first `legion-envoy` release that carries pull request #4274 every API 
 retries under it, `PUT` and `DELETE` included, and a list the page shows whole is read page by page
 until it holds the list's `total` (`web/src/api/whole-list.ts`). A list that can change while it is
 read is read at one instant where its route answers `as_of` and a cut serves the read: the first
-page at the present, and every later page at the instant that answer names in `Dispatch-As-Of`.
-Each of its rows is kept once by its key, and the read starts again, three times at most, when a
-key repeats, when a later page's `total` differs from the first page's, when the rows kept differ
-in number from `total`, or when a later page at the instant names in `Dispatch-As-Of-Absent` a
-member that the read's views draw or is refused its `as_of`; after the third read again the page
-shows its read error with Retry. A page that leaves out only members no view of the read draws is
-kept. The census of reads at an instant (`web/src/api/whole-list-census.ts`) names those members
-for each read, and the type of the read's rows holds, of the members a cut can leave out, only
-the ones its entry names, so a view that starts to draw another fails `tsc` until the entry names
-it. A list whose cut leaves out a member the views draw of every row, as the issue list's
+page at the present, and every later page at the instant that answer names in `Dispatch-As-Of`;
+where the first answer names no instant, as a pod of the release before this change answers, every
+page is read at the present by key. Each of its rows is kept once by its key, and the read starts
+again, three times at most, when a key repeats, when a later page's `total` differs from the first
+page's, when the rows kept differ in number from `total`, or when a later page at the instant names
+in `Dispatch-As-Of-Absent` a member that the read's views draw or is refused its `as_of` (`400
+AS_OF_NOT_SERVED`, `400 INVALID_AS_OF`, or `400 QUERY_KEY_UNKNOWN` naming `as_of` in its `key`, as
+such a pod refuses it); the read then takes the whole list again at the present with no `as_of`.
+After the third read again the page shows its read error with Retry. A `QUERY_KEY_UNKNOWN` that
+names another key is no such refusal. A page that leaves out only members no view of the read
+draws is kept. The census of reads at an instant (`web/src/api/whole-list-census.ts`) names those
+members for each read, and the type of the read's rows holds, of the members a cut can leave out,
+only the ones its entry names, so a view that starts to draw another fails `tsc` until the entry
+names it. A list whose cut leaves out a member the views draw of every row, as the issue list's
 `route_status`, is read by key at the present. The agents list is read by position on its session
-id (`after`) and sorted by the page, and the census of whole-list reads in
-`web/src/__tests__/client.test.ts` names each read's class. `/api/v1` is
+id (`after`) and sorted by the page. Such a pod answers a page with no `after`, the first among
+them, newest heartbeat first, and refuses an `after` (`400 QUERY_KEY_UNKNOWN` naming `after`), so
+the read checks each page: its session ids ascend, and the first id of each later page sorts after
+the `after` that page sent (a first page shorter than its `limit` holds the whole list, and needs
+no check). A page that fails the check, or whose `after` is refused, makes the read take the whole
+list again by offset at the present, keeping each session once by its key, and that read counts
+toward the three. The census of whole-list reads in `web/src/__tests__/client.test.ts` names each
+read's class. `/api/v1` is
 deprecated from that release and ends at the instant the deployment sets in
 `DISPATCH_API_V1_END`. The one `/api/v1` request left replays a write a build before it saved, to
 the path it was first sent to and under its own key; once the deployment has ended `/api/v1`, that

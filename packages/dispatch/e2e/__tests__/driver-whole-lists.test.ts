@@ -421,12 +421,15 @@ const DRIVER_WHOLE_LIST_CENSUS: Record<
  *  `n` is `censusRow(n)`), the `limit` and the `total` it states and, on a route that takes
  *  `as_of`, the instant it names in `Dispatch-As-Of` (`named`: the cut a read at one names, else
  *  `INSTANT`, and `null` for an answer that names none) and the members it names in
- *  `Dispatch-As-Of-Absent` (`absent`). A page the route refuses carries the code of its `400`. */
+ *  `Dispatch-As-Of-Absent` (`absent`). A page the route refuses carries the code of its `400` and,
+ *  for `QUERY_KEY_UNKNOWN`, the query key it names (`refusedKey`, the `key` member of that
+ *  answer's body). */
 interface ScriptedPage {
   readonly absent?: readonly string[];
   readonly limit: number;
   readonly named?: string | null;
   readonly refusal?: string;
+  readonly refusedKey?: string;
   readonly rows: readonly number[];
   readonly total: number | null;
 }
@@ -516,14 +519,43 @@ const leavesOut =
   (request) =>
     request.asOf === null ? STEADY(request) : { ...STEADY(request), absent: pointers };
 
+/** The scripts of a later page at a cut that a release before this change refuses `400
+ *  QUERY_KEY_UNKNOWN`, named by the key the refusal names; the second is also one whose every
+ *  later read at the present meets a repeated row. */
+const REFUSED_UNKNOWN_AS_OF = "is refused QUERY_KEY_UNKNOWN naming as_of";
+const REFUSED_UNKNOWN_AS_OF_AND_CHANGING =
+  "is refused QUERY_KEY_UNKNOWN naming as_of, and the list never settles";
+const REFUSED_UNKNOWN_OTHER = "is refused QUERY_KEY_UNKNOWN naming another key";
+
 /** What a read of a list at an instant meets on a page after the first that no member it leaves
  *  out changes: the route refuses its `as_of`, or a release before the header names no instant.
- *  Each is the read at the instant's alone: a page read at the present is the steady list. */
+ *  Each is the read at the instant's alone: a page read at the present is the steady list. A
+ *  release before this change declares no `as_of` on a list route, so a later page at a cut that
+ *  reaches one is refused `400 QUERY_KEY_UNKNOWN`, which names the key it refuses (`key`). */
 const CUTS: Record<string, PageScript> = {
   "is refused AS_OF_NOT_SERVED": (request) =>
     request.asOf === null ? STEADY(request) : { ...STEADY(request), refusal: "AS_OF_NOT_SERVED" },
   "is refused INVALID_AS_OF": (request) =>
     request.asOf === null ? STEADY(request) : { ...STEADY(request), refusal: "INVALID_AS_OF" },
+  [REFUSED_UNKNOWN_AS_OF]: (request) =>
+    request.asOf === null
+      ? STEADY(request)
+      : { ...STEADY(request), refusal: "QUERY_KEY_UNKNOWN", refusedKey: "as_of" },
+  // The read that follows the refusal counts toward the three: every read at the present then
+  // meets a repeated row.
+  [REFUSED_UNKNOWN_AS_OF_AND_CHANGING]: (request) => {
+    if (request.asOf !== null) {
+      return { ...STEADY(request), refusal: "QUERY_KEY_UNKNOWN", refusedKey: "as_of" };
+    }
+    return request.offset === 1
+      ? { limit: 1, rows: [1], total: WHOLE_LIST_TOTAL }
+      : STEADY(request);
+  },
+  // A refusal that names another key is no refusal of the cut: it is the error it is.
+  [REFUSED_UNKNOWN_OTHER]: (request) =>
+    request.asOf === null
+      ? STEADY(request)
+      : { ...STEADY(request), refusal: "QUERY_KEY_UNKNOWN", refusedKey: "state" },
   // A release before the header: the first answer names no instant.
   "names no instant": (request) => ({ ...STEADY(request), named: null }),
 };
@@ -592,7 +624,18 @@ function expectedSent(how: Exclude<WholeListRead, "after">, script: string): str
       return how === "fixed" ? steady : Array.from({ length: 4 }, () => steady).flat();
     case "is refused AS_OF_NOT_SERVED":
     case "is refused INVALID_AS_OF":
+    case REFUSED_UNKNOWN_AS_OF:
       return how === "instant" ? [...steady, ...readAtThePresent] : readAtThePresent;
+    // The read that follows the refusal is the first of the three that a list that never settles
+    // allows, so it and two more meet the repeated row, and the third finds the list changed.
+    case REFUSED_UNKNOWN_AS_OF_AND_CHANGING:
+      if (how === "instant") {
+        return [...steady, ...Array.from({ length: 3 }, () => readAtThePresent).flat()];
+      }
+      return how === "fixed" ? steady : Array.from({ length: 4 }, () => steady).flat();
+    // A refusal that names another key is the error it is, at the page that met it.
+    case REFUSED_UNKNOWN_OTHER:
+      return steady;
     case NAMES_A_MEMBER:
     case "names no instant":
       return readAtThePresent;
@@ -667,10 +710,19 @@ async function underScript<T>(
     }
     const page = script({ after, asOf: cut, offset, pass: passes.get(url.pathname) ?? 1 });
     if (page.refusal !== undefined) {
-      return Response.json(
-        { code: page.refusal, error: "the route does not answer this as_of" },
-        { status: 400 }
-      );
+      // `QUERY_KEY_UNKNOWN` is written as the server writes it (`queryKeyUnknownBody`,
+      // decode_v2.go): the key it names beside a message that lists the keys the route declares,
+      // `after` and `as_of` among them, so no read can tell the key from the message's words.
+      const body =
+        page.refusedKey === undefined
+          ? { code: page.refusal, error: "the route does not answer this as_of" }
+          : {
+              code: page.refusal,
+              declared: ["after", "as_of", "limit", "offset"],
+              error: `this route does not declare the query key "${page.refusedKey}"; it declares after, as_of, limit, offset`,
+              key: page.refusedKey,
+            };
+      return Response.json(body, { status: 400 });
     }
     const headers = new Headers();
     if (route.asOf) {
@@ -832,10 +884,24 @@ async function censusReadProblems(
       );
     }
     const rejected = "error" in settled && settled.error instanceof ListChangedError;
-    const mustReject = script === "never settles" && how !== "fixed";
+    const mustReject =
+      (script === "never settles" || script === REFUSED_UNKNOWN_AS_OF_AND_CHANGING) &&
+      how !== "fixed";
     if (rejected !== mustReject) {
       problems.push(
         `${name} (${how}), the list ${script}: ${rejected ? "rejected" : "did not reject"} with ListChangedError`
+      );
+    }
+    // A `QUERY_KEY_UNKNOWN` that names a key other than `as_of` is no refusal of the cut: the read
+    // at an instant that meets it fails with that refusal, whatever words the message holds.
+    const refused =
+      "error" in settled &&
+      settled.error instanceof Error &&
+      settled.error.message.includes('"code":"QUERY_KEY_UNKNOWN"');
+    const mustRefuse = script === REFUSED_UNKNOWN_OTHER && how === "instant";
+    if (refused !== mustRefuse) {
+      problems.push(
+        `${name} (${how}), the list ${script}: ${refused ? "failed" : "did not fail"} with the refusal`
       );
     }
   }
@@ -853,13 +919,16 @@ async function censusReadProblems(
  *   later page whose total is not the first page's, and a count of kept rows that is not the
  *   total each start the read again from its first page, and after the third read again the
  *   function rejects with `ListChangedError`. `instant`: a later page that the route refuses
- *   (`AS_OF_NOT_SERVED`, `INVALID_AS_OF`), or that leaves out a member a caller of the read
- *   reads (`DRIVER_INSTANT_READS`, `e2e/whole-list-census.ts`: the members its entry names, each
- *   held to a member of the route's rows) or a member of the page itself, starts the read of
- *   the whole list again at the present with no `as_of`, and so does a first answer that names
- *   no instant, which never sends one. A later page that leaves out only members no caller
- *   reads, every other member of a row the route's description lists, is kept, and the read
- *   stays at its instant.
+ *   (`AS_OF_NOT_SERVED`, `INVALID_AS_OF`, or `QUERY_KEY_UNKNOWN` naming `as_of`, which a release
+ *   before this change answers where its route declares no `as_of`), or that leaves out a member
+ *   a caller of the read reads (`DRIVER_INSTANT_READS`, `e2e/whole-list-census.ts`: the members
+ *   its entry names, each held to a member of the route's rows) or a member of the page itself,
+ *   starts the read of the whole list again at the present with no `as_of`, and that read counts
+ *   toward the three. So does a first answer that names no instant, which never sends one. A
+ *   `QUERY_KEY_UNKNOWN` that names another key is no such refusal: the read fails with it, though
+ *   its message lists `as_of`. A later page that leaves out only members no caller reads, every
+ *   other member of a row the route's description lists, is kept, and the read stays at its
+ *   instant.
  * - `by key`: no page sends `as_of`, whatever the route takes.
  * - `fixed`: no `as_of` and no read again.
  * - `after`: see its own row.
@@ -1012,4 +1081,139 @@ test("the agents list is read by the last session id it holds, to a short page",
   );
   expect(short.sent).toEqual([FIRST, "offset=0 as_of=- after=row-2"]);
   expect(short.sessions).toEqual(["row-1", "row-2", "row-3"]);
+});
+
+/** What a read of the agents list sent and kept under `script`: each request, and the session ids
+ *  it answered or what it threw. */
+function readAgents(script: PageScript) {
+  const routes = v2ReadRoutes();
+  return underScript(routes, script, async (driver, requests) => {
+    let sessions: string[] | undefined;
+    let error: unknown;
+    try {
+      sessions = (await driver.listAgents({ login: "alice" })).map(({ session_id }) => session_id);
+    } catch (thrown) {
+      error = thrown;
+    }
+    return {
+      error,
+      sent: requests
+        .filter(({ url }) => routeOf(routes, url.pathname)?.list === true)
+        .map(({ url }) => sentOf(url)),
+      sessions,
+    };
+  });
+}
+
+/** The agents as a pod of the release before this change answers them: `order` is its sessions,
+ *  newest heartbeat first, a page of `limit` of them at the `offset` a request sends. It declares
+ *  no `after`, so a request that sends one is refused `400 QUERY_KEY_UNKNOWN` naming `refuses`. */
+const podBeforeAfter =
+  (order: readonly number[], limit: number, refuses = "after"): PageScript =>
+  ({ after, offset }) =>
+    after === null
+      ? { limit, rows: order.slice(offset, offset + limit), total: order.length }
+      : { limit, refusal: "QUERY_KEY_UNKNOWN", refusedKey: refuses, rows: [], total: 0 };
+
+/** `script`, but a read at the present after the first read of the list (`pass` 2 on) meets
+ *  `row-2` again where its page at `offset` 2 should begin: the list changed under each read. */
+const changingAfterTheFirstRead =
+  (script: PageScript): PageScript =>
+  (request) =>
+    request.pass > 1 && request.offset === 2 && request.after === null
+      ? { limit: 2, rows: [2], total: 3 }
+      : script(request);
+
+/**
+ * A pod of the release before this change declares no `after`, and it refuses one `400
+ * QUERY_KEY_UNKNOWN`. A read of the agents whose `after` is refused takes the whole list again by
+ * offset at the present, keeping each session once by its key, and that read counts toward the
+ * three. The refusal is told from another by the key it names: one that names another key, whose
+ * message lists `after` all the same, fails the read.
+ */
+test("the agents list whose after is refused QUERY_KEY_UNKNOWN is read again by offset, each session once", async () => {
+  const refused = await readAgents(podBeforeAfter([1, 2, 3], 2));
+  expect(refused.error).toBeUndefined();
+  expect(refused.sent).toEqual([FIRST, "offset=0 as_of=- after=row-2", FIRST, at(2)]);
+  expect(refused.sessions).toEqual(["row-1", "row-2", "row-3"]);
+
+  // The read after the refusal is the first of the three: a list that changes in each read of it
+  // is read by offset three times, and the third finds it changed.
+  const never = await readAgents(changingAfterTheFirstRead(podBeforeAfter([1, 2, 3], 2)));
+  expect(never.error).toBeInstanceOf(ListChangedError);
+  expect(never.sent).toEqual([
+    FIRST,
+    "offset=0 as_of=- after=row-2",
+    ...Array.from({ length: 3 }, () => [FIRST, at(2)]).flat(),
+  ]);
+
+  // A refusal that names another key is the error it is: no read again.
+  const other = await readAgents(podBeforeAfter([1, 2, 3], 2, "limit"));
+  expect(String(other.error)).toContain('"code":"QUERY_KEY_UNKNOWN"');
+  expect(other.sent).toEqual([FIRST, "offset=0 as_of=- after=row-2"]);
+});
+
+/**
+ * A pod of the release before this change answers a page that sends no `after`, the first page
+ * among them, newest heartbeat first. A first page of `limit` sessions whose ids do not ascend is
+ * no page of a log on the session id, so the read takes the whole list again by offset at the
+ * present, keeping each session once by its key, and that read counts toward the three. It sends
+ * no `after`: a position read from a heartbeat-ordered page would skip each session whose id
+ * sorts before the page's last id.
+ */
+test("the agents list whose first page of limit sessions does not ascend by id is read again by offset, each session once", async () => {
+  const heartbeatFirst = podBeforeAfter([2, 1, 3], 2);
+  const read = await readAgents(heartbeatFirst);
+  expect(read.error).toBeUndefined();
+  expect(read.sent).toEqual([FIRST, FIRST, at(2)]);
+  expect(read.sessions).toEqual(["row-2", "row-1", "row-3"]);
+
+  const never = await readAgents(changingAfterTheFirstRead(heartbeatFirst));
+  expect(never.error).toBeInstanceOf(ListChangedError);
+  expect(never.sent).toEqual([FIRST, ...Array.from({ length: 3 }, () => [FIRST, at(2)]).flat()]);
+});
+
+/**
+ * Each later page of the read must start after the `after` it sent. A page whose first id does
+ * not, whether it holds `limit` sessions or fewer, makes the read take the whole list again by
+ * offset at the present, keeping each session once by its key, and that read counts toward the
+ * three. A page whose own ids do not ascend is no log either.
+ */
+test("the agents list whose later page does not start after its after is read again by offset, each session once", async () => {
+  // The page after `row-2` is answered once: a read that took it as it came and sent the same
+  // `after` again would be answered nothing, so it ends rather than asks without end.
+  const laterPage = (later: readonly number[]): PageScript => {
+    let asked = 0;
+    return (request) => {
+      if (request.after === null) return podBeforeAfter([1, 2, 3], 2)(request);
+      asked += 1;
+      return { limit: 2, rows: asked === 1 ? later : [], total: 3 };
+    };
+  };
+  const afterTheAfter = "offset=0 as_of=- after=row-2";
+  for (const later of [[1, 3], [1], [3, 2]]) {
+    const read = await readAgents(laterPage(later));
+    expect(read.error, `a later page of ${later}`).toBeUndefined();
+    expect(read.sent, `a later page of ${later}`).toEqual([FIRST, afterTheAfter, FIRST, at(2)]);
+    expect(read.sessions, `a later page of ${later}`).toEqual(["row-1", "row-2", "row-3"]);
+  }
+
+  const never = await readAgents(changingAfterTheFirstRead(laterPage([1, 3])));
+  expect(never.error).toBeInstanceOf(ListChangedError);
+  expect(never.sent).toEqual([
+    FIRST,
+    afterTheAfter,
+    ...Array.from({ length: 3 }, () => [FIRST, at(2)]).flat(),
+  ]);
+});
+
+/**
+ * A first page shorter than `limit` holds the whole list, and it needs no check: its sessions are
+ * kept as they came, in whatever order, with no read again.
+ */
+test("the agents list whose first page is shorter than its limit is kept with no check", async () => {
+  const read = await readAgents(podBeforeAfter([2, 1], 3));
+  expect(read.error).toBeUndefined();
+  expect(read.sent).toEqual([FIRST]);
+  expect(read.sessions).toEqual(["row-2", "row-1"]);
 });

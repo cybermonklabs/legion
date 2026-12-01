@@ -46,8 +46,9 @@ import {
   type ListPattern,
   type PageAt,
   type PageRead,
+  type PageRefusal,
   readWhole,
-  refusesAsOf,
+  refusedPage,
   type WholeListHow,
   type WholeListReadAs,
   type WholePage,
@@ -435,7 +436,7 @@ const byId = { how: "by key", key: ({ id }: { readonly id: string }) => id } as 
 
 /** One page of a list route, read as `readWhole` asks for it (`PageAt`): the page, the instant its
  *  answer names in `Dispatch-As-Of` and the members it names in `Dispatch-As-Of-Absent`; or that
- *  the route refused the page's `as_of`. */
+ *  the route refused the page's `as_of` or `after` (`refusedPage`). */
 function pageReader<Row>(
   pattern: ListPattern,
   args: { params?: object; query?: object },
@@ -446,9 +447,8 @@ function pageReader<Row>(
     const response = await fetchResponse(path, "GET", undefined, options);
     if (!response.ok) {
       const refusal = await response.text();
-      if (at.as_of !== undefined && refusesAsOf(response.status, errorCodeOf(refusal))) {
-        return { refusedAtACut: true };
-      }
+      const refused = refusedPage(at, refusalOf(response.status, refusal));
+      if (refused !== undefined) return refused;
       throw new Error(`GET ${path} failed: ${response.status} ${refusal}`);
     }
     return {
@@ -502,23 +502,21 @@ async function getWholeListAt<E extends InstantRead>(
   return { ...(first as object), items } as WholeListAt<E>;
 }
 
-/** The `code` of an error answer's JSON body, or undefined where the body is not JSON or names
- *  none. */
-function errorCodeOf(body: string): string | undefined {
+/** What an error answer says of its refusal (`PageRefusal`): its status, and the `code` and the
+ *  `key` of its JSON body, each undefined where the body is not JSON or names none. */
+function refusalOf(status: number, body: string): PageRefusal {
+  let named: unknown;
   try {
-    const parsed: unknown = JSON.parse(body);
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "code" in parsed &&
-      typeof parsed.code === "string"
-    ) {
-      return parsed.code;
-    }
+    named = JSON.parse(body);
   } catch {
-    // A body that is not JSON names no code.
+    // A body that is not JSON names no code and no key.
   }
-  return undefined;
+  const member = (name: "code" | "key") => {
+    const value =
+      typeof named === "object" && named !== null ? Reflect.get(named, name) : undefined;
+    return typeof value === "string" ? value : undefined;
+  };
+  return { code: member("code"), key: member("key"), status };
 }
 
 export function createProject(input: Body<"/api/v2/projects", "post">, options: ApiOptions = {}) {

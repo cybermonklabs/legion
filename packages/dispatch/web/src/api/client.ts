@@ -76,7 +76,7 @@ import {
   type PageAt,
   type PageRead,
   readWhole,
-  refusesAsOf,
+  refusedPage,
   type WholeListHow,
   type WholeListReadAs,
   type WholePage,
@@ -162,6 +162,7 @@ export function resetPageGoing(): void {
 export type ErrorCandidate = IDCandidate | DuplicateCandidate | TargetCandidate;
 
 interface ErrorPayload {
+  key?: string;
   code?: string;
   error?: string;
   state?: MarkV2;
@@ -174,6 +175,9 @@ interface ErrorPayload {
 
 export class ApiError extends Error {
   readonly code: string | undefined;
+  /** The `key` member of the refusal's body, which a `400 QUERY_KEY_UNKNOWN` fills with the query
+   *  key the route does not declare (`QueryKeyUnknownBody`); undefined where the body has none. */
+  readonly key: string | undefined;
   readonly status: number;
   /** The mark Dispatch holds, which a mark's write it refused `409 STATE_STALE` answers beside
    *  the refusal (`MarkStaleV2`), so the page writes again over it. */
@@ -206,6 +210,7 @@ export class ApiError extends Error {
     super(payload.error ?? `Dispatch request failed (${status})`);
     this.name = "ApiError";
     this.code = payload.code;
+    this.key = payload.key;
     this.status = status;
     this.state = payload.state;
     this.candidates = payload.candidates;
@@ -1189,7 +1194,7 @@ export class DispatchApiClient {
 
   /** One page of a list route, read as `readWhole` asks for it (`PageAt`): the page, the instant
    *  its answer names in `Dispatch-As-Of` and the members it names in `Dispatch-As-Of-Absent`; or
-   *  that the route refused the page's `as_of`. */
+   *  that the route refused the page's `as_of` or `after` (`refusedPage`). */
   private pageReader<Row>(pattern: ListPattern, params: object, query: object | undefined) {
     return async (at: PageAt): Promise<PageRead<WholePage<Row>>> => {
       try {
@@ -1204,13 +1209,8 @@ export class DispatchApiClient {
           })
         );
       } catch (error) {
-        if (
-          at.as_of !== undefined &&
-          error instanceof ApiError &&
-          refusesAsOf(error.status, error.code)
-        ) {
-          return { refusedAtACut: true };
-        }
+        const refused = error instanceof ApiError ? refusedPage(at, error) : undefined;
+        if (refused !== undefined) return refused;
         throw error;
       }
     };
