@@ -106,7 +106,6 @@ test("a notice is drawn in the bar, announced, and beside no action", () => {
     const notice = screen.getByRole("alert");
     expect(notice.textContent).toBe("Two of those are not yours to snooze.");
     expect(bar.contains(notice)).toBe(true);
-    // Its own line: the actions are in a box of their own, which the notice is not in.
     expect(notice.parentElement).toBe(bar);
     expect(screen.getByRole("button", { name: "Clear selection" }).parentElement).not.toBe(bar);
   } finally {
@@ -142,7 +141,6 @@ const LINE_CSS =
   ".flex-nowrap{flex-wrap:nowrap}.flex-wrap{flex-wrap:wrap}.overflow-x-auto{overflow-x:auto}";
 const SM_LINE_CSS = String.raw`.sm\:flex-wrap{flex-wrap:wrap}.sm\:overflow-x-visible{overflow-x:visible}`;
 
-/** `css`, in the document while `read` runs. */
 function withCss<T>(css: string, read: () => T): T {
   const sheet = document.createElement("style");
   sheet.textContent = css;
@@ -193,12 +191,9 @@ test("the compact bar's line wraps at every width and scrolls nowhere sideways, 
   expect(lineAt("comfortable")).toEqual(["nowrap, scrolls sideways", "nowrap, scrolls sideways"]);
 });
 
-/** Tailwind's definitions of the utilities the bar is placed by below `sm`, and of its `sm:` ones
- *  as they apply from 640 px up, read after them. */
 const PLACE_CSS = ".top-14{top:56px}.bottom-4{bottom:16px}";
 const SM_PLACE_CSS = String.raw`.sm\:top-auto{top:auto}.sm\:bottom-4{bottom:16px}`;
 
-/** Where `bar` stands with `css` in the document: its computed `top` and `bottom`. */
 function placeUnder(bar: Element, css: string): string {
   return withCss(css, () => {
     const style = getComputedStyle(bar);
@@ -350,9 +345,6 @@ test("the bar hands its own element back and takes focus, for a page whose keyma
   }
 });
 
-/** Three rows, a control of the page's own outside them, and the bar over them with one action:
- *  the page a hand-off is read on. The bar is drawn while `count` is above zero, and offers
- *  **Select all** while `selectAll` is given, as a page's bar does until that press has run. */
 function MarkedList({
   count,
   returnFocus,
@@ -398,7 +390,6 @@ function pressInBar(name: string): HTMLElement {
 }
 
 test("the bar going while a control inside it holds the focus hands the focus to what returnFocus names", () => {
-  // Whether the bar was still in the page when it was asked where the focus goes.
   const asked: string[] = [];
   const returnFocus = () => {
     asked.push(screen.queryByRole("toolbar") === null ? "after the bar went" : "with the bar up");
@@ -425,7 +416,6 @@ test("the bar going while the focus is outside it moves nothing", () => {
   };
   const view = render(<MarkedList count={2} returnFocus={returnFocus} />);
   try {
-    // On a control of the page's own, which stays: the focus stays with it.
     const filter = screen.getByRole("button", { name: "Filter" });
     act(() => filter.focus());
     view.rerender(<MarkedList count={0} returnFocus={returnFocus} />);
@@ -473,13 +463,11 @@ test("a new returnFocus on every render while the bar stays moves nothing, and t
 
 test("a control that takes itself out of a bar that stays hands the focus to what returnFocus names", async () => {
   const user = userEvent.setup();
-  // Whether the bar was still in the page when it was asked where the focus goes.
   const asked: string[] = [];
   const returnFocus = () => {
     asked.push(screen.queryByRole("toolbar") === null ? "after the bar went" : "with the bar up");
     return rowBox("CORE-2");
   };
-  /** One row marked, and **Select all**, whose press marks all three and takes the button out. */
   function SelectingPage(): ReactNode {
     const [all, setAll] = useState(false);
     return (
@@ -516,7 +504,6 @@ test("a control the reader moved the focus off moves nothing when it later goes 
   const selectAllButton = () => screen.getByRole("button", { name: "Select all" });
   const view = render(<MarkedList count={1} returnFocus={returnFocus} selectAll={selectAll} />);
   try {
-    // On a control of the page's own when Select all goes: the focus stays with it.
     const filter = screen.getByRole("button", { name: "Filter" });
     act(() => selectAllButton().focus());
     act(() => filter.focus());
@@ -585,11 +572,6 @@ test("the bar going with a control the reader scrolled out of sight hands the fo
   }
 });
 
-/** Three rows, each a `div` carrying the row marker and its mark - where the Inbox draws an
- *  `<li>`, a row by the same rule (`ROW_SELECTOR`) - a control of the page's own outside them,
- *  and the bar over them: the page the hand-off is read on when a refetch, not the reader,
- *  empties the selection. A loss the reader did not cause leaves the focus on the body rather
- *  than pulled into any row. */
 function MarkedTable({
   count,
   returnFocus,
@@ -640,8 +622,6 @@ test("the bar emptied by a refetch with no press hands the focus to no row", () 
   }
 });
 
-// Emptied by the reader's own Clear selection, a click on the bar, which arms the bar's hand-off
-// at its root (`armOnPress`): the bar hands the focus on as it always has, to what the page names.
 test("the bar emptied by the reader's Clear selection hands the focus to what returnFocus names", () => {
   let asked = 0;
   const returnFocus = () => {
@@ -700,7 +680,6 @@ test("an Escape that ends an input method's composition in the bar arms nothing,
     asked += 1;
     return rowBox("CORE-2");
   };
-  /** Escape pressed on the bar's Clear selection, with what `composing` adds to its keydown. */
   const escapeInBar = (composing: KeyboardEventInit) => {
     const clear = screen.getByRole("button", { name: "Clear selection" });
     act(() => {
@@ -731,7 +710,6 @@ test("an Escape that ends an input method's composition in the bar arms nothing,
   }
 });
 
-/** The keys of `EpicList`'s rows, in its order: the reader marks the middle two. */
 const EPIC_KEYS = ["CORE-1", "CORE-2", "CORE-3", "CORE-4"];
 
 /** The project List under its Epic filter, as the bar's hand-off reads it once Take out of epic
@@ -773,12 +751,10 @@ function EpicList({
   );
 }
 
-/** The Start next of `EpicList`'s row `key`. */
 function startNextOf(key: string): HTMLElement {
   return screen.getByRole("button", { name: `Start next ${key}` });
 }
 
-/** `EpicList`'s row `key`, the element around its mark and its Start next. */
 function epicRow(key: string): HTMLElement {
   const row = startNextOf(key).closest<HTMLElement>("[data-issue-row]");
   if (row === null) throw new Error(`Start next ${key} stands in no row`);
@@ -797,23 +773,17 @@ function webKitClick(button: HTMLElement, around: HTMLElement | null): void {
   });
 }
 
-/** Where the focus rests: the name of what holds it, else the body. */
 function focusLanding(): string {
   const focused = document.activeElement;
   if (focused === null || focused === document.body) return "the body";
   return focused.getAttribute("aria-label") ?? focused.textContent ?? "";
 }
 
-/** Where the focus rests once the bar has gone (`focusLanding`), and how many times the page was
- *  asked where it goes. */
 interface Landing {
   readonly asked: number;
   readonly landed: string;
 }
 
-/** A case of `takeOutOfEpic`: what the reader does while Take out of epic's writes are out - with
- *  `redraw`, which draws the bar again where the case asks for a render of it in between - and
- *  where the focus belongs once the bar has gone. */
 interface HeldCase {
   readonly whileHeld: (user: UserEvent, redraw: () => void) => Promise<void>;
   readonly belongs: Landing;
@@ -934,14 +904,6 @@ test("a click or a double click on a marked row's held Start next while Take out
   expect(got).toEqual(want);
 });
 
-// The same press and writes, where the bar's going hands on no focus. A click on the held Start
-// next of CORE-1, a row the writes keep, leaves the focus on that Start next as the bar goes beside
-// it. A click on the toolbar's Filter, which nothing holds, or on a blank spot of the page, after
-// the click on the marked row's held Start next, is the reader's next act: it ends Take out of
-// epic's press (`armHandOff`), and the focus stays where the reader put it, though the marked row
-// goes with the bar. And where the press left the focus off the bar, as WebKit's click does, the
-// bar never held the focus the click on the held Start next took, so its going moves nothing
-// either. The page is never asked where the focus goes.
 test("the bar going after the focus moved onto a held Start next of a row it keeps, after a later click on an unheld control or a blank spot, or after a press that never focused the bar, leaves the focus where the reader put it", async () => {
   const focused = await eachTakenOut({
     "a click on the held Start next of a row the writes keep": {
@@ -986,10 +948,6 @@ test("the bar going after the focus moved onto a held Start next of a row it kee
   expect(unfocused.got).toEqual(unfocused.want);
 });
 
-// The same press and writes, with the reader's click on the marked row's held Start next, which
-// they then scroll out of their sight before the writes land. The bar going with that row hands
-// the focus to nothing, as it does for a control of its own the reader scrolled out of sight
-// (`outOfSight`): the list is not scrolled back to a row the reader scrolled away from.
 test("a marked row's held Start next the reader clicked and then scrolled out of sight hands the focus to nothing as the bar goes with its row", async () => {
   const { got, want } = await eachTakenOut({
     "a click on the marked row's held Start next, then a scroll past it": {
@@ -1039,7 +997,6 @@ test("a click on a marked row's held Start next that took no focus from the bar,
   expect(got).toEqual(want);
 });
 
-/** The keys of `PlacedList`'s twenty rows, in its order. */
 const PLACED_KEYS = Array.from({ length: 20 }, (_, index) => `CORE-${index + 1}`);
 
 /** Rows, each an `<li>` with its mark, in a list, and the bar over them with one action: the
@@ -1128,7 +1085,6 @@ function PlacedList({
   );
 }
 
-/** `keys` without `taken`. */
 function without(keys: readonly string[], ...taken: string[]): string[] {
   return keys.filter((key) => !taken.includes(key));
 }
@@ -1170,15 +1126,12 @@ test("a press that takes away the row marked last hands the focus to the row tha
 test("a press that takes away the row marked last, with the row now at its place under the list's sticky head, hands the focus to the nearest row after it in sight", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(<PlacedList count={1} last="CORE-10" listed={PLACED_KEYS} />);
-  // The head is 60 px tall, over the top of the row at 0 to 100 px.
   const head = document.createElement("div");
   const drawn = drawOver(head, 60, "[data-row]", 9);
   const moves = watchMoves();
   try {
     pressInBar("Dismiss");
     view.rerender(<PlacedList count={0} last="CORE-10" listed={without(PLACED_KEYS, "CORE-10")} />);
-    // CORE-11 stands at the place under the head; CORE-12, below it, is the nearest row the reader
-    // can see.
     const landing = rowBox("CORE-12");
     expect(landing).toHaveFocus();
     expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: landing });
@@ -1283,7 +1236,6 @@ test("the hand-off owes its landing while the press's rows are still listed, and
       target: rowBox("CORE-13"),
     });
     expect(moves.scrolled).toEqual([]);
-    // The commit that takes those rows away is the one that lands: CORE-14 stands at the place.
     view.rerender(
       <PlacedList count={0} last="CORE-13" listed={without(PLACED_KEYS, "CORE-12", "CORE-13")} />
     );
@@ -1346,7 +1298,6 @@ test("a wheel of the reader's own leaves the focus on the parked mark of a leavi
     expect(rowBox("CORE-13")).toHaveFocus();
     const from = moves.focused.length;
     document.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
-    // Read once the act's own handlers have run.
     await act(afterTask);
     expect(focusedName()).toBe("Select CORE-13");
     expect(moves.focused.slice(from).map((move) => move.target.getAttribute("aria-label"))).toEqual(
@@ -1368,7 +1319,6 @@ test("a wheel of the reader's own leaves the focus on the parked mark of a leavi
   }
 });
 
-/** Resolves after a task, once a `setTimeout(…, 0)` queued before it has run. */
 function afterTask(): Promise<void> {
   return new Promise((settle) => setTimeout(settle, 0));
 }
@@ -1416,8 +1366,6 @@ test("j from the parked mark of a leaving row moves the focus to the next row, n
   }
 });
 
-/** The page's keymap of `PlacedList`: `j` moves the focus to the mark of the row after the one in
- *  hand, and `k` to the mark of the row before it. Answers the function that takes it off. */
 function stepKeys(): () => void {
   const keymap = (event: KeyboardEvent) => {
     const row = document.activeElement?.closest("[data-row]");
@@ -1704,14 +1652,11 @@ test("a press on another row's own Dismiss while a landing is owed is read after
       own.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
       own.click();
     });
-    // The click names CORE-15 as leaving, in the task of its release.
     view.rerender(page(0, PLACED_KEYS, [...leaving, "CORE-15"]));
     await act(afterTask);
     expect(focusedName()).toBe("Dismiss CORE-15");
-    // The bar's rows go first, and CORE-15, still leaving, keeps the focus on its Dismiss.
     view.rerender(page(0, without(PLACED_KEYS, "CORE-12", "CORE-13"), ["CORE-15"]));
     expect(focusedName()).toBe("Dismiss CORE-15");
-    // CORE-15 goes, and the focus with its Dismiss: the landing owed again is made.
     view.rerender(page(0, without(PLACED_KEYS, "CORE-12", "CORE-13", "CORE-15"), []));
     expect(focusedName()).toBe("Select CORE-14");
   } finally {
@@ -1933,7 +1878,6 @@ test("Space on the parked mark of a leaving row ticks it, and the landing is mad
     );
     const mark = rowBox("CORE-13");
     expect(mark).toHaveFocus();
-    // What held the focus as the mark was ticked.
     const tickedOn: (string | null)[] = [];
     mark.addEventListener("change", () => tickedOn.push(focusedName()));
     const from = moves.focused.length;
@@ -1963,7 +1907,6 @@ test("Space on the parked mark of a leaving row ticks it, and the landing is mad
   }
 });
 
-/** The list's rows `keys`, each an `<li>` with its mark, drawn apart from the hook. */
 function rowsApart(keys: readonly string[]): ReactNode {
   return (
     <ul aria-label="Rows">
@@ -2142,9 +2085,6 @@ test("a landing owed on a row under the list's sticky head parks the focus on th
   }
 });
 
-// With no row marked, a press still taking away the first row in sight owes the landing: the
-// list's own stop holds the focus meanwhile, and the commit that takes that row away lands on the
-// first row in sight then.
 test("with no row marked, a press still taking away the first row in sight owes the landing to the first row in sight once it has gone", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
@@ -2166,9 +2106,6 @@ test("with no row marked, a press still taking away the first row in sight owes 
   }
 });
 
-// INFRA-3135, round 29 (F3): where a windowed table draws the row marked last itself (`drawRow`),
-// the reader's own act takes that landing back, and once the table has landed, an act takes
-// nothing back.
 test("the reader's own act takes back the landing the page's table owes, and nothing once it has landed", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const asked: string[] = [];
@@ -2200,13 +2137,10 @@ test("the reader's own act takes back the landing the page's table owes, and not
       />
     );
     expect(asked).toEqual(["CORE-14"]);
-    // The list's own stop holds the focus until the table lands.
     expect(screen.getByRole("list", { name: "Rows" })).toHaveFocus();
     document.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
     expect(abandoned).toBe(1);
 
-    // A second press, whose landing the table makes once it draws the row: a later act takes
-    // nothing back.
     view.rerender(
       <PlacedList
         count={1}
@@ -2237,9 +2171,6 @@ test("the reader's own act takes back the landing the page's table owes, and not
   }
 });
 
-// INFRA-3135, round 29 (N1): when a landing is made after a wait (Owed -> Landed) and the row
-// marked last is still listed but outside the table's drawn window, the delayed landing asks
-// `drawRow` the same way an immediate landing does, rather than falling back to the list's stop.
 test("a delayed landing whose row marked last is listed but undrawn asks drawRow and owes its cancellation", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const asked: string[] = [];
@@ -2276,7 +2207,6 @@ test("a delayed landing whose row marked last is listed but undrawn asks drawRow
     );
     expect(asked).toEqual([]);
     expect(screen.getByRole("list", { name: "Rows" })).toHaveFocus();
-    // The action settles with CORE-14 still listed and still undrawn: `landNow` calls `drawRow`.
     view.rerender(
       <PlacedList
         count={0}
@@ -2298,9 +2228,6 @@ test("a delayed landing whose row marked last is listed but undrawn asks drawRow
   }
 });
 
-// A float at the foot keeps the foot pass pending as the bar goes. The last marked row is listed
-// but undrawn. Once the pass runs, the list makes its layout current (`fit`), then the table is
-// asked to draw and land on the row (`drawRow`). Nothing is asked of the list before the pass.
 test("with the foot's pass still to come as the bar goes, the table's own landing waits for it and follows the list's layout made current", async () => {
   const laidOut = layRowsOut("[data-row]", 9);
   // The foot's pass reads the screen under the float (`clearScrollers`); happy-dom has no hit
@@ -2334,7 +2261,6 @@ test("with the foot's pass still to come as the bar goes, the table's own landin
     expect(asked).toEqual([]);
     await act(nextFrame);
     expect(asked).toEqual(["fit", "draw CORE-14"]);
-    // The list's own stop holds the focus until the table lands.
     expect(screen.getByRole("list", { name: "Rows" })).toHaveFocus();
   } finally {
     disarm();
@@ -2345,7 +2271,6 @@ test("with the foot's pass still to come as the bar goes, the table's own landin
   }
 });
 
-/** Mounts a list at the foot of a document scroller with a float over its last line. */
 function mountEndRoomPage({
   id,
   markTop,
@@ -2524,9 +2449,6 @@ test("the first fit releases stale float room before choosing the row now at the
   }
 });
 
-// When a windowed table draws and focuses its target row in a later render, `onLand` runs the
-// early foot pass, refits the box and re-checks the landing in the task that lands it. The kept
-// end room is released and the box takes its new height before the next frame.
 test("a deferred drawRow landing that scrolls a box off its end releases kept foot room, refits and re-checks in the landing's own task", async () => {
   let pendingLand: ((mark: HTMLElement) => void) | undefined;
   const drawRow = (_id: string, onLand?: (mark: HTMLElement) => void) => {
@@ -2572,9 +2494,6 @@ test("a deferred drawRow landing that scrolls a box off its end releases kept fo
   }
 });
 
-// If the bar goes without `returnFocus`, the hook owes a landing only when focus is in a row a
-// reader's press is taking away. A live read that clears selection while focus is in an unnamed
-// row moves nothing, and a later commit does not land focus elsewhere.
 test.each([
   ["an unnamed row that stays", "CORE-11", "Select CORE-11"],
   ["an unnamed row a later live read removes", "CORE-13", null],
@@ -2588,14 +2507,11 @@ test.each([
       const mark = rowBox(heldRow);
       act(() => mark.focus());
       const from = moves.focused.length;
-      // Another person's update clears the selection and takes the bar away: no press of the
-      // reader's is out and no row is named as leaving.
       view.rerender(<PlacedList count={0} last="CORE-13" listed={PLACED_KEYS} />);
       expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
       expect(mark).toHaveFocus();
       expect(moves.focused.slice(from)).toEqual([]);
       expect(moves.scrolled).toEqual([]);
-      // A later live read removes CORE-12 and CORE-13: because nothing was owed, nothing lands.
       view.rerender(
         <PlacedList count={0} last="CORE-13" listed={without(PLACED_KEYS, "CORE-12", "CORE-13")} />
       );
@@ -2659,8 +2575,6 @@ test.each([
       );
       expect(rowBox("CORE-13")).toHaveFocus();
       for (const event of acts()) document.dispatchEvent(event);
-      // The act leaves the focus on the body. It ended what the going owed, so the rows going now
-      // land nothing before the act's read.
       act(() => {
         (document.activeElement as HTMLElement).blur();
       });
@@ -2719,10 +2633,6 @@ test("a landing is read against the box the commit leaves, so a mark the room le
   }
 });
 
-// The reader marked a row near the list's top, then scrolled far down it. The press takes that
-// row away, and neither the row now at its place nor any row before it is in sight: each stands
-// above the window. The nearest row after the place that the reader can see takes the focus, with
-// no scroll, rather than a row above the window or the list itself.
 test("a press that takes away the row marked last, with no row in sight at its place or before it, hands the focus to the nearest row after it", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(<PlacedList count={1} last="CORE-3" listed={PLACED_KEYS} />);
@@ -2773,7 +2683,6 @@ test("the row marked last still listed takes the focus out of sight too, shown w
 // the head by the least distance, the 60 px.
 test("the row marked last still listed under the list's sticky head takes the focus, scrolled out from under the head by the least distance", () => {
   const laidOut = layRowsOut("[data-row]", 9);
-  // The head is 60 px tall, over the top of CORE-10, which stands from 0 to 100 px.
   const head = document.createElement("div");
   const headBox = spyOn(head, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 60));
   const view = render(<PlacedList count={1} head={head} last="CORE-10" listed={PLACED_KEYS} />);
@@ -2935,7 +2844,6 @@ test("with no row marked, the bar gone with the focus hands it to the first row 
 test("with no row marked, a row in sight under the list's sticky head is passed over to the next row in sight", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(<PlacedList count={20} last={null} listed={PLACED_KEYS} />);
-  // The head is 60 px tall, over the top of CORE-10, which stands from 0 to 100 px.
   const head = document.createElement("div");
   const drawn = drawOver(head, 60, "[data-row]", 9);
   const moves = watchMoves();
@@ -2954,8 +2862,6 @@ test("with no row marked, a row in sight under the list's sticky head is passed 
   }
 });
 
-// With no row marked and no row in sight - the press emptied the list - the list itself takes
-// the focus at its own stop, with no scroll, and the focus does not drop onto the page's body.
 test("with no row marked and no row left, the bar gone with the focus hands it to the list's own stop", () => {
   const view = render(<PlacedList count={20} last={null} listed={PLACED_KEYS} />);
   const moves = watchMoves();
@@ -3034,13 +2940,11 @@ test.each([
       if (when === "the names end with the act's row still listed") {
         view.rerender(<PlacedList count={0} last="CORE-12" listed={PLACED_KEYS} />);
         expect(focusedName()).toBe(ends);
-        // What the names' end settled stays settled: the act's row going later lands nothing.
         view.rerender(
           <PlacedList count={0} last="CORE-12" listed={without(PLACED_KEYS, "CORE-13")} />
         );
         expect(focusLanding()).toBe("the body");
       } else {
-        // CORE-12 and CORE-13 go while CORE-11 is still named, and the focus falls with CORE-13.
         const kept = without(PLACED_KEYS, "CORE-12", "CORE-13");
         view.rerender(<PlacedList count={0} last="CORE-12" leaving={leaving} listed={kept} />);
         view.rerender(<PlacedList count={0} last="CORE-12" listed={kept} />);
@@ -3053,11 +2957,8 @@ test.each([
   }
 );
 
-/** The rows Dismiss names as leaving in `untickWhileHeld`, CORE-13 the row marked last. */
 const UNTICK_PRESS = ["CORE-12", "CORE-13"];
 
-/** `PlacedList` with CORE-13 the row marked last, at `count` marks, holding `listed` and naming
- *  `leaving` as leaving. */
 function untickList(
   count: number,
   listed: readonly string[],
@@ -3066,10 +2967,6 @@ function untickList(
   return <PlacedList count={count} last="CORE-13" leaving={leaving} listed={listed} />;
 }
 
-/** Presses Dismiss over `untickList` with CORE-12 and CORE-13 marked, drawn in `view`, and holds
- *  its writes, which name both rows as leaving while the bar stays up. Then the reader unticks
- *  CORE-13 with a click, which leaves the focus on its checkbox, in a row the press names as
- *  leaving, while CORE-12's mark keeps the bar up. Answers what ends the writes' hold. */
 async function untickWhileHeld(view: RenderResult): Promise<() => void> {
   const user = userEvent.setup();
   pressInBar("Dismiss");
@@ -3198,7 +3095,6 @@ test.each(["⌘C, whose keyup never comes,", "a wheel"] as const)(
         );
         mark.dispatchEvent(new KeyboardEvent("keyup", meta));
       });
-      // Read once the act has been answered.
       await act(afterTask);
       expect(focusedName()).toBe("Select CORE-13");
       view.rerender(untickList(0, without(PLACED_KEYS, ...UNTICK_PRESS)));
@@ -3238,10 +3134,8 @@ test.each([
       act(() => {
         mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
       });
-      // The wheel's scroll: the row at `first` in the list's order stands at the window's top now.
       laidOut();
       laidOut = layRowsOut("[data-row]", first);
-      // Read once the act has been answered.
       await act(afterTask);
       expect(focusedName()).toBe("Select CORE-13");
       const moves = watchMoves();
@@ -3343,10 +3237,8 @@ test.each([
       );
       expect(focusLanding()).toBe("Select CORE-1");
       document.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
-      // Read once the act's own handlers have run.
       await act(afterTask);
       expect(focusLanding()).toBe("Select CORE-1");
-      // CORE-1 has gone, and the view is drawn for CORE-2, the next row.
       view.rerender(<OpenRowView count={0} gives={gives} marker={marker} open="CORE-2" />);
       expect(focusLanding()).toBe(ends);
     } finally {
@@ -3384,7 +3276,6 @@ test("a press on a control the bar's action holds in a marked row the list gives
     });
     await act(afterTask);
     expect(focusLanding()).toBe("the body");
-    // The write lands: CORE-1 goes with the bar, and the view is drawn for CORE-2, the next row.
     view.rerender(<OpenRowView count={0} gives held={false} marker={false} open="CORE-2" />);
     expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
     expect(focusLanding()).toBe("Select CORE-2");
@@ -3432,7 +3323,6 @@ test.each([
       act(() => line.focus());
     }
     expect(document.activeElement === line).toBe(true);
-    // The leaving rows leave while the bar stays: no landing is made over the bar's line.
     view.rerender(
       <PlacedList count={1} last="CORE-13" listed={without(PLACED_KEYS, ...leaving)} />
     );
@@ -3445,10 +3335,6 @@ test.each([
   }
 });
 
-// With a bar press whose writes are held while the bar stays drawn, a pointer press on empty space
-// inside the bar's `tabindex="-1"` line focuses that line without landing over it while the bar
-// stays, and once the writes finish and the bar goes with the rows, the focus is handed on as from
-// the bar (to the row now at the leaving rows' place), never left on the body.
 test("a pointer press on empty space in the bar's line while writes are held hands focus on from the bar when the bar goes with the rows", async () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const leaving = ["CORE-12", "CORE-13"];
@@ -3459,7 +3345,6 @@ test("a pointer press on empty space in the bar's line while writes are held han
   try {
     pressInBar("Dismiss");
     answered = holdHandOff();
-    // The bar stays drawn while the writes are out, with CORE-12 and CORE-13 named as leaving.
     view.rerender(<PlacedList count={2} last="CORE-13" leaving={leaving} listed={PLACED_KEYS} />);
     const line = screen.getByRole("button", { name: "Dismiss" }).parentElement;
     if (line === null) throw new Error("the bar draws no line around its actions");
@@ -3478,7 +3363,6 @@ test("a pointer press on empty space in the bar's line while writes are held han
       await act(afterTask);
     }
     expect(document.activeElement === line).toBe(true);
-    // The writes settle and the bar goes with the rows: focus is handed on as from the bar.
     view.rerender(
       <PlacedList count={0} last="CORE-13" listed={without(PLACED_KEYS, ...leaving)} />
     );
@@ -3527,8 +3411,6 @@ function RowsWithHandOff({
   );
 }
 
-/** `RowsWithHandOff` in the page's main content with the bar over them and its hand-off, at
- *  `count` marks, with CORE-13 the row marked last and `leaving` named as leaving. */
 function HandOffRows({
   count,
   leaving = [],
@@ -3610,11 +3492,6 @@ test("a click that unticks the row marked last while the press's writes are out,
   }
 });
 
-// With no landing of the bar's owed, the row hand-off a press on a marked row's mark arms acts as
-// it always has. Nothing of the bar's is out: the reader unticks CORE-13 with a click, the bar
-// staying over CORE-12's mark or going with the only mark, and within that click's frame and task
-// a live update takes CORE-13's row away. The list's own hand-off hands the focus the row took
-// with it to the Priority of the row before its place.
 test.each([
   ["the bar stays over another mark", ["CORE-12", "CORE-13"], 1],
   ["the bar goes with the only mark", ["CORE-13"], 0],
@@ -3672,7 +3549,6 @@ test("a click that unticks a leaving row's mark while another mark keeps the bar
     // The writes land and take CORE-12 and CORE-13 away; CORE-12 is still selected.
     const kept = without(PLACED_KEYS, ...UNTICK_PRESS);
     view.rerender(page(2, kept));
-    // The selection pruned, the bar over CORE-15 alone.
     view.rerender(page(1, kept));
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBeInTheDocument();
     expect(focusLanding()).toBe("Priority CORE-11");
@@ -3756,15 +3632,8 @@ test("after a click that unticks the row marked last while the press's writes ar
   }
 });
 
-// Handed on covers the table's own landing on a row it is drawing (`drawRow`). The bar goes with
-// the row marked last listed but not drawn, so the table is asked to draw it and land on its mark
-// once drawn, as table-keys' pending focus does, and the focus waits on the list's own stop. The
-// page then opens a dialog whose control takes the focus, in a commit before the table draws the
-// row: that commit takes the table's landing back, so once the row is drawn the focus stays in the
-// dialog.
 test("a landing the table owes on a row it is drawing ends unmade, taken back, where the page moves the focus to a dialog's control before the row is drawn", () => {
   const laidOut = layRowsOut("[data-row]", 9);
-  // The row the table was asked to draw and land on, until that landing is taken back.
   const table: { pending: string | null } = { pending: null };
   const drawRow = (id: string) => {
     table.pending = id;
@@ -3792,10 +3661,8 @@ test("a landing the table owes on a row it is drawing ends unmade, taken back, w
     view.rerender(placed(0, ["CORE-14"]));
     expect(table.pending).toBe("CORE-14");
     expect(screen.getByRole("list", { name: "Rows" })).toHaveFocus();
-    // The page's commit that opens the dialog, whose control takes the focus.
     act(() => screen.getByRole("button", { name: "Confirm" }).focus());
     view.rerender(placed(0, ["CORE-14"]));
-    // The table draws CORE-14 and makes its landing, unless it was taken back.
     view.rerender(placed(0, []));
     const { pending } = table;
     if (pending !== null) act(() => rowBox(pending).focus({ preventScroll: true }));

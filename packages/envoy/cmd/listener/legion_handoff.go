@@ -30,8 +30,9 @@ const (
 )
 
 // isLegionHandoffSubject reports whether subject is a hand-off's: notifications.legion.<project>.
-// agents.<session>. The notification stream retains it for the daemon's consumer, so it reaches
-// every listener's durable too, which holds no envelope to deliver there.
+// agents.<session>. The notification stream retains it for a prospective daemon reader, which no
+// daemon opens yet, so it reaches every listener's durable too, which holds no envelope to deliver
+// there.
 func isLegionHandoffSubject(subject string) bool {
 	rest, ok := strings.CutPrefix(subject, legionHandoffPrefix)
 	project, sessionID, agents := strings.Cut(rest, legionHandoffAgents)

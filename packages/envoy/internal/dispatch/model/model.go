@@ -847,20 +847,6 @@ type PriorityIssue struct {
 	MovedBy   *Actor         `json:"moved_by"`
 }
 
-// RepoProject is one row of repo_projects. GET /api/v1/settings/repo-projects answers the rows
-// as the last release left them, and nothing writes them now. Default marks the row that was its
-// project's default repository. This release's migration copied it to the project's
-// default_repo. RenamedTo is the full `owner/name` this repository is called today, null for one
-// that was never renamed: the boot reads these pairs once (store.ReadRepoRenames).
-type RepoProject struct {
-	Repo      string    `json:"repo"`
-	Project   string    `json:"project"`
-	Default   bool      `json:"default"`
-	RenamedTo *string   `json:"renamed_to"`
-	CreatedBy Actor     `json:"created_by"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
 // ArchitectureSource names a repository and branch a project's architecture
 // documents are imported from; a project has one per repository, and its
 // component model is every source's components together. ID names the source
@@ -3443,7 +3429,15 @@ var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(Ment
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
 // so, a comment mention's and a targeted message's alike.
-var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
+var DeliveryClaimFreeSQL = DeliveryClaimFreeAfterSQL(DeliveryClaimLapseInterval)
+
+// DeliveryClaimFreeAfterSQL is DeliveryClaimFreeSQL under lapse, a Postgres interval literal in
+// whole seconds as DeliveryClaimLapseInterval is: never claimed, or claimed more than lapse ago.
+// Every deployment reads DeliveryClaimFreeSQL; the API passes a lapse of its own only where a test
+// replaced a targeted message's claim lapse (messageClaimLapse in internal/dispatch/api).
+func DeliveryClaimFreeAfterSQL(lapse string) string {
+	return `(claimed_at is null or claimed_at < now() - ` + lapse + `)`
+}
 
 // DeliveryClaimSinceSQL is true of a delivery attempt whose claim was written by the holder of the
 // claim param names: the row was claimed no earlier than param and less than DeliveryClaimLapse

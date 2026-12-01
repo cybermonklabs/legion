@@ -20845,121 +20845,6 @@
         ]
       }
     },
-    "/api/v2/repositories": {
-      "get": {
-        "description": "Read only: the GitHub repository to project mappings as the last release left them, by repository: default whether it was its project's default repository and renamed_to the owner/name it is called today, null for one that was never renamed. PATCH /api/v2/projects/{key} sets a project's default repository (default_repository). project=\u003ckey\u003e, repeatable, keeps the mappings of those projects, with no default project. limit 1 to 200 (default 50) and offset.",
-        "operationId": "getApiV2Repositories",
-        "parameters": [
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer"
-            }
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "schema": {
-              "default": 0,
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          {
-            "name": "project",
-            "in": "query",
-            "schema": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            }
-          },
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PageOfRepoProject"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorBody"
-                    }
-                  ]
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-list": {
-          "default_limit": 50,
-          "max_limit": 200,
-          "min_limit": 1
-        },
-        "x-refusal-codes": {
-          "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
-          "BROKER_TOKEN_KEY_MISMATCH": 401,
-          "BROKER_TOKEN_NOT_ACTIVE": 401,
-          "BROKER_TOKEN_NOT_A_SESSION": 401,
-          "BROKER_TOKEN_PROOF_INVALID": 401,
-          "BROKER_TOKEN_RATE_LIMITED": 429,
-          "BROKER_UNAVAILABLE": 503,
-          "IDENTITY_ERROR": 500,
-          "INTERNAL": 500,
-          "INVALID_LIMIT": 400,
-          "INVALID_OFFSET": 400,
-          "INVALID_QUERY": 400,
-          "INVALID_UTF8": 400,
-          "NO_IDENTITY": 401,
-          "NUL_CHARACTER": 400,
-          "OIDC_ISSUER_UNAVAILABLE": 503,
-          "OIDC_TOKEN_INVALID": 401,
-          "QUERY_KEY_UNKNOWN": 400,
-          "RESULTS_ONLY_TOKEN": 403,
-          "SIGNIN_UNAVAILABLE": 503,
-          "TOKEN_REVOKED": 401,
-          "UNAUTHORIZED": 401
-        }
-      }
-    },
     "/api/v2/repositories/{owner}/{repo}/app-installation": {
       "get": {
         "description": "Whether Dispatch's GitHub App, which GitHub sends the repository's webhook events through, is installed on the repository, read from GitHub on every call: installed, false when GitHub answers 404, for a repository no mapping names too. 400 INVALID_REPOSITORY, before GitHub is asked anything, when the path's owner or name has a character GitHub does not allow or the name is . or .. or empty or longer than 100 characters (a trailing .git trimmed). 503 GITHUB_APP_UNCONFIGURED when Dispatch holds no App key, 502 GITHUB_UNREADABLE naming the repository and GitHub's error on any other failure.",
@@ -37930,36 +37815,6 @@
         ],
         "type": "object"
       },
-      "PageOfRepoProject": {
-        "additionalProperties": false,
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/RepoProject"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "limit": {
-            "type": "integer"
-          },
-          "offset": {
-            "type": "integer"
-          },
-          "total": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "items",
-          "total",
-          "limit",
-          "offset"
-        ],
-        "type": "object"
-      },
       "PageOfShapedComment": {
         "additionalProperties": false,
         "properties": {
@@ -40148,42 +40003,6 @@
           "block_id",
           "text",
           "removed"
-        ],
-        "type": "object"
-      },
-      "RepoProject": {
-        "additionalProperties": false,
-        "properties": {
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "created_by": {
-            "$ref": "#/components/schemas/Actor"
-          },
-          "default": {
-            "type": "boolean"
-          },
-          "project": {
-            "type": "string"
-          },
-          "renamed_to": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "repo": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "repo",
-          "project",
-          "default",
-          "renamed_to",
-          "created_by",
-          "created_at"
         ],
         "type": "object"
       },
