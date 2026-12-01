@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -456,6 +457,91 @@ func TestASecondGroupSplitsEachGroup(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestALaterAggregateReadsTheRowsOfTheGroups: a count, sum, mean, min or max that follows a group
+// with no other step between them reads each group's members and writes a number in each group's
+// row. One that follows a filter or a sort run since the last aggregate, or whose field is a column
+// an earlier aggregate wrote, reads the rows of the groups as the members of one group, as an outer
+// sum reads the rows of a group by, and answers one row; an aggregate straight after it reads those
+// rows too. A table of such a chain draws the columns of that one row.
+func TestALaterAggregateReadsTheRowsOfTheGroups(t *testing.T) {
+	const rows = `[{"key":"A","status":"done","estimate":1},{"key":"B","status":"done","estimate":1},{"key":"C","status":"todo","estimate":2},` +
+		`{"key":"D","status":"todo","estimate":6},{"key":"E","status":"todo","estimate":6},{"key":"F","status":"in_progress","estimate":6},{"key":"G","status":"todo"}]`
+	// By estimate, the rows make the groups 1 (A and B), 2 (C), 6 (D, E and F) and none (G). The
+	// filter keeps the first three, whose estimates are 1, 2 and 6.
+	const counted = `{"op":"group","field":"estimate"},{"op":"count","as":"n"},`
+	const kept = `{"op":"filter","field":"estimate","is_not":"none"},`
+	for _, row := range []struct{ op, groups, members string }{
+		{going.TransformSum, `[{"x":9}]`, `[{"estimate":1,"n":2,"x":2},{"estimate":2,"n":1,"x":2},{"estimate":6,"n":3,"x":18},{"estimate":"none","n":1,"x":0}]`},
+		{going.TransformMean, `[{"x":3}]`, `[{"estimate":1,"n":2,"x":1},{"estimate":2,"n":1,"x":2},{"estimate":6,"n":3,"x":6},{"estimate":"none","n":1,"x":null}]`},
+		{going.TransformMin, `[{"x":1}]`, `[{"estimate":1,"n":2,"x":1},{"estimate":2,"n":1,"x":2},{"estimate":6,"n":3,"x":6},{"estimate":"none","n":1,"x":null}]`},
+		{going.TransformMax, `[{"x":6}]`, `[{"estimate":1,"n":2,"x":1},{"estimate":2,"n":1,"x":2},{"estimate":6,"n":3,"x":6},{"estimate":"none","n":1,"x":null}]`},
+		{going.TransformCount, `[{"x":3}]`, `[{"estimate":1,"n":2,"x":2},{"estimate":2,"n":1,"x":1},{"estimate":6,"n":3,"x":3},{"estimate":"none","n":1,"x":1}]`},
+	} {
+		aggregate := `{"op":"` + row.op + `","field":"estimate","as":"x"}`
+		if row.op == going.TransformCount {
+			aggregate = `{"op":"count","as":"x"}`
+		}
+		t.Run("a "+row.op+" after a filter of the counted groups reads their rows", func(t *testing.T) {
+			got, err := runChain(t, "["+counted+kept+aggregate+"]", rows)
+			if err != nil || got != row.groups {
+				t.Errorf("the chain answered %s, %v; want %s", got, err, row.groups)
+			}
+		})
+		t.Run("a "+row.op+" straight after the group's count reads each group's members", func(t *testing.T) {
+			got, err := runChain(t, "["+counted+aggregate+"]", rows)
+			if err != nil || got != row.members {
+				t.Errorf("the chain answered %s, %v; want %s", got, err, row.members)
+			}
+		})
+	}
+
+	// By status, the rows make the groups done (A and B), todo (C, D, E and G) and in_progress (F).
+	for _, row := range []struct{ name, chain, want string }{
+		{
+			name:  "a sum of the column a count wrote, straight after the count, reads the rows of the groups",
+			chain: `[{"op":"group","field":"status"},{"op":"count","as":"n"},{"op":"sum","field":"n","as":"total"}]`,
+			want:  `[{"total":7}]`,
+		},
+		{
+			name:  "a count after a sort of the counted groups reads their rows",
+			chain: `[{"op":"group","field":"status"},{"op":"count","as":"n"},{"op":"sort","field":"n","order":"desc"},{"op":"count","as":"statuses"}]`,
+			want:  `[{"statuses":3}]`,
+		},
+		{
+			name:  "a max straight after a sum of the rows of the groups reads those rows too",
+			chain: `[{"op":"group","field":"status"},{"op":"count","as":"n"},{"op":"sum","field":"n","as":"total"},{"op":"max","field":"n","as":"most"}]`,
+			want:  `[{"most":4,"total":7}]`,
+		},
+		{
+			name:  "a count and a max straight after a group write one row a group, with three columns",
+			chain: `[{"op":"group","field":"status"},{"op":"count","as":"n"},{"op":"max","field":"estimate","as":"highest"}]`,
+			want:  `[{"highest":1,"n":2,"status":"done"},{"highest":6,"n":4,"status":"todo"},{"highest":6,"n":1,"status":"in_progress"}]`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := runChain(t, row.chain, rows)
+			if err != nil || got != row.want {
+				t.Errorf("the chain answered %s, %v; want %s", got, err, row.want)
+			}
+		})
+	}
+
+	t.Run("a table of a sum of the rows of the groups draws the sum's column alone", func(t *testing.T) {
+		block, err := going.ParseRunBlock(json.RawMessage(`{"kind":"table","title":"Open issues","steps":[{"step":2,"call":1}],` +
+			`"chain":[{"op":"group","field":"status"},{"op":"count","as":"n"},{"op":"filter","field":"status","is_not":"done"},{"op":"sum","field":"n","as":"open"}]}`))
+		if err != nil || !slices.Equal(block.Columns, []string{"open"}) {
+			t.Fatalf("the table that names no columns draws %v (%v), want the one column of the sum", block.Columns, err)
+		}
+		data, err := block.Draw([]going.Result{issuePage(t, 2, 0, 50)})
+		if err != nil {
+			t.Fatalf("the table was refused: %v", err)
+		}
+		if got, _ := json.Marshal(data.Rows); string(got) != `[{"open":2}]` {
+			t.Errorf("the table draws %s, want the two open issues of DEMO in one row", got)
+		}
+	})
 }
 
 // TestAnySplitOfAListIntoPagesReadsAsWholeAndWithAPageLeftOutIsRefused: the pages of one list read

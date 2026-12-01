@@ -69,7 +69,12 @@ const GroupNone = "none"
 //   - count, sum, mean, min and max write, in each group, how many rows it holds, and the sum,
 //     the mean, the least and the greatest of their Field's numbers, a row whose Field is null
 //     or missing counted in count alone; the column is named As, else the step. Before any group
-//     they read every row as one group.
+//     they read every row as one group, and after a group, with no other step between them, each
+//     group's members. One that follows a filter or a sort run since the chain's last aggregate,
+//     or whose Field is a column an earlier aggregate wrote, reads the rows the chain holds, one
+//     a group with the columns the groups and the aggregates wrote, as the members of one group,
+//     as an outer sum reads the rows of a group by. It answers one row, which holds its column
+//     and those of the aggregates straight after it, which read the same rows.
 //   - sort orders the rows by Field, asc by default or desc (Order), a row with no value last.
 //
 // Every step reads an issue's priority as the one the issue works at (chainValue).
@@ -114,14 +119,19 @@ type Chain []Transform
 
 // columns is the columns of the rows the chain answers, where its steps write them: the column of
 // each group, and the column each count, sum, mean, min and max writes, each once, each in the
-// chain's order. made is false where the chain neither groups nor aggregates: its answer is the
-// rows it reads, each with its own fields.
+// chain's order. An aggregate that reads the rows of the groups as one group (readsRows) leaves
+// only its own column and those of the aggregates after it. made is false where the chain neither
+// groups nor aggregates: its answer is the rows it reads, each with its own fields.
 func (c Chain) columns() (groups, aggregates []string, made bool) {
-	for _, step := range c {
+	reads := c.readsRows()
+	for index, step := range c {
 		switch step.Op {
 		case TransformGroup:
 			groups, made = append(groups, cmp.Or(step.As, step.Per, step.Field)), true
 		case TransformCount, TransformSum, TransformMean, TransformMin, TransformMax:
+			if reads[index] {
+				groups, aggregates = nil, nil
+			}
 			if column := cmp.Or(step.As, step.Op); !slices.Contains(aggregates, column) {
 				aggregates = append(aggregates, column)
 			}
@@ -129,6 +139,33 @@ func (c Chain) columns() (groups, aggregates []string, made bool) {
 		}
 	}
 	return groups, aggregates, made
+}
+
+// readsRows reports, for each step of the chain, whether it is a count, sum, mean, min or max that
+// reads the rows the table holds, one a group, as the members of one group (oneGroup), as an outer
+// sum reads the rows of a group by, rather than the members of each group. Such a step comes after
+// an aggregate, and a filter or a sort has run since the last aggregate, or its field is a column
+// an aggregate wrote in the rows the table holds. It leaves the table one row, whose members are
+// the rows it read, so the aggregates straight after it read those rows too; the columns written
+// in the rows the table holds are then its own and theirs.
+func (c Chain) readsRows() []bool {
+	reads := make([]bool, len(c))
+	// moved is whether a filter or a sort has run since the last aggregate, and written is the
+	// columns the aggregates wrote in the rows the table holds.
+	aggregated, moved := false, false
+	var written []string
+	for index, step := range c {
+		switch step.Op {
+		case TransformFilter, TransformSort:
+			moved = aggregated
+		case TransformCount, TransformSum, TransformMean, TransformMin, TransformMax:
+			if aggregated && (moved || slices.Contains(written, step.Field)) {
+				reads[index], written = true, nil
+			}
+			aggregated, moved, written = true, false, append(written, cmp.Or(step.As, step.Op))
+		}
+	}
+	return reads
 }
 
 // check refuses a step that is none of the eight, or that is not given what it takes: a field
@@ -185,14 +222,17 @@ func (c Chain) check() error {
 }
 
 // chainRow is one row as a chain's steps go: its columns, and once the chain has grouped, the
-// rows of the group it is, which count, sum, mean, min and max read and a later group splits.
+// rows of the group it is, which a later group splits and which count, sum, mean, min and max
+// read. An aggregate that reads the rows of the groups (Chain.readsRows) first makes the table
+// one chainRow whose members are those rows, each its columns (oneGroup).
 type chainRow struct {
 	columns map[string]any
 	members []map[string]any
 }
 
-// oneGroup is every row of table as the rows of one group, which holds no column yet: what a
-// count, sum, mean, min or max before any group reads, and what the chain's first group splits.
+// oneGroup is every row of table, each its columns, as the members of one group, which holds no
+// column yet: what the chain's first group splits, and what a count, sum, mean, min or max reads
+// where it comes before any group or where it reads the rows of the groups (Chain.readsRows).
 func oneGroup(table []chainRow) []chainRow {
 	members := make([]map[string]any, 0, len(table))
 	for _, row := range table {
@@ -203,7 +243,11 @@ func oneGroup(table []chainRow) []chainRow {
 
 // Run runs the chain over rows, each value as JSON reads it back with numbers as json.Number,
 // and answers the rows its last step leaves, each its columns. Every number in them is a value
-// of rows or one a step made.
+// of rows or one a step made. A count, sum, mean, min or max before any group reads every row as
+// one group, and one straight after a group, or after aggregates straight after it, reads each
+// group's members. One after a filter or a sort run since the last aggregate, or whose field is a
+// column an earlier aggregate wrote, reads the rows of the groups, each with the columns the
+// groups and the aggregates wrote, as one group, and answers one row (readsRows).
 func (c Chain) Run(rows []map[string]any) ([]map[string]any, error) {
 	if err := c.check(); err != nil {
 		return nil, err
@@ -215,8 +259,9 @@ func (c Chain) Run(rows []map[string]any) ([]map[string]any, error) {
 	// grouped is the step that grouped the rows, "" before any: a group, or an aggregate that
 	// came before any group and read every row as one group. aggregated is the chain's first
 	// count, sum, mean, min or max, "" before any: a group after it would split the groups whose
-	// number it wrote, and each new row would keep a number of rows it does not hold.
-	grouped, aggregated := "", ""
+	// number it wrote, and each new row would keep a number of rows it does not hold. reads is
+	// whether each step is an aggregate that reads the rows of the groups as one group.
+	grouped, aggregated, reads := "", "", c.readsRows()
 	for index, step := range c {
 		var err error
 		switch step.Op {
@@ -238,8 +283,11 @@ func (c Chain) Run(rows []map[string]any) ([]map[string]any, error) {
 				grouped = step.Op
 			}
 		case TransformCount, TransformSum, TransformMean, TransformMin, TransformMax:
-			if grouped == "" {
+			switch {
+			case grouped == "":
 				table, grouped = oneGroup(table), step.Op
+			case reads[index]:
+				table = oneGroup(table)
 			}
 			aggregated = cmp.Or(aggregated, step.Op)
 			for at := range table {

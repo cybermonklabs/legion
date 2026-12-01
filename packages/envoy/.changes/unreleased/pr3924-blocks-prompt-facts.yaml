@@ -12,7 +12,11 @@ body: |-
   refused naming the columns the chain writes and the group's column, `week`; before, it was told
   the read's rows held no such field. A chain may group by two fields: a group after a group
   makes one row for each pair of values, with a column for each, where before a second group was
-  refused and the column check read only its column. A chart of two groups is refused, saying to
+  refused and the column check read only its column. A count, sum, mean, min or max after a filter
+  or a sort that follows one of them, or one whose field is a column one of them wrote, reads the
+  groups' rows as one group and answers one row, as an outer `SUM` reads the rows of a `GROUP BY`:
+  a sum of a count's column adds the groups' counts, where before it added each issue's own field
+  of that name and answered 0. A chart of two groups is refused, saying to
   draw a table. The system prompt gives `draw_block`'s whole argument list,
   so the model no longer looks it up with `find_tools`. It also names the arguments of a message
   to a session (`body`) and of an answer to an ask (its id as its read gives it), says a

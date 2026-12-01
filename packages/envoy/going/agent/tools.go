@@ -125,6 +125,8 @@ var drawBlockTool = contracts.DispatchTool{
 						"a row whose field is a list, such as labels, is in the group of each value it holds, and a row with no value is in the group none; " +
 						"a group after a group splits each group by its own field and keeps both columns, one row for each pair of values, and every group comes before the counts; " +
 						"count, sum, mean, min and max write how many rows each group holds, or that of field's numbers, in a column named as, else the step (before a group, of all rows); " +
+						"one that comes after a filter or a sort that follows a count, sum, mean, min or max, or whose field is a column one of them wrote, reads instead the groups' rows as one group and answers one row: " +
+						"a sum of a count's column adds the counts of the groups; " +
 						"sort orders the rows by field."},
 				{Name: "field", Kind: contracts.ToolFieldString, Description: "The field the step reads; count takes none."},
 				{Name: "is", Kind: contracts.ToolFieldString, Description: "filter: the field's value, as text, is this; a number is written as one, such as 0."},
