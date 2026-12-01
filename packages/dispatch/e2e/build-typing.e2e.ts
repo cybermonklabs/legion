@@ -88,11 +88,13 @@ function withABlockAfter(index: number, word: string): string {
  * The press and the first character are one task on purpose. An empty block is drawn with a
  * placeholder break and the caret in it stands on the block rather than in any text, and
  * Chromium decides what to do with both as it inserts the first character: given a frame in
- * between it replaces the placeholder and leaves the caret after the character, and given none
- * it inserts the text in front of the placeholder it keeps and leaves the caret where it was,
- * in front of the character (`caret-after-typing.ts` in `@legion/proof-editor`). A reader hits
- * that second case by typing straight on from the Enter on a machine with no frame to spare,
- * which this row has the page do every time rather than wait for a run that happens to.
+ * between it replaces the placeholder and leaves the caret after the character, and only given
+ * none can it insert the text in front of the placeholder it keeps and leave the caret where it
+ * was, in front of the character (`caret-after-typing.ts` in `@legion/proof-editor`). A reader
+ * can hit that second case by typing straight on from the Enter on a machine with no frame to
+ * spare. This row puts the press and the first character in one task, so no frame falls between
+ * them, but that does not make Chromium misplace the caret on every run: the row is no control
+ * for that fault, and `tests/caret-after-typing.test.ts` in `@legion/proof-editor` is.
  */
 async function theReaderMakesABlockAndTypes(
   page: Page,
