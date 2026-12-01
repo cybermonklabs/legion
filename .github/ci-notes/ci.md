@@ -3827,7 +3827,15 @@ IDs, or selects every model. A change to a Go comparison's package or import sel
 model too. When `go list` cannot resolve a comparison's packages, select includes that model
 and prints why. An empty matrix skips the legs. The select job reports ci-ok only for the router.
 
-Each model has an independent leg. The `ci` legs use the bounds and seeds in the manifest
+Each model has an independent leg, or one leg per entry of its depth's `legs` in the manifest
+(tests/models/README.md, `depths.<depth>.legs`). A model whose check needs more CPU than one
+4-vCPU standard runner has in its 5-minute limit runs that way, with every check kept: the
+stall-notice model's ci check needs 1,268 to 1,382 CPU-seconds (profile-fast, runs R1 to R4),
+more than the 1,200 one runner holds in 300 seconds. Such a leg's matrix entry has `id`
+`<model>/<leg>`, which names the job and keys its concurrency group, and the leg runs
+`models run <model> --leg <leg>`: the leg's stages and only the checks they decide, each leg
+under the depth's limit. Validation refuses legs that would drop a check or run one twice.
+The `ci` legs use the bounds and seeds in the manifest
 and time out after 25 minutes with setup included. Deep legs time out after 350 minutes;
 the simulator draws and reports a fresh seed and deep input families use `GITHUB_RUN_NUMBER`
 to choose a shard. One leg's failure does not stop the others.

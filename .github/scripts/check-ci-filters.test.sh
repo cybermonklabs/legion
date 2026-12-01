@@ -160,7 +160,7 @@ def check_fuzz_cache(repo):
         model_cmd = tmp / "models"
         model_cmd.write_text("""#!/usr/bin/env bash
 [[ "$#" == 3 && "$1 $2" == "select --depth" ]] || exit 2
-printf '%s\\n' '[{"id":"airlock","fuzz":true},{"id":"airlock-v2","fuzz":true},{"id":"fixture","fuzz":false}]'
+printf '%s\\n' '[{"id":"airlock","model":"airlock","leg":"","fuzz":true},{"id":"airlock-v2/fuzz","model":"airlock-v2","leg":"fuzz","fuzz":true},{"id":"fixture","model":"fixture","leg":"","fuzz":false}]'
 """)
         model_cmd.chmod(0o755)
         output = tmp / "output"
