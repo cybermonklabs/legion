@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -465,5 +466,72 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 	}
 	if got := count(other.Key); got != 1 {
 		t.Fatalf("the told rows of %s after another tree's clear = %d, want its own one kept", other.Key, got)
+	}
+}
+
+// The facts of a tree's news name, for each member that runs no step, the agent of its step that
+// started last in its generation (NewsFacts.LastRun, Postgres.LastStepAgents): the agent of that
+// step's plan row in a run with plan rows, and at a retro the agent of the task's last step of the
+// type implementation; the role of its place on today's line in a run with none. A start of an
+// earlier generation, and a start that names no moment, is no start of the generation. A member no
+// step of whose generation started, and a member that runs a step, are in none.
+func TestTheNewsFactsNameTheAgentOfTheLastStepOfEachMemberThatRunsNoStep(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	root := issueFixture("LEGION-400")
+	member := func(key string, at phase.Phase) Issue {
+		issue := issueFixture(key)
+		issue.Tree, issue.Phase = root.Key, at
+		return issue
+	}
+	waiting, merged, retro, admitted := member("LEGION-401", phase.AwaitingPerson), member("LEGION-402", phase.Done),
+		member("LEGION-403", phase.Done), member("LEGION-404", phase.Admitted)
+	waiting.Awaiting = &Awaiting{Ask: "ask-q", Since: EventMark{Seq: 5}}
+	plan := func(tx pgx.Tx, issue Issue, steps ...PlanStep) {
+		t.Helper()
+		given, err := claim.NewToken("legion", issue.Key, claim.RoleArchitect)
+		must(t, err)
+		for i := range steps {
+			steps[i].Issue, steps[i].Generation, steps[i].Task, steps[i].Position = issue.Key, issue.Generation, "a", i+1
+		}
+		putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-" + issue.Key,
+			Source: PlanSourceOwner, GivenBy: given, GivenAt: planGivenAt},
+			[]PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build it.", State: TaskWaiting}}, steps)
+	}
+	start := func(tx pgx.Tx, issue string, generation uint64, place StepPlace, at *time.Time) {
+		t.Helper()
+		if _, err := records.RaiseStepStarts(ctx, tx, issue, place, func(count int64) StepRecord {
+			return StepRecord{ID: fmt.Sprint(issue, place, count), Task: place.Task, Step: place.Place, Kind: place.Kind, Generation: generation, StartedAt: at}
+		}); err != nil {
+			t.Fatalf("start %+v of %s: %v", place, issue, err)
+		}
+	}
+	moment := func(hour int) *time.Time { at := time.Date(2026, 12, 1, hour, 0, 0, 0, time.UTC); return &at }
+	var facts NewsFacts
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, issue := range []Issue{root, waiting, merged, retro, admitted} {
+			must(t, records.PutIssue(ctx, tx, issue))
+		}
+		start(tx, root.Key, root.Generation, StepPlace{Task: "default", Kind: PlaceStep, Place: 2}, moment(9))
+		plan(tx, waiting, PlanStep{Role: "planner", Type: "planning", Agent: "pa"}, PlanStep{Role: "implementer", Type: "implementation", Agent: "ia"},
+			PlanStep{Role: "reviewer", Type: "review", Agent: "ra"})
+		start(tx, waiting.Key, waiting.Generation, StepPlace{Task: "a", Kind: PlaceStep, Place: 1}, moment(1))
+		start(tx, waiting.Key, waiting.Generation, StepPlace{Task: "a", Kind: PlaceStep, Place: 2}, moment(2))
+		start(tx, waiting.Key, waiting.Generation, StepPlace{Task: "a", Kind: PlaceStep, Place: 3}, nil)
+		start(tx, waiting.Key, waiting.Generation-1, StepPlace{Task: "a", Kind: PlaceMerge}, moment(5))
+		start(tx, merged.Key, merged.Generation, StepPlace{Task: "default", Kind: PlaceStep, Place: 2}, moment(1))
+		start(tx, merged.Key, merged.Generation, StepPlace{Task: "default", Kind: PlaceMerge}, moment(3))
+		plan(tx, retro, PlanStep{Role: "implementer", Type: "implementation", Agent: "i1"}, PlanStep{Role: "tester", Type: "testing", Agent: "t2"},
+			PlanStep{Role: "implementer", Type: "implementation", Agent: "i3"})
+		start(tx, retro.Key, retro.Generation, StepPlace{Task: "a", Kind: PlaceStep, Place: 2}, moment(3))
+		start(tx, retro.Key, retro.Generation, StepPlace{Task: "a", Kind: PlaceRetro}, moment(4))
+		var err error
+		facts, err = TreeNewsFacts(ctx, records, tx, []DesignStep{DesignStepSpec}, root.Key)
+		must(t, err)
+	})
+	want := map[string]claim.Agent{waiting.Key: "ia", merged.Key: "merger", retro.Key: "i3"}
+	if !reflect.DeepEqual(facts.LastRun, want) {
+		t.Fatalf("the agents of the last steps = %v, want %v", facts.LastRun, want)
 	}
 }

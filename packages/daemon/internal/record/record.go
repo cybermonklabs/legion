@@ -876,7 +876,7 @@ func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep 
 			return nil
 		}
 		place, _ := PlaceOn(phase.Order, at)
-		return []RunningStep{{Task: plan.DefaultTask, Place: place, Role: role, Phase: at, Agent: claim.Agent(role)}}
+		return []RunningStep{{Task: plan.DefaultTask, Place: place, Role: role, Phase: at, Agent: PlaceAgent(PlanStep{}, false, at)}}
 	}
 	var steps []RunningStep
 	for _, row := range rows {
@@ -896,8 +896,8 @@ func standsAtStep(p phase.Phase) bool {
 
 // stepOfRow is the step one row of the read of an issue's plan rows works (pods.RunningRow): its
 // task and place, the phase and the role of that place and the agent that works it, as RunningStep
-// says. It is the one reading of a row: the running steps (RunningOf) and the step a
-// stop ended (Postgres.StoppedStep) each read it.
+// says. It is the one reading of a row: the running steps (RunningOf), the step a stop ended
+// (Postgres.StoppedStep) and the step that started last (Postgres.LastStepAgents) each read it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
 	switch row.Kind {
@@ -921,8 +921,7 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 // (PlanStep.AgentName, "" for a step of the key owner, whose agent has no name on the issue); and
 // otherwise — the merge, a retro no step of the type implementation runs, every place of a run
 // with no plan rows — the name of the role of at (phase.RoleFor), as the role's own claim token
-// names it. The read of a running step (stepOfRow) and the workflow's agent of a place of its walk
-// (agentOf) each name the agent through it.
+// names it.
 func PlaceAgent(step PlanStep, planned bool, at phase.Phase) claim.Agent {
 	if planned {
 		return step.AgentName()
@@ -3337,6 +3336,10 @@ type Store interface {
 	// StepRuns is every row of starts of each of issues, by issue and place, in one read: what the
 	// end of a step's run reads of the issues one fact touched (workflow's settleRuns).
 	StepRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]IssueStepRun, error)
+	// LastStepAgents is, by key, the agent of the step of each of issues that started last in the
+	// issue's generation, as a running step at its place names it, in one read: what a member
+	// that runs no step is told the opening on (TreeNewsFacts, NewsFacts.LastRun).
+	LastStepAgents(ctx context.Context, tx pgx.Tx, issues []string) (map[string]claim.Agent, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
 	// new run of the place has reached nobody, and no notice of it has ended (RaiseStepStarts,

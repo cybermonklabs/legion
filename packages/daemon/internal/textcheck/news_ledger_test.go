@@ -48,16 +48,16 @@ var newsLedgerReaders = map[roleForSite]inventoryReader{
 	{file: "internal/daemon/design_news_send.go", fn: "readTreeMembers"}: {calls: 1, tests: []string{
 		"TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend"}},
 	{file: "internal/record/design_news_store.go", fn: "TreeNewsFacts"}: {calls: 1, tests: []string{
-		"TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
+		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestTheNewsFactsNameTheAgentOfTheLastStepOfEachMemberThatRunsNoStep"}},
 	{file: "internal/store/design_news_told.go", fn: "settleDesignNews"}: {calls: 2, tests: []string{
 		"TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent", "TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent",
 		"TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask"}},
 	{file: "internal/workflow/engine.go", fn: "Engine.queueMovedNews"}: {calls: 1, tests: []string{
 		"TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 3, tests: []string{
-		"TestEachOpenStepSettlesTheOpeningOfItsOwnAgent"}},
+		"TestEachOpenStepSettlesTheOpeningOfItsOwnAgent", "TestAnOpeningGoesAsNewsToAnOwedReviewerAndAsTheMessageWithTheClauseToAnUnowedChild"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.settleChildArchitectOpenings"}: {calls: 1, tests: []string{
-		"TestEachOpenStepSettlesTheOpeningOfItsOwnAgent", "TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"}},
+		"TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.putGateTold"}: {calls: 1, tests: []string{
 		"TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.newsDue"}: {calls: 1, tests: []string{

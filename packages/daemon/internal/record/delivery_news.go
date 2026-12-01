@@ -62,8 +62,8 @@ type DeliveryNewsItem struct {
 	// the accepting step of an issue its architect holds in accepting, and "" for the issue's own
 	// record, which an agent with no record of its own reads and raises. A confirmed credit raises
 	// that record and no other (the SQL function design_news_told_in). It is "" for the architect's
-	// item. On an item stored with no agent, store migration 20261201070351_design_news_agents names
-	// the agent of its delivery's claim, or "" where that claim is an architect's.
+	// item. On an item written before store migration 20261201070351_design_news_agents, that
+	// migration names the agent of its delivery's claim, or "" where that claim is an architect's.
 	Agent    claim.Agent `json:"agent,omitempty"`
 	Step     DesignStep  `json:"step"`
 	Artifact string      `json:"artifact"`

@@ -1248,11 +1248,6 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	// and the promotion's start of a mid-phase member (StartPromotedWorker). The architect's own
 	// entry, which answered above, is no step of the issue's task.
 	if step, ok := standingStep(*w, issue); ok {
-		if token == "" {
-			if token, err = stepClaim(issue, issue.Key, role); err != nil {
-				return 0, "", err
-			}
-		}
 		if err := e.startStep(ctx, tx, issue, step, token); err != nil {
 			return 0, "", err
 		}

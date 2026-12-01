@@ -11,7 +11,7 @@
 -- key owner, whose agent has no name on the issue, and the row this upgrade leaves where no agent
 -- held the issue's phase. A holder agent that has no row of its own reads and writes that record
 -- (design_news_recipient, below), so it is what a fresh agent starts from when its task names no
--- agent before it (record.Postgres.BaselineTold).
+-- agent before it (record.Postgres.BaselineAgentTold).
 --
 -- record.DeliveryNewsItem and record.DeliveryOpening name the agent whose record they raise
 -- (`agent` in each item and opening of pending_task_deliveries.design_news and carried_news), so a
@@ -27,12 +27,12 @@
 -- 20261119203047 wrote it.
 --
 -- design_news_inherited holds what a fresh agent's record took of the credits that stood on the
--- record it started from (record.Postgres.BaselineTold): for each confirmed delivery whose turn had
--- not run, a copy (carried, in the shape of carried_news) of the items and openings of it that
--- counted on that record, each naming the fresh agent, bound to that delivery's confirmation
+-- record it started from (record.Postgres.BaselineAgentTold): for each confirmed delivery whose
+-- turn had not run, a copy (carried, in the shape of carried_news) of the items and openings of it
+-- that counted on that record, each naming the fresh agent, bound to that delivery's confirmation
 -- (claim_token and confirmed_at). design_news_told_in counts the copy on the fresh agent's record
 -- while that confirmation stands and its turn has not run, by the one rule of a standing credit that
--- BaselineTold copies by too (design_news_standing); the claim store folds it into that record
+-- BaselineAgentTold copies by too (design_news_standing); the claim store folds it into that record
 -- with the delivery's own credit when the turn's result makes the credit final (settleDesignNews);
 -- and a take-back, a second confirmation or the retirement of the delivery ends the copy with the
 -- credit. So a fresh agent's record follows the record it started from, that record's credits that
@@ -207,7 +207,7 @@ create index design_news_inherited_confirmation on design_news_inherited (claim_
 -- design_news_recipient is the record a write or a credit for agent of issue's audience lands on:
 -- the agent's own record, and, for a holder agent with no record of its own, the issue's record
 -- (agent ""), which such an agent reads as its own until its entry writes it one
--- (record.Postgres.BaselineTold). The architect's audience holds the one row of agent "".
+-- (record.Postgres.BaselineAgentTold). The architect's audience holds the one row of agent "".
 create function design_news_recipient(told_issue text, told_audience text, told_agent text)
   returns text language sql stable as $$
   select case when told_audience = 'holder' and told_agent <> '' and not exists (select 1 from design_news_told told
@@ -218,7 +218,7 @@ $$;
 -- design_news_folded is 20261119203047's one write of a final credit into a told row, on the record
 -- of told_agent (design_news_recipient). A record its agent's session was unknown to when it was
 -- written takes told_session, the session of the claim whose turn's result made the credit final,
--- so a later entry of that agent in another session starts it fresh (record.Postgres.BaselineTold).
+-- so a later entry of that agent in another session starts it fresh (record.Postgres.BaselineAgentTold).
 -- A raise (record.Postgres.RaiseTold) names no session, and the issue's record takes none.
 create function design_news_folded(told_issue text, told_audience text, told_agent text, told_session text, links jsonb,
   at timestamptz) returns void language plpgsql as $$
@@ -303,8 +303,9 @@ $$;
 -- carried_news) and the confirmation it is bound to (claim_token, confirmed_at): a confirmed
 -- delivery's own while its turn has not run, and each copy a fresh agent's record inherited of one
 -- while that confirmation stands and its turn has not run. It is the one rule of a standing credit:
--- design_news_told_in counts each on the records its items name, and record.Postgres.BaselineTold
--- copies onto a fresh agent's record each that counts on the record it starts from.
+-- design_news_told_in counts each on the records its items name, and
+-- record.Postgres.BaselineAgentTold copies onto a fresh agent's record each that counts on the
+-- record it starts from.
 create function design_news_standing()
   returns table (claim_token text, confirmed_at timestamptz, carried jsonb) language sql stable as $$
   select delivery.claim_token, delivery.confirmed_at, delivery.carried_news from pending_task_deliveries delivery

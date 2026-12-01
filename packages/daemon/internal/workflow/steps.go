@@ -48,12 +48,20 @@ func stepOfWalk(w Walk, place record.TaskPlace) (role stepRole, typ plan.Type, o
 	case record.PlaceMerge:
 		return "merger", "", true
 	case record.PlaceStep:
-		if place.Position >= 1 && place.Position <= len(w.Steps) {
-			named := w.Steps[place.Position-1]
+		if named, ok := walkStep(w, place.Position); ok {
 			return stepRole(named.Role), named.Type, true
 		}
 	}
 	return "", "", false
+}
+
+// walkStep is the step of w's task at position, from 1 (record.PlanStep), and whether the task's
+// steps hold one.
+func walkStep(w Walk, position int) (record.PlanStep, bool) {
+	if position < 1 || position > len(w.Steps) {
+		return record.PlanStep{}, false
+	}
+	return w.Steps[position-1], true
 }
 
 // standing is the step an issue stands in: its place, its role and its type (stepAt), and the
@@ -366,18 +374,15 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return stepClaim(issue, issue.Key, issue.WorkerAt(at))
 }
 
-// agentOf is the name of the agent that works place on w, as record.RunningStep.Agent names the
-// agent of a running step there (record.PlaceAgent): where the walk holds a step for place
-// (stepOf), that step's agent; and otherwise — the merge, a retro with no step of the type
-// implementation, every place of a run with no plan rows — the name of the role of the phase the
-// place derives (record.PhaseAt).
+// agentOf is the name of the agent that works place on w (record.PlaceAgent, over the plan step
+// stepOf finds for it).
 func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	step, planned := stepOf(w, place)
 	return record.PlaceAgent(step, planned, record.PhaseAt(w.Line, place, record.TaskRunning))
 }
 
 // stepOf is the plan step whose agent works place on w, and whether the walk holds one: the step
-// at the place of a step (stepOfWalk), and for the retro the task's last step of the type
+// at the place of a step (walkStep), and for the retro the task's last step of the type
 // implementation, which runs it, as the read of an issue's running steps finds it
 // (pods.RunningColumn). A run with no plan rows holds none.
 func stepOf(w Walk, place record.TaskPlace) (record.PlanStep, bool) {
@@ -386,9 +391,7 @@ func stepOf(w Walk, place record.TaskPlace) (record.PlanStep, bool) {
 	}
 	switch place.Kind {
 	case record.PlaceStep:
-		if place.Position >= 1 && place.Position <= len(w.Steps) {
-			return w.Steps[place.Position-1], true
-		}
+		return walkStep(w, place.Position)
 	case record.PlaceRetro:
 		for i := len(w.Steps) - 1; i >= 0; i-- {
 			if w.Steps[i].Type == plan.TypeImplementation {

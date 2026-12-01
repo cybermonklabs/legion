@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 const toldColumns = `issue, audience, agent, session, versions, opening_owed, opening_seq, told_at`
@@ -38,7 +40,7 @@ func scanTold(row scanner) (DesignTold, error) {
 // the SQL function design_news_told_in, which counts beside each row's own versions the credit of
 // every confirmed delivery whose turn's result has not yet made it final (the claim store's
 // carried_news), each item and opening of it on the record of the agent it names, and the copy of
-// such a credit a fresh agent's record inherited while that confirmation stands (BaselineTold),
+// such a credit a fresh agent's record inherited while that confirmation stands (BaselineAgentTold),
 // only while the record still holds the run it was rendered in (DeliveryNewsItem.Generation and
 // TreeGeneration), so every reader of a told row — OwedNews, the reconcile's settlement and raise,
 // a start and a send — weighs the same answer, and the give-back of a credit needs no write here.
@@ -293,11 +295,13 @@ func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue string, audien
 }
 
 // TreeNewsFacts is what OwedNews reads of tree, as tx finds the record: the deployment's steps, the
-// root's gate rows, every member with the root among them, their told rows, and whether each
-// member's pull request has merged, read from the pull request's own state whatever phase the
-// member stands in, in one read for the whole tree (Store.PullRequestsOf). Every reader of a tree's
-// owed news reads its facts here, so the opening, a phase move, the reconcile, a start, the
-// merger's hold, the sweep and the root architect's summary weigh one rule over one read.
+// root's gate rows, every member with the root among them, their told rows, whether each member's
+// pull request has merged, read from the pull request's own state whatever phase the member stands
+// in, in one read for the whole tree (Store.PullRequestsOf), and the agent of the step that started
+// last of each member that runs no step, in one read of their step records (Store.LastStepAgents).
+// Every reader of a tree's owed news reads its facts here, so the opening, a phase move, the
+// reconcile, a start, the merger's hold, the sweep and the root architect's summary weigh one rule
+// over one read.
 func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignStep, tree string) (NewsFacts, error) {
 	gates, err := store.GatesOf(ctx, tx, tree)
 	if err != nil {
@@ -312,10 +316,18 @@ func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignSt
 		return NewsFacts{}, err
 	}
 	keys := make([]string, len(members))
+	var idle []string
 	for i, member := range members {
 		keys[i] = member.Key
+		if len(member.Running) == 0 {
+			idle = append(idle, member.Key)
+		}
 	}
 	requests, err := store.PullRequestsOf(ctx, tx, keys)
+	if err != nil {
+		return NewsFacts{}, err
+	}
+	last, err := store.LastStepAgents(ctx, tx, idle)
 	if err != nil {
 		return NewsFacts{}, err
 	}
@@ -323,7 +335,48 @@ func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignSt
 	for _, member := range members {
 		merged[member.Key] = requests[member.Key].State == PullRequestMerged
 	}
-	return NewsFacts{Steps: steps, Gates: gates, Members: members, Told: told, Merged: merged}, nil
+	return NewsFacts{Steps: steps, Gates: gates, Members: members, Told: told, Merged: merged, LastRun: last}, nil
+}
+
+// LastStepAgents is, by key, the agent of the step of each of issues that started last in the
+// issue's generation: the latest start its step records hold among those whose kept write names
+// that generation (step_starts), and the agent of that start's place as a running step there names
+// it (stepOfRow for a run with plan rows, PlaceAgent on today's line for a run with none). An issue
+// no step of whose generation has started is in none. No issues read nothing.
+func (s *Postgres) LastStepAgents(ctx context.Context, tx pgx.Tx, issues []string) (map[string]claim.Agent, error) {
+	agents := make(map[string]claim.Agent, len(issues))
+	if len(issues) == 0 {
+		return agents, nil
+	}
+	rows, err := tx.Query(ctx, `select i.key, run.task, run.kind, run.place, `+pods.PlannedSQL("i.key", "i.generation")+`,
+			coalesce(a.role, ''), coalesce(a.agent_key, ''), coalesce(a.agent, ''), coalesce(a.position, 0)
+		from issues i
+		join lateral (select r.task, r.kind, r.place from step_starts r
+			where r.issue = i.key and r.started_at is not null and coalesce((r.record->>'generation')::bigint, 0) = i.generation
+			order by r.started_at desc, r.task desc, r.kind desc, r.place desc limit 1) run on true
+		left join lateral (`+pods.PlaceStepSQL("i.key", "i.generation", "run.task", "run.kind", "run.place")+`) a on true
+		where i.key = any($1)`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the agent of the last step of %v: %w", issues, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var row pods.RunningRow
+		var planned bool
+		if err := rows.Scan(&key, &row.Task, &row.Kind, &row.Position, &planned, &row.Role, &row.Key, &row.Agent, &row.At); err != nil {
+			return nil, fmt.Errorf("read the agent of the last step of %v: %w", issues, err)
+		}
+		if planned {
+			agents[key] = stepOfRow(row).Agent
+			continue
+		}
+		agents[key] = PlaceAgent(PlanStep{}, false, PhaseAt(phase.Order, TaskPlace{Kind: row.Kind, Position: row.Position}, TaskRunning))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the agent of the last step of %v: %w", issues, err)
+	}
+	return agents, nil
 }
 
 // DesignNewsPending says whether the outbox holds a reconcile of tree's news (DesignNewsReconcile)

@@ -134,7 +134,7 @@ A step that `versions` does not name is a version that the record does not know,
 A confirmed delivery's copy of the news its prompt carried (`pending_task_deliveries.carried_news`) is a credit, not a write to the row: every reader reads the told rows through `design_news_told_in`, which adds each standing credit, and a credit counts only in the run it was rendered in (`design_news_current`).
 The write that records `carried_ran`, once the turn's result says the turn ran, folds the credit into the row (`store.settleDesignNews`).
 A take-back or a retirement writes nothing to the told rows: the delivery written without its copy, or deleted, ends its credit.
-`Engine.enter` writes a member's baseline at its first working entry (`record.Store.BaselineTold`), so a delivery retired before its turn ran leaves its news owed.
+`Engine.enter` writes the record of a member's step's agent at its working entry (`record.Store.BaselineAgentTold`), so a delivery retired before its turn ran leaves its news owed.
 A member is owed news of a step only when all of these are true:
 
 - The tree is gated on the step.
