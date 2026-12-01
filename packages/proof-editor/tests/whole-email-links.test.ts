@@ -37,7 +37,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { remarkContainerDirectives } from "../src/lib-remark-directive-plugin.js";
-import { remarkWholeEmailLinks } from "../src/whole-email-links.js";
+import { emailLinksInText, remarkWholeEmailLinks, textRunsOf } from "../src/whole-email-links.js";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 import { pastePlainText, withHTMLElementGlobal } from "./paste";
@@ -606,3 +606,125 @@ test("an address inline markup splits reads as the base reader reads it", () => 
 
   expect(parsed).toEqual(base);
 });
+
+/**
+ * The browser editor reads a typed or edited textblock by the same rule without markdown
+ * (`emailLinksInText`, which `src/typed-email-links.ts` reads, and Go's `EmailLinksInText` in
+ * `packages/envoy/internal/dispatch/pmdoc/autolink_transform.go`): for each row of Go's
+ * `TestLinkifyReadsWhatTheEngineReads` table, `emailLinksInText` of the row's decoded text runs -
+ * the engine's reading of the row with its links taken off, each other mark kept - links what the
+ * engine's reading of the row links. A room holds decoded text, which the renderer spells in its
+ * own way, and the rule reads that rendering: where the row's own spelling, a character reference
+ * or an escape, or an anchor no rendering writes, is what the reading of the row turns on, the
+ * row's text read as the renderer writes it links otherwise, and `TYPED_READINGS` names what it
+ * links, the values of Go's `typedReadings`.
+ */
+const ENGINE_READING_ROWS: readonly string[] = [
+  "mail alice@example.com now",
+  "(bob@example.org)",
+  "a_a_a@b.c",
+  "a_a_a@b.c_",
+  "x@y and a@@b.c",
+  "see https://example.com/a_b and www.example.org/x",
+  "@start of a line",
+  "end.@dot",
+  "x;https://x.test/a_ b",
+  "see http\\://x.test/a_ b",
+  "x;https://a.test/*b* c",
+  '"www.a.test/?u=https://b.test"',
+  "Grant act-as on agent-hosts@example-project.iam.gserviceaccount.com.",
+  "projects/example-project/serviceAccounts/agent-hosts@example-project.iam.gserviceaccount.com",
+  "serviceAccounts/000000000000-compute@developer.gserviceaccount.com",
+  "a/b.c@example.com",
+  "a/b+c@example.com",
+  "a/b_c@example.com",
+  "serviceAccounts/agenthosts@example.com",
+  "x agent&#45;hosts@example.com",
+  "agent&#45;hosts@example.com",
+  "projects/p/serviceAccounts/agent-hosts\\@example.com",
+  "a.b+c_d%e-f@example.com",
+  "agent&amp;hosts@example.com",
+  "xé-agent@example.com",
+  "xé&#45;hosts@example.com",
+  "x $agent&#45;hosts@example.com",
+  "x 'agent&#45;hosts@example.com'",
+  "*agent*-hosts@example.com",
+  "*agent*&#45;hosts@example.com",
+  "x<br>projects/p/serviceAccounts/agent-hosts@example.com",
+  '<span data-proof="comment" data-id="c1" data-by="user:x">a</span>gent&#45;hosts@example.com',
+  "`SA:`agent&#45;hosts@example.com",
+  "www\\.a'b@c.test",
+  "a@b.co+c@d.co",
+  "q/www.a.b~hosts@example.com",
+  "x@y.co&#45;%hosts@example.com",
+  "x@y.co&#45;*hosts@example.com",
+  "%www.?hosts@example.com",
+  "'_www.a.bhosts@example.com",
+  "q/&#45;www.a.bhosts@example.com",
+  "http://&#45;a.b@c.co",
+  "alice@example.com/bob-smith@example.com",
+  "alice@example.com'bob-smith@example.com",
+  "alice@example.com%bob-smith@example.com",
+  "mail a@b.co&c-d@e.co now",
+  "dispatch://person/john.doe@example.com",
+  "dispatch://issue/ACME-1/agent-hosts@example.com",
+  "dispatch://person/a@b.co/x-y@example.com",
+  "see dispatch://person/a@b.co then agent-hosts@example.com",
+  "dispatch://x@y.co,agent-hosts@example.com",
+];
+
+/** An email link over a textblock's decoded text: the text it covers and its target. */
+type EmailSpan = [text: string, href: string];
+
+/** Go's `typedReadings`: the rows whose decoded text, as the renderer writes it, the rule reads
+ *  otherwise than the row's own spelling, with the email links that reading makes. */
+const TYPED_READINGS: Readonly<Record<string, readonly EmailSpan[]>> = {
+  // The reference's `;` started the tokenizer's link after the `-`; typed, the `-` is the run's.
+  "*agent*&#45;hosts@example.com": [["-hosts@example.com", "mailto:-hosts@example.com"]],
+  // The anchor's span split the address in the source; no rendering writes the anchor, so the
+  // address read is whole, across the anchored `a`.
+  '<span data-proof="comment" data-id="c1" data-by="user:x">a</span>gent&#45;hosts@example.com': [
+    ["agent-hosts@example.com", "mailto:agent-hosts@example.com"],
+  ],
+  // Typed, `www.a'b@c.test` is one web address, which reaches into the address: no email link.
+  "www\\.a'b@c.test": [],
+  // The reference ended the first address for the tokenizer; typed, the run holds the `-%` or
+  // `-*` and the first address's domain, and nothing is linked.
+  "x@y.co&#45;%hosts@example.com": [],
+  "x@y.co&#45;*hosts@example.com": [],
+  // Typed, a web address starts at the `www.` (or the scheme) and reaches into the address, and
+  // the email link stays out: the first exception keeps the web reading.
+  "'_www.a.bhosts@example.com": [],
+  "q/&#45;www.a.bhosts@example.com": [],
+  "http://&#45;a.b@c.co": [],
+};
+
+/** Each `mailto:` link of `textblock`, as the text it covers and its target, in order. */
+function emailSpans(textblock: ProseMirrorNode): EmailSpan[] {
+  const spans: EmailSpan[] = [];
+  let joins = false;
+  textblock.forEach((child) => {
+    const href = child.marks.find((mark) => mark.type.name === "link")?.attrs.href;
+    const email = child.isText && typeof href === "string" && href.startsWith("mailto:");
+    const last = spans.at(-1);
+    if (email && joins && last !== undefined && last[1] === href) last[0] += child.text ?? "";
+    else if (email) spans.push([child.text ?? "", href]);
+    joins = email;
+  });
+  return spans;
+}
+
+for (const markdown of ENGINE_READING_ROWS) {
+  test(`emailLinksInText of the decoded text of ${JSON.stringify(markdown)} links what the engine's reading links`, async () => {
+    const [headless] = await headlessEngines;
+    const block = headless.parseMarkdown(markdown).firstChild;
+    if (block === null || !block.isTextblock) throw new Error(`${markdown} reads as no textblock`);
+    // The decoded text: the reading's runs with their links taken off, each other mark kept.
+    const runs = textRunsOf(block).map((run) => ({ ...run, link: null }));
+    const text = runs.map((run) => run.text).join("");
+    const got = emailLinksInText(runs).map(
+      (link): EmailSpan => [text.slice(link.from, link.to), link.href]
+    );
+    expect(got).toEqual([...(TYPED_READINGS[markdown] ?? emailSpans(block))]);
+  });
+}

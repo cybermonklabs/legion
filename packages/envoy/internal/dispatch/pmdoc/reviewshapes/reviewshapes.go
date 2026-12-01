@@ -21,7 +21,10 @@ const (
 )
 
 // SHA256 is the sha256 of the drawn markdowns, each followed by a NUL, so a change to the generator
-// that would move main's verdicts below fails a test before it reads them.
+// that would move main's verdicts below fails a test before it reads them. The browser editor's
+// generated test draws the same shapes with a TypeScript port of Shapes
+// (packages/proof-editor/tests/review-shapes.ts) and holds its draw to this sum, so a change here is
+// made there too.
 const SHA256 = "6ee575d9ed1a807274b49e6563244328eac61da1cca5a2ddb19bf24ab3f0ab17"
 
 // MainRefuses are the indexes of the shapes main e4584fae refuses to store, 86 of the 20,000; main

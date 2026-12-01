@@ -1,4 +1,4 @@
-import { undoDepth } from "@milkdown/kit/prose/history";
+import { redoDepth, undoDepth } from "@milkdown/kit/prose/history";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { prosemirrorToYXmlFragment, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
@@ -12,23 +12,35 @@ import { withDomWindow } from "./dom-window";
 
 /**
  * The keydown each chord `press` sends, as a browser reports it. A browser reports Shift+Z as key
- * "Z" with key code 90; prosemirror-keymap finds "Mod-Shift-z" through the key code.
+ * "Z" with key code 90; prosemirror-keymap finds "Mod-Shift-z" through the key code. Mod-a selects
+ * the whole document (prosemirror-commands' `selectAll`), Shift-Enter writes a hard break, and
+ * Mod-b, Mod-i and Mod-e toggle strong, emphasis and inline code over the selection, as Milkdown's
+ * commonmark keymap binds them.
  */
 const KEYS = {
   "Mod-z": { key: "z", keyCode: 90, ctrlKey: true, shiftKey: false },
   "Mod-Shift-z": { key: "Z", keyCode: 90, ctrlKey: true, shiftKey: true },
+  "Mod-a": { key: "a", keyCode: 65, ctrlKey: true, shiftKey: false },
+  "Mod-b": { key: "b", keyCode: 66, ctrlKey: true, shiftKey: false },
+  "Mod-i": { key: "i", keyCode: 73, ctrlKey: true, shiftKey: false },
+  "Mod-e": { key: "e", keyCode: 69, ctrlKey: true, shiftKey: false },
   Backspace: { key: "Backspace", keyCode: 8, ctrlKey: false, shiftKey: false },
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
+  "Shift-Enter": { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: true },
 } as const;
+
+export type Chord = keyof typeof KEYS;
 
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;
-  /** Presses Mod-z (undo) or Mod-Shift-z (redo), or a bare Backspace or Enter, in the editor, as a
-   *  reader does: the history keymap takes Mod-z first, and the collab keymap when that one
-   *  declines. */
-  press(chord: keyof typeof KEYS): void;
+  /** Presses one of `KEYS`' chords in the editor, as a reader does: the history keymap takes
+   *  Mod-z first, and the collab keymap when that one declines. */
+  press(chord: Chord): void;
   depths(): { history: number; yjs: number };
+  /** The two redo depths: prosemirror-history's (`redoDepth`) and the Y.UndoManager's redo
+   *  stack. */
+  redoDepths(): { history: number; yjs: number };
   readonly ydoc: Y.Doc;
 }
 
@@ -65,6 +77,10 @@ export async function withMarksEditor(
         depths: () => ({
           history: undoDepth(view.state),
           yjs: yUndoPluginKey.getState(view.state)?.undoManager.undoStack.length ?? -1,
+        }),
+        redoDepths: () => ({
+          history: redoDepth(view.state),
+          yjs: yUndoPluginKey.getState(view.state)?.undoManager.redoStack.length ?? -1,
         }),
         handle,
         press: (chord) => {

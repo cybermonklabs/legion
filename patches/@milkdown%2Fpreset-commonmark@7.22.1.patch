@@ -1,0 +1,29 @@
+diff --git a/lib/index.js b/lib/index.js
+index 8ead9b28468f83499125e48a8c2d833e3dabe7c5..4433e98638008d9e0ce20cca9bc76c8a5a85355f 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -8,7 +8,7 @@ import { Plugin, PluginKey, Selection, TextSelection } from "@milkdown/prose/sta
+ import { InputRule, textblockTypeInputRule, wrappingInputRule } from "@milkdown/prose/inputrules";
+ import { visitParents } from "unist-util-visit-parents";
+ import { liftListItem, sinkListItem, splitListItem } from "@milkdown/prose/schema-list";
+-import { AddMarkStep, ReplaceStep, findWrapping } from "@milkdown/prose/transform";
++import { AddMarkStep, Mapping, ReplaceStep, findWrapping } from "@milkdown/prose/transform";
+ import { visit } from "unist-util-visit";
+ import remarkInlineLinks from "remark-inline-links";
+ import { Decoration, DecorationSet } from "@milkdown/prose/view";
+@@ -1963,8 +1963,13 @@ var hardbreakClearMarkPlugin = $prose((ctx) => {
+ 			}
+ 			if (step instanceof AddMarkStep) {
+ 				let _tr = newState.tr;
+-				const { from, to } = step;
+-				newState.doc.nodesBetween(from, to, (node, pos) => {
++				// legion: the step's range is in the document right after it, and the steps after it in
++				// these transactions can move it, or end the document before its end (an undo puts a
++				// mark back first and takes text out after), so it is mapped to the document read here.
++				const after = new Mapping(trs.flatMap((t) => t.mapping.maps)).slice(1);
++				const from = after.map(step.from, 1);
++				const to = after.map(step.to, -1);
++				if (from < to) newState.doc.nodesBetween(from, to, (node, pos) => {
+ 					if (node.type === hardbreakSchema.type(ctx)) _tr = _tr.setNodeMarkup(pos, hardbreakSchema.type(ctx), void 0, []);
+ 				});
+ 				return _tr;

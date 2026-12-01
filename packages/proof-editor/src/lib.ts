@@ -74,6 +74,7 @@ import { libraryRemarkHtmlBlockPlugin, libraryRemarkHtmlFlowPlugin } from './htm
 import { libraryRemarkNestedLinksPlugin } from './nested-links';
 import { libraryRemarkKeepAddressesWholePlugin } from './whole-addresses';
 import { libraryRemarkWholeEmailLinksPlugin } from './whole-email-links';
+import { LOAD, typedEmailLinksKey, typedEmailLinksPlugin } from './typed-email-links';
 import { liveTypedBlocksRemarkPlugin } from './read-only-directives';
 import { brokenAskInputGuards, keepUnselectedAskBlocks, relaxAskContentCheck } from './ask-content';
 import { remarkProofMarksPlugin } from 'proof-sdk-upstream/src/editor/schema/remark-proof-marks-plugin';
@@ -511,6 +512,12 @@ export async function createProofEditor(
     .use(withDispatchLinkSchema(commonmark))
     // Right after the preset, whose empty-line reader it replaces.
     .use(keepLineBreakTags)
+    // After the link schema (and `configureDispatchLinks` above): a person's typing reaches no
+    // markdown reading, so this keeps the links on email addresses in each person's transaction,
+    // over the words its steps touched, by the rule the readers above apply
+    // (./typed-email-links.ts); a load (`setMarkdown`, `setDocumentJSON`) and a peer's change are
+    // left as they are.
+    .use(typedEmailLinksPlugin)
     .use(gfm)
     // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a
     // `dispatch://` address: each such link is text again, so a paste and `setMarkdown` keep the
@@ -708,7 +715,9 @@ export async function createProofEditor(
       if (opts.blockSchema && currentAccess === 'edit')
         assertCreatable(opts.blockSchema, parsed.content);
       const { state } = view;
-      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, parsed.content));
+      // A load, which the email-link property of a person's transaction leaves as it reads it
+      // (./typed-email-links.ts).
+      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, parsed.content).setMeta(typedEmailLinksKey, LOAD));
     },
     setDocumentJSON(tree: DocumentJSON): void {
       // No parser runs: the tree is a document already, and this only rebuilds it against this
@@ -717,7 +726,8 @@ export async function createProofEditor(
       // (./editor/schema/leaf-marks.ts).
       const document = withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree));
       const { state } = view;
-      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, document.content));
+      // A load, which the email-link property of a person's transaction leaves as it is.
+      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, document.content).setMeta(typedEmailLinksKey, LOAD));
     },
     markOffsets(): Map<string, number> {
       const offsets = new Map<string, number>();

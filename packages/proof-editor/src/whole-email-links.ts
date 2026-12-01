@@ -53,14 +53,26 @@
  * Import only, as `./nested-links.ts` is: a unified transformer runs on parse and never on
  * `stringify`, so registering it on the editor's shared remark processor cannot change what the
  * editor writes.
+ *
+ * The browser editor reads a person's transaction by the same rule (`./typed-email-links.ts`),
+ * where no markdown is read: `emailLinksInText` answers the email links the rule makes in a
+ * textblock's text runs, reading the block as Go's `EmailLinksInText`
+ * (`packages/envoy/internal/dispatch/pmdoc/autolink_transform.go`) reads the room's rendering. It
+ * writes the runs as markdown, each link a link the writer wrote and each mark the markdown writes
+ * as its syntax, reads that through remark-gfm and this transformer, and places the email links
+ * read back on the runs, so the engine holds one rule.
  */
 
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { Root } from "@milkdown/kit/transformer";
 import { $remark } from "@milkdown/kit/utils";
 import { asciiAtext, unicodePunctuation, unicodeWhitespace } from "micromark-util-character";
 import { codes } from "micromark-util-symbol";
-import type { Transformer } from "unified";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { type Transformer, unified } from "unified";
 import { markdownSource } from "./typed-block-drawing";
+import { remarkKeepAddressesWhole } from "./whole-addresses";
 
 type MdastNode = {
   type: string;
@@ -429,3 +441,478 @@ export const libraryRemarkWholeEmailLinksPlugin = $remark(
   "remarkWholeEmailLinks",
   () => remarkWholeEmailLinks as () => Transformer<Root, Root>
 );
+
+/**
+ * Stands for an inline node that is no text in a textblock's inline text (a line break, an image,
+ * inline HTML): U+FFFC, a character no address holds, one position wide as the node is in the
+ * document, as Go's `inlineText` writes it.
+ */
+export const OBJECT_REPLACEMENT = "\ufffc";
+
+/** One run of a textblock's inline content: a text node, or an inline node that is no text. */
+export interface TextRun {
+  /** The run's text; `OBJECT_REPLACEMENT` for an inline node that is no text. */
+  readonly text: string;
+  /** For an inline node that is no text: whether it is a line break, or another node. */
+  readonly node?: "hardBreak" | "leaf";
+  /** The names of the run's marks but its link. */
+  readonly marks: readonly string[];
+  /** The target of the run's link, or null where no link covers it. */
+  readonly link: string | null;
+}
+
+/**
+ * The runs of `textblock`'s inline content, in order. A code block's text reads as code, which
+ * holds no address, as a code span's does.
+ */
+export function textRunsOf(textblock: ProseMirrorNode): TextRun[] {
+  const code = textblock.type.spec.code === true;
+  const runs: TextRun[] = [];
+  textblock.forEach((child) => {
+    let link: string | null = null;
+    const marks: string[] = code ? ["inlineCode"] : [];
+    for (const mark of child.marks) {
+      if (mark.type.name === "link") link = String(mark.attrs.href);
+      else marks.push(mark.type.name);
+    }
+    if (child.isText) runs.push({ text: child.text ?? "", marks, link });
+    else {
+      const node = child.type.name === "hardbreak" ? "hardBreak" : "leaf";
+      runs.push({ text: OBJECT_REPLACEMENT, node, marks, link });
+    }
+  });
+  return runs;
+}
+
+/**
+ * An email link R1's rule makes in a textblock's text where the textblock holds no link
+ * (`emailLinksInText`): its text runs from `from` to `to`, offsets into the runs' text, and `href`
+ * is its `mailto:` URL. `whole` says whether no character of an email's run (RFC 5322's `atext`,
+ * or `.`) stands right before it in the textblock's text, so the run of local-part characters that
+ * ends at its `@` starts where the link does, as Go's `EmailLink.Whole` says.
+ */
+export interface EmailLink {
+  readonly from: number;
+  readonly to: number;
+  readonly href: string;
+  readonly whole: boolean;
+}
+
+/** The marks the markdown writer writes as syntax around text, outermost first, with their
+ *  delimiters; a link is written around them, and a code span inside them. */
+const WRITTEN_MARKS: readonly (readonly [name: string, delimiter: string])[] = [
+  ["strong", "**"],
+  ["emphasis", "*"],
+  ["strike_through", "~~"],
+];
+
+/** What the writer opened around the text it writes: a link with its target, or a mark. */
+type Opened = { readonly link: string } | { readonly delimiter: string };
+
+function sameOpened(a: Opened, b: Opened): boolean {
+  return "link" in a
+    ? "link" in b && a.link === b.link
+    : "delimiter" in b && a.delimiter === b.delimiter;
+}
+
+/**
+ * How the writer spells the runs: as its rules escape text; with every `*`, `_` and `~` escaped
+ * too, as Go's writer tries next where a run does not read back (`delimitersAll`); or with that and
+ * no mark of `WRITTEN_MARKS` written, where the marks' delimiters cannot open or close beside the
+ * text they hold, so the text and its links are read alone.
+ */
+type Spelling = "as ruled" | "delimiters" | "unmarked";
+
+/** What the writer opens around `run`, outermost first. */
+function openedAround(run: TextRun, spelling: Spelling): Opened[] {
+  const opened: Opened[] = run.link === null ? [] : [{ link: run.link }];
+  if (spelling === "unmarked") return opened;
+  for (const [name, delimiter] of WRITTEN_MARKS) {
+    if (run.marks.includes(name)) opened.push({ delimiter });
+  }
+  return opened;
+}
+
+function isCode(run: TextRun): boolean {
+  return run.node === undefined && run.marks.includes("inlineCode");
+}
+
+/** Where a stretch of text the writer escapes stands, beyond its own characters. */
+interface TextContext {
+  /** It starts a line of the paragraph: the block's start, or right after a line break. */
+  readonly lineStart: boolean;
+  /** A delimiter is written right before it, or right after it. */
+  readonly afterDelimiter: boolean;
+  readonly beforeDelimiter: boolean;
+  /** It ends a line: the block's end, or right before a line break. */
+  readonly lineEnd: boolean;
+  /** It is a link's label, whose brackets are escaped. */
+  readonly label: boolean;
+  /** A link's `[` is written right after it. */
+  readonly beforeLabel: boolean;
+  /** Every `*`, `_` and `~` is escaped, the writer's second spelling. */
+  readonly delimiters: boolean;
+}
+
+function isAsciiAlphanumeric(char: string | undefined): boolean {
+  return char !== undefined && /^[A-Za-z0-9]$/.test(char);
+}
+
+/** Whether the run of `char` holding `index` touches an ASCII letter or digit, as an emphasis
+ *  delimiter may (Go's `emphasisDelimiter`); an `_` between two of them is no delimiter. */
+function delimiterBeside(text: string, index: number, char: string): boolean {
+  let start = index;
+  while (start > 0 && text[start - 1] === char) start -= 1;
+  let end = index + 1;
+  while (end < text.length && text[end] === char) end += 1;
+  const before = isAsciiAlphanumeric(text[start - 1]);
+  const after = isAsciiAlphanumeric(text[end]);
+  return (char !== "_" || !before || !after) && (before || after);
+}
+
+/** Whether the line `text` starts would open a block other than a paragraph at its first
+ *  character: a heading, a quote, a list item, a thematic break or a setext underline. */
+function opensBlock(text: string): boolean {
+  return (
+    /^#{1,6}(?:[ \t]|$)/.test(text) ||
+    text.startsWith(">") ||
+    /^[-+*](?:[ \t]|$)/.test(text) ||
+    /^\d{1,9}[.)](?:[ \t]|$)/.test(text) ||
+    /^(?:([-_*])(?:[ \t]*\1){2,}|=+)[ \t]*$/.test(text)
+  );
+}
+
+/** Whether `text`'s character at `index` would be one of the domain an address or a web address
+ *  starting there holds: a letter, digit, `-`, `_` or `.`. */
+function isDomainCharacter(text: string, index: number): boolean {
+  return /^[A-Za-z0-9._-]$/.test(text.charAt(index));
+}
+
+/** `text` written so the reader reads it back as that text, in `context`, as Go's writer
+ *  escapes paragraph text (`needsInlineEscape`): an escape only where the character would
+ *  otherwise open or close syntax, or be trimmed. An escape the writer writes inside the domain
+ *  after an `@`, a `www.` or an `http://` would end that domain for remark-gfm's tokenizer and
+ *  make an address no reader of the text makes, as `a@b.c\_` would link `a@b.c`; there the `@`,
+ *  the dot or the colon is escaped too, as Go's writer escapes it (`ats`, `wwwDots`,
+ *  `schemeColons`), and the address is read from the decoded text alone. */
+function escapedText(text: string, context: TextContext): string {
+  const opens = context.lineStart && opensBlock(text);
+  const escapes: (string | null)[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+    const first = index === 0;
+    const last = index === text.length - 1;
+    let backslash = false;
+    switch (char) {
+      case " ":
+      case "\t": {
+        const edge =
+          (first && (context.lineStart || context.afterDelimiter)) ||
+          (last && (context.lineEnd || context.beforeDelimiter));
+        escapes.push(edge ? `&#${char.charCodeAt(0)};` : null);
+        continue;
+      }
+      case "\\":
+      case "`":
+        backslash = true;
+        break;
+      case "*":
+      case "_":
+      case "~":
+        backslash =
+          context.delimiters ||
+          (first && context.afterDelimiter) ||
+          (last && context.beforeDelimiter) ||
+          (char === "~"
+            ? text[index - 1] === "~" || next === "~"
+            : delimiterBeside(text, index, char));
+        break;
+      case "[":
+        backslash = context.label || /^\[[^\]]*\][(:]/.test(text.slice(index));
+        break;
+      case "]":
+        backslash = context.label;
+        break;
+      case "(":
+        backslash = text[index - 1] === "]";
+        break;
+      case "<":
+        backslash = next !== undefined && /[A-Za-z0-9/!?]/.test(next);
+        break;
+      case "!":
+        backslash = next === "[" || (last && context.beforeLabel);
+        break;
+      case "&":
+        escapes.push(/^&[A-Za-z0-9#]+;/.test(text.slice(index)) ? "&amp;" : null);
+        continue;
+      case "\n":
+        escapes.push("&#10;");
+        continue;
+    }
+    backslash ||= first && opens && /^[!-/:-@[-`{-~]$/.test(char) && char !== "." && char !== ")";
+    backslash ||= opens && (char === "." || char === ")") && /^\d+$/.test(text.slice(0, index));
+    escapes.push(backslash ? `\\${char}` : null);
+  }
+  for (const opener of text.matchAll(/@|(?<=www)\.|(?<=https?):(?=\/\/)/gi)) {
+    let at = opener.index + (opener[0] === ":" ? 3 : 1);
+    while (isDomainCharacter(text, at) && escapes[at] === null) at += 1;
+    if (isDomainCharacter(text, at)) escapes[opener.index] = `\\${opener[0]}`;
+  }
+  return escapes.map((spelled, index) => spelled ?? text[index]).join("");
+}
+
+/** A code span holding `text`: a fence of backticks longer than any run inside it, padded with a
+ *  space where the text's edges would join the fence or be stripped. */
+function codeSpan(text: string): string {
+  const longest = Math.max(0, ...Array.from(text.matchAll(/`+/g), (match) => match[0].length));
+  const fence = "`".repeat(longest + 1);
+  const pad =
+    text.startsWith("`") || text.endsWith("`") || (/^ .* $/s.test(text) && text.trim() !== "")
+      ? " "
+      : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+/**
+ * An inline node that is no text, written so the reader reads one node with no text for it and
+ * ends an email's run there, as any node with no text does: an inline tag, which ends a web
+ * address's path as the node ends it in the document, or at a line's start, where a tag alone
+ * could open an HTML block, an image with no alt text and no target.
+ */
+const LEAF_TAG = "<x-leaf/>";
+const LEAF_IMAGE = "![]()";
+
+/** The markdown a paragraph holding `runs` is written as, each link a link the writer wrote and
+ *  each mark of `WRITTEN_MARKS` and the code mark as its syntax, in `spelling`. */
+function writtenRuns(runs: readonly TextRun[], spelling: Spelling): string {
+  let out = "";
+  let stack: Opened[] = [];
+  let lineStart = true;
+  let afterDelimiter = false;
+  const close = (keep: number) => {
+    for (let at = stack.length - 1; at >= keep; at -= 1) {
+      const opened = stack[at];
+      out += "link" in opened ? `](<${opened.link.replace(/[\\<>]/g, "\\$&")}>)` : opened.delimiter;
+    }
+    if (stack.length > keep) afterDelimiter = false;
+    stack = stack.slice(0, keep);
+  };
+  for (let index = 0; index < runs.length; ) {
+    const want = openedAround(runs[index], spelling);
+    let keep = 0;
+    while (keep < stack.length && keep < want.length && sameOpened(stack[keep], want[keep]))
+      keep += 1;
+    close(keep);
+    for (const opened of want.slice(keep)) {
+      out += "link" in opened ? "[" : opened.delimiter;
+      afterDelimiter = true;
+      lineStart = false;
+    }
+    stack = want;
+    const run = runs[index];
+    if (run.node !== undefined) {
+      // A line break is two spaces and a line ending, which end a web address before the break,
+      // where the next run stays inside the same delimiters and a line is open; anywhere else the
+      // reader would trim it or take it as the paragraph's end, and it is written as a leaf.
+      const next = runs[index + 1];
+      const breaks: boolean =
+        run.node === "hardBreak" &&
+        !lineStart &&
+        !afterDelimiter &&
+        next !== undefined &&
+        openedAround(next, spelling).length === want.length &&
+        openedAround(next, spelling).every((opened, at) => sameOpened(opened, want[at]));
+      out += breaks ? "  \n" : lineStart ? LEAF_IMAGE : LEAF_TAG;
+      lineStart = breaks;
+      afterDelimiter = false;
+      index += 1;
+      continue;
+    }
+    // The stretch of runs written between the same delimiters, all code or all text.
+    const code = isCode(run);
+    let end = index + 1;
+    let text = run.text;
+    while (
+      end < runs.length &&
+      runs[end].node === undefined &&
+      isCode(runs[end]) === code &&
+      openedAround(runs[end], spelling).length === want.length &&
+      openedAround(runs[end], spelling).every((opened, at) => sameOpened(opened, want[at]))
+    ) {
+      text += runs[end].text;
+      end += 1;
+    }
+    const following = runs[end];
+    const followingOpened = following === undefined ? [] : openedAround(following, spelling);
+    const closes = want.some(
+      (opened, at) => followingOpened[at] === undefined || !sameOpened(opened, followingOpened[at])
+    );
+    if (code) {
+      out += codeSpan(text);
+    } else if (text !== "") {
+      out += escapedText(text, {
+        lineStart,
+        afterDelimiter,
+        beforeDelimiter:
+          closes || (following !== undefined && followingOpened.length > want.length),
+        lineEnd: following === undefined || following.node === "hardBreak",
+        label: want.length > 0 && "link" in want[0],
+        beforeLabel:
+          following !== undefined &&
+          following.link !== null &&
+          want.every((opened) => !("link" in opened)),
+        delimiters: spelling !== "as ruled",
+      });
+    }
+    lineStart = false;
+    afterDelimiter = false;
+    index = end;
+  }
+  close(0);
+  return out;
+}
+
+/** The reader the rule is read through: remark-gfm's two readers of bare addresses, a
+ *  `dispatch://` address kept whole, then the rule, as the engine's parse runs them. */
+const ruleReader = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(remarkKeepAddressesWhole)
+  .use(remarkWholeEmailLinks)
+  .freeze();
+
+/** A paragraph's read-back: the text it holds, an inline node that is no text as one
+ *  `OBJECT_REPLACEMENT`, and each email link read in it as its offsets and target. */
+interface ReadBack {
+  readonly text: string;
+  readonly links: [from: number, to: number, href: string][];
+}
+
+/** The read-back of `markdown`, or null where it reads back as anything but one paragraph of
+ *  text, code, line breaks, leaves (`LEAF_TAG`, `LEAF_IMAGE`), marks and links. */
+function readBack(markdown: string): ReadBack | null {
+  const root = ruleReader.runSync(ruleReader.parse(markdown), markdown) as MdastNode;
+  const paragraph = root.children?.[0];
+  if (root.children?.length !== 1 || paragraph?.type !== "paragraph") return null;
+  let text = "";
+  const links: [number, number, string][] = [];
+  const walk = (node: MdastNode): boolean => {
+    switch (node.type) {
+      case "text":
+      case "inlineCode":
+        text += node.value ?? "";
+        return true;
+      case "break":
+        text += OBJECT_REPLACEMENT;
+        return true;
+      case "image":
+        text += OBJECT_REPLACEMENT;
+        return node.url === "";
+      case "html":
+        text += OBJECT_REPLACEMENT;
+        return node.value === LEAF_TAG;
+      case "link": {
+        const from = text.length;
+        if (!(node.children ?? []).every(walk)) return false;
+        if (node.url?.startsWith("mailto:")) links.push([from, text.length, node.url]);
+        return true;
+      }
+      case "emphasis":
+      case "strong":
+      case "delete":
+        return (node.children ?? []).every(walk);
+      default:
+        return false;
+    }
+  };
+  return (paragraph.children ?? []).every(walk) ? { text, links } : null;
+}
+
+/**
+ * Where each character of `read`, a read-back's text, stands in `text`, the runs' text, or -1
+ * where it stands in none: the longest common subsequence of the two, which holds every character
+ * of `text` when the read-back only adds to it, as a literal autolink does, whose text is its
+ * source as written, escapes and references included; null where it does not hold every one, or
+ * where the two are too long to align (a textblock of thousands of characters).
+ */
+function placedOn(read: string, text: string): Int32Array | null {
+  if (read.length * text.length > 4_000_000) return null;
+  const columns = text.length + 1;
+  const table = new Uint16Array((read.length + 1) * columns);
+  for (let r = read.length - 1; r >= 0; r -= 1) {
+    for (let t = text.length - 1; t >= 0; t -= 1) {
+      table[r * columns + t] =
+        read[r] === text[t]
+          ? table[(r + 1) * columns + t + 1] + 1
+          : Math.max(table[(r + 1) * columns + t], table[r * columns + t + 1]);
+    }
+  }
+  if (table[0] !== text.length) return null;
+  const placed = new Int32Array(read.length).fill(-1);
+  for (let r = 0, t = 0; r < read.length && t < text.length; ) {
+    if (read[r] === text[t] && table[r * columns + t] === table[(r + 1) * columns + t + 1] + 1) {
+      placed[r] = t;
+      r += 1;
+      t += 1;
+    } else if (table[(r + 1) * columns + t] >= table[r * columns + t + 1]) {
+      r += 1;
+    } else {
+      t += 1;
+    }
+  }
+  return placed;
+}
+
+/**
+ * The email links R1's rule, its two exceptions included, makes in the text of a textblock whose
+ * inline content is `runs`, outside the textblock's own links, reading the block as Go reads the
+ * room's rendering (`EmailLinksInText`): each link of the runs is written as a link the writer
+ * wrote, each mark the markdown writes as its syntax, so a mark's boundary inside an address
+ * keeps the base's reading (`*agent*-hosts@example.com`), while a mark no rendering writes, a
+ * comment's anchor, splits no address; a code span reads as no address, and an inline node that
+ * is no text as a character no address holds. The runs are written as one paragraph, read through
+ * remark-gfm and `remarkWholeEmailLinks`, and the email links read back placed on the runs'
+ * text, offsets into it. The writer's spellings are tried in order (`Spelling`) for one that
+ * reads back as the runs' text; where none does, the first whose read-back holds every character
+ * of it in order is placed on it (`placedOn`), as Go places its read-back (`alignRun`), and a link
+ * whose ends stand on no character of the runs is left out. Text that holds no `@`, and text no
+ * spelling reads back, makes no link.
+ */
+export function emailLinksInText(runs: readonly TextRun[]): EmailLink[] {
+  if (!runs.some((run) => run.node === undefined && !isCode(run) && run.text.includes("@")))
+    return [];
+  const text = runs.map((run) => run.text).join("");
+  const reads: ReadBack[] = [];
+  let read: ReadBack | undefined;
+  for (const spelling of ["as ruled", "delimiters", "unmarked"] as const) {
+    const candidate = readBack(writtenRuns(runs, spelling));
+    if (candidate === null) continue;
+    if (candidate.text === text) {
+      read = candidate;
+      break;
+    }
+    reads.push(candidate);
+  }
+  let placed: Int32Array | null = null;
+  for (const candidate of read === undefined ? reads : []) {
+    placed = placedOn(candidate.text, text);
+    if (placed !== null) {
+      read = candidate;
+      break;
+    }
+  }
+  if (read === undefined) return [];
+  const linked: boolean[] = [];
+  for (const run of runs) {
+    for (let at = 0; at < run.text.length; at += 1) linked.push(run.link !== null);
+  }
+  const links: EmailLink[] = [];
+  for (const [readFrom, readTo, href] of read.links) {
+    const from = placed === null ? readFrom : placed[readFrom];
+    const to = placed === null ? readTo : placed[readTo - 1] + 1;
+    if (from < 0 || to <= from || linked.slice(from, to).includes(true)) continue;
+    links.push({ from, to, href, whole: from === 0 || !isAtext(text.charCodeAt(from - 1)) });
+  }
+  return links;
+}
