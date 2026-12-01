@@ -17,11 +17,12 @@ import (
 // Every test calls t.Parallel as its first statement, or says on its first line, in a
 // `// Not parallel:` comment, why it cannot, and TestEveryTestCallsParallelOrSaysWhyNot holds the
 // package to that (docs/testing.md, "A test in a package whose tests run beside each other"). The
-// tests that cannot change or read back something the whole process shares (t.Setenv,
-// connectionBuild, the default logger, the sever hook, the process's goroutines or its
-// allocations) or hold a wall-clock bound close to what they wait for; they run alone, before the
-// rest, and they are what sets the run's floor: 56 of them take 49 s of a 97 s -race run at
-// GOMAXPROCS=4 on a dev box (median of three), where the other 459 take 46 s between them.
+// tests that change or read back something the whole process shares (t.Setenv, connectionBuild,
+// the default logger, the sever hook, the process's goroutines or its allocations), or that hold
+// a wall-clock bound close to what they wait for, run alone, before the rest, and they are what
+// sets the run's floor: 59 of the package's 516 tests take 51 s of a 95 s -race run at
+// GOMAXPROCS=4 on a dev box (medians of three runs: 93.3, 94.5 and 97.0 s whole, 50.8, 51.3 and
+// 51.4 s of them alone), where the other 457 take 43 s between them.
 // A test that reads log lines gives the clients it reads them from
 // a logger of its own (WithLogger), never the default one. A test that needs a server has a
 // JetStream account of its own on the shared one (testnats.URL) or a server of its own. A run takes
