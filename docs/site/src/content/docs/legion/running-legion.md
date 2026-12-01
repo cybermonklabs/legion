@@ -697,13 +697,11 @@ What each part is for:
   mode, so moving a mode to `off`
   gives every new unit no arm and takes nothing from a unit already running.
   Under `runtime: kubernetes` each overlay must be a file one of the operator's pod mounts
-  carries, and the day a project declares an arm with overlay files every live issue pod of the
-  deployment has drifted, since a role cannot read a file its pod does not mount.
-  That drift drains: no pod is replaced for it and no update round opens, and each issue's next
-  pod, made after the pod's idle release, mounts the files.
-  Until then a role started in a kept pod is told only the arm's files that pod holds, and a unit
-  whose pod lacks some of them runs outside the arm, which the launch's one warning names in
-  `notCarried`
+  carries. A mount added for it opens no update round and replaces no issue pod: a role's
+  overlays are drift that drains.
+  Until each issue pod's idle release, a role started in a kept pod is told only the arm's files
+  that pod holds, and a unit whose pod lacks some of them runs outside the arm, which the launch's
+  one warning names in `notCarried`; the issue's next pod mounts the files
   ([Running Legion on Kubernetes](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md),
   "Operator configuration").
   Before you turn one on, write its [pre-registration](#pre-registering-an-experiment).
