@@ -423,14 +423,17 @@ const parallelProjects = [
   // focus from the element the walk focused; `keyboard-agents`' row of the composer's Send, whose
   // walk focuses the row, and its row of Send pressed while the composer's send is out, which the
   // held fieldset refuses and whose walk to the row the send's watch keeps for the press's own;
-  // and `issue-page-m`'s row of Show more pressed while the page an earlier press of it reads is
-  // out, whose walk to the history's box that press's hold keeps. A hand-back that takes the
-  // walk's focus for the press's own must still leave where it is a focus that a live update
-  // dropped on the body, so the row of a hand-back that lands after a live update took away the
-  // control the reader moved to runs here too: `document-way-back`'s correction, `issue-page-h`'s
-  // blocked-by save, `issue-page-p`'s copy of the issue key that lands and its copy whose
-  // clipboard refuses, `keyboard-agents`' send, with the reader's move made after the page drew
-  // the send out and before it, and `issue-page-m`'s Show more, whose page lands after the update.
+  // `issue-page-m`'s row of Show more pressed while the page an earlier press of it reads is out,
+  // whose walk to the history's box that press's hold keeps; and `answers`' row of Change answer,
+  // whose walk focuses the page's main element, which holds the change card, and whose form takes
+  // that focus as the ask's thread lands. A hand-on that takes the walk's focus for the press's own
+  // must still leave where it is a focus that a live update dropped on the body, so the row of a
+  // hand-on that lands after a live update took away the control the reader moved to runs here
+  // too: `document-way-back`'s correction, `issue-page-h`'s blocked-by save, `issue-page-p`'s copy
+  // of the issue key that lands and its copy whose clipboard refuses, `keyboard-agents`' send,
+  // with the reader's move made after the page drew the send out and before it, `issue-page-m`'s
+  // Show more, whose page lands after the update, and `answers`' change form, whose thread lands
+  // after the update.
   // Without a `testMatch` the project would see every spec in this directory, so it names the
   // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
   // clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore

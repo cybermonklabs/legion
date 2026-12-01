@@ -15,6 +15,7 @@ import { documentEditor, holdFirstRequest } from "./editor";
 import { focusLabel } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { onBody } from "./keyboard-issue";
+import { safariPress } from "./safari-press";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -113,17 +114,76 @@ test("a row Change answer puts the focus on the form it opens", async ({ page })
   await expect.poll(() => focusLabel(first, "Ship")).toBe("Ship");
 });
 
+// The reader's own press of Change answer hands the focus to the form it opens, in every browser.
+// Safari focuses no button a pointer press lands on: its press of Change answer walks up to the
+// nearest element above it with a `tabindex`, the page's main element (`<main tabIndex={-1}>`),
+// and focuses that. The press then takes Change answer away, and the card shows "Loading the ask"
+// while the ask's thread is read. The main element holds the card, and the reader has not moved
+// since the press, so that focus is the press's own, and the form takes it as the thread lands, as
+// it takes the focus a keyboard press leaves on the body (the row above). The press is made as
+// Safari makes it (`safariPress`), since Playwright's WebKit on Linux focuses a pressed button;
+// the row below is the case the reader moved the focus and a live update took it away, where the
+// body keeps it.
+// `@webkit` for Safari's press, which the `webkit` project lists: the press is the row's own, so
+// the row fails in every engine where the form takes only a focus on the body.
+// SLOW(>=2s): a cold load of the Answers page, then the thread read held open while the focus
+// Safari's press left is read, and let land.
+test("a pointer press of Change answer, as Safari makes it, hands the focus to the form when its thread lands @webkit", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Changeable answer" });
+  const ask = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Hold"] });
+
+  // Hold the thread read, as a slow server would, so the focus the press left is read while the
+  // card is still loading.
+  const { held } = await holdFirstRequest(
+    page,
+    new RegExp(`/api/v1/asks/${ask.id}(?:[?#]|$)`, "u"),
+    { method: "GET" }
+  );
+  await page.goto("/answers");
+  const row = answerRows(page).filter({ hasText: "Ship it?" });
+  await expect(row).toHaveAttribute("data-answer-row", ask.id);
+  const change = row.getByRole("button", { name: "Change answer", exact: true });
+  const card = page.locator(`[data-answer-card="${ask.id}"]`);
+  await expect(card).toHaveCount(0);
+  await safariPress(change);
+
+  const read = await held;
+  await expect(card.getByRole("status", { name: "Loading the ask" })).toBeVisible();
+  await expect(change, "the press left Change answer on the page").toHaveCount(0);
+  await expect(
+    page.getByTestId("main-content"),
+    "Safari's press of Change answer left the focus off the page's main element"
+  ).toBeFocused();
+
+  await read.continue();
+  const first = card.getByRole("radio", { name: "Ship", exact: true });
+  await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
+  await expect
+    .poll(
+      () => focusLabel(first, "Ship"),
+      "a pointer press of Change answer, as Safari makes it, left the focus off the form once its thread landed"
+    )
+    .toBe("Ship");
+});
+
 // The change form takes the focus as its thread lands only while the reader has not moved it
 // since the press, so a focus on the page's body then says only that a control went, not who took
 // it. Here the reader moves to another row's Change answer while the thread is loading, and that
 // answer is then changed through the API with no act of theirs: its row reads "Changed since" and
 // loses its Change answer, and the focus falls to the body, where the form opening leaves it,
 // scrolling nothing. A form that took any focus on the body for one the press left there would
-// pull the reader into its options.
+// pull the reader into its options. `@webkit` for Safari's press, which the `webkit` project lists,
+// as the row above: the form takes the focus that press walks to, the page's main element, for the
+// press's own, and this row shows, in WebKit too, that it takes none a live update left on the
+// body.
 // SLOW(>=2s): Two answered asks seeded through the server, a cold load of the Answers page, and a
 // thread read held open across a change of the other answer, which the page reads through its
 // live feed.
-test("a change form whose thread lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+test("a change form whose thread lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
