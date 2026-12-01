@@ -11,6 +11,10 @@ import (
 
 const archiveName = "nats-2.15.1.tgz"
 
+// clusteredHubChartValues follows the values.yaml and templates in this version.
+// When replacing the archive, check those inputs and update its source in
+// scripts/go-third-party-notices.sh.
+//
 //go:embed nats-2.15.1.tgz
 var archive []byte
 

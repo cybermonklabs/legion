@@ -6961,6 +6961,7 @@
             ],
             "name": "example-nats",
             "object": {
+              "chart": "nats-2.15.1.tgz",
               "name": "example-nats",
               "namespace": "envoy",
               "values": {
@@ -7147,6 +7148,7 @@
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
             "propertyDependencies": {
+              "chart": {},
               "name": {},
               "namespace": {},
               "values": {}
@@ -8397,6 +8399,7 @@
             ],
             "name": "example-nats",
             "object": {
+              "chart": "nats-2.15.1.tgz",
               "name": "example-nats",
               "namespace": "envoy",
               "values": {
@@ -8585,6 +8588,7 @@
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
             "propertyDependencies": {
+              "chart": {},
               "name": {},
               "namespace": {},
               "values": {}
@@ -10705,6 +10709,7 @@
             ],
             "name": "example-nats",
             "object": {
+              "chart": "nats-2.15.1.tgz",
               "name": "example-nats",
               "namespace": "envoy",
               "values": {
@@ -10893,6 +10898,7 @@
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
             "propertyDependencies": {
+              "chart": {},
               "name": {},
               "namespace": {},
               "values": {}

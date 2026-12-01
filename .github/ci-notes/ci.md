@@ -3474,8 +3474,8 @@ pinned by its SHA-256 in audited_scripts.AUDITED_SCRIPTS, as envoy-infra-build's
 and both go-test-step-expansion.py and check-ci-filters.sh's TAG_RUNS rule read the step through
 that one reading. The gcp natslive tests pull no image: they install helm,
 nats-server, the config reloader and the exporter with go install, at the versions the clustered
-hub runs, and render the vendored chart in gcp/testdata. The per-target compile runs in the lint
-job's notices step.
+hub runs, and render the bundled chart from the path in the hub's registration.
+The per-target compile runs in the lint job's notices step.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 

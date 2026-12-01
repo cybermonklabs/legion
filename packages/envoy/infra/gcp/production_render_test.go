@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/infra/provider"
@@ -714,8 +715,7 @@ func prodRenderURN(stack tokens.QName, project tokens.PackageName, parent, typ, 
 //   - each transform callback's target and token, the address of the callback server a run
 //     starts and the random id it gives the callback, both new on every run. The callback itself
 //     stays, so the document still shows how many transforms a registration carries.
-//   - Helm chart source fields, including the path to the temporary archive. The live render test
-//     exercises chart acquisition and checks the rendered objects.
+//   - the directory of the bundled Helm chart archive, which is private to the plugin process.
 //
 // The request's dependencies and each property's are sorted, since the engine reads them as sets.
 func prodRenderRegistration(t *testing.T, stack tokens.QName, project tokens.PackageName,
@@ -730,9 +730,9 @@ func prodRenderRegistration(t *testing.T, stack tokens.QName, project tokens.Pac
 			callback.Target, callback.Token = "", ""
 		}
 		if request.GetType() == chartType {
-			for _, key := range []string{"chart", "repositoryOpts", "version"} {
-				delete(request.GetObject().GetFields(), key)
-				delete(request.PropertyDependencies, key)
+			fields := request.GetObject().GetFields()
+			if archive := fields["chart"].GetStringValue(); archive != "" {
+				fields["chart"] = structpb.NewStringValue(filepath.Base(archive))
 			}
 		}
 		slices.Sort(request.Dependencies)

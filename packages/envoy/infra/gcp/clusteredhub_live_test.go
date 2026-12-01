@@ -178,9 +178,7 @@ func newLiveHubKeys(t *testing.T) liveHubKeys {
 	return keys
 }
 
-// renderClusteredHubArgs renders the hub's chart for args, whose users hold keys: it runs the hub
-// under the mocks for args and runs helm template with the values, archive, release name and
-// namespace in its chart registration. It checks the registered archive's SHA-256 first.
+// renderClusteredHubArgs uses the same registered inputs as the Kubernetes provider.
 func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredNatsHubArgs) *clusteredHubRender {
 	t.Helper()
 	settings, err := gcp.ResolveClusteredNatsHub(args)

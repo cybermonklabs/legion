@@ -11,8 +11,8 @@
 # license file the nearest one whose license it can identify. It fails, writing nothing, when a
 # module has none, or when go-licenses classes its license as forbidden or of an unknown type. The
 # repository's own modules (every module `go list -m` names from here) are left out: they are this
-# repository's code. Write separate notices for the ste-lint rules and the NATS Helm chart
-# when the named packages include them.
+# repository's code. The script adds separate notices for the ste-lint rules and the NATS Helm
+# chart when the named packages include them.
 #
 # POSIX sh, so it runs in the golang:*-alpine build stages as well as on a runner.
 set -eu
@@ -89,12 +89,12 @@ if ! "$tool" report "$@" --template "$scratch/report.tmpl" >"$scratch/report.tsv
   exit 1
 fi
 
-# Each replaced module the packages compile in, and what replaces it: `go.mod`'s `replace` makes the
-# build take a module's source from another path (a fork), so that path, not the module's own, is
-# where its source is.
+# Read each dependency's directory and any module replacement in one walk. A replace makes the
+# build take a module's source from another path, so the notice names that source.
 # shellcheck disable=SC2086
-"$go_cmd" list -deps -f '{{with .Module}}{{with .Replace}}{{$.Module.Path}}{{"\t"}}{{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}{{end}}' $packages |
-  awk 'NF' | LC_ALL=C sort -u >"$scratch/replacements.tsv"
+"$go_cmd" list -deps -f '{{.ImportPath}}{{"\t"}}{{.Dir}}{{with .Module}}{{with .Replace}}{{"\t"}}{{$.Module.Path}}{{"\t"}}{{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}{{end}}' $packages >"$scratch/deps.tsv"
+awk -F "$tab" '$3 != "" { print $3 FS $4 }' "$scratch/deps.tsv" |
+  LC_ALL=C sort -u >"$scratch/replacements.tsv"
 
 # One row per module, the licenses its license file holds joined, and the replacement of the
 # module it belongs to (the longest replaced module path that is it or a parent of it), sorted by
@@ -127,19 +127,17 @@ section() {
   done
 }
 
-# The port of ste-lint's hard rules (internal/dispatch/specform/ste) is code of this repository
-# under ste-lint's MIT License, which go-licenses, reading modules, does not see. Its directory,
-# when the packages compile it in, holds that license.
-# shellcheck disable=SC2086
-ste_dir="$("$go_cmd" list -deps -f '{{if eq .ImportPath "github.com/sjawhar/envoy/internal/dispatch/specform/ste"}}{{.Dir}}{{end}}' $packages | awk 'NF')"
-
-# The bundled chart is not a Go module, so go-licenses does not report it.
-# shellcheck disable=SC2086
-chart_dir="$("$go_cmd" list -deps -f '{{if eq .ImportPath "github.com/sjawhar/envoy/infra/internal/natschart"}}{{.Dir}}{{end}}' $packages | awk 'NF')"
-if [ -n "$chart_dir" ] && [ ! -s "$chart_dir/LICENSE" ]; then
-  echo "go-third-party-notices: missing license for the bundled NATS Helm chart" >&2
-  exit 1
-fi
+# go-licenses reports modules, not third-party code or data embedded in our own packages.
+embedded_license_dir() {
+  dir="$(awk -F "$tab" -v pkg="$1" '$1 == pkg { print $2; exit }' "$scratch/deps.tsv")"
+  if [ -n "$dir" ] && [ ! -s "$dir/LICENSE" ]; then
+    echo "go-third-party-notices: missing license for $2 ($dir/LICENSE)" >&2
+    return 1
+  fi
+  printf '%s\n' "$dir"
+}
+ste_dir="$(embedded_license_dir github.com/sjawhar/envoy/internal/dispatch/specform/ste 'the ste-lint rules')"
+chart_dir="$(embedded_license_dir github.com/sjawhar/envoy/infra/internal/natschart 'the bundled NATS Helm chart')"
 
 {
   echo "Third-party software compiled into the Go programs these notices ship with, with each module's license."
@@ -152,7 +150,8 @@ fi
       "github.com/danyuchn/asd-ste100-skill@32511c6992ecb5f1971e46a2943f2e6adceedafe"
   fi
   if [ -n "$chart_dir" ]; then
-    section "NATS Helm chart 2.15.1" "Apache-2.0" "$chart_dir/LICENSE" \
+    # Update this source when replacing the archive embedded by infra/internal/natschart/chart.go.
+    section "NATS Helm chart" "Apache-2.0" "$chart_dir/LICENSE" \
       "github.com/nats-io/k8s@f8d578086c4c44d011a5ff5a5285749e8f05f301"
   fi
   while IFS="$tab" read -r name version licenses path replaced; do
