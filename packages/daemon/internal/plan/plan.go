@@ -7,9 +7,9 @@
 // that gives a version writes each task it changes (OwnershipRefusals); it holds no store and
 // calls nothing.
 //
-// It imports internal/phase alone, so both the configuration loader, which reads a project's
-// default steps with this grammar and these checks, and the workflow, which walks the line they
-// make (Line), can import it.
+// Of this repository's packages it imports internal/phase, internal/claim and internal/redact
+// alone, so both the configuration loader, which reads a project's default steps with this grammar
+// and these checks, and the workflow, which walks the line they make (Line), can import it.
 package plan
 
 import (

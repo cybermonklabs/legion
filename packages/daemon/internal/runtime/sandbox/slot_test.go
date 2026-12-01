@@ -1,0 +1,96 @@
+package sandbox
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+)
+
+// operatorVolumePod is an operator's pod of one emptyDir volume, name.
+func operatorVolumePod(name string) Pod {
+	return Pod{Volumes: []corev1.Volume{{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}}
+}
+
+// An operator's pod volume may not take the name of a volume Legion gives the slot of a role a
+// launcher runs: one of Legion's six or the controller's. A name of the form of a slot's volume,
+// `<launcher, private, state, gh or agent-secrets-key>-<agent>`, where the agent is a name an
+// issue's plan can give beside its role's own, such as `implementer-2`, collides with the slot of
+// that agent wherever a plan names it, which no check at the daemon's boot can see, since no plan
+// is known then. Such an agent is named `<role>-<n>`, from 2, the role cut so the name holds at
+// most 32 bytes (claim.NumberedAgentName), for a role that exists now, Legion's or one the
+// deployment defines. A configuration may already hold such a name, so this release takes it with
+// a warning that names the volume and the form and says a later release refuses it
+// (PodVolumeWarnings). A name no agent can take, such as `gh-cache`, stays the operator's, with no
+// warning.
+func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing.T) {
+	t.Parallel()
+	// long is a role the deployment defines, of the grammar's full 32 bytes: its numbered agents
+	// take the role cut to fit.
+	long := strings.Repeat("r", 32)
+	roles := append(slices.Clone(claim.Roles), claim.Role(long), claim.RoleController)
+	check := func(name string) error {
+		return CheckPod(operatorVolumePod(name), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
+	}
+	for _, name := range []string{"launcher-implementer", "private-tester", "state-controller", "gh-architect", "agent-secrets-key-merger"} {
+		want := "runtime.kubernetes.pod.volumes[0].name " + name + " is a volume Legion puts in every pod"
+		if err := check(name); err == nil || err.Error() != want {
+			t.Errorf("CheckPod of an operator volume %s = %v, want %q", name, err, want)
+		}
+	}
+	for name, slot := range map[string][2]string{
+		"state-implementer-2": {"state", "implementer-2"}, "private-tester-10": {"private", "tester-10"},
+		"agent-secrets-key-merger-3": {"agent-secrets-key", "merger-3"},
+		"gh-" + long[:30] + "-2":     {"gh", long[:30] + "-2"}, "launcher-" + long[:29] + "-10": {"launcher", long[:29] + "-10"},
+	} {
+		if err := check(name); err != nil {
+			t.Errorf("CheckPod of an operator volume %s = %v, want it taken: it collides with no slot of a role", name, err)
+		}
+		want := []string{"runtime.kubernetes.pod.volumes[0].name " + name + " has the form " + slot[0] + "-<slot> of a volume Legion gives each slot of a pod, and collides with the " +
+			slot[0] + " volume of the slot of an agent named " + slot[1] + " wherever an issue's plan names one; a later release refuses this name, so rename the volume"}
+		if got := PodVolumeWarnings(operatorVolumePod(name), roles); !slices.Equal(got, want) {
+			t.Errorf("PodVolumeWarnings of an operator volume %s = %q, want %q", name, got, want)
+		}
+	}
+	for _, name := range []string{
+		"gh-cache", "private-a", "launcher-security-reviewer", "agent-secrets-key-checker", "state-cache-2",
+		"state-implementer-1", "state-implementer-02", "state-controller-2", "gh-" + long[:31] + "-2",
+		"operator-extra", "state", "statefile", "state-2", "gh-", "launchers-a", "launcher-implementer",
+	} {
+		if got := PodVolumeWarnings(operatorVolumePod(name), roles); len(got) != 0 {
+			t.Errorf("PodVolumeWarnings of an operator volume %s = %q, want none: no agent of a plan takes its name, or CheckPod refuses it", name, got)
+		}
+		if name == "launcher-implementer" {
+			continue
+		}
+		if err := check(name); err != nil {
+			t.Errorf("CheckPod of an operator volume %s = %v, want it taken: it collides with no slot of a role", name, err)
+		}
+	}
+}
+
+// The slot volume of a numbered agent of a role the deployment defines, `launcher-checker-2`, is
+// warned of while the deployment defines `checker`, and taken with no warning once it does not,
+// since no agent of a plan takes the name of a role that does not exist; the role's own name,
+// `launcher-checker`, is no numbered agent's and gets no warning either way.
+func TestAVolumeOfADeploymentRolesNumberedAgentIsWarnedOfWhileTheRoleExists(t *testing.T) {
+	t.Parallel()
+	legion := slices.Clone(claim.Roles)
+	withChecker := append(slices.Clone(legion), "checker")
+	for _, roles := range [][]claim.Role{legion, withChecker} {
+		if warnings := PodVolumeWarnings(operatorVolumePod("launcher-checker"), roles); len(warnings) != 0 {
+			t.Errorf("PodVolumeWarnings of launcher-checker among %v = %q, want none: no numbered agent takes the name checker", roles, warnings)
+		}
+	}
+	numbered := operatorVolumePod("launcher-checker-2")
+	if warnings := PodVolumeWarnings(numbered, withChecker); len(warnings) != 1 || !strings.HasPrefix(warnings[0], "runtime.kubernetes.pod.volumes[0].name launcher-checker-2 has the form launcher-<slot>") {
+		t.Errorf("PodVolumeWarnings of launcher-checker-2 with the checker among the roles = %q, want the one warning of launcher-checker-2", warnings)
+	}
+	if warnings := PodVolumeWarnings(numbered, legion); len(warnings) != 0 {
+		t.Errorf("PodVolumeWarnings of launcher-checker-2 with no checker among the roles = %q, want none: no agent takes the name checker-2", warnings)
+	}
+}
