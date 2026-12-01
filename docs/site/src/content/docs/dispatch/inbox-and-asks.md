@@ -478,7 +478,8 @@ The strip's approval state depends on how many documents the request lists:
   approval chip.
 
 The strip's controls always fit on the screen, down to 320 px. Where the line has no room for
-everything, the item's issue is cut first: its title, then its key, each ending in an ellipsis.
+everything, the item's issue is cut first: its title, then its key, each ending in an ellipsis,
+down to about one letter of the key.
 Only then is the approval state cut: its words end in an ellipsis, and a version it names stays
 whole, as in "Verifi… v12" or "Appro… v3". A screen reader still reads every word in full.
 
