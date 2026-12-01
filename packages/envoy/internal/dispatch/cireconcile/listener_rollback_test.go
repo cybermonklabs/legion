@@ -1,0 +1,135 @@
+package cireconcile
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cistore"
+)
+
+// A head whose record a listener of #6376's release marked, held on a check run GitHub has not
+// finished, is stamped read by a pass with no GitHub read, as #6376 stamps every head its record
+// carries on by itself. The listener is then rolled back below #6376, as undoing its move to such a
+// release does: its next write of the record drops the mark, and it asks Dispatch for no read of a
+// head it holds. The run's completion webhook is lost. Dispatch of the release before,
+// legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval, so it brings
+// the run's end to the record within one round of the open heads. The test asserts that once the
+// pass runs beside the older listener again (its line says listener_marks false, MarkWindow after
+// the last marked record it read), the pass reads the head's check runs from GitHub and the head
+// settles green. The control is a pass that takes up only the heads it has not stamped, as at
+// 7b639a61: the stamp stays, no pass takes the head up again, and the head stays held on a run
+// GitHub has finished for as long as its pull request stays at that commit.
+func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListenerIsReadAgain(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, reviewerAppID)
+	advance := h.clockAt(time.Now())
+	h.listHead()
+	settlements := h.subscribe()
+
+	// A listener of #6376's release records the run as it starts, and its webhook write marks the
+	// record.
+	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "rollback-1")
+	h.pass()
+	if read := h.ciReadSHA(gitHubRepository, 7); read != headSHA {
+		t.Fatalf("beside a listener that marks records the held head is stamped read at %q, want %q", read, headSHA)
+	}
+	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 0 {
+		t.Fatalf("the pass read the check runs of the head whose marked record carries it %d times, want none", len(asked))
+	}
+
+	// The listener is rolled back below #6376: its next write of the record drops the mark. GitHub
+	// then finishes the run, and the completion webhook is lost.
+	h.rewriteAsTheOlderListener()
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
+	h.noSettlement(settlements, "beside the rolled-back listener, while the run's end is not in the record")
+
+	advance(MarkWindow)
+	h.pass()
+	if line := h.passLine(); line["listener_marks"] != false {
+		t.Fatalf("the pass MarkWindow after the last marked record it read says listener_marks %v, want false: it runs beside the older listener", line["listener_marks"])
+	}
+	advance(Interval)
+	h.pass()
+
+	if asked := h.github.sincePath(0, checkRunsPath); len(asked) == 0 {
+		t.Fatalf("beside the rolled-back listener no pass read the check runs of the held head that a pass stamped beside a listener that marks records: " +
+			"the release before, legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval, and the older listener asks for no read")
+	}
+	if settled := h.settlement(settlements, "after the pass that found the run ended"); settled.Passed.Count != 1 {
+		t.Fatalf("settlement = %+v, want deploy passed", settled)
+	}
+}
+
+// A listener of #6376's release marked the record of a head that carries nothing on by itself -- a
+// suite that finished with no check run -- and was then rolled back below #6376. No webhook of that
+// head comes after the rollback, so the older listener never writes its record again, and the record
+// keeps its mark for the bucket's TTL while the pass reads the head again on its doubling wait.
+// Beside it the older listener holds another head on a check run whose completion webhook is lost.
+// MarkWindow is how long the pass still runs beside a listener that marks records once that
+// listener has stopped writing marks (waits.go), and Dispatch of the release before,
+// legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval. The test runs a
+// pass every Interval, as the loop does, and asserts that the pass MarkWindow and one Interval after
+// the last mark any listener wrote runs beside the older listener (listener_marks false), reads the
+// held head's check runs again, and the head settles green. The control is a pass whose every read
+// of the stale marked record moves the time it last read a mark, as at 7b639a61: the pass keeps
+// #6376's waits beside the older listener for as long as that record lives, and reads the held head
+// next at its doubling wait, 630 minutes after its first read.
+func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingListener(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, reviewerAppID)
+	advance := h.clockAt(time.Now())
+	stale := head(990)
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	suite := atHead(gitHubRepository, stale.sha, checkSuite(990, "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+	h.post("check_suite", webhookFor("check_suite", suite, stale.number), "stale-mark-1")
+	listed := checkSuite(990, "completed", "success", otherApp, "2026-11-05T03:01:00Z")
+	listed["head_sha"] = stale.sha
+	listed["latest_check_runs_count"] = 0
+	h.github.setCheckRuns(gitHubRepository, stale.sha)
+	h.github.setCheckSuites(gitHubRepository, stale.sha, listed)
+	h.seedHead(gitHubRepository, stale.number, stale.sha, "open", longAgo)
+	if record := h.stateAt(gitHubRepository, stale.number, stale.sha); record == nil || !record.Webhook || len(record.Checks) != 0 {
+		t.Fatalf("the record the listener of #6376's release wrote is %+v, want it marked and holding no check run", record)
+	}
+
+	h.listHead()
+	settlements := h.subscribe()
+	h.putOlderListenerRecord(cistore.State{
+		Checks: map[string]cistore.Check{
+			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
+		},
+		Suites:      map[string]cistore.Suite{},
+		LastEventAt: time.Now().UnixMilli(),
+	})
+	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
+
+	// From here on no listener writes a mark: the listener is rolled back below #6376.
+	h.pass()
+	for elapsed := Interval; elapsed < MarkWindow; elapsed += Interval {
+		advance(Interval)
+		h.pass()
+	}
+	if asked := h.github.sincePath(0, runsOf(stale)); len(asked) < 2 {
+		t.Fatalf("the pass read the head whose stale record carries nothing %d times in MarkWindow, want it read again", len(asked))
+	}
+
+	// GitHub finishes the held head's run, and its completion webhook is lost.
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T09:01:00Z"))
+	before := len(h.github.sincePath(0, checkRunsPath))
+	advance(Interval)
+	h.pass()
+	advance(Interval)
+	h.pass()
+
+	if line := h.passLine(); line["listener_marks"] != false {
+		t.Fatalf("the pass MarkWindow and one Interval after the last mark a listener wrote says listener_marks %v, want false: "+
+			"a mark left in the bucket by a listener rolled back below #6376 keeps the pass beside a listener that marks records", line["listener_marks"])
+	}
+	if asked := h.github.sincePath(0, checkRunsPath); len(asked) == before {
+		t.Fatalf("beside the rolled-back listener the pass did not read the held head after its run ended (%d reads in all): "+
+			"the release before, legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval", len(asked))
+	}
+	if settled := h.settlement(settlements, "after the pass that found the run ended"); settled.Passed.Count != 1 {
+		t.Fatalf("settlement = %+v, want deploy passed", settled)
+	}
+}
