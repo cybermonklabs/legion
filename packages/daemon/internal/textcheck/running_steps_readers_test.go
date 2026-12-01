@@ -82,7 +82,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// The role of a held task's own step at the phase the hold is from, which its held notice names
 	// and a retry of its hold starts again, whatever other task works a step of the same phase.
 	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{
-		"TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest", "TestACarriedRootResumesFromTheApprovedHeadAndTheHold"}},
+		"TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn", "TestACarriedRootResumesFromTheApprovedHeadAndTheHold"}},
 	// The stopped task's step where the issue stands, and the steps at the phase the stop moves
 	// from, so the stop ends the stopped task's own step alone.
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 2, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep"}},
@@ -99,7 +99,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/scope.go", fn: "Engine.completionScope"}: {calls: 1, tests: []string{"TestACompletionOfAPhaseTheWaitStoppedIsRefused"}},
 	{file: "internal/workflow/scope.go", fn: "Engine.backwardScope"}:   {calls: 1, tests: []string{"TestEveryBackwardMoveIsCountedByItsPair"}},
 	{file: "internal/workflow/scope.go", fn: "Engine.scopeOfRole"}: {calls: 1, tests: []string{
-		"TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest"}},
+		"TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest", "TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn"}},
 	{file: "internal/workflow/scope.go", fn: "Engine.PromotedScope"}: {calls: 1, tests: []string{"TestAPromotionStartsEachRunningStepOfAMember"}},
 	{file: "internal/workflow/stranded.go", fn: "strandedStep"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestStrandedNamesTheClaimsNothingWillWake"}},

@@ -115,7 +115,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/engine.go", fn: "noticeFor"}:                  {calls: 3, test: "TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole"},
 	// The role the hooks of a task's line work, read on the phases of its steps, its retro and its
 	// merge, which admitted never is (taskWorks).
-	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, test: "TestTheIssuesMessagesOfATasksCountsNameTheTask"},
+	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, test: "TestTwoTasksOfTwoRolesKeepTheirOwnCounts"},
 	// The role of the step a task's copy ends in, of the phase's role on a run with no plan rows,
 	// which R9's exemption reads (samePhaseExempt) only past record.OpenChildHolds, never at
 	// admitted.
@@ -135,7 +135,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/standing.go", fn: "workingCopyOf"}:                       {calls: 1, test: "TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"},
 	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}:                      {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                   {calls: 2, test: "TestAnIssueAtAdmittedRunsNoStep"},
-	{file: "internal/workflow/tasks.go", fn: "Engine.startReady"}:                      {calls: 1, test: "TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan"},
+	{file: "internal/workflow/tasks.go", fn: "Engine.startReady"}:                      {calls: 1, test: "TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone"},
 	// Whether a task stands at its owner's acceptance, the running step at accepting alone, which a
 	// CI settlement wakes the owning architect for; never admitted.
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, test: "TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"},
