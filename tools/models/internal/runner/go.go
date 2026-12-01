@@ -26,10 +26,16 @@ var (
 
 func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm string, depth manifest.Depth, fuzz bool, tasks faultTasks) error {
 	for _, test := range m.GoTests {
+		if err := interruptErr(ctx); err != nil {
+			return err
+		}
 		if fuzz && !selection.FuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
 		}
 		row, err := s.checkGo(ctx, m, test, exe, depth, fuzz)
+		if err := interruptErr(ctx); err != nil {
+			return err
+		}
 		if err != nil {
 			return err
 		}
@@ -91,8 +97,8 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 	}
 	tree, err := s.tree(ctx, m, treeOptions{test: &test})
 	if err != nil {
-		if ctx.Err() != nil && limitDetail(ctx, "") == "" {
-			return report.Row{}, ctx.Err()
+		if interrupted := interruptErr(ctx); interrupted != nil {
+			return report.Row{}, interrupted
 		}
 		row.Verdict = noResult(limitDetail(ctx, manifest.OneLine(err.Error())))
 		return row, nil
@@ -185,6 +191,12 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	out := capture(append(argv, pkg), timeout, true)
+	if err := interruptErr(ctx); err != nil {
+		return report.Row{}, err
+	}
+	if out.Incomplete() && limitDetail(ctx, "") != "" {
+		return noresult(out, "")
+	}
 	keepEvents := s.options.Report != "" && row.Fault == ""
 	v, events := verdict.Go(out, expected, importPath, fuzz != "", keepEvents)
 	if keepEvents {

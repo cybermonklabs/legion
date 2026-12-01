@@ -296,6 +296,7 @@ func TestGoFaultsReuseExecutableOrKeepWarmBuildAndDoNotKeepEvents(t *testing.T) 
 	m.Stages = []string{"go-tests"}
 	m.Properties = []manifest.Property{{Name: "agrees", Kind: "hold", GoTest: "comparison"}}
 	m.GoTests = []manifest.GoTest{{Name: "comparison", Module: "lean", Package: ".", Run: "^TestComparison$", Fuzz: "FuzzComparison"}}
+	m.Depths["ci"] = manifest.Depth{Fuzz: "3s"}
 	m.Code = []string{"code/logic.go"}
 	file(t, r.Root, "lean/go.mod", "go 1.27.3\n")
 	for _, tc := range []struct{ name, target string }{{"go-only", "code/logic.go"}, {"lean-model", "lean/Proofs.lean"}} {

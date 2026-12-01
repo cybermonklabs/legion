@@ -41,7 +41,7 @@ func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTa
 	var next atomic.Int64
 	for range parallel {
 		pool.Go(func() {
-			for ctx.Err() == nil || limitDetail(ctx, "") != "" {
+			for interruptErr(ctx) == nil {
 				i := int(next.Add(1) - 1)
 				if i >= len(ordered) {
 					return
@@ -57,6 +57,9 @@ func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTa
 	pending := make(map[int][]report.Row)
 	printIndex := 0
 	for finished := range results {
+		if interruptErr(ctx) != nil {
+			continue // Drain the workers without recording unfinished checks.
+		}
 		pending[finished.index] = finished.rows
 		for rows, ok := pending[printIndex]; ok; rows, ok = pending[printIndex] {
 			for _, row := range rows {
@@ -132,6 +135,9 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 	follows := len(searches) == 2
 	var rows []report.Row
 	for _, q := range searches {
+		if interruptErr(ctx) != nil {
+			break
+		}
 		var row report.Row
 		switch {
 		case limitDetail(ctx, "") != "":
@@ -168,6 +174,9 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 	defer os.RemoveAll(tree)
 	dir := filepath.Join(tree, m.Dir)
 	out, build, _, env, err := s.leanBuild(ctx, m, dir)
+	if interruptErr(ctx) != nil {
+		return nil
+	}
 	if err != nil {
 		return faultError(row, err.Error())
 	}
@@ -211,6 +220,9 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if rebuild {
 		var build verdict.BuildResult
 		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(tree, m.Dir))
+		if interruptErr(ctx) != nil {
+			return nil
+		}
 		if err != nil {
 			return faultError(row, err.Error())
 		}

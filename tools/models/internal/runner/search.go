@@ -186,8 +186,8 @@ func (q *search) javaRequired() verdict.Verdict {
 func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind, fault string) report.Row {
 	row := q.row(p.Name, kind, verdict.Verdict{})
 	row.Fault = fault
-	if detail := limitDetail(ctx, ""); detail != "" {
-		row.Verdict = noResult(detail)
+	if ctx.Err() != nil {
+		row.Verdict = noResult(limitDetail(ctx, "interrupted"))
 		return row
 	}
 	if q.unavailable() {
@@ -214,6 +214,9 @@ func groupedFlags(flags []string, props []manifest.Property) []string {
 }
 
 func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows bool) map[string]report.Row {
+	if interruptErr(ctx) != nil {
+		return nil
+	}
 	var holds, witnesses []manifest.Property
 	for _, p := range props {
 		switch {
@@ -226,6 +229,9 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	rows := make(map[string]report.Row, len(props))
 	if len(holds) != 0 && !q.unavailable() && limitDetail(ctx, "") == "" {
 		out, seed := q.run(ctx, tree, groupedFlags([]string{"--invariants"}, holds), "hold", false)
+		if interruptErr(ctx) != nil {
+			return nil
+		}
 		verdicts := verdict.QuintHolds(out, holds, q.tlc())
 		for _, p := range holds {
 			v, ok := verdicts[p.Name]
@@ -242,6 +248,9 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	}
 	if len(witnesses) != 0 && !q.tlc() && limitDetail(ctx, "") == "" {
 		out, seed := q.run(ctx, tree, groupedFlags([]string{"--no-invariant", "--witnesses"}, witnesses), "witness", false)
+		if interruptErr(ctx) != nil {
+			return nil
+		}
 		verdicts := verdict.QuintWitnesses(out, witnesses)
 		for _, p := range witnesses {
 			v, ok := verdicts[p.Name]
@@ -254,9 +263,15 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		}
 	}
 	for _, p := range props {
+		if interruptErr(ctx) != nil {
+			break
+		}
 		row, ok := rows[p.Name]
 		if !ok {
 			row = q.one(ctx, tree, p, searchKind(p), "")
+			if interruptErr(ctx) != nil {
+				break
+			}
 		}
 		if follows {
 			row = deferSample(row)
@@ -303,12 +318,18 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	var simulated, exhaustive map[string]report.Row
 	if sim != nil {
 		simulated = sim.baseline(ctx, tree, slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool { return p.Temporal }), tlc != nil)
+		if err := interruptErr(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if tlc != nil {
 		checks := slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool {
 			return backed && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass
 		})
 		exhaustive = tlc.baseline(ctx, tree, checks, false)
+		if err := interruptErr(ctx); err != nil {
+			return nil, err
+		}
 		for _, p := range props {
 			if backed && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass {
 				exhaustive[p.Name] = simulated[p.Name]
@@ -316,6 +337,9 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 		}
 	} else {
 		for _, p := range props {
+			if err := interruptErr(ctx); err != nil {
+				return nil, err
+			}
 			if p.Temporal {
 				v := verdict.Verdict{Status: verdict.NotRun, Detail: "temporal properties require exhaustive"}
 				if detail := limitDetail(ctx, ""); detail != "" {

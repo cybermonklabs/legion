@@ -146,13 +146,15 @@ func (s *session) model(ctx context.Context, model selection.Model, toolsErr err
 	}
 	checks := checksFor(model, depth)
 	expired := ""
-	if m.Kind == "quint" && toolsErr != nil {
-		s.record(report.Row{Model: m.ID, Stage: "tools", Verdict: noResult(manifest.OneLine(toolsErr.Error())), Backend: "ci-tools manifest"})
-	} else {
-		var err error
-		expired, err = s.runModelChecks(ctx, model, depth, checks)
-		if err != nil && ctx.Err() == nil && expired == "" {
-			s.record(report.Row{Model: m.ID, Stage: "setup", Verdict: noResult(manifest.OneLine(err.Error())), Backend: report.Pipeline})
+	if ctx.Err() == nil {
+		if m.Kind == "quint" && toolsErr != nil {
+			s.record(report.Row{Model: m.ID, Stage: "tools", Verdict: noResult(manifest.OneLine(toolsErr.Error())), Backend: "ci-tools manifest"})
+		} else {
+			var err error
+			expired, err = s.runModelChecks(ctx, model, depth, checks)
+			if err != nil && ctx.Err() == nil && expired == "" {
+				s.record(report.Row{Model: m.ID, Stage: "setup", Verdict: noResult(manifest.OneLine(err.Error())), Backend: report.Pipeline})
+			}
 		}
 	}
 	if ctx.Err() != nil {
@@ -212,6 +214,9 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 		if err := s.quintStatic(ctx, model, depth); err != nil {
 			return err
 		}
+		if err := interruptErr(ctx); err != nil {
+			return err
+		}
 		tlc, err := s.quintSearch(ctx, model, depth, tasks)
 		if err != nil {
 			return err
@@ -236,18 +241,27 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 			return err
 		}
 	}
+	if err := interruptErr(ctx); err != nil {
+		return err
+	}
 	if checks.goTests {
 		if err := s.goTests(ctx, m, exe, tree, depth, false, tasks); err != nil {
 			return err
 		}
+	}
+	if err := interruptErr(ctx); err != nil {
+		return err
 	}
 	if checks.fuzz != "" {
 		if err := s.goTests(ctx, m, exe, tree, depth, true, tasks); err != nil {
 			return err
 		}
 	}
+	if err := interruptErr(ctx); err != nil {
+		return err
+	}
 	s.runFaults(ctx, m, tasks, workers)
-	return nil
+	return ctx.Err()
 }
 
 func (s *session) recordMissing(model selection.Model, start int, fuzz, expired string) {
@@ -319,6 +333,9 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 	}
 	backend := "Lean " + strings.TrimSpace(string(toolchain))
 	out, baseline, exe, env, err := s.leanBuild(ctx, m, dir)
+	if err := interruptErr(ctx); err != nil {
+		return "", err
+	}
 	if err != nil {
 		return "", err
 	}
@@ -338,9 +355,15 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 		}
 	}
 	if axioms {
+		if err := interruptErr(ctx); err != nil {
+			return "", err
+		}
 		var check checker.Output
 		if baseline.Status == verdict.Pass {
 			check = s.leanAxioms(ctx, m, tree, env)
+			if err := interruptErr(ctx); err != nil {
+				return "", err
+			}
 			s.results.Time(m.ID, "axioms", "", check.Elapsed)
 		}
 		for _, prop := range m.Properties {

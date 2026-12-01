@@ -233,6 +233,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			t.Setenv("LEGION_TEST_PG_DSN", "test-dsn")
 			m.Depths["ci"] = manifest.Depth{Limit: "1m", Fuzz: "3s", Seeds: []string{"1", "42"}, Cases: "7"}
 			m.Inputs = []manifest.Input{{Use: "go-test-data", Depth: "ci", Path: "lean/input"}}
+			m.Faults = []manifest.Fault{{Name: "example-fault", Patch: "lean/fault.patch", Violates: "agrees"}}
 			file(t, r.Root, "lean/input", "")
 			cache := t.TempDir()
 			corpus := filepath.Join("fuzz", goPackage, "FuzzComparison")
