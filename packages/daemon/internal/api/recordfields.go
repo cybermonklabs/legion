@@ -271,6 +271,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the status writes of sessions the repair holds while the issue's Dispatch chain is unknown, which the first pass that knows the chain judges and clears: the daemon's own record of what it owes a decision, reaching no surface"},
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
+	{Field: "Returns", Column: ColumnWithheld,
+		Reason: "how many times the issue came back into Legion's work after a stop, the part of its fence (record.Fence.Returns) that each queued effect carries so that one queued before a return does nothing after it: the daemon's own measure of which effects are late, reaching no surface"},
 }
 
 // AssignmentRecordFields is every field of `record.Assignment`, in the order the record declares
