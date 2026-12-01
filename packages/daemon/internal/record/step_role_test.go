@@ -161,3 +161,28 @@ func TestDeliveryHoldsJudgesAStartThatBringsARoleBackByItsPhaseAndRunAlone(t *te
 		})
 	}
 }
+
+// StepIsOf answers, at phase.Step, for the role of the running step alone: an issue at step whose
+// task stands at checker's step, a role of the deployment, answers true for checker and false for
+// another role of the deployment and for a role of Legion's. At any other phase it answers true for
+// each of them, and the caller's own comparison of the phase decides there.
+func TestStepIsOfAnswersForTheRunningStepsRoleAlone(t *testing.T) {
+	atStep := Issue{Phase: phase.Step, StepRole: "checker"}
+	atTesting := Issue{Phase: phase.Testing, StepRole: "checker"}
+	for _, tc := range []struct {
+		issue Issue
+		role  claim.Role
+		want  bool
+	}{
+		{atStep, "checker", true},
+		{atStep, "auditor", false},
+		{atStep, claim.RoleImplementer, false},
+		{atTesting, "checker", true},
+		{atTesting, "auditor", true},
+		{atTesting, claim.RoleImplementer, true},
+	} {
+		if got := tc.issue.StepIsOf(tc.role); got != tc.want {
+			t.Errorf("an issue at %s whose running step is %s answers StepIsOf(%s) %t, want %t", tc.issue.Phase, tc.issue.StepRole, tc.role, got, tc.want)
+		}
+	}
+}

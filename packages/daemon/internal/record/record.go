@@ -851,10 +851,9 @@ func (i Issue) RoleAt(p phase.Phase) claim.Role {
 // StepIsOf says whether the step the issue stands at is role's to report on, where the phase alone
 // cannot say: at phase.Step, every role the deployment defines runs as the one phase, so only the
 // role of the running step (StepRole) works it, and a report or a task of another such role is of
-// a step the task has left or not reached. Every other phase is one role's, which the caller reads
-// from the phase, so it answers true there. It is the one statement of that rule: the engine's
-// judgement of a completion (workflow's handoff), the completion route's fallback to a held task
-// (api's heldTaskNotCurrent) and the judges of queued work (HoldsQueued) all read it.
+// a step the task has left or not reached. At every other phase it answers true, and the caller's
+// own comparison of the phase decides there. It reads Issue.Phase, not StandsAt, so an issue held
+// from step answers true for every role.
 func (i Issue) StepIsOf(role claim.Role) bool {
 	return i.Phase != phase.Step || role == i.StepRole
 }
