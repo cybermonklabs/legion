@@ -17,23 +17,7 @@ const (
 	searchItemsQueueVersion = 20261201082432
 )
 
-// shippedVersionBefore is the newest migration of the shipped set below version: the state a
-// deployed database is in when the release carrying version deploys.
-func shippedVersionBefore(t *testing.T, version int) int {
-	t.Helper()
-	before := 0
-	for _, migration := range shippedMigrations(t) {
-		if migration.Version < version && migration.Version > before {
-			before = migration.Version
-		}
-	}
-	if before == 0 {
-		t.Fatalf("the shipped set holds no migration below %d", version)
-	}
-	return before
-}
-
-// 20261201082432 is its lock_timeout set, the queue's create table, six functions and six
+// 20261201082432 is its lock_timeout set, the queue's create table, four functions and six
 // triggers, and nothing else, which is what lets one migration carry all six triggers: the
 // pre-deploy census refuses any migration that locks a table above its size limit, and the
 // exemption that lifts the limit is per migration, not per table. No statement in it reads a
@@ -108,7 +92,7 @@ func TestSearchItemsMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read 20261201082431: %v", err)
 	}
-	store := openMigratedTestStore(t, shippedVersionBefore(t, searchItemsTableVersion))
+	store := openMigratedTestStore(t, migrationBefore(t, searchItemsTableVersion))
 	for _, table := range pgmigrate.TouchedTables(string(sql)) {
 		var exists bool
 		if err := store.Pool.QueryRow(context.Background(), `select to_regclass($1) is not null`, table).Scan(&exists); err != nil {

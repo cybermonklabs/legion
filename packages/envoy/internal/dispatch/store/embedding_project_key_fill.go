@@ -25,14 +25,16 @@ import (
 // neither back.
 var ErrEmbeddingProjectKeyProgressGone = errors.New("the embeddings project_key fill has no progress row to read")
 
-// embeddingProjectKeyProgressGone wraps err in that sentinel where it is one of the two
-// absences, and hands back every other error as it stands. 42P01 is undefined_table, which is
-// what Postgres answers for the whole statement when the table is not there; pgx.ErrNoRows is
-// what a `select` of the one row answers when the table is there and the row is not.
-func embeddingProjectKeyProgressGone(err error) error {
+// progressRowGone wraps err in sentinel where it is one of the two absences of a fill's progress
+// row, and hands back every other error as it stands. 42P01 is undefined_table, which is what
+// Postgres answers for the whole statement when the table is not there; pgx.ErrNoRows is what a
+// `select` of the one row answers when the table is there and the row is not. Both fills answer
+// through it, each with its own sentinel (ErrEmbeddingProjectKeyProgressGone,
+// ErrSearchItemsFillGone).
+func progressRowGone(sentinel, err error) error {
 	var pgErr *pgconn.PgError
 	if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pgErr) && pgErr.Code == "42P01") {
-		return fmt.Errorf("%w: %w", ErrEmbeddingProjectKeyProgressGone, err)
+		return fmt.Errorf("%w: %w", sentinel, err)
 	}
 	return err
 }
@@ -210,7 +212,7 @@ func (s *Store) EmbeddingProjectKeyFillDone(ctx context.Context) (bool, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, "select done from embeddings_project_key_backfill").Scan(&done); err != nil {
 		return false, fmt.Errorf("read whether the embeddings project_key fill is finished: %w",
-			embeddingProjectKeyProgressGone(err))
+			progressRowGone(ErrEmbeddingProjectKeyProgressGone, err))
 	}
 	return done, nil
 }
@@ -244,7 +246,7 @@ func (s *Store) FillEmbeddingProjectKeys(ctx context.Context) (int64, error) {
 	if err := s.Pool.QueryRow(ctx, "select kind, id, done from embeddings_project_key_backfill").
 		Scan(&fromKind, &fromID, &done); err != nil {
 		return 0, fmt.Errorf("read the embeddings project_key fill's progress: %w",
-			embeddingProjectKeyProgressGone(err))
+			progressRowGone(ErrEmbeddingProjectKeyProgressGone, err))
 	}
 	if done {
 		slog.Info("dispatch: the embeddings project_key fill has nothing to do: every row stored before this release carries its project")
@@ -302,7 +304,7 @@ func (s *Store) fillEmbeddingProjectKeysBatch(ctx context.Context) (int64, bool,
 	var fromKind, fromID string
 	if err := tx.QueryRow(ctx, fillEmbeddingProjectKeysCursorQuery).Scan(&fromKind, &fromID); err != nil {
 		return 0, false, fmt.Errorf("take the embeddings project_key fill's cursor: %w",
-			embeddingProjectKeyProgressGone(err))
+			progressRowGone(ErrEmbeddingProjectKeyProgressGone, err))
 	}
 	var labelled int64
 	var finished bool

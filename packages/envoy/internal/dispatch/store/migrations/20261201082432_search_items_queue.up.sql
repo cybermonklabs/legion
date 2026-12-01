@@ -2,19 +2,25 @@
 -- search_items is owed a write, and the six triggers that fill it (INFRA-7142).
 --
 -- No person's write waits on search_items (INFRA-7142's RT2). So a write of an item does not
--- write that table: the trigger on the item's table writes one row here, inside the person's
--- transaction, and the worker (store.DrainSearchItemsQueue, which the server runs every second)
--- takes the rows in its own transaction, reads each item's current row from the live tables, and
--- writes the item's row of search_items, or deletes it where the item is gone or no longer
--- searched. The fill (store.FillSearchItems) reads every item once; a write made while it runs is
--- queued here like any other, so the worker writes it after the fill has passed the item, and no
--- write of the fill's time is lost.
+-- write that table: the trigger on the item's table writes at most one row here (two where an
+-- update moves an issue's key, below), inside the person's transaction, and the worker
+-- (store.DrainSearchItemsQueue, which the server runs every second) takes the rows in its own
+-- transaction, reads each item's current row from the live tables, and writes the item's row of
+-- search_items, or deletes it where the item is gone or no longer searched. The fill
+-- (store.FillSearchItems) reads every item once; a write made while it runs is queued here like
+-- any other, so the worker writes it after the fill has passed the item, and no write of the
+-- fill's time is lost.
 --
--- Each trigger is one insert and reads no row: the item's kind and id are in the row the trigger
--- was handed. The one exception is an update that moves an issue's key, which queues the old key
--- and the new one in that one insert, so the worker deletes the one row and writes the other. No
--- trigger notifies anyone: inside a person's transaction the trigger writes its queue row and
--- nothing else, and the worker finds the row by its own poll.
+-- Each trigger is at most one insert and reads no row: the item's kind and id are in the row the
+-- trigger was handed. An update that moves an issue's key queues the old key and the new one in
+-- that one insert, so the worker deletes the one row and writes the other. A message is an item
+-- only on an issue (the message arm joins issues), so a message with no issue_key - a direct
+-- message, or a broadcast's copy to each recipient, which api/broadcasts.go inserts one per
+-- recipient in one transaction - queues nothing; a delete queues where the old row had an issue,
+-- an insert where the new row has one, and an update where either has one, so a message moved
+-- off its issue queues the row the worker deletes. No trigger notifies anyone: inside a person's
+-- transaction the trigger writes at most its queue row and nothing else, and the worker finds the
+-- row by its own poll.
 --
 -- No foreign key, as 20261101182508's queue has none: a `references` makes the pre-deploy census
 -- size the table it points at (internal/pgmigrate/touched.go), and a key to an item would refuse
@@ -61,9 +67,11 @@
 -- holds its locks does not grow with any of the six tables, and the exemption is per migration,
 -- not per table.
 --
--- The table and the functions come first and the triggers after, because creating a new table
--- or a plpgsql function writes the catalog and locks no existing table, so the lock window is
--- the six create trigger statements alone.
+-- The table and the four functions come first and the triggers after, because creating a new
+-- table or a plpgsql function writes the catalog and locks no existing table, so the lock window
+-- is the six create trigger statements alone. The artifacts, asks and comments triggers share one
+-- function, which takes the item's kind from the trigger's argument (refs_forms_owe's shape,
+-- 20261117025900); the issues, messages and document_search triggers each have their own.
 set local lock_timeout = '500ms';
 
 create table search_items_queue (
@@ -75,32 +83,14 @@ create table search_items_queue (
   item_id text not null
 );
 
-create or replace function artifacts_search_items_queue() returns trigger language plpgsql as $$
+-- The trigger function of the artifacts, asks and comments triggers, whose item is keyed by the
+-- row's own id: the item's kind is the trigger's argument.
+create or replace function search_items_queue_by_id() returns trigger language plpgsql as $$
 begin
   if tg_op = 'DELETE' then
-    insert into search_items_queue (kind, item_id) values ('document', old.id::text);
+    insert into search_items_queue (kind, item_id) values (tg_argv[0], old.id::text);
   else
-    insert into search_items_queue (kind, item_id) values ('document', new.id::text);
-  end if;
-  return null;
-end $$;
-
-create or replace function asks_search_items_queue() returns trigger language plpgsql as $$
-begin
-  if tg_op = 'DELETE' then
-    insert into search_items_queue (kind, item_id) values ('ask', old.id::text);
-  else
-    insert into search_items_queue (kind, item_id) values ('ask', new.id::text);
-  end if;
-  return null;
-end $$;
-
-create or replace function comments_search_items_queue() returns trigger language plpgsql as $$
-begin
-  if tg_op = 'DELETE' then
-    insert into search_items_queue (kind, item_id) values ('comment', old.id::text);
-  else
-    insert into search_items_queue (kind, item_id) values ('comment', new.id::text);
+    insert into search_items_queue (kind, item_id) values (tg_argv[0], new.id::text);
   end if;
   return null;
 end $$;
@@ -120,8 +110,14 @@ end $$;
 create or replace function messages_search_items_queue() returns trigger language plpgsql as $$
 begin
   if tg_op = 'DELETE' then
-    insert into search_items_queue (kind, item_id) values ('message', old.id::text);
-  else
+    if old.issue_key is not null then
+      insert into search_items_queue (kind, item_id) values ('message', old.id::text);
+    end if;
+  elsif tg_op = 'INSERT' then
+    if new.issue_key is not null then
+      insert into search_items_queue (kind, item_id) values ('message', new.id::text);
+    end if;
+  elsif old.issue_key is not null or new.issue_key is not null then
     insert into search_items_queue (kind, item_id) values ('message', new.id::text);
   end if;
   return null;
@@ -139,13 +135,13 @@ end $$;
 
 create trigger artifacts_search_items_queue
   after insert or delete or update of name, slug, kind, project_key, issue_key, ref_key, created_by on artifacts
-  for each row execute function artifacts_search_items_queue();
+  for each row execute function search_items_queue_by_id('document');
 create trigger asks_search_items_queue
   after insert or delete or update of question, options, answer, search, edited_at, issue_key, artifact_id, block_artifact_id, author on asks
-  for each row execute function asks_search_items_queue();
+  for each row execute function search_items_queue_by_id('ask');
 create trigger comments_search_items_queue
   after insert or delete or update of body, search, edited_at, issue_key, artifact_id, author on comments
-  for each row execute function comments_search_items_queue();
+  for each row execute function search_items_queue_by_id('comment');
 create trigger issues_search_items_queue
   after insert or delete or update of key, title, search, project_key on issues
   for each row execute function issues_search_items_queue();

@@ -67,9 +67,11 @@ The reach is the latest time at or before which every event has its rows, an eve
 
 It holds the search table, `search_items`, one row for each item the five keyword arms search, with the fill's one record row in `search_items_fill` (`20261201082431_search_items`), and the queue `search_items_queue` with the six triggers that fill it (`20261201082432_search_items_queue`); none of the three has a foreign key, and nothing in this release reads them.
 A row holds the item's kind and id, its project, its issue, its author, its written time, the node `refs.VisibleEnd` reads for it, its name (`store.SearchNameWords`), its text and its vector, and nothing a search reads live: no status, no `updated_at`, no visibility.
-A trigger writes one queue row inside a person's write and reads no row, so no person's write waits on the table.
+A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
+A trigger writes at most one queue row inside a person's write (none for a message on no issue) and reads no row, so no person's write waits on the table.
 Two writers keep the table, and only these two: the worker (`store.DrainSearchItemsQueue`, which `api.RunSearchItemsWorker` runs every second in every process with no lease), which takes the queue and writes or deletes each item's row from the live tables, and the fill (`store.FillSearchItems`, which `api.RunSearchItemsFill` runs once under the lease `search-items-fill`), which walks the five kinds in key order and records its cursor and its end in `search_items_fill`.
 Each batch of either is one transaction that first takes `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)` and only then reads, so a row read earlier never lands over one read later.
+A worker batch waits behind the fill batch that holds that lock, so the fill sizes its batches by how long they hold it: at most `store.SearchItemsFillBatch` items, and fewer while its batches run past `store.SearchItemsFillBatchTarget`.
 A database with no searchable item when `20261201082431` applies reads the fill done from the migration.
 
 `internal/dispatch/asof` is the reader of Dispatch at a past time, the cut, and it imports no part of the store or of the API: the store imports it.

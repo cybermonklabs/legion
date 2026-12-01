@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // settleOwedWork leaves the database in the state a settled system is in: nothing a Dispatch
@@ -16,8 +18,9 @@ import (
 // is left, then proves the invariant rather than trusting it.
 //
 // A server that drained owed work would rewrite the seeded rows: RunBlockIndexReconciliation
-// would reindex every document, RunTaskProgressReconciliation would count every issue again and
-// RunReferenceExcerptReconciliation would rewrite every mention's excerpt. A before-and-after
+// would reindex every document, RunTaskProgressReconciliation would count every issue again,
+// RunReferenceExcerptReconciliation would rewrite every mention's excerpt and
+// RunSearchItemsWorker would write the search table's row of every item. A before-and-after
 // measurement taken across that churn would be two readings of two data sets.
 func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// The block-grammar queue holds one row for every body the seed wrote that names a block
@@ -31,10 +34,62 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// project starts with no search_term_totals row, so each takes a full build, whose `drained`
 	// CTE deletes the queue rows its snapshot saw. A truncate added here would only duplicate
 	// that drain.
-	if err := r.checkNoOwedWork(ctx); err != nil {
+	searchItems, err := r.schemaCarriesSearchItems(ctx)
+	if err != nil {
+		return err
+	}
+	if searchItems {
+		if err := r.settleSearchItems(ctx); err != nil {
+			return err
+		}
+	}
+	if err := r.checkNoOwedWork(ctx, searchItems); err != nil {
 		return err
 	}
 	return r.checkNoOwedWindows(ctx)
+}
+
+// searchItemsQueueTable answers whether the schema carries search_items_queue (20261201082432),
+// read once from the catalogue as buildEverySearchTermStats reads its schema: the measurement
+// protocol seeds with --no-migrate a database migrated from the release before, and one before
+// 20261201082432 has neither the queue nor the search table it feeds, so nothing is owed there.
+const searchItemsQueueTable = `select to_regclass('search_items_queue') is not null`
+
+// schemaCarriesSearchItems answers searchItemsQueueTable.
+func (r *seedRun) schemaCarriesSearchItems(ctx context.Context) (bool, error) {
+	var present bool
+	if err := r.database.Pool.QueryRow(ctx, searchItemsQueueTable).Scan(&present); err != nil {
+		return false, fmt.Errorf("look for the search items queue: %w", err)
+	}
+	return present, nil
+}
+
+// settleSearchItems drains search_items_queue, which 20261201082432's triggers filled with a row
+// for each item the seed wrote and each write to one, into search_items, with the server's own
+// batch (store.DrainSearchItemsQueue): until a batch takes fewer rows than a full one
+// (store.SearchItemsQueueBatch), as the server's worker drains it. So the search table holds the
+// row of every searchable item, as the server's batch reads and writes it, and a server started
+// on the seeded database finds the queue empty. Its fill finds nothing either: the migration that
+// made the fill's record ran on the empty database, which holds no searchable item, and recorded
+// the fill done (20261201082431).
+func (r *seedRun) settleSearchItems(ctx context.Context) error {
+	var total int
+	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
+		return fmt.Errorf("count the items owed a search table row: %w", err)
+	}
+	started := time.Now()
+	for done := 0; ; {
+		taken, err := r.database.DrainSearchItemsQueue(ctx)
+		if err != nil {
+			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
+		}
+		done += taken
+		r.progress("search items queue rows", done, total, started)
+		if taken < store.SearchItemsQueueBatch {
+			fmt.Fprintf(r.out, "  search items queue rows %d in %s\n", done, time.Since(started).Round(time.Millisecond))
+			return nil
+		}
+	}
 }
 
 // owedWorkCounts is the five counts that must all be zero for the data set to be settled: the
@@ -45,8 +100,9 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 // written owed its parts and the seed's own index of them is what clears the mark. The fifth
 // is the one a seed has to be told about: a mention whose excerpt_version is below its
 // document's highest version number is one refs.MarkStaleExcerpts re-owes, and the documents
-// with 28 versions make that the common case for a seed that wrote 1. What the block index's
-// window arm is owed is checked beside this, with that arm's own reads
+// with 28 versions make that the common case for a seed that wrote 1. The items owed a search
+// table row are counted beside these (searchItemsOwed), on a schema that carries the search
+// table's queue, and what the block index's window arm is owed with that arm's own reads
 // (checkNoOwedWindows).
 const owedWorkCounts = `
 	select (select count(*) from document_block_versions where version is null),
@@ -60,14 +116,28 @@ const owedWorkCounts = `
 	           and r.excerpt_version < (select coalesce(max(v.number), 0) from artifact_versions v
 	                                     where v.artifact_id = r.from_id::uuid))`
 
-func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, stale int
+// searchItemsOwed is the items owed a search table row: the rows of search_items_queue, each of
+// which a server's worker would read its item for and write (api.RunSearchItemsWorker). It is a
+// statement of its own rather than a sixth count of owedWorkCounts because a schema migrated from
+// the release before has no such table (searchItemsQueueTable), and a statement that names a table
+// that is not there fails whole.
+const searchItemsOwed = `select count(*) from search_items_queue`
+
+// checkNoOwedWork holds the database to the counts of owedWorkCounts, and to searchItemsOwed where
+// searchItems says the schema carries the search table's queue.
+func (r *seedRun) checkNoOwedWork(ctx context.Context, searchItems bool) error {
+	var blocks, grammar, items, excerpts, stale, search int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &stale); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
-	if blocks|grammar|items|excerpts|stale != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt and %d mentions holding an excerpt older than their document's latest version",
-			blocks, grammar, items, excerpts, stale)
+	if searchItems {
+		if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&search); err != nil {
+			return fmt.Errorf("count the items owed a search table row: %w", err)
+		}
+	}
+	if blocks|grammar|items|excerpts|stale|search != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version and %d items owed a search table row",
+			blocks, grammar, items, excerpts, stale, search)
 	}
 	return nil
 }

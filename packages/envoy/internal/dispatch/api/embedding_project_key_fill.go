@@ -63,7 +63,8 @@ var embeddingProjectKeyFillRetry = 5 * time.Minute
 // release serves no interval, which is why the period here is zero: a lease and no period, the
 // pairing the delivery consumers' bind takes for its own non-periodic work
 // (delivery/intake.go:660). So what duty gives this file is the gate (Exclusive) and the jitter
-// (Jittered), and the stop is the one thing written here.
+// (Jittered), and the stop is the one thing written here (runLeasedFill, the loop the search
+// items fill makes too: RunSearchItemsFill).
 //
 // A duty.Hold is the other primitive and is still the wrong one: a hold is for a duty one
 // process must be seen to be holding and another must take over within seconds of it stopping,
@@ -78,21 +79,59 @@ var embeddingProjectKeyFillRetry = 5 * time.Minute
 // failure it does not try again on is the progress row not being there to read - the row gone,
 // or the table it lives in gone (progressRowGone) - which is the loop's third way out.
 func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leases duty.Leases) {
+	runLeasedFill(ctx, leases, leasedFill{
+		lease:          embeddingProjectKeyFillLease,
+		fill:           database.FillEmbeddingProjectKeys,
+		done:           database.EmbeddingProjectKeyFillDone,
+		retry:          &embeddingProjectKeyFillRetry,
+		gone:           store.ErrEmbeddingProjectKeyProgressGone,
+		table:          "embeddings_project_key_backfill",
+		failedLine:     "dispatch: the embeddings project_key fill failed",
+		doneFailedLine: "dispatch: reading whether the embeddings project_key fill is finished failed",
+		goneLine:       "dispatch: the embeddings project_key fill has no progress row to record its place in, so this process will not try to fill again",
+	})
+}
+
+// leasedFill is one pass made once in the life of a release under a lease, in the loop
+// RunEmbeddingProjectKeyFill's comment gives the reasons of (runLeasedFill): what each fill that
+// loop makes names of its own.
+type leasedFill struct {
+	// lease is the lease the pass runs under.
+	lease string
+	// fill makes the pass and answers how many rows it wrote, and done reads whether the pass has
+	// recorded itself finished.
+	fill func(context.Context) (int64, error)
+	done func(context.Context) (bool, error)
+	// retry is how long a try that neither finished the pass nor ran at all waits before the next,
+	// read at each wait, so a test that sets the variable it points to sets the next wait.
+	retry *time.Duration
+	// gone is the store's sentinel for the pass's progress row not being there to read, and table
+	// the table that row lives in, which the line that says so names.
+	gone  error
+	table string
+	// The loop's own lines: a pass that failed, a read of done that failed, and the progress row
+	// gone (progressRowGone).
+	failedLine, doneFailedLine, goneLine string
+}
+
+// runLeasedFill makes fill's pass under its lease, and keeps trying for that lease until the pass
+// reads done, whichever process finishes it, the progress row is gone, or ctx ends.
+func runLeasedFill(ctx context.Context, leases duty.Leases, fill leasedFill) {
 	for {
 		finished, gone := false, false
-		duty.Exclusive(ctx, nil, leases, embeddingProjectKeyFillLease, time.Time{}, 0, func(ctx context.Context) {
-			// The rows it had labelled are on the failure line: every batch before the one that
+		duty.Exclusive(ctx, nil, leases, fill.lease, time.Time{}, 0, func(ctx context.Context) {
+			// The rows it had written are on the failure line: every batch before the one that
 			// failed is committed and the cursor records them, so the count says how much of the
 			// pass the next try has left rather than how much it lost.
-			labelled, err := database.FillEmbeddingProjectKeys(ctx)
+			rows, err := fill.fill(ctx)
 			if err != nil {
 				if ctx.Err() != nil {
 					return
 				}
-				if gone = progressRowGone(err); gone {
+				if gone = fill.progressRowGone(err); gone {
 					return
 				}
-				slog.Error("dispatch: the embeddings project_key fill failed", "error", err, "rows", labelled)
+				slog.Error(fill.failedLine, "error", err, "rows", rows)
 				return
 			}
 			finished = true
@@ -101,24 +140,24 @@ func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leas
 			return
 		}
 		// The try was skipped or it failed. Jittered, so two processes that booted together do
-		// not try in step for the length of the labelling.
+		// not try in step for the length of the pass.
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(duty.Jittered(embeddingProjectKeyFillRetry)):
+		case <-time.After(duty.Jittered(*fill.retry)):
 		}
 		// Another process may have finished it while this one waited, and that is this loop's
 		// other way out: one row read, no lease taken, and no "nothing to do" line of a pass that
 		// never had anything to do.
-		done, err := database.EmbeddingProjectKeyFillDone(ctx)
+		done, err := fill.done(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			if progressRowGone(err) {
+			if fill.progressRowGone(err) {
 				return
 			}
-			slog.Error("dispatch: reading whether the embeddings project_key fill is finished failed", "error", err)
+			slog.Error(fill.doneFailedLine, "error", err)
 			continue
 		}
 		if done {
@@ -128,11 +167,11 @@ func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leas
 }
 
 // progressRowGone answers whether err is the fill's progress row not being there to read - the
-// row gone, or the table it lives in gone (store.ErrEmbeddingProjectKeyProgressGone) - and
-// writes the line that says so when it is, which is why it is called in place of each failure's
-// own log line rather than beside it. What the two absences mean is the store's to say, and it
-// says it in one sentinel every read of that row answers with, rather than in a SQLSTATE this
-// package would have to match for itself.
+// row gone, or the table it lives in gone (fill.gone: store.ErrEmbeddingProjectKeyProgressGone,
+// store.ErrSearchItemsFillGone) - and writes the line that says so when it is, which is why it is
+// called in place of each failure's own log line rather than beside it. What the two absences
+// mean is the store's to say, and it says it in one sentinel every read of that row answers with,
+// rather than in a SQLSTATE this package would have to match for itself.
 //
 // It is a reason to stop rather than to try again. Nothing in this release deletes either -
 // 20261109120100 creates the table and inserts the row, and no statement removes either one -
@@ -144,12 +183,11 @@ func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leas
 // logged two errors and took the lease every embeddingProjectKeyFillRetry for the rest of its
 // life (INFRA-988). It says so once and stops; a project-scoped meaning search answers by the
 // owner each arm joins meanwhile, as it does whenever that row cannot be read (api/search.go,
-// embeddingProjectKeysFilled).
-func progressRowGone(err error) bool {
-	if !errors.Is(err, store.ErrEmbeddingProjectKeyProgressGone) {
+// embeddingProjectKeysFilled). The search items fill's record (20261201082431) is the same case.
+func (fill leasedFill) progressRowGone(err error) bool {
+	if !errors.Is(err, fill.gone) {
 		return false
 	}
-	slog.Error("dispatch: the embeddings project_key fill has no progress row to record its place in, so this process will not try to fill again",
-		"error", err, "table", "embeddings_project_key_backfill")
+	slog.Error(fill.goneLine, "error", err, "table", fill.table)
 	return true
 }
