@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -247,17 +248,23 @@ func TestLocalCarryRefusesABaseThatHoldsTheBranch(t *testing.T) {
 }
 
 // apply makes a move's moved files from its map, and takes main forward as the merge of main into
-// the move: each head passes the move's own map test.
+// the move: each head passes the move's own map test as TestRegistryMoves runs it (check.Head),
+// which reads the map from the head, so a head that lost the move's registry directory fails.
 func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
 	dir := testrepo.Init(t, baseFiles())
-	r := repoOf(t, dir)
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "move")
-	m := asksMap()
-	testrepo.Write(t, dir, map[string]string{manifest.RegistryDir + "/" + moveID + "/manifest.json": mapJSON(t, m)})
+	testrepo.Write(t, dir, map[string]string{manifest.RegistryDir + "/" + moveID + "/manifest.json": mapJSON(t, asksMap())})
 	testrepo.Git(t, dir, "add", "-A")
 	testrepo.Git(t, dir, "commit", "-q", "-m", "the move's map")
+	holds := func(what string) {
+		t.Helper()
+		report, err := check.Head(ctx, dir, "main")
+		if err != nil || !slices.Equal(report.Moves, []string{moveID}) || len(report.Problems) != 0 {
+			t.Fatalf("%s: the move's own map test reads moves %v, problems %v, err %v; want [%s] and no problem", what, report.Moves, report.Problems, err, moveID)
+		}
+	}
 
 	out := legionCarry("apply", "-C", dir, moveID)
 	if out.code != 0 {
@@ -265,10 +272,7 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 	}
 	testrepo.Git(t, dir, "commit", "-q", "-m", "the move")
 	move := testrepo.Git(t, dir, "rev-parse", "HEAD")
-	loaded := manifest.Loaded{Manifest: m, Dir: manifest.RegistryDir + "/" + moveID}
-	if err := check.CheckRegenerates(ctx, r, move, "main", loaded); err != nil {
-		t.Fatalf("the move apply made fails its map test: %v", err)
-	}
+	holds("the move apply made")
 
 	testrepo.Git(t, dir, "checkout", "-q", "main")
 	mainNext := testrepo.Commit(t, dir, map[string]string{oldDir + "/late.go": "package asks\n\nfunc Late() {}\n", "api/late.go": "package api\n\nimport \"example.com/m/internal/asks\"\n\nvar L = asks.Late\n"}, nil, "main adds under the source")
@@ -281,13 +285,10 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 		t.Fatalf("apply onto main left MERGE_HEAD %s, want main %s", got, mainNext)
 	}
 	testrepo.Git(t, dir, "commit", "-q", "--no-edit")
-	refreshed := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	if p1, p2 := testrepo.Git(t, dir, "rev-parse", "HEAD^1"), testrepo.Git(t, dir, "rev-parse", "HEAD^2"); p1 != move || p2 != mainNext {
 		t.Fatalf("the refreshed move has parents %s %s, want the move %s then main %s", p1, p2, move, mainNext)
 	}
-	if err := check.CheckRegenerates(ctx, r, refreshed, "main", loaded); err != nil {
-		t.Fatalf("the move refreshed by apply fails its map test: %v", err)
-	}
+	holds("the move refreshed by apply")
 	if late := testrepo.Show(t, dir, "HEAD", "api/late.go"); !strings.Contains(late, "internal/modules/asks") {
 		t.Fatalf("main's new caller was not carried to the new path:\n%s", late)
 	}
