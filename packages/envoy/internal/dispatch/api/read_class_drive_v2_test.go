@@ -102,13 +102,18 @@ func init() {
 	read("/repositories", "/repositories", `\bfrom\s+repo_projects\b`)
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
 	// An issue's Referenced by list by the page, and its count, are rows served at both versions, so
-	// each version's path is driven; each reads the issue's candidate links first
-	// (refs.candidatesStatement).
+	// each version's path is driven. A page reads the issue's candidate links first
+	// (refs.candidatesStatement); the count is one statement that counts the rows of graph_edges
+	// (refs.ReferencedByCount).
+	statements := map[string]string{
+		"/reference-rows":      `\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`,
+		"/reference-row-count": `\bselect\s+count\(\*\)\s+from\s+\(.*\bfrom\s+graph_edges\s+g\b.*\)\s+as\s+e\s+\(kind,\s*other_kind,\s*other_id,\s*created_at,\s*source_seq,\s*at_block\)`,
+	}
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, route := range []string{"/reference-rows", "/reference-row-count"} {
+		for route, statement := range statements {
 			readRowDrives["GET "+prefix+route] = rowDrive{
 				target:    prefix + route + "?to=$issueRef&surface=header&kind=mentions,child_of&node_kind=block,issue,comment",
-				statement: statementOf(`\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`),
+				statement: statementOf(statement),
 			}
 		}
 	}
