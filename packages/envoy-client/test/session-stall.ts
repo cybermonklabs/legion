@@ -1158,9 +1158,9 @@ describe.skipIf(!envoyStackEnabled)(
       async () => {
         const stack = rig();
         const binary = LEGION_TEST_CLAUDE ?? "";
-        const [home, config, workspace] = ["home", "claude-config", "workspace"].map((name) =>
-          path.join(hostsDirectory, name)
-        );
+        const home = path.join(hostsDirectory, "home");
+        const config = path.join(hostsDirectory, "claude-config");
+        const workspace = path.join(hostsDirectory, "workspace");
         for (const directory of [home, config, workspace])
           await mkdir(directory, { recursive: true });
         // The plugin the session loads, built from this checkout outside it, since a pull request's

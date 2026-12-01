@@ -854,10 +854,14 @@ if (settings.phase !== "patches") {
       `- ${"> ".repeat(101)}x\n`,
     ],
   ] as const;
-  const beforeBound = sentinels.map(([, , body]) => newReadings[0].html(body));
+  // The patched engine's first reading, the one the bound's sentinels are read with.
+  const [sentinelReading] = newReadings;
+  if (sentinelReading === undefined)
+    throw new Error("readings() gave the patched engine no reading");
+  const beforeBound = sentinels.map(([, , body]) => sentinelReading.html(body));
   boundBlockNesting();
   for (const [index, [slug, what, body]] of sentinels.entries()) {
-    const reached = newReadings[0].html(body) !== beforeBound[index];
+    const reached = sentinelReading.html(body) !== beforeBound[index];
     check(
       `bound-reaches-${slug}`,
       reached,
@@ -902,8 +906,9 @@ if (settings.phase !== "patches") {
       const judged = verdicts;
       const stored = changed.filter(({ label }) => (judged.get(label)?.parse ?? "") === "");
       const written = changed.filter(({ label }) => (judged.get(label)?.write ?? "") === "");
-      const first = changed[0];
-      console.log(`  the first of them, ${first.label}: ${judged.get(first.label)?.parse}`);
+      const [first] = changed;
+      if (first !== undefined)
+        console.log(`  the first of them, ${first.label}: ${judged.get(first.label)?.parse}`);
       for (const { label, body } of stored.slice(0, 10)) {
         console.log(
           `----\n${label} reads differently and pmdoc stores it\n  in: ${JSON.stringify(body.slice(0, 300))}`
