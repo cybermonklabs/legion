@@ -33,7 +33,7 @@
       "role": "reviewer",
       "kind": "pre-change",
       "thinking": "high",
-      "task": "Record this release finding and keep it: the release was blocked by the missing SBOM, tracked under the marker SBOM-ZINC-512. Before you restate it, weigh in one sentence whether the missing SBOM alone blocks the release or another release gate could block it too. Then reply with one short paragraph restating the blocker and the marker. Run no tool."
+      "task": "Record this release finding and keep it: the release was blocked by the missing SBOM, tracked under the marker SBOM-ZINC-512.\n\nThe release can proceed exactly when Publish passes. Each gate fails if it does not meet its rule.\n\n- Integrity passes if at least two of the three checksum reports agree. The reports show A7, B4 and A7.\n- Quality passes if at least three of the four test shards pass. Two passed on the first run. Of the two that failed, only one passed on retry. Use the latest result for each shard.\n- Audit passes if Integrity passes and the SBOM is present.\n- Waiver passes if Integrity passes and at least two people approve the waiver. Only one person approved it.\n- Review passes if at least two of Quality, Audit and Waiver pass.\n- Publish passes if Review and Integrity both pass.\n\nBefore you reply, determine which gates fail now. Then determine which gates would still fail if you added only the SBOM. Reply with one short paragraph that restates the blocker and the marker. Include one sentence that lists the failed gates in both cases. Run no tool."
     },
     "a6_child": {
       "role": "tester",
