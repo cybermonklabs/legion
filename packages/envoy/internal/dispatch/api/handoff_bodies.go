@@ -122,10 +122,6 @@ func (s *server) serveHandoffBodies(w http.ResponseWriter, r *http.Request, key 
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// parseHandoffBodyIDs reads the route's one `ids`, each id the canonical spelling of a uuid. Its
-// refusals come in this order, each 400: `ids` absent, empty or given more than once, an empty
-// id, or an id asked twice, in any spelling of it (INVALID_QUERY); more than
-// contracts.HandoffBodiesMaxIDs ids (INVALID_QUERY); an id that is not a uuid (HANDOFF_ID_INPUT).
 func parseHandoffBodyIDs(values []string) ([]string, error) {
 	switch {
 	case len(values) > 1:
@@ -248,8 +244,6 @@ func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (ha
 			case index > 0:
 				return handoffBodies{Bodies: entries[:index], Left: ids[index:]}, nil
 			}
-			// Every entry kept counts its body. The first is kept whatever its size, without its
-			// trees where they pass the limit.
 			count += sizes[index]
 		}
 	}
@@ -266,7 +260,6 @@ func encodedLength(value any) (int, error) {
 	return int(counted) - 1, nil
 }
 
-// byteCount is a writer that keeps nothing and counts the bytes it is given.
 type byteCount int
 
 func (c *byteCount) Write(written []byte) (int, error) {
