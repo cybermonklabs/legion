@@ -47,8 +47,8 @@ The planner wrote task 0 — *base selection, no code* — and two versions of t
   GitHub reports `CONFLICTING`. Before sjawhar/legion#2354 the branch already carried a plan
   handoff commit, which that step moved onto `main`.
   Choosing a base before a pull request exists is not the rebase that the rule against unnecessary
-  rebases forbids (there is no rebase without a merge conflict); the architect agreed and the spec
-  records it.
+  rebases forbids, which allows a rebase only where a merge conflict needs one; the architect
+  agreed and the spec records it.
 - **Task 1, step 8a (`shapeOnCurrentMain`)** and **step 8c (`shapeAfterLegion57`)**: the exact
   code for each base. 8c names LEGION-57's `todo` line (`return admitOnTodo(state, node)` —
   keep it), its `own`/`result` body in `reduceIssueClosed`, and the single expression to change:
