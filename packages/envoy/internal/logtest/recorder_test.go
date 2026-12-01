@@ -1,0 +1,180 @@
+package logtest_test
+
+import (
+	"log/slog"
+	"reflect"
+	"sync"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// kept is an attribute as a record keeps it, read by walking the record rather than a rendering:
+// its key, and its value, or for a group the attributes the group holds.
+type kept struct {
+	Key   string
+	Value any
+	Group []kept
+}
+
+// keptAttrs is each attribute record keeps, in its order, each group walked through Value.Group.
+func keptAttrs(record slog.Record) []kept {
+	var attrs []kept
+	record.Attrs(func(attr slog.Attr) bool {
+		attrs = append(attrs, keptAttr(attr))
+		return true
+	})
+	return attrs
+}
+
+func keptAttr(attr slog.Attr) kept {
+	if attr.Value.Kind() != slog.KindGroup {
+		return kept{Key: attr.Key, Value: attr.Value.Any()}
+	}
+	group := []kept{}
+	for _, member := range attr.Value.Group() {
+		group = append(group, keptAttr(member))
+	}
+	return kept{Key: attr.Key, Group: group}
+}
+
+// value is an attribute holding v, as Value.Any answers it: an int logged is an int64.
+func value(key string, v any) kept { return kept{Key: key, Value: v} }
+
+func group(key string, members ...kept) kept { return kept{Key: key, Group: members} }
+
+// requireRecords fails t unless records are, in order, records with the messages and attributes
+// want names.
+func requireRecords(t *testing.T, records []slog.Record, want ...wantRecord) {
+	t.Helper()
+	if len(records) != len(want) {
+		t.Fatalf("the recorder kept %d records, %v; want %d, %v", len(records), messages(records), len(want), want)
+	}
+	for i, record := range records {
+		if got := (wantRecord{record.Message, keptAttrs(record)}); !reflect.DeepEqual(got, want[i]) {
+			t.Errorf("record %d is %v; want %v", i, got, want[i])
+		}
+	}
+}
+
+type wantRecord struct {
+	Message string
+	Attrs   []kept
+}
+
+func messages(records []slog.Record) []string {
+	var names []string
+	for _, record := range records {
+		names = append(names, record.Message)
+	}
+	return names
+}
+
+func TestARecordLoggedThroughWithKeepsWithsAttributesBeforeItsOwn(t *testing.T) {
+	t.Parallel()
+	var rec logtest.Recorder
+	slog.New(&rec).With("a", 1).Info("m", "b", 2)
+	requireRecords(t, rec.Records(), wantRecord{"m", []kept{value("a", int64(1)), value("b", int64(2))}})
+}
+
+func TestAGroupHoldsTheAttributesOfLaterWithCallsAndTheRecordsOwn(t *testing.T) {
+	t.Parallel()
+	var rec logtest.Recorder
+	slog.New(&rec).With("a", 1).WithGroup("g").With("c", 3).Info("n", "d", 4)
+	requireRecords(t, rec.Records(), wantRecord{"n", []kept{
+		value("a", int64(1)),
+		group("g", value("c", int64(3)), value("d", int64(4))),
+	}})
+}
+
+// slog's handler guide: a group that holds no attribute is left out, and a WithGroup of no name
+// or a WithAttrs of no attribute is the handler it was called on.
+func TestAGroupThatHoldsNoAttributeIsLeftOut(t *testing.T) {
+	t.Parallel()
+	var rec logtest.Recorder
+	slog.New(&rec).WithGroup("g").Info("bare")
+	slog.New(&rec).With("a", 1).WithGroup("g").WithGroup("h").Info("nested")
+	slog.New(&rec).WithGroup("g").With("c", 3).Info("held by a With")
+	requireRecords(t, rec.Records(),
+		wantRecord{"bare", nil},
+		wantRecord{"nested", []kept{value("a", int64(1))}},
+		wantRecord{"held by a With", []kept{group("g", value("c", int64(3)))}},
+	)
+	if got := rec.WithGroup(""); got != &rec {
+		t.Errorf("WithGroup(\"\") is %#v; want the recorder itself", got)
+	}
+	if got := rec.WithAttrs(nil); got != &rec {
+		t.Errorf("WithAttrs(nil) is %#v; want the recorder itself", got)
+	}
+}
+
+// The recorder keeps the records of the loggers derived from it beside its own, in the order they
+// were written, and two loggers derived from one each keep their own attributes.
+func TestTheRecorderKeepsEveryDerivedLoggersRecordsInWriteOrder(t *testing.T) {
+	t.Parallel()
+	var rec logtest.Recorder
+	plain := slog.New(&rec)
+	with := plain.With("a", 1)
+	grouped := with.WithGroup("g")
+	plain.Info("first")
+	with.Info("second")
+	grouped.Info("third", "d", 4)
+	plain.Info("fourth", "b", 2)
+	grouped.With("c", 3).Info("fifth")
+	grouped.With("e", 5).Info("sixth")
+	with.Info("seventh")
+	requireRecords(t, rec.Records(),
+		wantRecord{"first", nil},
+		wantRecord{"second", []kept{value("a", int64(1))}},
+		wantRecord{"third", []kept{value("a", int64(1)), group("g", value("d", int64(4)))}},
+		wantRecord{"fourth", []kept{value("b", int64(2))}},
+		wantRecord{"fifth", []kept{value("a", int64(1)), group("g", value("c", int64(3)))}},
+		wantRecord{"sixth", []kept{value("a", int64(1)), group("g", value("e", int64(5)))}},
+		wantRecord{"seventh", []kept{value("a", int64(1))}},
+	)
+}
+
+// Goroutines logging through one derived logger at once lose no record and mix no attribute of
+// one record into another's; each goroutine's records are kept in the order it wrote them.
+func TestGoroutinesLoggingThroughOneDerivedLoggerKeepEveryRecord(t *testing.T) {
+	t.Parallel()
+	const goroutines, each = 16, 64
+	var rec logtest.Recorder
+	logger := slog.New(&rec).With("a", 1).WithGroup("g")
+	var wg sync.WaitGroup
+	for goroutine := range goroutines {
+		wg.Go(func() {
+			for index := range each {
+				logger.Info("concurrent", "goroutine", goroutine, "index", index)
+			}
+		})
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	testwait.Receive(t, "every goroutine's last record", done)
+
+	records := rec.Records()
+	if len(records) != goroutines*each {
+		t.Fatalf("the recorder kept %d records; want %d", len(records), goroutines*each)
+	}
+	next := make([]int64, goroutines)
+	for i, record := range records {
+		attrs := keptAttrs(record)
+		if len(attrs) != 2 || len(attrs[1].Group) != 2 {
+			t.Fatalf("record %d holds %v; want a and the group g holding goroutine and index", i, attrs)
+		}
+		goroutine, ok := attrs[1].Group[0].Value.(int64)
+		if !ok || goroutine < 0 || goroutine >= goroutines {
+			t.Fatalf("record %d holds %v; want its group's first attribute a goroutine below %d", i, attrs, goroutines)
+		}
+		want := []kept{value("a", int64(1)), group("g", value("goroutine", goroutine), value("index", next[goroutine]))}
+		if !reflect.DeepEqual(attrs, want) {
+			t.Fatalf("record %d holds %v; want %v", i, attrs, want)
+		}
+		next[goroutine]++
+	}
+}
