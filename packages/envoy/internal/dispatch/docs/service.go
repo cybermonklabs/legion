@@ -106,6 +106,12 @@ type Deps struct {
 	UnrecordedMarkTTL time.Duration
 	MaxLiveRooms      int
 	MaxDocConnections int
+	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
+	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
+	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
+	// test sets another, so that a write past the bound needs a document of a few blocks rather
+	// than two thousand.
+	DeferBlockIndexBlocks int
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
@@ -129,22 +135,25 @@ type Deps struct {
 	// whose request context was cancelled with a cause (Server.CloseFrameTimeout), the
 	// admission-revoked close among them (schemaAdmission.cancel), in place of the fork's one
 	// second; the zero value is production's, and a deployment leaves it zero. It becomes a span
-	// as PeerWriteDeadline does. A test hands its give-up, so a close that waits behind a message
-	// a loaded machine is slow to send, or that the machine is slow to write, still goes out,
-	// where the second would end the socket with no close frame.
+	// as PeerWriteDeadline does, and that span also bounds the close a refused socket gets before
+	// anything of the document is sent (closeRefusedSocket), in place of its own one second. A test
+	// hands its give-up, so a close that waits behind a message a loaded machine is slow to send,
+	// or that the machine is slow to write, still goes out, where the second would end the socket
+	// with no close frame.
 	CloseFrameDeadline clock.Deadline
 	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
-	// bound run on (roomQueries), a published write's loss check (publishedLossTimeout,
-	// recordPublishedLoss), VerifyMark's wait for a mark (MarkWait, markTimerOn), a cold read's
-	// fold (coldReadTimeout), the compaction queue's waits (compactionQueue), an issue's
-	// settlement budget at its close (SettleIssueDocuments), Shutdown's drain budget
-	// (ShutdownDrainBudget) and each room's settlement timer (scheduleSettleAfterLocked); nil
-	// means the real clock. A test hands a clocktest fake and moves it past the wait; with a fake,
-	// every settlement waits until the test moves the fake past its delay. It is also, when set,
-	// the clock the reference excerpt reconciliation reads the moment it stamps and judges a
-	// document's retry at (excerptMoment): nil, as production leaves it, hands those statements no
-	// moment, so the database's own now() does both; a Clock that is set, clock.Real() included,
-	// puts them on that clock.
+	// bound run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout,
+	// relayClock), a conditional edit's release bound (conditionalEditReleaseTimeout), a published
+	// write's loss check (publishedLossTimeout, recordPublishedLoss), VerifyMark's wait for a mark
+	// (MarkWait, markTimerOn), a cold read's fold (coldReadTimeout), the compaction queue's waits
+	// (compactionQueue), an issue's settlement budget at its close (SettleIssueDocuments),
+	// Shutdown's drain budget (ShutdownDrainBudget) and each room's settlement timer
+	// (scheduleSettleAfterLocked); nil means the real clock. A test hands a clocktest fake and
+	// moves it past the wait; with a fake, every settlement waits until the test moves the fake
+	// past its delay. It is also, when set, the clock the reference excerpt reconciliation reads
+	// the moment it stamps and judges a document's retry at (excerptMoment): nil, as production
+	// leaves it, hands those statements no moment, so the database's own now() does both; a Clock
+	// that is set, clock.Real() included, puts them on that clock.
 	Clock clock.Clock
 	// BuildCommit is the commit this process's binary was built from (cmd/dispatch's buildCommit),
 	// the empty string for an unstamped build. The block-index tick keys its build's event cursor
@@ -248,6 +257,10 @@ type Service struct {
 	// (markVersionedDocuments, readEventsAfterCursor, refs.PlanBlocks). A test sets another to run
 	// a build of that rule beside this one.
 	markingRule int
+	// blockIndexBound is Deps.DeferBlockIndexBlocks, deferBlockIndexBlocks when that is zero or
+	// less: the number of blocks above which IndexDocumentReferences leaves a version's blocks to
+	// the block-index reconciliation.
+	blockIndexBound int
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
 	horizonOnce  sync.Once
@@ -705,11 +718,15 @@ func logTo(logger *slog.Logger) *slog.Logger {
 	return logger
 }
 
+// artifactOwner is what a write to a document reads of it: its issue (nil for a project's own
+// document), its project, and, where lockArtifactOwner loaded it, its slug, name and whether it is
+// its issue's spec (Primary); another reader may set the owner fields alone.
 type artifactOwner struct {
 	IssueKey *string
 	Project  string
 	Slug     string
 	Name     string
+	Primary  bool
 }
 
 // lockArtifactOwner loads an artifact's owner, then takes that owner's lock (store.LockOwner): the
@@ -722,9 +739,9 @@ type artifactOwner struct {
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
 	var owner artifactOwner
 	if err := tx.QueryRow(ctx, `
-		select issue_key, coalesce(project_key, ''), slug, name
+		select issue_key, coalesce(project_key, ''), slug, name, is_primary
 		from artifacts where id = $1
-	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name); err != nil {
+	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name, &owner.Primary); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("load document owner: %w", err)
 	}
 	if owner.IssueKey == nil {
@@ -1084,6 +1101,10 @@ func New(deps Deps) *Service {
 	if connectionCap <= 0 {
 		connectionCap = maxRoomConnections
 	}
+	blockIndexBound := deps.DeferBlockIndexBlocks
+	if blockIndexBound <= 0 {
+		blockIndexBound = deferBlockIndexBlocks
+	}
 	// The Go memory limit is the process's, set before New runs (GOMEMLIMIT, or the runtime's
 	// default of none), so the budget is read once here.
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
@@ -1115,6 +1136,7 @@ func New(deps Deps) *Service {
 		shutdownDrain:     deps.ShutdownDrainDeadline,
 		buildCommit:       deps.BuildCommit,
 		markingRule:       refs.BlockIndexMarkingRule,
+		blockIndexBound:   blockIndexBound,
 		reads:             newDocumentReads(readBudget),
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,

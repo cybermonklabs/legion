@@ -11,24 +11,27 @@ import {
 
 import type { Actor, CheckBlock } from "../../../api/types";
 import {
-  focusVisibleRing,
+  forcedColorsPressedOutline,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
   pageHairBorder,
   pageInkBorder,
-  pageInkFill,
-  pageInkText,
   pageKindBullet,
   pageKindTag,
-  pageLineBorder,
-  pageMutedText,
   pagePaneBg,
   pagePaperBg,
-  pageQuietText,
   pageStateText,
   pageWordsText,
 } from "../../../theme/classes";
+import {
+  focusVisibleRing,
+  pageInkFill,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
@@ -163,7 +166,7 @@ export function queryTyped(query: string): boolean {
  *   from reaching past its card or over another at any width (the old tab's defect).
  *
  * A check's four attributes and what its result recorded are its node's facts
- * (`check-facts.ts`), drawn in the body that opens while the reader's focus is anywhere in the
+ * (`check-node-facts.ts`), drawn in the body that opens while the reader's focus is anywhere in the
  * check's row and while the reader has pressed it open, as the outline opens a focused node's
  * body: a `run` as a command with its own copy control, a screenshot as a picture, `when` as
  * words. A statement no check serves carries its gap in full, where the picture draws "No check
@@ -906,12 +909,6 @@ const STATEMENT_FILLS: Readonly<Record<StatementState, string>> = {
   unknown: pageHairBg,
 };
 
-/** The pressed chip's mark under forced colours, where the system draws every chip's fill and
- *  border alike: an outline in the system's text colour, so the chip that is on is still told
- *  from the rest by more than its `aria-pressed`. */
-const FORCED_PRESSED =
-  "forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-offset-2 forced-colors:aria-pressed:outline-[CanvasText]";
-
 /** How a check's state is coloured: the passed green and the failed red the page already draws
  *  a check in, and the quiet grey for the five that are neither. */
 function checkTone(state: CheckState): string {
@@ -1043,7 +1040,7 @@ function Chips({
   total: number;
 }): ReactNode {
   const chip = (on: boolean): string =>
-    `rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${FORCED_PRESSED} ${
+    `rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline} ${
       on ? `${pageInkFill} ${pageInkBorder}` : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
     }`;
   return (
@@ -1482,7 +1479,7 @@ function Check({
  *  drawn as raw characters or parsed by the page. No commit is drawn for it, on its line or in
  *  its facts: the page names one commit for the issue's results, once, in the summary, and a
  *  result recorded against another says so in its check's word, "Out of date". So the facts it
- *  opens leave out the `commit` fact `check-facts.ts`'s `resultFacts` gives every result. */
+ *  opens leave out the `commit` fact `check-node-facts.ts`'s `resultFacts` gives every result. */
 function LatestResult({
   opened,
   result,

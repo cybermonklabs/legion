@@ -618,9 +618,11 @@ a hub that never drops the killed broker's connection fails line 6.
 
 ## backend-count.sh
 
-Counts, for each test it names, the runs that passed on each store backend: the test's
-own `aws` and `gcp` subtests (`onEachStore`, `cmd/cipher/secret_kind_test.go`),
-so a store or use change cannot pass on one backend alone.
+Counts, for each test it names, the runs that passed on each store the registry holds: the
+test's own subtest of each store (`onEachStore`, `cmd/cipher/store_rig_test.go`), so a store or
+use change cannot pass on one store alone. The stores are the base names of the registry's files,
+`internal/cipher/secretstore/backends/*.go` other than `backends.go` and the tests; a registry
+with none prints `UNKNOWN: no registry file` and exits 1.
 
 ```bash
 packages/envoy/scripts/backend-count.sh PACKAGE... -- TEST...
@@ -628,13 +630,16 @@ packages/envoy/scripts/backend-count.sh PACKAGE... -- TEST...
 
 It runs only the named tests in only the named packages, `go test -json -count=1 -timeout 5m
 -run '^(TEST|…)$' PACKAGE...`, each package a `./` path under `packages/envoy`, and prints
-`TEST aws=N gcp=M` for each, then `go_test_exit=E`. It exits 1 when no package or no test is
-named, when a package is not a `./` path, when a name is not a Go test name, when a named test
-has no passing run on either backend (a test in none of the named packages included), or when go
-test failed. It counts only the tests it names, so the `aws` and `gcp` subtests of other tests
-cannot stand in for a new test's.
+`TEST aws=N gcp=M memory=K` for each, then `go_test_exit=E`. It exits 1 when no package or no
+test is named, when a package is not a `./` path, when a name is not a Go test name, when a named
+test has no passing run on some store (a test in none of the named packages included), or when go
+test failed. It counts only the tests it names, so another test's store subtests cannot stand in
+for a new test's.
 `GO_TEST_SKIP` is go test's `-skip` pattern: the negative control
-`GO_TEST_SKIP='^(TestA|TestB)$/^aws$'` makes both lines read `aws=0` and the run exit 1.
+`GO_TEST_SKIP='^(TestA|TestB)$/^memory$'` makes both lines read `memory=0` and the run exit 1.
+`backend-count.test.sh` holds it to that behind a stub `go` on `PATH`, which `envoy-go-checks`
+runs as "Count test for backend-count.sh": a named test with no memory pass fails naming memory,
+and a registry directory with no store file (`BACKEND_COUNT_REGISTRY`) is `UNKNOWN`.
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout`, which `ci.yaml`'s `envoy-go` job counts
 in its time budget; the job runs it as "Count the store-form rows on each backend", over
 `./cmd/cipher/` and `./internal/cipher/api/`, as those tests' one run: the job's unit
@@ -823,25 +828,68 @@ BROKER_GCP_LIVE_PROJECT=<project number> BROKER_GCP_LIVE_KMS_KEY=<key name> \
 
 The store is named by its registry id. Today the one store with live tests is `gcp`
 (`go test -tags gcplive -run Live ./internal/cipher/secretstore/gcp/`), whose
-`TestGCPLiveRunsTheStoreContract` makes each contract case's fixtures under a random
-`broker-live-<hex>-` prefix of that project and deletes them when the case ends.
+`TestGCPLiveRunsTheStoreContract` and `TestGCPLiveRunsTheWriterContract` make each contract
+case's secrets under a random `broker-live-<hex>-` prefix of that project and delete them when
+the case ends. The writer contract signs in from the environment, as `agent-secrets` does, and
+arms its lost answers and refusals between the writer and the wire.
 
 It prints `passed=N skipped=M failed=K`, each skipped or failed test's name, how many cases
-of the store's live contract passed, and where the event stream is kept
+of each of the store's two live contracts passed, and where the event stream is kept
 (`STORE_LIVE_CHECK_EVENTS`, else a file of its own). It exits 0 only when N is above zero, M
-and K are both zero, and the live contract itself (`TestGCPLiveRunsTheStoreContract` for
-`gcp`) passed with its store's level and at least one case, so a run of some other live test
-alone, the contract renamed or deleted, is no pass. A skip counts as a failure because a
+and K are both zero, and each live contract (`TestGCPLiveRunsTheStoreContract` and
+`TestGCPLiveRunsTheWriterContract` for `gcp`) passed with its store's level and at least one
+case, so a run of some other live test alone, or of one contract alone, a contract renamed or
+deleted, is no pass. A skip counts as a failure because a
 live test skips when its variables are unset, which is the shape a live run fails in: the
 tests pass, nothing ran, and the run looks green. A run that wrote no event at all prints
 `UNKNOWN: go test wrote no events` and exits 1, so an empty set is never read as a pass, and
 a run whose store variables are unset is refused by name before go test runs.
 `store-live-check.test.sh` holds it to its rows behind a stub `go` on `PATH`, which
 `envoy-go-checks` runs as "Isolation test for store-live-check.sh": a run whose tests all
-passed, with its cases counted and its events kept, also with no events path set; one of
-another live test alone; one of the contract with no case; one with a skip; one with a failed
-case; one that wrote no event; one with the store's variables unset; one naming no store;
-and one naming a store with no live tests.
+passed, with each contract's cases counted and its events kept, also with no events path set;
+one of another live test alone; one of the read contract alone; one of the contract with no
+case; one with a skip; one with a failed case; one that wrote no event; one with the store's
+variables unset; one naming no store; and one naming a store with no live tests.
+
+## store-forms-check.sh
+
+Runs every secret form of `agent-secrets` against a running broker on one store, the surface
+check of the CLI and the broker reading the same store:
+
+```bash
+packages/envoy/scripts/store-forms-check.sh --store memory
+DEV_BROKER_GCP_PREFIX=projects/<number>/secrets/<id prefix> DEV_BROKER_GCP_KMS_KEY_NAME=<key name> \
+  packages/envoy/scripts/store-forms-check.sh --store gcp
+```
+
+It starts `dev-broker.sh` in that store's mode, takes its banner's exports, enrolls a pod session
+under the stack's registrar (`dev-airlock-stands enroll-pod`, as the banner's own example does)
+whose key directory `AGENT_SECRETS_KEY_DIR` names, and with the `agent-secrets` the stack built
+runs, on a fresh name `STORE_CHECK_<hex>`: `secret create` (the value piped in), `show`, `list
+--json`, `set`, `retag --tier human`, `delete` and `restore`. Each write's reread is signed with
+that session, so the broker answers it with what it now serves, and a write's row needs that
+answer: `broker: serving ...` after create, set, retag and restore, `broker: ... is deleted in
+...` after delete. A reread the broker only accepted (HTTP 202, `broker: rereading ...`), its
+answer to an unsigned call, fails the row. The row also reads the write's effect back: `secret
+show --json` shows the tier retag set, the deletion delete scheduled and restore cleared (a
+restore only after a deletion is read), and the store itself, read without the CLI (the memory
+secrets file, or Secret Manager through `gcloud`), holds the value create and set wrote. `show`
+and `list --json` must name the secret. It prints `PASS <row>` (a write's with what it observed)
+or `FAIL <row>: <why>` per form and `store-forms-check: <n> rows ran, <m> passed`, and exits 0
+only when all seven passed; a stack that printed no banner, or that the session could not be
+enrolled in, runs no row and exits 1. `--control vanished` removes the secret behind the CLI's
+back after `create` (memory: from the file the broker follows; gcp: `gcloud secrets delete`), and
+the run must then fail on `show`. The GCP run leaves its secret deleted in Secret Manager's own
+sense (an expire time 30 days out); `gcloud secrets delete` removes it outright. It needs bash,
+jq and setsid (the stack runs in a session of its own), what `dev-broker.sh` needs, and for
+`--store gcp` gcloud; a missing one of jq, setsid or gcloud is refused by name, exit 2, before
+anything starts.
+`store-forms-check.test.sh` holds it to eight controls behind stand-ins for `dev-broker.sh`,
+`dev-airlock-stands` and `agent-secrets` on `PATH`, which `envoy-go-checks` runs as "Isolation
+test for store-forms-check.sh": a full pass on the broker's answers, a failed `show`, a banner
+without its exports, the vanished control, writes that change nothing, writes that take effect
+while the broker only accepts each reread, a stack the session cannot be enrolled in, and a
+machine without setsid.
 
 ## aws-moto-check.sh
 
@@ -911,7 +959,7 @@ that matches is the install. `--dir DIR` installs elsewhere, `--force` fetches a
 `--help` prints the usage, and a usage error exits 2.
 
 Every fetch is a download with a checksum, this repository's one toolchain pattern
-(`.github/actions/install-elan/action.yml`,
+(`.github/actions/install-elan/install.sh`,
 `packages/daemon/docker/worker.Dockerfile`): the bytes are written to a temporary
 name, their SHA-256 is compared with the pinned digest, and only then are they
 unpacked or installed. A digest that does not match leaves nothing behind and ends the
@@ -1198,7 +1246,9 @@ in silence:
   `.claude-plugin/marketplace.json`, and the plugin from its npm `registry` when the entry names
   one, which must be an `https` URL (`--registry=<url>`); a `path` with an empty, `.` or `..`
   segment, and any other key of the marketplace source or the npm source, print `UNKNOWN`, since
-  either may move what is installed. The marketplace's `version` is the spec npm installs from, and
+  either may move what is installed. A marketplace or npm source value that ends in a newline or
+  holds a NUL, and a key that is empty or that the shell's read takes to nothing, print `UNKNOWN`
+  too. The marketplace's `version` is the spec npm installs from, and
   only a registry spec names a release: npm's own parser (the npm-package-arg npm ships) must call
   it a range, an exact version or a dist-tag. Any other spec (a directory, a git repository, a
   tarball URL, an alias) prints `UNKNOWN` before npm fetches it, since npm builds it from its
@@ -1217,9 +1267,11 @@ in silence:
   `CLAUDE_CONFIG_DIR`, a link that does not resolve, a directory the gate may not search, a
   marketplace entry it cannot read, a marketplace that names claude-envoy twice, and a profile,
   `HOME`, dotfiles directory or `CLAUDE_CONFIG_DIR` whose name is not UTF-8 print `UNKNOWN`. The
-  gate hands each path to `python3` and `jq` as an argument, and a launcher that reads its
-  arguments as text (a mise shim) changes a name that is not UTF-8. A session started before a pin
-  moved still runs the plugin it loaded: the gate reads pins and installs, not processes.
+  Python reader receives path questions and program arguments over its pipe. The gate still
+  passes paths to `jq` on the command line. A launcher that reads arguments as text, such as a
+  mise shim, can change a non-UTF-8 path passed to `jq` or the Python reader's script path at
+  startup. A session started before a pin moved still runs the plugin it loaded: the gate reads
+  pins and installs, not processes.
 
 It prints a line per pin or surface (`PASS`, `GATE SHUT`, `UNKNOWN`, `SKIPPED`, `VM HUB` or
 `NO VM HUB`) and the verdict on the last: `GATE OPEN` (exit 0) only when every pin it read passed
@@ -1247,14 +1299,28 @@ answers a single image and an index the way the real one does and runs an image'
 fake `npm`. Its fakes, fixture builders and assertion helpers are in
 `lib/daemon-release-gate-harness.sh`, and its scenarios of the daemon leg, the listener pins, the
 VM hub, the images' clients, the developer box, its versions, a project's fields and the reads
-that come back short in `lib/daemon-release-gate-cases-<group>.sh`, one file a group. The test
-runs each group in a process of its own (`lib/daemon-release-gate-group.sh`), up to one group per
-core at a time, and prints the groups in reading order once they have all ended, each with the
-seconds it took; `GATE_TEST_GROUP_SLOTS=1` runs them one at a time, to read a group's output as it
-runs, and `bash lib/daemon-release-gate-group.sh <group> /dev/null` runs one group alone. CI runs
-the test in the `envoy-go-checks` job of `.github/workflows/ci.yaml`. Two controls run
-with it: a copy of the gate whose VM leg reads an absent `listenerImage` as no hub, and one that
-reads pi-envoy alone in an image, must each open on the fixture that exists to catch it.
+that come back short in `lib/daemon-release-gate-cases-<group>.sh`, one file a group. Each run of
+the test runs one group, in a process of its own (`lib/daemon-release-gate-group.sh`), and prints
+its output as it runs, then the group's line with the seconds it took. From `packages/envoy`:
+
+```bash
+bash scripts/daemon-release-gate.test.sh <group>     # one group alone
+bash scripts/daemon-release-gate.test.sh --groups    # the group names, one a line, longest first
+bash scripts/daemon-release-gate.test.sh --real-npm  # npm's node and CLI paths, one per line
+failed=0; for g in $(bash scripts/daemon-release-gate.test.sh --groups); do bash scripts/daemon-release-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]
+```
+
+The groups are `versions`, `listeners`, `developer-box-surfaces`, `developer-box-records`,
+`developer-box`, `short-reads`, `short-reads-clients`, `vm-hub-archive`, `image-clients`,
+`image-clients-pins`, `vm-hub`, `daemons` and `project-fields`. With no argument or an unknown
+argument, the test exits 2 before setup. Listing or running groups also exits 2 if the list and
+the case files under `lib/` name different groups.
+The `envoy-go-checks` job (`.github/workflows/ci-job-envoy-go-checks.yaml`) runs `--real-npm`
+once and exports the two paths as `DAEMON_RELEASE_GATE_TEST_REAL_NPM` before queuing the groups.
+When the variable is unset, a group finds the paths itself before its first `--clients` run.
+A group with no `--clients` run does not use npm. Two controls run in CI. A copy of the gate whose
+VM leg reads an absent `listenerImage` as no hub, and one that reads pi-envoy alone in an image,
+must each open on the fixture that exists to catch it.
 
 ## legacy-subjects-gate.sh
 
@@ -1621,8 +1687,14 @@ with `--broker` read of that Deployment in its namespace, and what `daemon-relea
 
 `legacy-subjects-gate.test.sh` proves every verdict behind a fake `kubectl`, a fake `curl`, a fake
 `gh` and a fake `daemon-release-gate.sh`, with each Job's log written in its own format, runs the
-Job's own script under `sh` behind a fake `nats`, and holds the old-form rule row by row; CI runs
-it in the `envoy-go-checks` job of `.github/workflows/ci.yaml`.
+Job's own script under `sh` behind a fake `nats`, and holds the old-form rule row by row. Each run
+of the test runs one group of its cases, `readings`, `facts`, `publishers` or `rules`, with the same
+command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 for none or an unknown
+one, and for any run while a `group_<name>` function of the file is one the list does not name),
+and the loop that runs every group, each alone, is
+`failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
+CI runs each group as a pool entry of its own in the `envoy-go-checks` job of
+`.github/workflows/ci.yaml`.
 
 ## Measuring search on a copy of the corpus
 
@@ -1999,7 +2071,7 @@ written or recorded as cut, so the same loop, run again, goes on from the file t
 
 ## coverage-scale.sh
 
-Times the coverage counts' fill and recount (`FillCoverage` and `recountCoverage`, the statements of the counts that read every row they count) at production's size and a larger scale,
+Times the coverage counts' fill and recount (`CountsDeps.fill` and `CountsDeps.recount`, the statements of the counts that read every row they count) at production's size and a larger scale,
 the recount in six states of `embeddings`, four of its visibility map and statistics and two after an embedder change,
 and judges them against the bounds the counts loop holds them to:
 four times the fill at the largest scale must stay within `coverageFillTimeout`, and four times the longest whole recount there within `coverageRecountTimeout`.

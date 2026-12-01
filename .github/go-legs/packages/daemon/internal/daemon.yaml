@@ -362,6 +362,7 @@
   - TestForgetSessionLetsTheControllerKeeperSpawnFresh  # 5.0 s
   - TestFortyStartsOfRunningArchitectsWriteCatchUpsOnTheLimitersSchedule  # 0.5 s
   - TestGatePublicationExecutorSendsTheSetAndRetriesARefusal  # 0.2 s
+  - TestHashGateStartsConfirmWithDispatch
   - TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace  # 0.1 s
   - TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterTheTimeout  # 0.2 s
   - TestIdleOfAClaimThatOwesNothingStillGetsABackstopForTheUndeliveredFirstTaskOfItsRun  # 10.6 s
@@ -712,6 +713,8 @@
   - TestAHostLaunchProvisionsItsWorkspaceFirst  # 0.0 s
   - TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument  # 0.4 s
   - TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord  # 0.7 s
+  - TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease  # 2.1 s
+  - TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease  # 1.7 s
   - TestAKeptPodGetsARoundOverADriftThatBreaksIt  # 0.3 s
   - TestAKeptPodsMomentFallsBeforeATurnThatStartedAsItsRoundRead  # 0.3 s
   - TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt  # 0.6 s
@@ -737,8 +740,6 @@
   - TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake  # 3.1 s
   - TestALiveRoundReadsTheWorkspaceBesideTheLaunchAPauseOwesThatForgotItsSession  # 0.5 s
   - TestALostReadmissionStartIsWrittenAgainPastTheTaskOfTheRunBefore  # 0.6 s
-  - TestAMergeHoldsChangeOfAnIssueThatLeftMergingEndsUndelivered  # 0.2 s
-  - TestAMergeHoldsChangeReachesTheArchitectInAcceptingAndTheMergerInMerging  # 0.2 s
   - TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening  # 0.5 s
   - TestAMergerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening  # 0.5 s
   - TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo  # 0.2 s
@@ -769,7 +770,6 @@
   - TestAPhaseEndedMessageForAReleasedPodIsKeptForItsWokenSession  # 0.3 s
   - TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour  # 0.2 s
   - TestAPhaseEndedMessageWaitsOutTheParkedWakeOfItsReleasedPod  # 0.2 s
-  - TestAPhaseNeverWaitsForDispatch  # 11.5 s
   - TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook  # 0.3 s
   - TestAPhaseTaskWaitsForTheTurnOfAnotherClaimOfItsIssue  # 0.0 s
   - TestAPluginTurnRefused400HoldsTheIssueForItsArchitect  # 0.1 s
@@ -956,6 +956,7 @@
   - TestClearedGenerationPublishesTheEmptySetPerIssue  # 1.4 s
   - TestEachInstallationReadIsBoundedOnItsOwn  # 0.7 s
   - TestEachIssuesActionsActOnTheRepositoryItsRecordNames  # 0.1 s
+  - TestEachKeptFaultSeedReachesTheStateOfItsFault  # 7.4 s
   - TestEachRefresherJobRunsOnItsOwnCause  # 3.9 s
   - TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule  # 10.2 s
   - TestEveryComeBackToReadyGivesAPhaseHolderItsTaskWithinTwoMinutes  # 1.0 s
@@ -967,6 +968,8 @@
   - TestGateChangeQueuesItsDispatchPublication  # 0.2 s
   - TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed  # 0.1 s
   - TestGitHubIntakeHearsEachRepositoryAsGitHubSpellsIt  # 0.1 s
+  - TestHashGateSeedReadDoesNotOutrankALaterApproval
+  - TestHashGateSeedTakesDispatchVerdict
   - TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNotMissed  # 0.8 s
   - TestIdleOfAClaimThatOwesNothingArmsNoBackstopForItsRole  # 11.8 s
   - TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase  # 0.5 s
@@ -977,6 +980,7 @@
   - TestNoMergeStateIsReadWithoutAnApprovalStanding  # 0.3 s
   - TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay  # 1.4 s
   - TestNoOutboxFinishWritesTheRecordsDispatchStatus  # 0.1 s
+  - TestNoPhaseButTheMergeWaitsForDispatch  # 11.5 s
   - TestOnlyADeliveredStartHoldsTheDecisionsItNamed  # 0.2 s
   - TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers  # 0.1 s
   - TestOutboxGateSeedAppliesAChangesRequestWithItsMark  # 0.1 s
@@ -990,7 +994,7 @@
   - TestOutboxTreeCloseRowEndsTheTreesRootClaim  # 0.2 s
   - TestParentWaitsHoldsNoSlotAndComesBack  # 0.6 s
   - TestPendingBasisWaitsOnTheAncestorRequest  # 35.7 s
-  - TestPinnedJJKeepsWhatEverySideOfAMergeHolds  # 0.9 s
+  - TestPinnedJJKeepsWhatEverySideOfAMergeCarries  # 0.9 s
   - TestPodUpdateADeadRoundHoldsNoSlot  # 0.3 s
   - TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked  # 0.2 s
   - TestPodUpdateAskReachesEachRoleOnItsOwnTopic  # 0.1 s
@@ -1040,7 +1044,7 @@
   - TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches  # 0.3 s
   - TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp  # 0.5 s
   - TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition  # 0.2 s
-  - TestPrepareArtifactReadsTheIssueOnlyForAPersonsOwnApproval  # 1.1 s
+  - TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval  # 1.1 s
   - TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck  # 0.0 s
   - TestRateReadingBoundsEachListAndEachInstallationOnItsOwn  # 0.1 s
   - TestRateReadingFollowsAListThatChangesBetweenPasses  # 0.1 s
@@ -1146,6 +1150,7 @@
   - TestTheInstallationsQueriesArePaced  # 0.4 s
   - TestTheKeeperDoesNotRetryAControllerHeldForCyberPolicy  # 0.2 s
   - TestTheKeeperRetriesAControllerWhoseLaunchesRanOut  # 1.6 s
+  - TestTheKeptModelRunsOnlyRowsALaneWouldClaim  # 6.0 s
   - TestTheKeptRunsGuardRefusesASecondConnectionOfItsOwnContext  # 0.3 s
   - TestTheLastWordRefusesAReplacementWhileAPauseHoldsThePod  # 0.7 s
   - TestTheLeakCheckIsReadWithAReadLeaseOnItsOwner  # 0.5 s
@@ -1538,6 +1543,7 @@
   - TestAWakesTaskIsSentBeforeTheAnswerThatRaisedTheArchitectsEntry  # 0.3 s
   - TestAWokenReleasedRoleSuspendedBeforeAnyPodIsNamedWhereThePodWent  # 3.1 s
   - TestAWorkerStartRunsOnItsLaneWithoutASweep  # 0.1 s
+  - TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns
   - TestAWorkflowMoveWithAReasonPostsItBeforeItMovesTheIssue  # 0.0 s
   - TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim  # 0.1 s
   - TestAWorkspaceTakenNoticeTheStoreRefusedGoesOutOnceTheStoreTakesIt  # 0.4 s

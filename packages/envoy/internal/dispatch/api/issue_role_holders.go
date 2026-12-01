@@ -15,8 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/legionagents"
-	"github.com/sjawhar/envoy/internal/legionrole"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // An issue's role holders are the sessions that hold its Legion roles, one session for each role
@@ -59,14 +58,11 @@ import (
 // will. The daemon queues the publication in the transaction of each claim write that changes the
 // session holding a role, so an end whose claim write failed with an error that the daemon owes
 // is published when the daemon makes that write again at the claim's next decision. An end whose
-// claim write failed and is not owed leaves the daemon's memory ended and its store live, and the
-// set follows the store (dispatch://INFRA-4099).
-// A later decision of that claim, such as a second stop, makes that write again only while the
-// claim still holds a pending task that the decision retires, such as the task of a turn that is
-// over, because the retirement writes the claim with it; otherwise the session stays listed until
-// another write of that claim lands, and the daemon's next start takes the claim up from its row as
-// live. Such ends include a suspension, a stop or a failure whose claim write the database
-// refused, and a stop whose retirement of its round's ask failed.
+// claim write the store refused is not made, whatever the end is: a suspension, a stop, a failure,
+// or a stop's retirement of its round's ask. The daemon reads the claim again from its store and
+// builds its memory of the claim again over that row, so its memory and its store both hold the
+// claim live, the set follows them, and the session stays listed (packages/daemon's
+// supervise.SortClaimWriteFailure and settleRefusal).
 //
 // Each write replaces the issue's whole set under the issue's owner lock (store.LockOwner), which
 // a second write of the same issue waits for, so the stored set is always one whole set, and each
@@ -111,7 +107,7 @@ func sameRoleHolders(a, b []issueRoleHolderRecord) bool {
 // issueRoleHolder is one pair of a publication: a role of the issue and the session that holds it.
 // Both are required: the route refuses a pair that leaves either out. The role is one of Legion's
 // six or a role the deployment defines, a name of the role grammar but the controller's
-// (legionrole.IsRole), so the shape spells the grammar and lists no roles.
+// (legionclaim.IsRole), so the shape spells the grammar and lists no roles.
 type issueRoleHolder struct {
 	Role    string `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
 	Session string `json:"session" required:"true"`
@@ -126,7 +122,7 @@ type issueRoleHolderRecord struct {
 }
 
 // issueRoleHolders is the stored set both routes answer: the issue and its holders, Legion's six in
-// the order of legionagents.Roles, the order of the default steps, then every role the deployment
+// the order of legionclaim.Roles, the order of the default steps, then every role the deployment
 // defines by name. An issue where no session holds a role answers [].
 type issueRoleHolders struct {
 	Issue   string                  `json:"issue"`
@@ -236,7 +232,7 @@ const issueRoleHoldersStatement = `
 
 // readIssueRoleHolders answers the stored set of issueKey, and false when no issue carries the key.
 func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issueRoleHolders, bool, error) {
-	rows, err := q.Query(ctx, issueRoleHoldersStatement, issueKey, legionagents.Roles)
+	rows, err := q.Query(ctx, issueRoleHoldersStatement, issueKey, legionclaim.Roles)
 	if err != nil {
 		return issueRoleHolders{}, false, err
 	}
@@ -311,7 +307,7 @@ func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 // adds, with the setting on or off. The answer does not carry the mark.
 //
 // The body is checked whole before the transaction opens: each role is a role of an issue
-// (legionrole.IsRole: one of Legion's six or a role the deployment defines), once, and each
+// (legionclaim.IsRole: one of Legion's six or a role the deployment defines), once, and each
 // session is a session id (text.IsSessionID) of at most maxRoleHolderSessionBytes, once. A body
 // that fails is 400 INVALID_ROLE_HOLDER and stores nothing, so no body gives a 500 from a check or
 // an index of the table, whose check takes the same roles. On a project whose proven_sessions is
@@ -366,10 +362,10 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 	roles := make([]string, len(holders))
 	sessions := make([]string, len(holders))
 	for index, holder := range holders {
-		if !legionrole.IsRole(holder.Role) {
+		if !legionclaim.IsRole(holder.Role) {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 				"%s is no role of an issue. A role is a name of %s other than controller: one of %s, or a role the deployment defines.",
-				holder.Role, legionrole.Pattern, strings.Join(legionagents.Roles, ", ")))
+				holder.Role, legionclaim.RolePattern, strings.Join(legionclaim.Roles, ", ")))
 			return
 		}
 		if slices.Contains(roles[:index], holder.Role) {

@@ -1,26 +1,24 @@
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useContext, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
-import {
-  linkHoverText,
-  linkText,
-  secondaryButtonCompact,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { linkHoverText, linkText, secondaryButtonCompact } from "../../theme/shell-classes";
 import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { blockFragment } from "../refs/block-reference";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { buildIssuePath, buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { AssignToMe } from "./AssignToMe";
 import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
 import { threadReferenceRoute } from "./list-row";
+import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
 import { isSnoozed } from "./snooze";
@@ -170,6 +168,8 @@ export function ReadingPaneHead({
     [onAssignWrite]
   );
   const { name, reads } = useControlName(ask, undefined);
+  // On a phone the two controls that move the reader in the item close More, which lies over it.
+  const slots = useContext(ReadingViewSlotsContext);
   const page = openPagePath(ask, sectionBlockId);
   const reference = itemRoute("ask", ask, ask.document);
   const approval = ask.kind === "approval" ? ask.approval : undefined;
@@ -180,7 +180,7 @@ export function ReadingPaneHead({
     approvalState !== undefined && approvalState !== "draft" && approvalState !== "approved";
 
   return (
-    <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <PaneHead>
       <InboxOwnerLink ask={ask} rowOwner />
       {page === undefined ? null : (
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>
@@ -204,12 +204,26 @@ export function ReadingPaneHead({
       />
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       {onSkipToAnswer === undefined ? null : (
-        <button className={secondaryButtonCompact} onClick={onSkipToAnswer} type="button">
+        <button
+          className={secondaryButtonCompact}
+          onClick={() => {
+            onSkipToAnswer();
+            slots?.closeMenu();
+          }}
+          type="button"
+        >
           Skip to the answer
         </button>
       )}
       {onNextChange === undefined ? null : (
-        <button className={secondaryButtonCompact} onClick={onNextChange} type="button">
+        <button
+          className={secondaryButtonCompact}
+          onClick={() => {
+            onNextChange();
+            slots?.closeMenu();
+          }}
+          type="button"
+        >
           Next change
         </button>
       )}
@@ -223,7 +237,7 @@ export function ReadingPaneHead({
           {approveDrawn ? null : <EarlierApproval approval={approval} />}
         </>
       )}
-    </header>
+    </PaneHead>
   );
 }
 
@@ -271,7 +285,7 @@ export function ThreadPaneHead({
           sectionBlockId ?? questionDocument.blockId
         );
   return (
-    <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <PaneHead>
       <ThreadOwnerLine
         className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
         thread={thread}
@@ -281,6 +295,6 @@ export function ThreadPaneHead({
       </Link>
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       <DismissControl shown thread={thread} />
-    </header>
+    </PaneHead>
   );
 }

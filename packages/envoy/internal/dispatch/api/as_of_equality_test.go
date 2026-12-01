@@ -38,12 +38,14 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -70,6 +72,12 @@ const (
 	asOfSearchWord        = "lighthouse"
 	asOfBroadenedQuery    = "lighthouse marmalade"
 	asOfEditedMessageWord = "plover"
+	// asOfResolvedQuestionWord is a word only the question of the ask answered and then resolved
+	// before the cut holds (asOfWorld.resolved), and asOfResolvedAnswerWord a word only its answer
+	// holds, which the text a search hit's snippet is cut from (askSearchTextOf) holds no more
+	// once the ask is resolved.
+	asOfResolvedQuestionWord = "osprey"
+	asOfResolvedAnswerWord   = "albatross"
 	// asOfOtherPerson is the second person among the callers (asOfRig.callers), the other one
 	// newTestServer seeds beside brokerTestPerson, and asOfOtherSession the session their machine
 	// login's token acts for. The comment brokerTestPerson keeps to herself (asOfWorld.hidden) is
@@ -102,6 +110,8 @@ type asOfWorld struct {
 	deleted map[string]string
 	// What writeAfterTheCut writes to: the asks it answers and closes, and the posts it deletes.
 	openQuestion, handbookAsk, deletedComment, deletedMessage string
+	// resolved is the ask answered and then resolved before the cut (seedAnsweredThenResolved).
+	resolved string
 	// hidden is the comment brokerTestPerson keeps to herself (seedHiddenComment): the world's
 	// search word matches it at the cut, and its node is reserved for her, its author.
 	hidden string
@@ -161,10 +171,11 @@ func asOfUpload(t *testing.T, handler http.Handler, owner, name, content string)
 // and one left open and snoozed, and an approval request answered with a reply and handed back;
 // the spec with two versions, an issue document with two versions, a Verification document with
 // a check and a result, and an empty document removed after the cut; a project document with a
-// comment and an ask; and an agent upload.
-func seedAsOfWorld(t *testing.T, handler http.Handler) *asOfWorld {
+// comment and an ask; and an agent upload. The answers row's since and the snooze's end are taken
+// from the database's clock, which stamps the world's writes and ends a snooze.
+func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *asOfWorld {
 	t.Helper()
-	w := &asOfWorld{deleted: map[string]string{}, since: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)}
+	w := &asOfWorld{deleted: map[string]string{}, since: databaseClock(t, database).Add(-time.Hour).Format(time.RFC3339)}
 
 	for key, name := range map[string]string{asOfProject: "The as-of world", asOfOtherProject: "The other project"} {
 		asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": name}, "alice")
@@ -254,7 +265,7 @@ func seedAsOfWorld(t *testing.T, handler http.Handler) *asOfWorld {
 	w.openQuestion = decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/asks",
 		map[string]any{"question": "Which cut do the reads test against?"})).ID
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/me/asks/"+w.openQuestion+"/snooze",
-		map[string]any{"snoozed_until": time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
+		map[string]any{"snoozed_until": databaseClock(t, database).Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
 	summary := map[string]any{"summary": "Reads the past as it was."}
 	requested := decodeBody[struct {
 		Ask model.Ask `json:"ask"`
@@ -323,6 +334,47 @@ func (w *asOfWorld) seedHiddenComment(t *testing.T, handler http.Handler, databa
 	}); err != nil {
 		t.Fatalf("reserve the comment %s for its author, %s: %v", w.hidden, brokerTestPerson, err)
 	}
+}
+
+// seedAnsweredThenResolved writes the ask answered and then resolved before the cut
+// (asOfWorld.resolved): the agent session's question on the parent, whose question alone holds
+// asOfResolvedQuestionWord, answered through the route in words that alone hold
+// asOfResolvedAnswerWord, then resolved as a process of the release before resolves it, which no
+// route of this build writes for an answered ask: the parent's log gains that process's
+// ask.resolved, the answer's payload resolved with no answer (appendAskEventAsAnEarlierRelease),
+// and the resolution is stated on the ask's node and its row as the decisions step's catch-up
+// states it (asks.Recorded, settleAskAsTheCatchUp). A resolution writes no version of the ask into
+// the keyword table (textversions' unchangingTypes), so at the cut the table holds the answer's
+// version of the ask, its answer's words among it. A search at the cut finds the ask there by its
+// question, and must show it as the present does: a snippet that holds no word of its answer.
+func (w *asOfWorld) seedAnsweredThenResolved(t *testing.T, handler http.Handler, database *store.Store) {
+	t.Helper()
+	w.resolved = decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/asks", map[string]any{
+		"question": "Does the " + asOfResolvedQuestionWord + " survey go first?",
+		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
+	})).ID
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.resolved+"/answer",
+		map[string]any{"selected": []string{"Yes"}, "text": "Yes, with the " + asOfResolvedAnswerWord + " count beside it."}, "alice")
+
+	var answered []byte
+	if err := database.Pool.QueryRow(t.Context(), `
+		select payload from events where type = 'ask.answered' and payload->>'id' = $1 order by id desc limit 1
+	`, w.resolved).Scan(&answered); err != nil {
+		t.Fatalf("read the answer's payload of the ask %s: %v", w.resolved, err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(answered))
+	decoder.UseNumber()
+	var payload map[string]any
+	if err := decoder.Decode(&payload); err != nil {
+		t.Fatalf("decode the answer's payload of the ask %s: %v", w.resolved, err)
+	}
+	resolution := model.AskResolution{Kind: "resolved", Reason: "Settled by the release before.",
+		Actor: model.Actor{Kind: "user", ID: "alice"}, At: databaseClock(t, database)}
+	payload["state"], payload["answer"], payload["resolution"] = asks.StateResolved, nil, resolution
+	appendAskEventAsAnEarlierRelease(t, database, w.parent, "ask.resolved", payload)
+	change := asks.Recorded(asks.StateResolved, nil, &resolution)
+	change.Who, change.At, change.Event = resolution.Actor, resolution.At, graphstore.NoEvent
+	settleAskAsTheCatchUp(t, database, w.resolved, change)
 }
 
 // writeAfterTheCut makes every later write of the check t-routes' run text and the two the plan
@@ -394,14 +446,18 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 
 // asOfRead is one request of a row: its target, path and query; whether it names the document
 // removed after the cut, which answers 404 as of the cut; whether it names what the world holds
-// only after the cut, which answers 404 at the cut and so as of it; and whether it is a search
-// whose query matches the comment reserved for its author (asOfWorld.hidden) at the cut, which
-// must show that comment to its author and hide it from asOfOtherPerson (hiddenShown).
+// only after the cut, which answers 404 at the cut and so as of it; whether it is a search whose
+// query matches the comment reserved for its author (asOfWorld.hidden) at the cut, which must
+// show that comment to its author and hide it from asOfOtherPerson (hiddenShown); and whether it
+// is a search whose query matches the question of the ask answered and then resolved before the
+// cut (asOfWorld.resolved), which must show that ask with a snippet that holds no word of its
+// answer (resolvedAnswerShown).
 type asOfRead struct {
-	target  string
-	removed bool
-	missing bool
-	hidden  bool
+	target   string
+	removed  bool
+	missing  bool
+	hidden   bool
+	resolved bool
 }
 
 // asOfRow is one route of kind answers and the reads the harness makes of it. window, where it
@@ -419,16 +475,19 @@ func asOfOne(target func(w *asOfWorld) string) func(w *asOfWorld) []asOfRead {
 	return func(w *asOfWorld) []asOfRead { return []asOfRead{{target: target(w)}} }
 }
 
-// asOfSearchReads is a search route's three reads: a query the world's text matched at the cut,
+// asOfSearchReads is a search route's four reads: a query the world's text matched at the cut,
 // the comment reserved for its author among it (asOfWorld.hidden); two words that matched nothing
-// together at the cut, which the read at the cut broadened; and a word only the edited message's
-// text at the cut holds, which the fill reads from its edit (message.edited).
+// together at the cut, which the read at the cut broadened; a word only the edited message's text
+// at the cut holds, which the fill reads from its edit (message.edited); and a word only the
+// question of the ask answered and then resolved before the cut holds (asOfWorld.resolved), whose
+// keyword table version at the cut, the answer's, holds its answer's words.
 func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 	return func(*asOfWorld) []asOfRead {
 		return []asOfRead{
 			{target: path + "?" + url.Values{"q": {asOfSearchWord}, "keywords_only": {"true"}}.Encode(), hidden: true},
 			{target: path + "?" + url.Values{"q": {asOfBroadenedQuery}, "keywords_only": {"true"}}.Encode()},
 			{target: path + "?" + url.Values{"q": {asOfEditedMessageWord}, "keywords_only": {"true"}}.Encode()},
+			{target: path + "?" + url.Values{"q": {asOfResolvedQuestionWord}, "keywords_only": {"true"}}.Encode(), resolved: true},
 		}
 	}
 }
@@ -551,9 +610,11 @@ func newAsOfRig(t *testing.T) *asOfRig {
 }
 
 // newAsOfRigOn is the package's broker-token rig on database, with the test hooks in (the harness
-// settles every document before it reads) and the listener above.
+// settles every document before it reads) and the listener above. It sets database's
+// TextVersionsReachMargin to asOfReachMargin before it builds the server, which reads it.
 func newAsOfRigOn(t *testing.T, database *store.Store) *asOfRig {
 	t.Helper()
+	database.TextVersionsReachMargin = asOfReachMargin
 	listener := newAsOfListener(t)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		store:     database,
@@ -655,6 +716,38 @@ func databaseCut(t *testing.T, database *store.Store) asof.Cut {
 	return asof.CutAt(now)
 }
 
+// databaseClock is the database's clock_timestamp(), read once, rounded down to the microsecond as
+// a cut is (databaseCut).
+func databaseClock(t *testing.T, database *store.Store) time.Time {
+	t.Helper()
+	return databaseCut(t, database).Time()
+}
+
+// awaitDatabasePast waits until the database's clock_timestamp() is past at, so every write that
+// starts once it returns is stamped later than at: a write the test sends after a cut is stamped
+// after the cut.
+func awaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
+	t.Helper()
+	testwait.Until(t, "the database's clock to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
+		var clock time.Time
+		var past bool
+		if err := database.Pool.QueryRow(t.Context(), `select clock, clock > $1 from clock_timestamp() as database_clock(clock)`, at).Scan(&clock, &past); err != nil {
+			t.Fatalf("read the database's clock: %v", err)
+		}
+		return clock, past
+	})
+}
+
+// awaitGoClockPast waits until Go's clock is past at, so reader, a read that takes its now from
+// Go's clock, takes a now later than at once it returns. Its failure names reader.
+func awaitGoClockPast(t *testing.T, reader string, at time.Time) {
+	t.Helper()
+	testwait.Until(t, "Go's clock, which "+reader+" takes its now from, to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
+		now := time.Now()
+		return now, now.After(at)
+	})
+}
+
 // withAsOf is target with as_of set to cut.
 func withAsOf(t *testing.T, target string, cut asof.Cut) string {
 	t.Helper()
@@ -678,11 +771,12 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
 // nothing written after it, for each of four callers. Every read at the cut is made first, once
 // the world has settled and the event horizon has reached it; the cut is the database's clock
-// after the last of them; 5 ms later the world is written again; and once that has settled, and
-// the keyword table's fill has read every event past the cut (fillTextVersionsPast), each route
-// is read with as_of at the cut. The as_of read is held to the read at the cut by
-// asOfComparison, and every statement it sends is held to the writes a read may make: the DPoP
-// proof's replay row, a personal token's last_used_at and the caches Dispatch rebuilds.
+// after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
+// written again; and once that has settled, and the keyword table's fill has read every event
+// past the cut (fillTextVersionsPast), each route is read with as_of at the cut. The as_of read
+// is held to the read at the cut by asOfComparison, and every statement it sends is held to the
+// writes a read may make: the DPoP proof's replay row, a personal token's last_used_at and the
+// caches Dispatch rebuilds.
 //
 // Each route is then read once more, with no as_of, by a fifth caller: a read-only token whose
 // cut is the harness's cut and that is otherwise alice's read-only token that holds person
@@ -699,10 +793,18 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // the callers, bob's (asOfOtherPerson). Each search read whose query matches it (asOfRead.hidden)
 // must show it to alice's caller and not to bob's, at the cut and as of it (hiddenShown), so a
 // search row cannot pass because the comment matched nothing or because no caller had it hidden.
+//
+// Before the cut, the world also gains an ask answered and then resolved
+// (seedAnsweredThenResolved), whose answer's words the keyword table's version of it at the cut
+// holds. Each search read whose query matches its question (asOfRead.resolved) must show that ask
+// with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
+// so the row cannot pass because the ask matched nothing.
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
+	t.Parallel()
 	rig := newAsOfRig(t)
-	world := seedAsOfWorld(t, rig.handler)
+	world := seedAsOfWorld(t, rig.handler, rig.database)
 	world.seedHiddenComment(t, rig.handler, rig.database)
+	world.seedAnsweredThenResolved(t, rig.handler, rig.database)
 	callers := rig.callers(t)
 	author := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.login == brokerTestPerson })
 	if author < 0 || !slices.ContainsFunc(callers, func(caller asOfReader) bool { return caller.login == asOfOtherPerson }) {
@@ -730,15 +832,22 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 				if problem := world.hiddenShown(read, caller, answer); problem != "" {
 					t.Fatalf("%s as %s, %s: at the cut, %s", row.route, caller.name, read.target, problem)
 				}
+				if problem := world.resolvedAnswerShown(read, answer); problem != "" {
+					t.Fatalf("%s as %s, %s: at the cut, %s", row.route, caller.name, read.target, problem)
+				}
 				then[readKey{rowIndex, readIndex, callerIndex}] = answer
 			}
 		}
 	}
 	cut := rig.cut(t)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, rig.database, cut.Time())
 	world.writeAfterTheCut(t, rig.handler)
 	rig.settle(t)
 	fillTextVersionsPast(t, rig.database, cut)
+	// Every read at the cut below must run more than a second after the cut so openAsksWindow
+	// fails an age_seconds counted from statement_timestamp() rather than from the cut;
+	// asOfReachMargin (50 ms) no longer gives that second.
+	awaitDatabasePast(t, rig.database, cut.Time().Add(time.Second))
 	cutCaller := rig.cutCaller(t, cut)
 	t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
 		cut, len(asOfEqualityRows), len(callers), world.hidden, brokerTestPerson)
@@ -758,6 +867,9 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 					if problem := world.hiddenShown(read, caller, answer); problem != "" {
 						problems = append(problems, "as of the cut, "+problem)
 					}
+					if problem := world.resolvedAnswerShown(read, answer); problem != "" {
+						problems = append(problems, "as of the cut, "+problem)
+					}
 					if len(problems) > 0 {
 						t.Errorf("%s as %s, %s:\n  %s", row.route, caller.name, read.target, strings.Join(problems, "\n  "))
 					}
@@ -767,6 +879,9 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 				comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window, removed: read.removed}
 				problems := comparison.problems(then[readKey{rowIndex, readIndex, author}], answer)
 				problems = append(problems, asOfReadWrites(rig.statements.take())...)
+				if problem := world.resolvedAnswerShown(read, answer); problem != "" {
+					problems = append(problems, "with the token cut at the cut, "+problem)
+				}
 				if len(problems) > 0 {
 					t.Errorf("%s as %s, %s:\n  %s", row.route, cutCaller.name, read.target, strings.Join(problems, "\n  "))
 				}
@@ -799,6 +914,32 @@ func (w *asOfWorld) hiddenShown(read asOfRead, caller asOfReader, answer asOfAns
 	case !author && shown:
 		return fmt.Sprintf("the answer holds the comment %s, which %s keeps to herself and this caller, %s, may not see",
 			w.hidden, brokerTestPerson, caller.login)
+	}
+	return ""
+}
+
+// resolvedAnswerShown says how answer, an answer to read at the cut or as of it, fails to show
+// the ask answered and then resolved before the cut (asOfWorld.resolved) with a snippet that
+// holds no word of its answer (asOfResolvedAnswerWord), and is empty when it shows it so. It holds
+// nothing of a read whose query does not match the ask's question (asOfRead.resolved), or of a
+// read the caller's scopes refused. Only the snippet is held to it: the hit's ask carries the
+// answer the ask held before it was resolved, as every read of a resolved ask's answers does
+// (attachAskStates).
+func (w *asOfWorld) resolvedAnswerShown(read asOfRead, answer asOfAnswer) string {
+	if !read.resolved || answer.status != http.StatusOK {
+		return ""
+	}
+	var page model.SearchResponse
+	if err := json.Unmarshal(answer.body, &page); err != nil {
+		return fmt.Sprintf("the search answered %s (%v), want a page of hits", abbreviateAnswer(answer.body), err)
+	}
+	index := slices.IndexFunc(page.Results, func(hit model.SearchResult) bool { return hit.Kind == "ask" && hit.ID == w.resolved })
+	if index < 0 {
+		return fmt.Sprintf("the answer lacks the ask %s, whose question holds %q: %s", w.resolved, asOfResolvedQuestionWord, abbreviateAnswer(answer.body))
+	}
+	if snippet := page.Results[index].Snippet; strings.Contains(strings.ToLower(snippet), asOfResolvedAnswerWord) {
+		return fmt.Sprintf("the snippet of the ask %s, which was resolved after it was answered, shows %q, a word of its answer: %q",
+			w.resolved, asOfResolvedAnswerWord, snippet)
 	}
 	return ""
 }
@@ -1434,6 +1575,7 @@ func abbreviateAnswer(body []byte) string {
 // their declarations state (declaredReads), both ways and each once: a route that answers as_of
 // with no row, and a row whose route does not answer as_of, each fail by name.
 func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
+	t.Parallel()
 	rows := map[string]bool{}
 	var problems []string
 	for _, row := range asOfEqualityRows {
@@ -1470,15 +1612,18 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 
 // TestAWindowCountsFromTheCut: a window a route counts back from now counts back from the cut
 // (decision 12). The cut is taken after an open ask and a message the listener took for its
-// session, and the reads run more than a second later, after a second such message, so a window
-// counted from now differs from one counted from the cut. GET /api/v1/asks/open answers as_of the
-// cut and each ask's age_seconds from the cut. GET /api/v1/agents/{session_id}/answers takes
-// since as the cut less 72 hours when the request names none and lists the message sent before
-// the cut and not the one after; it takes a since a second less than seven days before the cut,
-// which is more than seven days before now, and refuses one a second more than seven days before
-// the cut 400; and it answers no items for a since after the cut, where the present read lists the
-// later message, since nothing after the cut exists at it.
+// session. The test then waits until the database's clock, which counts an ask's age at the
+// present, and Go's clock, which the answers read takes its now from, are both more than a second
+// past the cut, and sends a second such message, so a window counted from now differs from one
+// counted from the cut. GET /api/v1/asks/open answers as_of the cut and each ask's age_seconds
+// from the cut. GET /api/v1/agents/{session_id}/answers takes since as the cut less 72 hours when
+// the request names none and lists the message sent before the cut and not the one after; it
+// takes a since a second less than seven days before the cut, which is more than seven days
+// before now, and refuses one a second more than seven days before the cut 400; and it answers no
+// items for a since after the cut, where the present read lists the later message, since nothing
+// after the cut exists at it.
 func TestAWindowCountsFromTheCut(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t)})
 	const project = "ASOW"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The window"}, "alice")
@@ -1499,7 +1644,12 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
-	time.Sleep(2 * time.Second)
+	// More than a second past the cut, an ask's age counted from the database's clock and a window
+	// counted from Go's clock each differ from the one counted from the cut, and the message sent
+	// next is stamped at or after the since a second after the cut, which the present read takes.
+	past := cut.Time().Add(time.Second)
+	awaitDatabasePast(t, database, past)
+	awaitGoClockPast(t, "the answers read", past)
 	after := send("Sent after the cut.")
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
@@ -1605,6 +1755,7 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 // and pinned at the present, and refuses each with a cut 400 AS_OF_NOT_SERVED naming the
 // parameter, since the route roster and a person's pins keep no history (decision 5).
 func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	const project = "ASOL"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The listing"}, "alice")
@@ -1638,6 +1789,7 @@ func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
 // and neither request at the cut runs a statement but the as_of gate's read of the database's
 // clock, so the list's handler read nothing. The same list at the cut with no order answers 200.
 func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
@@ -1646,11 +1798,13 @@ func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 		// The caller's identity is resolved on the untraced pool, so the count is the request's
 		// own statements and not the sign-in lookup every request makes.
 		identity: headerIdentity(database),
-		settle:   time.Hour,
 	})
 	const project = "ASOP"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The thread pages"}, "alice")
 	issue := asOfIssue(t, handler, map[string]any{"project": project, "title": "An issue whose threads are paged"})
+	// The writes above owe their documents' settlements. Each commits here, before the first read
+	// the test counts, so none is left on the settle timer to run among those reads.
+	settlePendingDocuments(t, database, served)
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
 	for _, list := range []string{"asks", "comments", "messages"} {

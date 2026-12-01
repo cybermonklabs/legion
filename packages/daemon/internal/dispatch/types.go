@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,12 +17,29 @@ import (
 // writes the daemon owns; callers preserve the order ListIssues returns when deciding admission.
 type Client interface {
 	ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error)
-	GetIssue(ctx context.Context, key string) (Issue, error)
-	SetStatus(ctx context.Context, key, status string) (Issue, error)
-	// SetStatusAt is SetStatus on the issue's sequence as the caller read it, so a change Dispatch
-	// recorded since that read is refused rather than overwritten: the daemon's own queued writes
-	// (the outbox's status row) go through it, while a route that writes a status on a person's or
-	// an architect's command takes SetStatus, having read nothing to be overtaken.
+	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
+	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
+	// can queue that person's handover, read with none of an issue's documents, asks or children.
+	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
+	// IssueRow reads one issue's row alone, GET /api/v2/issues/{key}?exclude=artifacts: the issue's
+	// own fields, read with none of its documents, so the read's time does not grow with them. It is
+	// the daemon's one read of one issue. Where Dispatch refuses that read as one it does not serve
+	// (a 4xx other than a 404 IssueNotFound, a 408 and a 429: a Dispatch older than the row read
+	// answers 400 QUERY_KEY_UNKNOWN), it reads the issue's whole detail, GET /api/v2/issues/{key},
+	// and on the same refusal of that read GET /api/v1/issues/{key}, and returns the answer of the
+	// last read it makes as it is, so a missing issue is Missing on every Dispatch and no refusal of
+	// the row read is. Before each of those detail reads it logs one Warn line, "Dispatch does not
+	// serve the issue row read; reading the issue's whole detail", with the issue, the refusal
+	// (`refused`, its status and its code) and the read it makes next (`read`). A success, a 404
+	// IssueNotFound and every other failure (a 5xx, a 408, a 429, a transport failure, a deadline)
+	// are returned at once. It keeps no memory of a refusal, so the first read after Dispatch serves
+	// the row read is the row read.
+	IssueRow(ctx context.Context, key string) (Issue, error)
+	// SetStatusAt writes the issue's status as the daemon, fenced on the issue's sequence as the
+	// caller read it (issue.LastSeq), so a change Dispatch recorded since that read is refused
+	// ISSUE_CHANGED rather than written over. It is the daemon's only status write: its own queued
+	// writes (the outbox's status row) and every route that writes a status for its caller
+	// (set_status, release_children, rerun_child) go through it.
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
 	// ReleaseClaim clears the issue's Dispatch claim through DELETE
 	// /api/v1/issues/{key}/claim, as the daemon's own session. Dispatch answers 409
@@ -208,6 +227,14 @@ type PlanTask struct {
 // route's topic, while a label only marks it.
 const LegionLabel = "legion"
 
+// ParkedStatuses are the statuses of a parked issue: a person's approval of the primary document of
+// a labelled root in one of them queues that root as the person's handover
+// (intake.DispatchArtifact.MayQueueHandover), and ParkedLabelled lists the issues in them.
+var ParkedStatuses = []string{"backlog", "icebox"}
+
+// Parked says whether status is one of ParkedStatuses.
+func Parked(status string) bool { return slices.Contains(ParkedStatuses, status) }
+
 // CarriesLegionLabel says whether labels include LegionLabel. Dispatch keeps a label's case as it
 // was typed and holds labels differing only in case as one label, so the match ignores case.
 func CarriesLegionLabel(labels []string) bool {
@@ -241,6 +268,8 @@ type IssueSummary struct {
 	// Dispatch's issues writes them with the rest of the summary (blockers.Observed, or the Issue
 	// a release reads from the summary), and no decision reads them: a decision reads HandedOver.
 	Labels []string
+	// PrimaryArtifactID is the issue's spec, as Issue's is; "" for an issue that holds none.
+	PrimaryArtifactID string
 	// LastSeq is how far Dispatch's own event log for the issue has run. A record whose applied
 	// sequence is behind it has events still to come on the stream, which carry the actor this
 	// snapshot does not.
@@ -264,7 +293,7 @@ func (s IssueSummary) Issue() Issue {
 		claim = &Claim{Kind: kind, ID: id}
 	}
 	return Issue{Key: s.Key, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
-		LastSeq: s.LastSeq, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
+		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
 }
 
 // Issue is the workflow data from Dispatch's issue-detail route. HandedOver is resolved here, at
@@ -352,6 +381,12 @@ var SettlementActor = Actor{Kind: "system", ID: "document-settlement"}
 // recorded before it kept the sequence, and from a Dispatch that predates it. By is who gave the
 // review State shows (an approval or a changes request), zero when Dispatch names nobody.
 //
+// CurrentSHA256 and DigestOwed are Dispatch's hash-gate verdict on the latest version (R1 of
+// dispatch://INFRA-6065): the latest version's digest, nil while it is owed and from a Dispatch
+// that sends none, and whether Dispatch still owes that digest, nil from a Dispatch that sends no
+// digest_owed, so an absent field reads apart from false. Stands, OwesDigest and DigestFound read
+// them.
+//
 // Primary, Role and Slug are what the document is on its issue, which is how a design-gate step
 // finds the document it binds to (api's gateRegister): Primary is the issue's primary document,
 // Role the part it plays beside it (ArtifactRoleVerification, ArtifactRoleDecisions, or "" for
@@ -370,6 +405,8 @@ type Approval struct {
 	Primary       bool
 	Role          string
 	Slug          string
+	CurrentSHA256 *string
+	DigestOwed    *bool
 }
 
 // ArtifactRoleVerification and ArtifactRoleDecisions are two of the parts Dispatch records a
@@ -404,6 +441,42 @@ func (a Approval) ApprovedLatest() int {
 	return 0
 }
 
+// Stands says whether Dispatch's approval of the document stands for its latest version, the one
+// question each reader that asks it asks here (R5 of dispatch://INFRA-6065). Where Dispatch sends
+// digest_owed, the approval stands when State is approved and Dispatch owes no digest, whatever
+// the version approved, which stays Version. Where it sends none, it stands only when it is an
+// approval of the latest version (ApprovedLatest).
+func (a Approval) Stands() bool {
+	if a.DigestOwed != nil {
+		return a.State == "approved" && !*a.DigestOwed
+	}
+	return a.ApprovedLatest() != 0
+}
+
+// OwesDigest says whether Dispatch sends digest_owed and still owes the digest of the latest
+// version, so its verdict on that version is still to come (R1 of dispatch://INFRA-6065). It is
+// false from a Dispatch that sends no digest_owed.
+func (a Approval) OwesDigest() bool {
+	return a.DigestOwed != nil && *a.DigestOwed
+}
+
+// DigestFound is what a read of the approval found of Dispatch's hash gate, as the id of the fact
+// that carries the read names it (api's gateRegister, the outbox's gate seed and pending-basis
+// seed): whether Dispatch owes the latest version's digest and, where it gave one, that digest
+// (current_sha256), each as Dispatch sent it (R3 of dispatch://INFRA-6065), so a later read whose
+// only change is the digest Dispatch filled since is a fact of its own. A read of a Dispatch that
+// sends no digest_owed finds "", and its fact keeps the id it always had.
+func (a Approval) DigestFound() string {
+	if a.DigestOwed == nil {
+		return ""
+	}
+	found := ":digest-owed:" + strconv.FormatBool(*a.DigestOwed)
+	if a.CurrentSHA256 != nil {
+		found += ":current:" + *a.CurrentSHA256
+	}
+	return found
+}
+
 func (a Approval) ChangesRequestedLatest() (int, string) {
 	if a.State != "changes_requested" || a.Version == nil || *a.Version != a.LatestVersion {
 		return 0, ""
@@ -413,13 +486,6 @@ func (a Approval) ChangesRequestedLatest() (int, string) {
 		reason = *a.Reason
 	}
 	return *a.Version, reason
-}
-
-func (a Approval) LatestReviewer() Actor {
-	if changes, _ := a.ChangesRequestedLatest(); a.ApprovedLatest() == 0 && changes == 0 {
-		return Actor{}
-	}
-	return a.By
 }
 
 // Ask is one ask as Dispatch reads it by its id (GET /api/v1/asks/{id}). State is the ask's state,

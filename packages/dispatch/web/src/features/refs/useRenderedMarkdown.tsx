@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { type AskBlockHost, applyAskBlockShell, askShellSlots } from "../doc/typed-block-drawing";
+import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { TextAskCard } from "./markdown-cards";
 import { type MarkdownEngine, renderWithEngine, type SoftBreaks } from "./markdown-engine";
@@ -99,8 +100,8 @@ export interface RenderedMarkdown {
 }
 
 /** A surface's last pass over its rendered element, after the link pass has found each
- *  reference anchor and emptied it for its portal: it may style the element or add to it, and it
- *  leaves every anchor where the link pass put it. */
+ *  reference anchor and readied it for its portal (`collectReferenceAnchors`): it may style the
+ *  element or add to it, and it leaves every anchor where the link pass put it. */
 export type DecorateMarkdown = (element: HTMLElement) => void;
 
 /**
@@ -297,11 +298,15 @@ function inertLinks(
     if (!(reference.anchor instanceof HTMLAnchorElement)) {
       return reference;
     }
-    const host = replaced.get(reference.anchor);
-    if (host === undefined) {
+    const span = replaced.get(reference.anchor);
+    if (span === undefined) {
       throw new Error("A reference anchor is not a link of the body it was found in.");
     }
-    return { ...reference, anchor: host };
+    return {
+      ...reference,
+      anchor: span,
+      host: reference.host === reference.anchor ? span : reference.host,
+    };
   });
 }
 
@@ -758,16 +763,38 @@ export function useRenderedMarkdown(
     return cancelRender;
   }, [Card, decorate, host, markdown, paint, paintInSlices, references, root, softBreaks, tree]);
 
+  // Every reference the element draws, each with the element that is it, goes to the page's one
+  // copy handler while the element is on the page, which reads them with those of every other
+  // element a selection crosses (`copy-references.ts`): so a copy keeps each reference's address
+  // on every surface of the renderer, a body and a preview alike. An element that drew none has
+  // nothing for a copy to write.
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (element === null || referenceAnchors.length === 0) {
+      return;
+    }
+    return registerBodyReferences(element, referenceAnchors);
+  }, [referenceAnchors, root]);
+
   return {
     isFallback,
     isPending,
     portals: [
-      ...referenceAnchors.map(({ anchor, key, marked, reads, route, text }) =>
-        createPortal(
-          <RefLink anchor={anchor} marked={marked} reads={reads} route={route} text={text} />,
-          anchor,
-          key
-        )
+      ...referenceAnchors.map(
+        ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
+          createPortal(
+            <RefLink
+              address={address}
+              anchor={anchor}
+              marked={marked}
+              reads={reads}
+              route={route}
+              text={text}
+              wordsKept={wordsKept}
+            />,
+            host,
+            key
+          )
       ),
       ...pictureAnchors.map(({ anchor, caption, key, route }) =>
         createPortal(

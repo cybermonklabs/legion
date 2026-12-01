@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -573,7 +574,9 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		// merge forwards that landed before the ask among them.
 		ConflictRead: &ConflictRead{Head: "b1c2d3", Base: "main", At: updatedAt.Add(2 * time.Minute)},
 		MergeForward: &MergeForward{Head: "a0b1c2", Base: "main", Phase: phase.Accepting, Why: ConflictCheckNotGreen,
-			AskedAt: updatedAt.Add(-time.Hour), Landed: "b1c2d3", ReviewAsked: true, Earlier: []LandedMergeForward{{Head: "8e7d6c", Landed: "9f8e7d"}}},
+			AskedAt: updatedAt.Add(-time.Hour), Landed: "b1c2d3", Earlier: []LandedMergeForward{{Head: "8e7d6c", Landed: "9f8e7d"}}},
+		ConflictNotice: &ConflictNoticeState{Head: "b1c2d3", Generation: 1, Phase: phase.Reviewing,
+			Owner: "legion-legion-208-reviewer", Delivered: true, SentLaunch: 4},
 		// The moment of the last read that answered is read back as it was written, so the column
 		// the daemon tells a head read a minute ago from one nothing has read for a day by is
 		// carried by the write and the read rather than lost between them.
@@ -1115,6 +1118,7 @@ func samePullRequest(got, want PullRequest) bool {
 		got.ConflictingHead == want.ConflictingHead &&
 		got.StateReadAt.Equal(want.StateReadAt) &&
 		reflect.DeepEqual(got.ConflictRead, want.ConflictRead) && reflect.DeepEqual(got.MergeForward, want.MergeForward) &&
+		reflect.DeepEqual(got.ConflictNotice, want.ConflictNotice) &&
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
 }
 
@@ -1815,10 +1819,11 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 }
 
 // An issue's lifecycle rows run one at a time, and the store says so, not the lane alone: while one
-// lifecycle row of an issue is under a live lease — a lane of this daemon's, or of another's in a
-// rolling restart — a due lifecycle row of the issue is listed by nobody and ClaimRow refuses it,
-// while a due board row of the same issue and another issue's lifecycle row are listed and run.
-// Once the leased row finishes, the row is listed and claimable.
+// lifecycle row of an issue is under a live lease — a lane of this daemon's, or of another daemon's:
+// a daemon of an earlier release during an upgrade, which takes no project hold, or a stopped
+// daemon whose lease has not lapsed — a due lifecycle row of the issue is listed by nobody and
+// ClaimRow refuses it, while a due board row of the same issue and another issue's lifecycle row
+// are listed and run. Once the leased row finishes, the row is listed and claimable.
 func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -1856,7 +1861,8 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 		}
 		suspend = leased
 	})
-	// Another daemon's lane holds the suspend: this one lists and claims nothing of 208's lifecycle.
+	// Another daemon's lane holds the suspend (an earlier release's daemon, or a stopped daemon's
+	// lease): this one lists and claims nothing of 208's lifecycle.
 	inTx(t, st, func(tx pgx.Tx) {
 		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows while the suspend runs = %v, want %v: 208's board row and 209's close, not 208's removal", got, want)
@@ -1886,7 +1892,8 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 	})
 }
 
-// Two daemons' lanes claim different lifecycle rows of one issue at the same moment: the first
+// Two daemons' lanes claim different lifecycle rows of one issue at the same moment, as a daemon of
+// an earlier release, which takes no project hold, and this one can during an upgrade: the first
 // daemon's claim of the suspend is still uncommitted when the second daemon's claim of the removal
 // runs. The rule outboxLaneFree states — no lifecycle row of an issue runs while another of its
 // lifecycle rows is under a live lease, across daemons — holds only if at most one of the two is
@@ -2070,17 +2077,16 @@ func TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce
 	}
 }
 
-// A lane's lease of a catch-up and a ready's drop of the root's queued catch-ups (DropCatchUps)
+// A lane's claim of a catch-up and a ready's drop of the root's queued catch-ups (DropCatchUps)
 // meet on the row. The drop keeps a catch-up that carries kept decisions while a row of its telling
-// is under a live lease, but that check is a subquery over the outbox: Postgres rechecks a
-// concurrently updated row's new version against the where clause, never a subquery over other
-// rows, so a drop whose delete read the row before the lease committed would delete it after. The
-// lane then publishes the row from memory, its re-hold copies the text naming the decisions the
-// drop released, and the fresh catch-up the drop's transaction wrote names them too: told twice
-// (the kept-decision model's seed 262). So a claim of one of the issue's catch-ups and the drop
-// take one advisory lock, keyed by the issue: a lease a moment from committing is waited for and
-// seen, and a claim taken after the lock waits for the drop and claims nothing when its row is
-// gone.
+// holds a claim, but that check is a subquery over the outbox: Postgres rechecks a concurrently
+// updated row's new version against the where clause, never a subquery over other rows, so a drop
+// whose delete read the row before the claim committed would delete it after. The lane then
+// publishes the row from memory, its re-hold copies the text naming the decisions the drop
+// released, and the fresh catch-up the drop's transaction wrote names them too: told twice (the
+// kept-decision model's seed 262). So a claim of one of the issue's catch-ups and the drop take
+// one advisory lock, keyed by the issue: a claim a moment from committing is waited for and seen,
+// and a claim taken after the lock waits for the drop and claims nothing when its row is gone.
 func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -2115,7 +2121,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	dropped := make(chan error, 1)
 	go func() {
 		dropped <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.DropCatchUps(ctx, tx, "LEGION-1", now)
+			_, err := records.DropCatchUps(ctx, tx, "LEGION-1")
 			return err
 		})
 	}()
@@ -2215,7 +2221,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	}
 
 	// The adoption then drops the root's catch-ups, and both commit.
-	if _, err := records.DropCatchUps(ctx, txAdopt, "LEGION-1", now); err != nil {
+	if _, err := records.DropCatchUps(ctx, txAdopt, "LEGION-1"); err != nil {
 		t.Fatalf("drop the catch-ups of LEGION-1 while a lane finishes one: %v; want no wait on the finishing row", err)
 	}
 	must(t, txAdopt.Commit(ctx))
@@ -2237,7 +2243,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 
 // A re-hold queues a copy of a catch-up and moves the row's claims onto it (reholdNotice,
 // MoveKeptClaims) while a drop of the root's catch-ups runs, and a lane then claims that copy. The
-// drop's lease check reads the outbox in a subquery, which its delete does not recheck against a
+// drop's claim check reads the outbox in a subquery, which its delete does not recheck against a
 // lease committed after the statement began, so a claim of a copy made after the drop's own reads
 // would leave the copy deleted and its lane publishing it from memory, beside the fresh catch-up
 // naming the decisions the deletion released: told twice. The claim takes the drop's advisory lock,
@@ -2278,7 +2284,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 	txDrop, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	defer func() { _ = txDrop.Rollback(ctx) }()
-	_, err = records.DropCatchUps(ctx, txDrop, "LEGION-1", now)
+	_, err = records.DropCatchUps(ctx, txDrop, "LEGION-1")
 	must(t, err)
 
 	// The lane's claim of the copy, which must wait for the drop and take nothing.
@@ -2321,6 +2327,171 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 	if left != 0 || claimedBy != 0 {
 		t.Fatalf("after the drop %d of the catch-up and its copy are in the outbox and %s is claimed by row %d; want both gone and the "+
 			"decision unclaimed, for the fresh catch-up to name", left, ref, claimedBy)
+	}
+}
+
+// catchUpDrop is the catch-ups of LEGION-1, the root that keeps one decision, as a drop of them
+// meets them: each row a case queues is written at claimedAt, and each claim it takes is taken
+// then, for lease.
+type catchUpDrop struct {
+	t         *testing.T
+	st        *store.Store
+	records   *Postgres
+	kept      KeptDecisions
+	claimedAt time.Time
+	lease     time.Duration
+}
+
+// catchUp queues a catch-up of LEGION-1 and answers its row: one that names the kept decision and
+// claims it when kept is true, one that names none otherwise, and, when copies is not 0, a re-held
+// copy of row copies, which claims nothing itself (moveClaims carries the original's claims onto
+// it).
+func (r *catchUpDrop) catchUp(kept bool, copies int64) int64 {
+	r.t.Helper()
+	ctx := context.Background()
+	catchUp := &CatchUp{Generation: 1, Launch: 1}
+	if kept {
+		catchUp.Decided, catchUp.Kept = r.kept.Decisions[0].Ref, &r.kept
+	}
+	notice := Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1", CatchUp: catchUp}
+	if copies != 0 {
+		notice.Resends, notice.ResendOf = 1, copies
+	}
+	var id int64
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		row, err := NewOutboxRow("LEGION-1", notice, r.claimedAt)
+		must(r.t, err)
+		id, err = r.records.EnqueueID(ctx, tx, row)
+		must(r.t, err)
+		if kept && copies == 0 {
+			must(r.t, r.records.ClaimKeptDecisions(ctx, tx, "LEGION-1", r.kept, id))
+		}
+	})
+	return id
+}
+
+// claim takes row id's claim as a lane does before it runs the row (ClaimRow).
+func (r *catchUpDrop) claim(id int64) OutboxRow {
+	r.t.Helper()
+	var leased OutboxRow
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		var ok bool
+		var err error
+		if leased, ok, err = r.records.ClaimRow(context.Background(), tx, id, r.claimedAt, r.lease); err != nil || !ok {
+			r.t.Fatalf("the lane's claim of the catch-up %d = %v, %v; want it leased", id, ok, err)
+		}
+	})
+	return leased
+}
+
+// retry records the claimed row's run as retried (RetryOutbox), which clears its claim.
+func (r *catchUpDrop) retry(row OutboxRow) {
+	r.t.Helper()
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		must(r.t, r.records.RetryOutbox(context.Background(), tx, row.ID, row.LeaseToken, r.claimedAt, "the listener did not answer"))
+	})
+}
+
+// moveClaims carries the claims of row from onto row to, as a re-hold does for the copy it queues.
+func (r *catchUpDrop) moveClaims(from, to int64) {
+	r.t.Helper()
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		must(r.t, r.records.MoveKeptClaims(context.Background(), tx, from, to))
+	})
+}
+
+// told marks row id's telling told, as a publish of it does (KeptToldSource, under its key).
+func (r *catchUpDrop) told(id int64) {
+	r.t.Helper()
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		_, err := r.records.MarkProcessed(context.Background(), tx, KeptToldSource, OutboxKey(id))
+		must(r.t, err)
+	})
+}
+
+// A drop of the root's queued catch-ups (DropCatchUps) keeps a catch-up that carries kept decisions
+// while any row of its telling — itself, the row it copies, or a copy of either — holds a claim,
+// whatever the clock says: a lane runs the row it claimed to its settle, past its lease or not, and
+// what that row tells is its to settle, so a drop after the lapse that deleted it would release the
+// decisions to the fresh catch-up the drop's transaction writes, which would tell them again. A
+// copy a re-hold queued and moved the claims onto (MoveKeptClaims) is kept beside its claimed
+// original. A catch-up on which no row of its telling holds a claim is dropped, and its
+// decisions released: its run was retried (RetryOutbox clears the claim), it was never claimed, or
+// it carries no kept decision. A telling already told is kept by its told mark. Every claim is
+// taken an hour before the drop, with a lease of a minute, so the drop meets each claim with its
+// lease lapsed by the clock of the daemon and of the database alike.
+func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
+	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
+	ref := "dispatch://LEGION-1/ask/ask-1"
+	for _, tc := range []struct {
+		name string
+		// queue writes the case's catch-ups and claims, and answers the catch-ups the drop keeps,
+		// oldest first, and the row that still claims the decision after it (0 for none).
+		queue func(r *catchUpDrop) (keeps []int64, claimedBy int64)
+	}{
+		{name: "its own row claimed and lapsed: kept", queue: func(r *catchUpDrop) ([]int64, int64) {
+			row := r.catchUp(true, 0)
+			r.claim(row)
+			return []int64{row}, row
+		}},
+		{name: "an unclaimed copy beside its claimed and lapsed original: both kept", queue: func(r *catchUpDrop) ([]int64, int64) {
+			original := r.catchUp(true, 0)
+			r.claim(original)
+			copied := r.catchUp(true, original)
+			r.moveClaims(original, copied)
+			return []int64{original, copied}, copied
+		}},
+		{name: "its row retried: dropped", queue: func(r *catchUpDrop) ([]int64, int64) {
+			r.retry(r.claim(r.catchUp(true, 0)))
+			return nil, 0
+		}},
+		{name: "claimed and lapsed with no kept decisions: dropped", queue: func(r *catchUpDrop) ([]int64, int64) {
+			r.claim(r.catchUp(false, 0))
+			return nil, 0
+		}},
+		{name: "unclaimed, with no claim on any row of its telling: dropped", queue: func(r *catchUpDrop) ([]int64, int64) {
+			r.catchUp(true, 0)
+			return nil, 0
+		}},
+		{name: "told: kept", queue: func(r *catchUpDrop) ([]int64, int64) {
+			row := r.catchUp(true, 0)
+			r.told(row)
+			return []int64{row}, row
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := migratedStore(t)
+			records := NewStore()
+			r := &catchUpDrop{t: t, st: st, records: records, kept: KeptDecisions{Decisions: []DecisionMark{{Ref: ref, At: at, Issue: "LEGION-1"}}},
+				claimedAt: time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond), lease: time.Minute}
+			inTx(t, st, func(tx pgx.Tx) {
+				putRoot(t, ctx, records, tx, "LEGION-1")
+				must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
+					Actor: "user:alice", At: at}))
+			})
+			keeps, claimedBy := tc.queue(r)
+
+			inTx(t, st, func(tx pgx.Tx) {
+				_, err := records.DropCatchUps(ctx, tx, "LEGION-1")
+				must(t, err)
+			})
+
+			var left []int64
+			var claimed int64
+			inTx(t, st, func(tx pgx.Tx) {
+				rows, err := tx.Query(ctx, "select id from outbox where kind = 'notice' and issue = 'LEGION-1' order by id")
+				must(t, err)
+				left, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+				must(t, err)
+				must(t, tx.QueryRow(ctx, "select coalesce(claimed_by, 0) from parked_decisions where issue = 'LEGION-1' and ref = $1", ref).Scan(&claimed))
+			})
+			if !slices.Equal(left, keeps) || claimed != claimedBy {
+				t.Fatalf("after a drop past the lease of each claim taken at %s, the catch-ups %v are in the outbox and %s is "+
+					"claimed by row %d; want %v kept and the decision claimed by row %d",
+					r.claimedAt.Format(time.RFC3339Nano), left, ref, claimed, keeps, claimedBy)
+			}
+		})
 	}
 }
 
@@ -2573,14 +2744,14 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"ancestry", "handed_over_from", "told_parent", "memory_group", "memory_draw_mode", "memory_drawn_at", "memory_carried",
 			"moved_at", "tree_stalled_told_at", "released_for_wait_at", "view_of",
 			"children_wait_start", "children_wait_task", "children_wait_reason", "children_wait_since", "children_wait_children", "children_waited_at",
-			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from", "claim_left"},
+			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from", "claim_left", "observed_step_role"},
 		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
-		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward"},
+		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice"},
 		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers"},
 		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told"},
-		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key"},
+		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key", "agent"},
 		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation"},
-		"design_gates":      {"issue", "step", "artifact_id", "latest_version", "approved_version", "approved_seq", "approved_at", "told_changes_version", "told_changes_reason", "told_changes_seq", "told_changes_at", "ever_opened", "basis_issue", "basis_artifact_id", "basis_version", "basis_approved_seq", "basis_approved_at", "basis_approver", "basis_serves", "basis_reason", "basis_session", "basis_registered_at", "basis_pending_ask", "kept_person_version", "kept_person_seq", "kept_person_at", "rests_on", "basis_moves"},
+		"design_gates":      {"issue", "step", "artifact_id", "latest_version", "approved_version", "approved_seq", "approved_at", "told_changes_version", "told_changes_reason", "told_changes_seq", "told_changes_at", "ever_opened", "basis_issue", "basis_artifact_id", "basis_version", "basis_approved_seq", "basis_approved_at", "basis_approver", "basis_serves", "basis_reason", "basis_session", "basis_registered_at", "basis_pending_ask", "kept_person_version", "kept_person_seq", "kept_person_at", "rests_on", "basis_moves", "latest_digest_version", "approval_current", "latest_digest", "latest_digest_seq", "latest_digest_at", "approved_digest", "digest_owed", "told_open", "basis_root_version", "carried"},
 		"root_asks":         {"issue", "ask", "kind", "artifact", "open", "seq", "waiting_on", "waiting_on_seq", "closed_by", "closed_seq", "by_tree", "person_seq", "person_answer_seq", "declined", "declined_note", "declined_words"},
 		"dispatch_issues": {"key", "project", "status", "blockers", "dispatch_seq", "parent", "labels", "rank",
 			"status_seq", "parent_seq", "blockers_seq", "labels_seq", "rank_seq", "applied_seq"},

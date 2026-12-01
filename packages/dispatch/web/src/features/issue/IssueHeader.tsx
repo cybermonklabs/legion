@@ -1,4 +1,4 @@
-import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
 
@@ -24,32 +24,34 @@ import type {
 import { CappedGroup } from "../../components/CappedGroup";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { inputMethodKey } from "../../lib/input-method-key";
 import {
   badgePrimary,
   bgTransparent,
-  borderDefault,
   borderStrongHover,
+  focusBorder,
+  statusPill,
+  statusPillDot,
+  surfaceMutedStrongBg,
+  textPrimaryOnSurface,
+  textSecondaryHoverToPrimary,
+} from "../../theme/classes";
+import {
+  borderDefault,
   borderTransparent,
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
   card,
   dangerText,
-  focusBorder,
   focusVisibleRing,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  statusPill,
-  statusPillDot,
-  surfaceMutedStrongBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
@@ -597,7 +599,7 @@ export function IssueHeader({
                   // composed, the Escape that drops it - is no key of the reader's: it neither
                   // writes the title nor closes its editor. Safari sends it after its
                   // compositionend, with `isComposing` false and keyCode 229 (`inputMethodKey`).
-                  if (inputMethodKey(event.nativeEvent)) return;
+                  if (inputMethodKey(event)) return;
                   if (event.key === "Escape") {
                     drafts.discardTitle();
                     setEditingTitle(false);

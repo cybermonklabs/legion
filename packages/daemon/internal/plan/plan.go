@@ -48,6 +48,27 @@ func (s Step) String() string {
 	return s.Role + ":" + s.Key
 }
 
+// Agent is who does one step: the owner of the task (Key "owner"), the agent of a key (Key set,
+// Task "" and Place 0), or, for a step with no key, an agent of that step alone (Key "", Task and
+// Place set). Two steps have one agent exactly when their Agent values are equal, so the steps of
+// one key are one agent in any task, and a return to a step with no key finds the agent it had.
+type Agent struct {
+	Key   string
+	Task  string
+	Place int
+}
+
+// AgentOf is the agent of step place (from 1) of task, whose step is s.
+func AgentOf(task string, place int, s Step) Agent {
+	if s.Key != "" {
+		return Agent{Key: s.Key}
+	}
+	return Agent{Task: task, Place: place}
+}
+
+// Owner says whether a is the owner of its task.
+func (a Agent) Owner() bool { return a.Key == "owner" }
+
 // DefaultTask is the id of the one task of an issue whose owner gives no plan, or whose
 // experiment's group takes none, which runs the project's default steps.
 const DefaultTask = "default"
@@ -96,15 +117,11 @@ type Task struct {
 // NamesSteps says whether t's block names a step at all.
 func (t Task) NamesSteps() bool { return len(t.Steps) > 0 }
 
-// Sinks is the ids of the tasks of tasks that no task needs, in id order: the tasks whose work
-// ends the plan, where it merges. A need is a task id (FromBlocks).
+// Sinks returns the sorted IDs of tasks that no task needs. A need is a task ID (FromBlocks).
+// Use Merging to find which tasks merge. A needed task that says it merges is in Merging but not
+// in Sinks. A part that no task needs is in Sinks but not in Merging unless it says it merges.
 func Sinks(tasks []Task) []string {
-	needed := map[string]bool{}
-	for _, task := range tasks {
-		for _, id := range task.Needs {
-			needed[id] = true
-		}
-	}
+	needed := neededIDs(tasks)
 	var sinks []string
 	for _, task := range tasks {
 		if !needed[task.ID] {
@@ -113,6 +130,17 @@ func Sinks(tasks []Task) []string {
 	}
 	slices.Sort(sinks)
 	return sinks
+}
+
+// neededIDs returns the set of task IDs that any task needs.
+func neededIDs(tasks []Task) map[string]bool {
+	needed := map[string]bool{}
+	for _, task := range tasks {
+		for _, id := range task.Needs {
+			needed[id] = true
+		}
+	}
+	return needed
 }
 
 // RoleDef is a role a step can name: its name, its type, and the phase of today's line it runs as
@@ -142,6 +170,13 @@ type Plan struct {
 // Deployment is what the deployment gives a plan: the roles a step can name, by name. In this
 // release that is BuiltinRoles alone.
 type Deployment struct{ Roles map[string]RoleDef }
+
+// Defines says whether a step of the deployment can name role: whether its table (Roles) holds
+// it, which in this release holds Legion's own step roles alone (BuiltinRoles).
+func (d Deployment) Defines(role string) bool {
+	_, defined := d.Roles[role]
+	return defined
+}
 
 // Refusal is one reason Legion does not take a plan: the task it names, "" for a cause of the
 // whole plan, and the reason as the owner reads it.
@@ -184,6 +219,20 @@ var builtinRoles = []RoleDef{
 	{Name: "tester", Type: TypeTesting, Phase: phase.Testing},
 	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing},
 	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting},
+}
+
+// RunsAs is the phase a step of role runs as: each of Legion's five roles of a step the phase
+// builtinRoles gives it, and any other name the phase step, as a step of a role the deployment
+// defines runs, where the role that works the step is the one the plan names for it. It reads the
+// role's name and nothing else, never its type or whether a deployment defines it (Defines): a
+// role of the deployment whose type is review still runs as step.
+func RunsAs(role string) phase.Phase {
+	for _, builtin := range builtinRoles {
+		if builtin.Name == role {
+			return builtin.Phase
+		}
+	}
+	return phase.Step
 }
 
 // nameWord is the grammar of a role and of a key.

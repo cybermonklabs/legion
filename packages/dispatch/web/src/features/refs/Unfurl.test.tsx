@@ -1,11 +1,14 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
-import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 
+import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
 import type {
   AskRead,
@@ -820,3 +823,115 @@ test("Unfurl marks an edited comment, and a deleted one's title is the deleted l
   expect(deleted).not.toContain("dispatch://");
   expect(deleted).not.toContain("edited");
 });
+
+// The page keeps a GitHub answer fresh for its 30 s (`APP_QUERY_DEFAULTS`), as long as the
+// interval it is read again on, so a card remounted inside it asks GitHub nothing.
+test("a remounted GitHub card reuses its fresh answer", async () => {
+  jest.useFakeTimers();
+  let reads = 0;
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async () => {
+    reads += 1;
+    return new Response(JSON.stringify({ title: "Shared GitHub card" }));
+  });
+  const client = appQueryClient();
+  const card = (
+    <QueryClientProvider client={client}>
+      <Unfurl body="https://github.com/acme/widgets/issues/7" />
+    </QueryClientProvider>
+  );
+  let view = render(card);
+  try {
+    await within(view.container).findByText("Shared GitHub card");
+    view.unmount();
+    await tick(29_000);
+    view = render(card);
+    await within(view.container).findByText("Shared GitHub card");
+    expect(reads).toBe(1);
+  } finally {
+    view.unmount();
+    client.clear();
+    githubRest.mockRestore();
+    realClock();
+  }
+});
+
+// GitHub changes without a Dispatch event, so a mounted card reads its issue again on its own
+// 30 s interval; a hidden page reads nothing, and catches up when it is shown again.
+test("a mounted GitHub card refreshes changed content on its own visible interval", () =>
+  inABrowser(async () => {
+    jest.useFakeTimers();
+    let title = "Before the update";
+    let reads = 0;
+    const githubRest = spyOn(api, "githubRest").mockImplementation(async () => {
+      reads += 1;
+      return new Response(JSON.stringify({ title }));
+    });
+    const client = appQueryClient();
+    const view = render(
+      <QueryClientProvider client={client}>
+        <Unfurl body="https://github.com/acme/widgets/issues/7" />
+      </QueryClientProvider>
+    );
+    try {
+      await within(view.container).findByText("Before the update");
+      title = "After the update";
+      await tick(29_000);
+      expect(within(view.container).queryByText("After the update")).toBeNull();
+      expect(reads).toBe(1);
+      await tick(1_000);
+      await within(view.container).findByText("After the update");
+      expect(reads).toBe(2);
+      setPageHidden(true);
+      title = "Updated while hidden";
+      await tick(60_000);
+      expect(within(view.container).queryByText("Updated while hidden")).toBeNull();
+      expect(reads).toBe(2);
+      setPageHidden(false);
+      await within(view.container).findByText("Updated while hidden");
+    } finally {
+      restorePageVisibility();
+      view.unmount();
+      client.clear();
+      githubRest.mockRestore();
+      realClock();
+    }
+  }));
+
+// A repository Dispatch holds no App installation for answers 503 GITHUB_TOKEN_UNAVAILABLE until a
+// person installs the App, so a shown card asks it once: not in a retry, and not on its interval.
+// Any other failure, a GitHub outage, is retried and asked again on the interval.
+for (const [code, status, asksAgain] of [
+  ["GITHUB_TOKEN_UNAVAILABLE", 503, false],
+  ["GITHUB_UPSTREAM", 502, true],
+] as const) {
+  test(`a shown GitHub card answered ${code} ${asksAgain ? "asks again" : "asks once"}`, () =>
+    inABrowser(async () => {
+      jest.useFakeTimers();
+      const githubRest = spyOn(api, "githubRest").mockRejectedValue(
+        new ApiError(status, { code, error: "GitHub could not be read" })
+      );
+      const client = appQueryClient();
+      const view = render(
+        <QueryClientProvider client={client}>
+          <Unfurl body="https://github.com/acme/widgets/issues/7" />
+        </QueryClientProvider>
+      );
+      try {
+        await tick(90_000);
+        expect(client.getQueryState(["github", "/repos/acme/widgets/issues/7"])?.status).toBe(
+          "error"
+        );
+        if (asksAgain) {
+          // The first read, its two retries (`queryRetry`), and a read on each interval since.
+          expect(githubRest.mock.calls.length).toBeGreaterThan(3);
+        } else {
+          expect(githubRest).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        view.unmount();
+        client.clear();
+        githubRest.mockRestore();
+        realClock();
+      }
+    }));
+}

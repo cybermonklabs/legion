@@ -1,8 +1,9 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
-import { buildInboxPath, type InboxRoute } from "../refs/routes";
+import { buildInboxPath, type InboxRoute } from "../refs/page-routes";
 import { answerDraft } from "./answer-drafts";
+import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 import { answerOutstanding } from "./outstanding-answers";
@@ -22,28 +23,6 @@ export interface PlacedRow {
 interface Neighbours {
   above: string | undefined;
   below: string | undefined;
-}
-
-/** What an Inbox address's history entry says about how its `?item=` got there. Kept in the
- *  entry itself, so Back, a reload and a remount read it exactly as the entry was written, and
- *  a `replace` that does not carry a mark drops it. */
-export interface InboxEntryState {
-  /** The column chose the row by itself - the first one the reader could see - rather than the
-   *  reader picking it. Below the column's width such a row is not open: the list shows. */
-  inboxDefaultPick?: true;
-  /** The entry was pushed over the list's own by a row the reader opened below the column's
-   *  width, so the way back to the list goes back through it. */
-  inboxOverList?: true;
-}
-
-/** The Inbox's marks on a history entry's state, whatever else the entry holds. */
-export function inboxEntryState(state: unknown): InboxEntryState {
-  if (typeof state !== "object" || state === null) return {};
-  const { inboxDefaultPick, inboxOverList } = state as Record<string, unknown>;
-  return {
-    ...(inboxDefaultPick === true ? { inboxDefaultPick: true } : {}),
-    ...(inboxOverList === true ? { inboxOverList: true } : {}),
-  };
 }
 
 type SelectMode = "column-default" | "push" | "replace";
@@ -113,6 +92,9 @@ export interface PaneSelection {
    *  own card holds the `onAnswered` of the render its write began in, and by the time the
    *  server records that answer the row has left the list and the selection has moved on. */
   selectedNow: RefObject<string | undefined>;
+  /** The row `step(delta)` would select, by its `rowId`, or undefined where it would select none:
+   *  what a phone's reading view enables its previous and next controls by. */
+  neighbour: (delta: 1 | -1) => string | undefined;
   /** The selected row's own element, or null while the list holds none. */
   selectedRow: () => HTMLElement | null;
   /** Selects the row `delta` from the selected one, in the order the reader sees: what `j`, `k`
@@ -248,13 +230,12 @@ export function usePaneSelection({
     }
   };
 
-  const step = (delta: 1 | -1): void => {
+  const neighbour = (delta: 1 | -1): string | undefined => {
     const visible = presented.current;
     const at = visible.findIndex((placed) => rowId(placed.row) === selectedId);
     if (at !== -1) {
       const next = visible[at + delta];
-      if (next !== undefined) select(rowId(next.row));
-      return;
+      return next === undefined ? undefined : rowId(next.row);
     }
     // The column is holding a question past its row (their unsent answer, or one the server has
     // not decided yet), so there is no row to step from: the place that row held is read off
@@ -269,7 +250,12 @@ export function usePaneSelection({
       stood === -1
         ? visible[delta === 1 ? 0 : visible.length - 1]
         : visible[delta === 1 ? stood : stood - 1];
-    if (next !== undefined) select(rowId(next.row));
+    return next === undefined ? undefined : rowId(next.row);
+  };
+
+  const step = (delta: 1 | -1): void => {
+    const next = neighbour(delta);
+    if (next !== undefined) select(next);
   };
 
   /** A listed row's own element, or null where the list does not draw it. */
@@ -517,6 +503,7 @@ export function usePaneSelection({
   return {
     close: leaveView,
     id: openId,
+    neighbour,
     nextAfterSelected,
     open: (id) => select(id, columns ? "replace" : "push"),
     // Below the column's width, nothing selected is the way back to the list.

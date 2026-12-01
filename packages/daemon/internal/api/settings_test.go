@@ -121,6 +121,7 @@ var settingsEmitted = map[string]string{
 	"Kubernetes.Plugins":                             "runtime.kubernetes.plugins",
 	"Kubernetes.Setup":                               "runtime.kubernetes.setup",
 	"Kubernetes.TestPostgres":                        "runtime.kubernetes.test_postgres",
+	"Kubernetes.TestPostgresDisk":                    "runtime.kubernetes.test_postgres_disk (absent while the file sets none)",
 	"Kubernetes.RepositoryCache":                     "runtime.kubernetes.repository_cache",
 	"Kubernetes.IdleRelease":                         "runtime.kubernetes.idle_release",
 	"IdleReleaseConfig.IdleMinutes":                  "runtime.kubernetes.idle_release.idle_minutes",
@@ -207,6 +208,13 @@ var settingsEmitted = map[string]string{
 	"Hook.Every":                                     "hooks[].every",
 	"Hook.Roles":                                     "hooks[].roles",
 	"Hook.PromptFile":                                "hooks[].prompt_file (the path alone, never the words the file holds)",
+	"Config.Roles":                                   "roles (a list in the file's order, each with its name)",
+	"Config.RoleTypes":                               "role_types",
+	"Role.Name":                                      "roles[].name (the mapping key the role is defined under)",
+	"Role.Type":                                      "roles[].type",
+	"Role.PromptFile":                                "roles[].prompt_file (the path alone, never the words the file holds)",
+	"Role.Model":                                     "roles[].model (the key `roles.<name>.model` where the model holds a token's run)",
+	"Role.GitHubApp":                                 "roles[].github_app (`review` where the file names none)",
 }
 
 // settingsExcluded is every config field SettingsOf leaves out, by `<Type>.<Field>`, and why: a
@@ -365,13 +373,16 @@ var settingsForbiddenKeys = []string{
 var settingsPathKeys = map[string]string{
 	"settings.hooks[].prompt_file":     "the file a hook's words are read from, the deployment's own prose for its agents, carried as a path exactly as `instructions` is",
 	"settings.private_name_rules_file": "the deployment's private-name rule file, carried as a path alone and never its rules, exactly as `instructions` is",
+	"settings.roles[].prompt_file":     "the file of the deployment's own words for a role of the deployment, its own prose for its agents, carried as a path exactly as a hook's `prompt_file` is",
 }
 
-// The maximal kubernetes file resolves to a settings block whose top-level, runtime.kubernetes and
-// github_apps.implement key sets are exactly the modelled ones, whose bytes carry none of the
-// planted secrets, sources, paths or pod pieces, no credential-shaped key and no null.
+// The maximal kubernetes file, with a role of the deployment and a type of its own appended,
+// resolves to a settings block whose top-level, runtime.kubernetes and github_apps.implement key
+// sets are exactly the modelled ones, whose bytes carry none of the planted secrets, sources, paths
+// or pod pieces, no credential-shaped key and no null.
 func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T) {
-	settings := SettingsOf(settingsFixtureConfig(t))
+	settings := SettingsOf(apifixture.LoadSettings(t, settingsFixtureFile+
+		"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model}}\nrole_types: [security]\n"))
 	encoded, err := json.Marshal(settings)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -393,7 +404,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		"pod_update_max_open_rounds", "pod_update_rounds_per_minute", "review_round_cap",
 		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours",
 		"capabilities", "worker_backends", "role_config_files", "repository_renames",
-		"hooks",
+		"hooks", "roles", "role_types",
 	}
 	top := keysOf(t, encoded)
 	assertKeys(t, "settings", top, wantTop)
@@ -404,7 +415,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	kubernetesKeys := keysOf(t, runtimeKeys["kubernetes"])
 	assertKeys(t, "settings.runtime.kubernetes", kubernetesKeys, []string{
 		"namespace", "image", "storage_class", "issue_volume", "scheduling", "resources", "session_store",
-		"agent_secrets", "plugins", "setup", "test_postgres", "repository_cache", "idle_release",
+		"agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk", "repository_cache", "idle_release",
 		"memory_guard", "volume_trim", "sandbox",
 	})
 	assertKeys(t, "settings.runtime.kubernetes.volume_trim", keysOf(t, kubernetesKeys["volume_trim"]), []string{
@@ -434,6 +445,25 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	assertKeys(t, "settings.projects.WIDGETS", keysOf(t, projects["WIDGETS"]), []string{
 		"slack_channels", "memory", "experiments", "production_check", "default_steps", "deploys",
 	})
+	// The role rides as one entry of a list in the file's order, with its name, and its prompt
+	// file as the loader resolved it beside the file; the type rides as the file writes it.
+	var roles []json.RawMessage
+	if err := json.Unmarshal(top["roles"], &roles); err != nil || len(roles) != 1 {
+		t.Fatalf("settings.roles = %s (%v), want one role", top["roles"], err)
+	}
+	role := keysOf(t, roles[0])
+	assertKeys(t, "settings.roles[0]", role, []string{"name", "type", "model", "github_app", "prompt_file"})
+	for key, want := range map[string]string{"name": `"checker"`, "type": `"testing"`, "model": `"checker-model"`, "github_app": `"review"`} {
+		if got := string(role[key]); got != want {
+			t.Errorf("settings.roles[0].%s = %s, want %s", key, got, want)
+		}
+	}
+	if got := string(role["prompt_file"]); !strings.HasSuffix(got, `/checker.md"`) || !strings.HasPrefix(got, `"/`) {
+		t.Errorf("settings.roles[0].prompt_file = %s, want the absolute path of checker.md beside the file", got)
+	}
+	if got := string(top["role_types"]); got != `["security"]` {
+		t.Errorf("settings.role_types = %s, want [\"security\"]", got)
+	}
 
 	// (c) Nothing planted reaches the wire, and no key of a credential's shape does either.
 	for _, planted := range settingsFixturePlanted {
@@ -720,6 +750,62 @@ func TestSettingsShowTheLaunchPrefixWithoutItsArguments(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), token[:10]) {
 		t.Fatalf("the settings hold the launch prefix's token: %s", encoded)
+	}
+}
+
+// The settings list a provider_keys variable that holds a token's run in any case by its entry
+// (`provider_keys entry <n>`), never as written: providerVarName takes capitals, so an upper-case
+// token pasted where the variable goes, such as an access key's id, passes the loader, and the
+// state route serves the settings to any caller and each boot sends them to Dispatch. An ordinary
+// variable is listed as written. The ids are made up, and joined so that no scanner of this file
+// reads one.
+func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
+	pasted := []string{"AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"}
+	cfg := minimalSettingsConfig(t)
+	cfg.ProviderKeys = []config.ProviderKey{{Env: pasted[0], Secret: "a"}, {Env: "OPENAI_API_KEY", Secret: "b"}, {Env: pasted[1], Secret: "c"}}
+	settings := SettingsOf(cfg)
+	if want := []string{"provider_keys entry 1", "OPENAI_API_KEY", "provider_keys entry 3"}; !slices.Equal(settings.ProviderKeys, want) {
+		t.Errorf("provider_keys = %q, want %q", settings.ProviderKeys, want)
+	}
+	encoded, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, token := range pasted {
+		if bytes.Contains(bytes.ToLower(encoded), []byte(strings.ToLower(token))) {
+			t.Errorf("the settings hold the variable pasted from a token: %s", encoded)
+		}
+	}
+}
+
+// The settings show a role's model as written, and a model that holds a token's run in any case
+// (redact.TokenShaped) as its key `roles.<name>.model` alone: the loader takes any string there,
+// a credential pasted where the model goes among them, and the state route serves the settings to
+// any caller. The bytes hold no 8-character piece of either token. The tokens are made up, and
+// joined so that no scanner of this file reads one.
+func TestSettingsNameATokenShapedRoleModelByItsKey(t *testing.T) {
+	pasted := []string{"sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0", "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"}
+	settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"roles:\n"+
+		"  checker: {type: testing, prompt_file: checker.md, model: "+pasted[0]+"}\n"+
+		"  audit: {type: testing, prompt_file: audit.md, model: "+pasted[1]+"}\n"+
+		"  critic: {type: review, prompt_file: critic.md, model: critic-model}\n"))
+	var models []string
+	for _, role := range settings.Roles {
+		models = append(models, role.Model)
+	}
+	if want := []string{"roles.checker.model", "roles.audit.model", "critic-model"}; !slices.Equal(models, want) {
+		t.Errorf("settings.roles[].model = %q, want %q", models, want)
+	}
+	encoded, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, token := range pasted {
+		for i := 0; i+8 <= len(token); i++ {
+			if bytes.Contains(encoded, []byte(token[i:i+8])) {
+				t.Fatalf("the settings hold %q of a model pasted from a token: %s", token[i:i+8], encoded)
+			}
+		}
 	}
 }
 
@@ -1109,6 +1195,37 @@ func TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet(t *testing.T) {
 			}
 			if string(encoded) != want {
 				t.Fatalf("settings.runtime.kubernetes.agent_secrets = %s, want %s", encoded, want)
+			}
+		})
+	}
+}
+
+// runtime.kubernetes.test_postgres_disk reaches the settings as the size the file wrote where it
+// sets one, and is absent where it does not, so a deployment that never set it reads byte for byte
+// as before the key existed. The maximal fixture sets the test database and its disk, so that
+// the answer's field walk realises the key; each case takes those two lines out and writes its own
+// after the fixture's last line, which is in the runtime.kubernetes block.
+func TestPGDiskTheSettingsNameTheTestDatabasesDiskOnlyWhereItIsSet(t *testing.T) {
+	base := strings.Replace(settingsFixtureFile, "    test_postgres: true\n    test_postgres_disk: 8Gi\n", "", 1)
+	if base == settingsFixtureFile {
+		t.Fatal("the maximal settings fixture no longer sets the test database and its disk")
+	}
+	for name, tc := range map[string]struct{ block, want string }{
+		"set":   {"    test_postgres: true\n    test_postgres_disk: 20Gi\n", "20Gi"},
+		"unset": {"    test_postgres: true\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			encoded, err := json.Marshal(SettingsOf(apifixture.LoadSettings(t, base+tc.block)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			kubernetes := keysOf(t, keysOf(t, keysOf(t, encoded)["runtime"])["kubernetes"])
+			got, set := kubernetes["test_postgres_disk"]
+			switch {
+			case tc.want == "" && set:
+				t.Errorf("settings.runtime.kubernetes.test_postgres_disk = %s, want the key absent", got)
+			case tc.want != "" && string(got) != `"`+tc.want+`"`:
+				t.Errorf("settings.runtime.kubernetes.test_postgres_disk = %s, want %q", got, tc.want)
 			}
 		})
 	}

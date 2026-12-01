@@ -10,6 +10,8 @@ dispatch of main selects every job, a dispatch of a branch selects what a merge 
 same verdicts selects and its filters are measured against its merge base with main as a merge
 group's are against its base, and a newer dispatch of a branch cancels that branch's older one
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job);
+it holds a scheduled run to selecting every job, in a group keyed on its own run id
+(.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip);
 and it reads, with --steps, whether each step a called workflow gates on what the changes job
 hands it runs: the harness holds each test-job step gated on the one list of matched filters to
 running exactly when its own filter matched
@@ -28,17 +30,21 @@ falls open (--step-outputs gives what it wrote then). One reader, runs(), decide
 job and step runs, here and under --steps. It evaluates the subset of GitHub's expression
 language those use:
 string, boolean, number and null literals; the contexts `github.event_name`, `github.ref`,
-`github.sha`, `github.event.pull_request.number`, `github.event.pull_request.labels.*.name`,
-`github.event.pull_request.base.sha`, `github.event.merge_group.base_sha`, `runner.temp` (the
+`github.sha`, `github.run_id`, `github.event.pull_request.number`,
+`github.event.pull_request.labels.*.name`, `github.event.pull_request.base.sha`,
+`github.event.merge_group.base_sha`, `runner.temp` (the
 runner's temporary directory, /home/runner/work/_temp, which the generation step's env names the
 directory of its base's cached filters in), `inputs.<name>` (a
 workflow_dispatch input this workflow declares, and under --steps an input of the called
 workflow), `steps.<id>.outputs.<name>` and `steps.<id>.outputs`, and under --steps
 `needs.changes.result`, `needs.changes.outputs.<name>` and `needs.changes`; `!`, `==`, `!=`, `&&`,
-`||` and parentheses; and the functions `contains` and `toJSON`. `&&` and `||` yield an operand,
-as GitHub's do (a non-empty string such as 'false' is truthy), `==` and `!=` compare strings
-without regard to case, `contains` of an array asks whether an element equals the item, and
-`contains` of a string whether it holds the item, without regard to case. The paths-filter
+`||` and parentheses; and the functions `contains`, `toJSON` and `format`. `&&` and `||` yield
+an operand, as GitHub's do (a non-empty string such as 'false' is truthy), `==` and `!=` compare
+strings without regard to case, `contains` of an array asks whether an element equals the item,
+and `contains` of a string whether it holds the item, without regard to case. `format` is
+GitHub's: in its first argument `{0}` is the argument after it written as text, `{1}` the one
+after that and so on, `{{` and `}}` are a brace each, and any other brace, or a number past the
+arguments given, is refused. The paths-filter
 step's `changes` output is the JSON array, without spaces as JSON.stringify writes it, of every
 filter whose verdict is 'true', in the filters file's order, while no filter is named `changes`.
 An output a step of the changes job did not write is empty, as GitHub reads one. Anything else, an
@@ -46,17 +52,18 @@ unknown function or a context it does not model, is refused by name with exit 2,
 false.
 
 Usage: ci_router_outputs.py <workflow> --filters <file> --event <name> [--ref <ref>] [--sha <sha>]
-  [--base <sha>] [--pull-base <sha>] [--input <name>=<value>]... [--label <name>]...
+  [--run-id <id>] [--base <sha>] [--pull-base <sha>] [--input <name>=<value>]... [--label <name>]...
   [--verdict <filter>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
   [--filter-step | --generate-step | --concurrency | --step-env <step name>
    | --steps <job> [--changes-result <result>]]
-       ci_router_outputs.py <workflow> --label-readers
+       ci_router_outputs.py <workflow> --held-back
 Prints `<output>=<value>` for each output of the `changes` job, in the file's order. --filters is
 the changes job's filters, which it computes when it runs (.github/scripts/ci-filters-generate.sh)
 and no file of the repository holds; the filter names are its keys. --verdicts sets every filter's
 verdict (default true); --verdict overrides one. --ref defaults to a pull request's merge ref (on
 pull_request and pull_request_review, whose payload carries the pull request as well), the
-queue's branch, or refs/heads/main for any other event; --sha to forty 1s. --base is the commit
+queue's branch, or refs/heads/main for any other event; --sha to forty 1s; --run-id, the run's
+`github.run_id`, to eleven 1s. --base is the commit
 the run is measured against, forty 3s by default: a merge group's base, or the commit the `base`
 step finds - the first parent of a pull request's merge commit, the merge base with main on a
 dispatch. --pull-base is the pull request event's own base.sha, --base by default, which is older
@@ -72,9 +79,9 @@ name, evaluated when it starts, and refuses a step that is skipped; --concurrenc
 `cancel-in-progress`. --steps <job> prints instead, for the workflow that job of <workflow>
 calls, `<step>=<true|false>` for each step whose `if:` reads an input the job fills from the
 changes job, with that job's `with:` evaluated over those outputs and needs.changes.result
-(default success). --label-readers prints, one per line, each output whose expression reads the
-pull request's labels, found in the text rather than by evaluating it, so a broken term cannot
-drop an output from that list.
+(default success). --held-back prints, one per line, the outputs a pull request holds back without
+a label, the slow suites'. It finds each by the label read in its expression's text rather than by
+evaluating it, so a broken term cannot drop one from that list.
 Run from anywhere; ci.yaml's test job runs its harness."""
 import argparse
 import json
@@ -99,16 +106,17 @@ class Refused(Exception):
     pass
 
 
-# The contexts an expression may read, whole: the event's name, the run's ref and commit, the pull
-# request's number, label names and base commit, the merge group's base commit, the runner's
+# The contexts an expression may read, whole: the event's name, the run's ref, commit and id, the
+# pull request's number, label names and base commit, the merge group's base commit, the runner's
 # temporary directory, an input, and a
 # step's outputs or one of them; and under --steps the changes job's result and outputs, which only
 # that mode's context holds. A read of anything else, `github.event.pull_request` or `github.event`
-# as a whole among them, is refused, so an output can read the labels only through the path
-# --label-readers finds in its text.
-MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.event\.pull_request\.number"
-                      r"|github\.event\.pull_request\.labels\.\*\.name|github\.event\.pull_request\.base\.sha"
-                      r"|github\.event\.merge_group\.base_sha|runner\.temp|inputs\.[A-Za-z0-9_-]+"
+# as a whole among them, is refused, so an output can read the labels only through that explicit
+# path, the one held_back looks for in its text.
+MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id"
+                      r"|github\.event\.pull_request\.number|github\.event\.pull_request\.labels\.\*\.name"
+                      r"|github\.event\.pull_request\.base\.sha|github\.event\.merge_group\.base_sha"
+                      r"|runner\.temp|inputs\.[A-Za-z0-9_-]+"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?"
                       r"|needs\.changes(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
 # An `inputs.<name>` read, and a value naming the changes job: what makes a step's `if:` one --steps
@@ -235,6 +243,8 @@ class Evaluator:
             return str(item).lower() in str(search).lower()
         if function == "tojson" and len(args) == 1:
             return json.dumps(args[0], indent=2)
+        if function == "format":
+            return formatted(args[0], args[1:])
         raise Refused(f"function {function} with {len(args)} arguments is not modelled")
 
     def lookup(self, path):
@@ -271,6 +281,27 @@ def text_of(value):
     return str(value)
 
 
+FORMAT_PART = re.compile(r"\{\{|\}\}|\{([0-9]+)\}|[{}]")
+
+
+def formatted(template, values):
+    """format() as GitHub defines it: in the template `{0}` is the first value written as text_of
+    writes it, `{1}` the second and so on, and `{{` and `}}` are a brace each. A brace that is
+    neither, or a `{N}` past the values given, is refused, as GitHub fails the call."""
+    template = text_of(template)
+
+    def part(match):
+        text = match.group(0)
+        if text in ("{{", "}}"):
+            return text[0]
+        if match.group(1) is None or int(match.group(1)) >= len(values):
+            raise Refused(f"format of {template!r} holds {text!r}, which is no doubled brace and names "
+                          f"none of the {len(values)} value(s) after it")
+        return text_of(values[int(match.group(1))])
+
+    return FORMAT_PART.sub(part, template)
+
+
 EMBEDDED = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 
 
@@ -285,7 +316,6 @@ def interpolate(text, evaluator):
 
 
 def expression_of(text):
-    """The expression a `${{ }}` value holds, or None for a literal."""
     text = str(text).strip()
     return text[3:-2] if text.startswith("${{") and text.endswith("}}") else None
 
@@ -330,7 +360,6 @@ def run_step(step, env, context):
 
 
 def evaluated_env(step, evaluator):
-    """A step's whole `env:`, every value evaluated by `evaluator` and written as text_of writes it."""
     return {str(name): text_of(interpolate(value, evaluator)) for name, value in (step.get("env") or {}).items()}
 
 
@@ -372,8 +401,6 @@ def run_steps(job, context, filter_outputs, base, given):
 
 
 def started_step(started, chosen, what):
-    """The one step of `started` that `chosen` picks, with the context it started in and whether it
-    ran; refused, naming `what`, when the job holds none or more than one."""
     found = [entry for entry in started if chosen(entry[0])]
     if len(found) != 1:
         raise Refused(f"the changes job holds {len(found)} {what}, not one")
@@ -390,9 +417,6 @@ def step_env(started, chosen, what):
 
 
 def dispatch_inputs(document, event, given):
-    """The `inputs` context: on a workflow_dispatch every input the workflow declares, at its
-    default or the value given (a boolean input as a boolean), and on any other event every
-    declared input as null. Naming an input the workflow does not declare is refused."""
     triggers = document.get("on", document.get(True)) or {}
     declared = ((triggers.get("workflow_dispatch") if isinstance(triggers, dict) else None) or {}).get("inputs") or {}
     inputs = {}
@@ -411,9 +435,6 @@ def dispatch_inputs(document, event, given):
 
 
 def steps_of(workflow, document, job_id, outputs, context, result):
-    """For the workflow job <job_id> of ci.yaml calls, each step whose `if:` reads an input the
-    job fills from the changes job, with whether it runs: (step name, True|False), each condition
-    read by runs(), as the changes job's steps are."""
     caller = (document.get("jobs") or {}).get(job_id)
     if not isinstance(caller, dict) or not str(caller.get("uses", "")).startswith("./"):
         raise Refused(f"job {job_id} of {workflow} calls no workflow of this repository")
@@ -446,11 +467,18 @@ def steps_of(workflow, document, job_id, outputs, context, result):
     return out
 
 
-def label_readers(outputs):
-    """The outputs of the changes job whose expression reads the pull request's labels, found in
-    the text rather than by evaluating it, so a broken term cannot drop an output from the list.
-    --label-readers prints them, and lane-verdicts.py reads them."""
-    return [name for name, expression in outputs.items() if "github.event.pull_request.labels" in str(expression)]
+def held_back(document):
+    """The outputs of the changes job that a pull request holds back without a label: the slow
+    suites'. Each reads the pull request's labels, found in its text rather than by evaluating it,
+    so a broken label term cannot drop it from the list. The output of a job that
+    CI_OK_PULL_REQUEST_ONLY names is left out: dispatch_browser_pr reads the labels too, to give way
+    to the full browser lane, but holds nothing back. --held-back prints them, and lane-verdicts.py
+    reads them."""
+    outputs = document["jobs"]["changes"]["outputs"]
+    selected_by = json.loads(document["env"]["CI_OK_SELECTED_BY"])
+    pr_only = {selected_by[job] for job in json.loads(document["env"]["CI_OK_PULL_REQUEST_ONLY"])}
+    return [name for name, expression in outputs.items()
+            if name not in pr_only and "github.event.pull_request.labels" in str(expression)]
 
 
 def main():
@@ -460,10 +488,11 @@ def main():
     parser.add_argument("--filters")
     parser.add_argument("--ref")
     parser.add_argument("--sha", default="1" * 40)
+    parser.add_argument("--run-id", default="1" * 11)
     parser.add_argument("--base", default="3" * 40)
     parser.add_argument("--pull-base")
     parser.add_argument("--input", action="append", default=[])
-    parser.add_argument("--label-readers", action="store_true")
+    parser.add_argument("--held-back", action="store_true")
     parser.add_argument("--filter-step", action="store_true")
     parser.add_argument("--generate-step", action="store_true")
     parser.add_argument("--concurrency", action="store_true")
@@ -477,12 +506,12 @@ def main():
     args = parser.parse_args()
     document = yaml.safe_load(Path(args.workflow).read_text())
     outputs = document["jobs"]["changes"]["outputs"]
-    if args.label_readers:
-        for name in label_readers(outputs):
+    if args.held_back:
+        for name in held_back(document):
             print(name)
         return 0
     if not args.event or not args.filters:
-        parser.error("--event and --filters are required unless --label-readers is given")
+        parser.error("--event and --filters are required unless --held-back is given")
     filters = yaml.safe_load(Path(args.filters).read_text())
     verdicts = {name: args.verdicts for name in filters}
     for pair in args.verdict:
@@ -521,7 +550,7 @@ def main():
     try:
         context = {
             "runner": {"temp": "/home/runner/work/_temp"},
-            "github": {"event_name": args.event, "ref": ref, "sha": args.sha,
+            "github": {"event_name": args.event, "ref": ref, "sha": args.sha, "run_id": args.run_id,
                        "event": {"pull_request": {"number": 1 if pull_request else None,
                                                   "labels": [{"name": label} for label in args.label],
                                                   "base": {"sha": (args.pull_base or args.base) if pull_request else None}},

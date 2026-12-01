@@ -1,11 +1,15 @@
 import { afterEach, beforeAll, beforeEach, jest } from "bun:test";
 import { markRow } from "./deadline";
 
-// The row-deadline preload. A command whose rows wait through `./wait` loads it, through a
-// package's `bunfig.toml` `[test] preload` (packages/pi-legion, beside a preload that declares its
-// guard) or a `--preload @legion/test-fixtures/row-deadline` flag. Each wait ends at the newest
-// mark this preload took plus the command's guard, less a margin. Without the preload, a wait
-// counts from its own start and its failure says so.
+// The row-deadline preload. A `bun test` command whose rows wait through
+// `@legion/test-fixtures/wait` loads it (docs/testing.md, "A Bun test waits for its fact, and its
+// command sets its one guard"), through a package's `bunfig.toml` `[test] preload`
+// (packages/pi-legion, beside a preload that declares its guard) or a
+// `--preload @legion/test-fixtures/row-deadline` flag, as the `test` scripts of the packages whose
+// tests wait through it do. A command whose rows wait through nothing of it loads none, as most
+// suites of the envoy-session-stall job; a wait of it under no mark counts from its own start, and
+// its failure says so. Each wait of `@legion/test-fixtures/wait` ends at the newest mark it took
+// plus the command's guard, less a margin.
 //
 // Bun's `--timeout` arms a clock of its own for each row and for each hook. Measured on Bun 1.4.4,
 // a preload's hooks run where a mark is wanted: its `beforeEach` before each row's own

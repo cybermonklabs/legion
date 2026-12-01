@@ -41,7 +41,6 @@ import {
   useEnvoyStackDirectory,
 } from "./envoy-stack";
 
-// Destructured: claude-envoy's typecheck, which compiles this directory, forbids `process.env.X`.
 const { ENVOY_SESSION_STALL_CHILD } = process.env;
 
 /**

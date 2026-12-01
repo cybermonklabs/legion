@@ -11,8 +11,8 @@
 // harness's listener client (loadtest/listenerclient), the refill rig
 // (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
 // registry writer, which are another module and so need this package public. LegionHandoff is not
-// an HTTP body: the listener publishes it on the bus, and the daemon's hand-off reader
-// (internal/intake) decodes it.
+// an HTTP body: the listener publishes it on the bus for a prospective daemon hand-off reader;
+// no daemon opens that reader yet.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
@@ -103,9 +103,10 @@ type TmuxPlace struct {
 // APIError is the body of a /v1 error answer. Code names an answer a caller acts on beyond its
 // status (the list routes' refilling 503, code refilling; a send's or publish's 503 that may have
 // stored the message, CodeMaybeStored; a role claim's 503 that stands with no handover recorded,
-// CodeHandoverUnrecorded; and the Legion agent registry's 500 for a record it cannot decode,
-// CodeMalformedRecord); every other answer leaves it out. Expected names the request fields the
-// refusal is about.
+// CodeHandoverUnrecorded; the Legion agent registry's 500 for a record it cannot decode,
+// CodeMalformedRecord; and the 404 of a send marked with a role that kept nothing,
+// CodeRoleNotKept, whose body is a RoleRefusal); every other answer leaves it out. Expected names
+// the request fields the refusal is about.
 //
 // Two answers say more in Error than their status says. A request whose work on the message bus
 // got no answer, as in a NATS reconnect, is 503 with Retry-After: 1, and its Error begins with
@@ -133,6 +134,13 @@ const CodeMaybeStored = "maybe_stored"
 // claims again (Retry-After: 1), and the claim it makes again judges and writes the handover.
 // Every other 503 of that route is a claim that wrote nothing.
 const CodeHandoverUnrecorded = "handover_unrecorded"
+
+// CodeRoleNotKept is the code of POST /v1/messages/send's 404 for a send marked with a role
+// (SendRequest.Role) that names no source session, whose role no session holds live and no Legion
+// daemon took: the listener kept nothing, since a kept copy no session took within its hour would
+// end with no word to its sender. Its body is a RoleRefusal. The publish route's 404 for a role
+// publish that names no source session leaves the code out.
+const CodeRoleNotKept = "role_not_kept"
 
 // CodeMalformedRecord is the code of the Legion agent registry routes' FaultStatus for a record
 // the legion_agents bucket holds that the listener cannot decode (a session's entry, an index
@@ -216,7 +224,10 @@ type SendRequest struct {
 	// alone (its dispatchFieldRefusal), since the body's source is the caller's own word, and refuses
 	// every other caller carrying it 403 naming the field. A send that carries it is answered 200
 	// SendResponse while the role's claim still names the target, and 202 KeptSendResponse when
-	// the claim names another session, or none. Absent, nothing changes.
+	// the claim names another session that holds the role live. With no live holder it is handed
+	// to the role's Legion daemon where one answers (200), and otherwise answered 202 when it names
+	// a SourceSession and 404, with nothing kept, when it names none, as a role publish that names
+	// no source session is, its RoleRefusal carrying Code CodeRoleNotKept. Absent, nothing changes.
 	Role string `json:"role,omitempty"`
 }
 
@@ -745,10 +756,11 @@ type RoleHolder struct {
 	Title     string `json:"title"`
 }
 
-// RoleRefusal is the 404 of a role with no live holder, which GET /v1/roles/<role> answers and a
-// role send through POST /v1/messages/publish that kept nothing answers: one with keep false, one
+// RoleRefusal is the 404 of a role with no live holder, which GET /v1/roles/<role> answers, a
+// role send through POST /v1/messages/publish that kept nothing answers - one with keep false, one
 // that names no source session and delivers no Dispatch post (its Error says so), or one whose keep
-// failed. HolderState says which of the three states the claim's holder is in, so a caller can tell
+// failed - and a send marked with a role through POST /v1/messages/send that kept nothing answers,
+// with Code CodeRoleNotKept. HolderState says which of the three states the claim's holder is in, so a caller can tell
 // a holder that is merely unresponsive - stalled, still claiming, still being stored for - from one
 // that is gone.
 // ClaimReleased is on every lapsed answer and is always false: a lookup takes nothing from a
@@ -756,6 +768,9 @@ type RoleHolder struct {
 // is told plainly that the claim still stands. A listener of an earlier release leaves some of
 // the fields out, which decodes as their zero values.
 type RoleRefusal struct {
+	// Code is CodeRoleNotKept on the send route's 404 for a marked send that kept nothing, and
+	// absent from every other answer of this shape.
+	Code        string       `json:"code,omitempty"`
 	Error       string       `json:"error"`
 	Reason      RoleState    `json:"reason"`
 	Holder      string       `json:"holder,omitempty"`
@@ -821,7 +836,7 @@ type LegionAgentEntry struct {
 	LegionProject string `json:"legion_project"`
 	// Issue is the Dispatch issue key the session works, upper case.
 	Issue string `json:"issue"`
-	// Role is one of the six workflow roles (legionagents.Roles) or a role the deployment defines
+	// Role is one of the six workflow roles (legionclaim.Roles) or a role the deployment defines
 	// in its settings: a name of the role grammar ^[a-z][a-z0-9-]{0,31}$ but controller.
 	Role string `json:"role"`
 	// RoleToken is legion-<legion_project>-<issue lower-cased>-<role>, byte for byte what
@@ -922,8 +937,9 @@ type LegionProject struct {
 // place: the topic the message was for (the agent's own, or its role's), the agent session it is
 // for (the session addressed, or the role's newest), that session's role token and Legion project
 // token, and the envelope exactly as it would have been delivered to the agent. It is
-// LegionAgentHandoffSchema (packages/contracts/src/legion-handoff.ts), which the daemon's
-// hand-off reader decodes (intake.Handoff in packages/daemon).
+// LegionAgentHandoffSchema (packages/contracts/src/legion-handoff.ts), which a daemon's hand-off
+// reader is to decode; no daemon reads it yet, and the daemon's own notices opt out of the
+// hand-off (MessageBody.Handoff), so they wait for a live holder instead.
 type LegionHandoff struct {
 	OriginalTopic string   `json:"original_topic"`
 	TargetSession string   `json:"target_session"`
@@ -934,10 +950,10 @@ type LegionHandoff struct {
 
 // LegionHandoffSubject is the subject the listener publishes a LegionHandoff for session on,
 // notifications.legion.<project>.agents.<session>, project being the Legion project token role
-// tokens carry (not the Dispatch project key). The notification stream retains it, and the
-// project's daemon reads every hand-off through one durable consumer filtered to
-// LegionHandoffSubject(project, ">") (intake.OpenHandoffs in packages/daemon). It is
-// legionAgentHandoffSubject in packages/contracts/src/legion-handoff.ts.
+// tokens carry (not the Dispatch project key). The notification stream retains it, for a
+// project's daemon to read through one durable consumer filtered to LegionHandoffSubject(project,
+// ">"); that consumer is not built yet.
+// It is legionAgentHandoffSubject in packages/contracts/src/legion-handoff.ts.
 func LegionHandoffSubject(project, session string) string {
 	return "notifications.legion." + project + ".agents." + session
 }

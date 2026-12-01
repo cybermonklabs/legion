@@ -15,9 +15,10 @@ import (
 )
 
 // dispatchClusterOnlyArgs are every input the cluster-only mode takes: clusterOnly itself and the
-// region and hostname that name the cloud resources. deletionProtection and regionalNetwork are the
-// fourth and fifth inputs the mode keeps live and are left to their defaults here; every other
-// input is refused by name (TestDispatchClusterOnlyRefusesEveryDispatchInput).
+// region and hostname that name the cloud resources. deletionProtection, regionalNetwork and
+// rbacSecurityGroup are the fourth, fifth and sixth inputs the mode keeps live and are left unset
+// here, the first two to their defaults and the third to no security group; every other input is
+// refused by name (TestDispatchClusterOnlyRefusesEveryDispatchInput).
 func dispatchClusterOnlyArgs() *gcp.DispatchArgs {
 	return &gcp.DispatchArgs{Region: "us-central1", Hostname: "example-dispatch", ClusterOnly: pulumi.BoolRef(true)}
 }
@@ -99,7 +100,7 @@ func TestDispatchClusterOnlyRegistersTheClusterAlone(t *testing.T) {
 	require.Equal(t, dispatchClusterOnlyGolden(t), dispatchRegistrations(m))
 }
 
-// deletionProtection is one of the five inputs the mode keeps live, and it guards the cluster as
+// deletionProtection is one of the six inputs the mode keeps live, and it guards the cluster as
 // well as the database the mode does not build: it reaches the cluster's own deletionProtection
 // rather than being ignored, and is true when the consumer sets nothing.
 func TestDispatchClusterOnlyPassesDeletionProtectionToTheCluster(t *testing.T) {
@@ -123,7 +124,7 @@ func TestDispatchClusterOnlyPassesDeletionProtectionToTheCluster(t *testing.T) {
 	}
 }
 
-// regionalNetwork is one of the five inputs the mode keeps live, since it shapes the network half
+// regionalNetwork is one of the six inputs the mode keeps live, since it shapes the network half
 // both modes build, but the mode always makes its own cluster on the regional subnetwork and
 // refuses existingCluster, the one input beside which false is taken. So false is refused, by the
 // resolver and before anything registers, as a core.InputError naming regionalNetwork, rather than
@@ -160,10 +161,9 @@ type dispatchInput struct {
 }
 
 // dispatchClusterOnlyRefusals is every input the cluster-only mode refuses, one row each, holding
-// a value a consumer would plausibly send. The eight rows of the tailnet and sign-in groups come
-// from the groups' own tables, which are where those values are written
-// (dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup), so a group that gains an input is
-// refused here without that input being written down a second time.
+// a value a consumer would plausibly send. The rows of the tailnet and sign-in groups come
+// from the groups' own tables (dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup).
+// The two tailnet credentials each have a row, since clusterOnly refuses both by name.
 // TestDispatchEveryInputIsLiveOrRefusedUnderClusterOnly holds the table complete against
 // DispatchArgs itself.
 func dispatchClusterOnlyRefusals() []dispatchInput {
@@ -183,6 +183,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"networkEndpointGroupName", func(a *gcp.DispatchArgs) { a.NetworkEndpointGroupName = dispatchNEGName }},
 		{"envoyImage", func(a *gcp.DispatchArgs) { a.EnvoyImage = dispatchEnvoyImage }},
 		{"cloudSqlProxyImage", func(a *gcp.DispatchArgs) { a.CloudSqlProxyImage = dispatchProxyImage }},
+		{"mergeWindowImage", func(a *gcp.DispatchArgs) { a.MergeWindowImage = dispatchMergeWindowImage }},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
@@ -277,7 +278,7 @@ func TestDispatchClusterOnlyRefusesEveryDispatchInput(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The refusal table above is exactly DispatchArgs' inputs less the five the mode keeps live, so an
+// The refusal table above is exactly DispatchArgs' inputs less the six the mode keeps live, so an
 // input added later is either refused or deliberately live and cannot be dropped in silence: it
 // would otherwise reach a cluster-only component that builds nothing it configures. Shaped as
 // aws/seeds_test.go's TestEveryStringInputHasASeedRow, which holds the seed tables complete.
@@ -290,11 +291,13 @@ func TestDispatchEveryInputIsLiveOrRefusedUnderClusterOnly(t *testing.T) {
 		require.NotEmpty(t, name, "%s carries a pulumi tag", field.Name)
 		inputs = append(inputs, name)
 	}
-	// The five inputs both modes use: clusterOnly itself, region and hostname, which name every
-	// cloud resource, deletionProtection, which guards the cluster as well as the database, and
+	// The six inputs both modes use: clusterOnly itself, region and hostname, which name every
+	// cloud resource, deletionProtection, which guards the cluster as well as the database,
 	// regionalNetwork, which shapes the network half both modes build (false is refused here by a
-	// rule of its own, TestDispatchClusterOnlyTakesRegionalNetworkTrueAndRefusesFalse).
-	covered := []string{"clusterOnly", "region", "hostname", "deletionProtection", "regionalNetwork"}
+	// rule of its own, TestDispatchClusterOnlyTakesRegionalNetworkTrueAndRefusesFalse), and
+	// rbacSecurityGroup, which configures the cluster both modes make
+	// (TestDispatchSetsTheRbacSecurityGroup).
+	covered := []string{"clusterOnly", "region", "hostname", "deletionProtection", "regionalNetwork", "rbacSecurityGroup"}
 	for _, row := range dispatchClusterOnlyRefusals() {
 		covered = append(covered, row.input)
 	}

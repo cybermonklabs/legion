@@ -94,7 +94,7 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
 	"For a fold, name the carrier in the reason: the issue that carries the work. " +
 	"Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. " +
-	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocked_by. " +
+	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
 	"Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. " +
 	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
@@ -834,6 +834,29 @@ func ReadTreeRoots(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	return roots, nil
 }
 
+// ReadIssuesAndTreeRoots is the record of each of keys that is an issue of project, and of each
+// tree root those records name, by key: one query where every key is a root of its own tree, as a
+// gate's issue is, and one more otherwise (ReadTreeRoots). A key with no record has no entry, and
+// a key repeated next to itself is read once. It is the read the gate seeds of many steps make
+// (EnqueueGateSeeds), which the boot's pass over the recorded gates shares with its pending-basis
+// seeds (the daemon's queueRecordedGatesPublish).
+func ReadIssuesAndTreeRoots(ctx context.Context, tx pgx.Tx, store Store, project string, keys []string) (map[string]Issue, error) {
+	read, err := store.IssuesOf(ctx, tx, project, slices.Compact(keys))
+	if err != nil {
+		return nil, err
+	}
+	issues := make(map[string]Issue, len(read))
+	for _, issue := range read {
+		issues[issue.Key] = issue
+	}
+	roots, err := ReadTreeRoots(ctx, tx, store, project, read)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(issues, roots)
+	return issues, nil
+}
+
 // ReadTreeGates is the design gate of each tree root among issues, by root key, in one read
 // whatever the number of trees: one entry per root, so that a root with nothing registered is
 // the gate it is rather than a missing key every reader would have to answer for itself. steps
@@ -938,13 +961,76 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	return facts, nil
 }
 
-// GateOpen is whether an approval stands on the gate's current document version: a person's, or
-// the ancestor's approval a basis opened the step on, which sets ApprovedVersion to the version the
-// root registered (OpenOnBasis), so this one rule reads both. It is the one statement of it, which
-// classify.DesignGateOpen and Store.PutGate's own write both call. internal/classify reads this
-// package, so the rule lives here, where every reader can reach it.
+// GateOpen is whether an approval stands on the gate's current document version. In version mode
+// (DesignGate.Verdict nil), and for a step that stands open on an ancestor's approval (OnBasis) in
+// either mode, it is an approval of the latest version: a person's, or the ancestor's approval a
+// basis opened the step on, which sets ApprovedVersion to the version the root registered
+// (OpenOnBasis), so this one rule reads both. Every other row in hash mode reads Dispatch's verdict
+// (dispatch://INFRA-6065, R2): the approval stands for a version at or above the latest, whatever
+// version it approved, so the row reads closed while a newer version owes its digest
+// (DigestOwed). A step pending on an ancestor's request is no OnBasis row, so in hash mode it
+// reads the verdict on the root's own document. It is the one statement of the rule, which
+// classify.DesignGateOpen and Store.PutGate's own write both call, and which every reader that
+// holds work on the gate reads; a reader that tells the standing reads ToldStanding.
+// internal/classify reads this package, so the rule lives here, where every reader can reach it.
 func GateOpen(gate DesignGate) bool {
+	if gate.Verdict == nil || gate.OnBasis() {
+		return approvedAtLatest(gate)
+	}
+	return gate.Verdict.Current && gate.Verdict.Version >= gate.LatestVersion
+}
+
+// approvedAtLatest is the version rule: the gate holds an approval of its latest version.
+func approvedAtLatest(gate DesignGate) bool {
 	return gate.ApprovedVersion != nil && *gate.ApprovedVersion == gate.LatestVersion
+}
+
+// DigestOwed is whether the gate's latest version owes Dispatch's digest: in hash mode, the
+// verdict is for a version below the latest, which is design_gates.digest_owed, the column the
+// database derives from the same two versions and no write sets. A row in version mode owes none.
+func DigestOwed(gate DesignGate) bool {
+	return gate.Verdict != nil && gate.Verdict.Version < gate.LatestVersion
+}
+
+// ToldStanding is whether the step reads open to the readers that tell the tree's standing,
+// rather than hold work on it: in hash mode the standing the daemon last told
+// (DesignGate.ToldOpen), which a version that owes its digest leaves as it was, so a fill window
+// tells nothing and shows no new word; in version mode, and on a row in hash mode that stores
+// none, GateOpen.
+func ToldStanding(gate DesignGate) bool {
+	if gate.Verdict != nil && gate.ToldOpen != nil {
+		return *gate.ToldOpen
+	}
+	return GateOpen(gate)
+}
+
+// ToldOpenAfter is the standing told (DesignGate.ToldOpen) that gate records after a move of it,
+// where told is the standing told before the move (ToldStanding of the row the move began from).
+// It is the one write rule of the told standing, which classify.ApplyGateFact applies after each
+// fact, and the workflow after each move it makes beside that function (a registration's basis
+// opened or pended, a basis closed, a pending wait opened or ended: gateRegistered and
+// putGateTold):
+//
+//   - In version mode it is nil, and the told standing is GateOpen.
+//   - Where no digest is owed it is GateOpen.
+//   - A step that stands open on a basis at its latest version (OnBasis) reads no verdict, so the
+//     digest the root's own document owes holds nothing of it: it is GateOpen, open, also while a
+//     digest is owed. So a basis that opens a step during a fill window is told at once, as the
+//     work it releases starts at once (dispatch://INFRA-6065, R3).
+//   - Otherwise a version owes its digest, which leaves the standing told as it was: told.
+//
+// A told standing that a basis gave is no person's, and stays on the row after that basis ends or
+// turns pending while a digest is owed, as the tree was told it: no rule reads it as a person's
+// approval holding the step, since OpenOnBasis and PendOnBasis read the person's own approval
+// (heldByPerson) rather than the standing told.
+func ToldOpenAfter(told bool, gate DesignGate) *bool {
+	switch {
+	case gate.Verdict == nil:
+		return nil
+	case !DigestOwed(gate), gate.OnBasis() && GateOpen(gate):
+		told = GateOpen(gate)
+	}
+	return &told
 }
 
 // TreeSteps is the steps one tree is gated on: the steps the deployment gates, in the order it
@@ -1031,8 +1117,22 @@ func (g TreeGate) Required() []DesignStep {
 // row at all is held too. It is the one rule for the question, which classify.DesignGatesOpen
 // reads it through.
 func (g TreeGate) Open() bool {
+	return g.openBy(GateOpen)
+}
+
+// ToldOpen is Open over the standing each row last told (ToldStanding) rather than over
+// GateOpen: every step the tree's work waits on has a row, and each reads open as told. The
+// readers that tell or say the tree's standing read it: the first opening's baseline (workflow's
+// putGateTold) and the architect's start (workflow's ArchitectStartTask).
+func (g TreeGate) ToldOpen() bool {
+	return g.openBy(ToldStanding)
+}
+
+// openBy is whether every required step has a row and open reads each of those rows open, the
+// rule of Open and ToldOpen.
+func (g TreeGate) openBy(open func(DesignGate) bool) bool {
 	for _, step := range g.Required() {
-		if row, registered := g.Rows[step]; !registered || !GateOpen(row) {
+		if row, registered := g.Rows[step]; !registered || !open(row) {
 			return false
 		}
 	}
@@ -1101,7 +1201,8 @@ func later(a, b time.Time) time.Time {
 // design gate has never opened is its architect at work, so it waits on nothing and keeps its
 // row.
 //
-// Planning, implementing, testing, reviewing and retro each have a phase worker with work.
+// Planning, implementing, testing, reviewing, step and retro each have a worker with work: step's
+// is the role of the deployment the plan names for the step the issue's task stands at.
 // Merging has one too, and keeps it: its merger's own merge is what ends the phase, so there is
 // no armed READY waiting on a person here any more. Admitted is work only for
 // a root whose design gate has never opened at every step the deployment gates, where its
@@ -1110,7 +1211,7 @@ func later(a, b time.Time) time.Time {
 // accepting, held, awaiting_person, awaiting_children, done.
 func AtWork(issue Issue, gate TreeGate) bool {
 	switch issue.Phase {
-	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Retro:
+	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Retro:
 		return true
 	case phase.Merging:
 		// The merger works this phase, so an issue in it is at work. Its own merge is what ends
@@ -1125,13 +1226,13 @@ func AtWork(issue Issue, gate TreeGate) bool {
 
 // PhaseKeepsSlot is the one list of the phases that hold one of the cap's slots: admitted, where
 // a root's architect writes its design and a started child waits to be entered again;
-// awaiting_person; the four phases a step's worker runs besides the owner's acceptance —
-// planning, implementing, testing and reviewing; and held, which is reached here only where the
-// record names no earlier phase for the hold (StandsAt). Every other phase holds none: accepting,
-// retro and merging (in the default steps, the phases after the review); done, which has
-// finished; and awaiting_children, a parent waiting on its open children, which work under slots
-// of their own (dispatch://INFRA-3320 R11). A step after accepting whose phase keeps a slot waits
-// for one again (workflow.StartOrOwe).
+// awaiting_person; the phases a step's worker runs besides the owner's acceptance — planning,
+// implementing, testing, reviewing, and step, where a role of the deployment works; and held,
+// which is reached here only where the record names no earlier phase for the hold (StandsAt).
+// Every other phase holds none: accepting, retro and merging (in the default steps, the phases
+// after the review); done, which has finished; and awaiting_children, a parent waiting on its
+// open children, which work under slots of their own (dispatch://INFRA-3320 R11). A step after
+// accepting whose phase keeps a slot waits for one again (workflow.StartOrOwe).
 //
 // It is written as one list so that a later change adds or removes one entry and every reader of
 // the rule moves with it. Two read it, and a phase in one and not the other would be a deadlock:
@@ -1142,7 +1243,7 @@ func AtWork(issue Issue, gate TreeGate) bool {
 func PhaseKeepsSlot(at phase.Phase) bool {
 	switch at {
 	case phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing, phase.Testing,
-		phase.Reviewing, phase.Held:
+		phase.Reviewing, phase.Step, phase.Held:
 		return true
 	default:
 		return false
@@ -1152,11 +1253,11 @@ func PhaseKeepsSlot(at phase.Phase) bool {
 // KeepsSlot is the phase half of the admission rule: an issue holds one of the cap's slots from
 // the moment the daemon starts it until it stands in accepting, retro, merging or
 // awaiting_children, which hold none, or until it is done or Dispatch takes it out of the
-// workflow (InWorkflow). Every other phase keeps the row — admitted, awaiting_person, the four
-// worker phases and a hold the record names no phase for (PhaseKeepsSlot) — so an issue waiting
+// workflow (InWorkflow). Every other phase keeps the row — admitted, awaiting_person, the five
+// worker phases (step among them) and a hold the record names no phase for (PhaseKeepsSlot) — so an issue waiting
 // for a person or for its review keeps its place against the cap and wins none back from the line
 // when the wait ends. A parent in awaiting_children gives its row back while its open children
-// work under slots of their own, and a start of planning through reviewing that its return makes
+// work under slots of their own, and a start of planning through reviewing, or of step, that its return makes
 // waits in the line for one again (workflow's ReturnFromChildren). Any other wait on another
 // issue is not read here: an issue the daemon has started that waits on one gives its row back
 // and stands in the line for one again, by the rule beside this (blockers.waitsOf, admit's
