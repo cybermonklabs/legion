@@ -823,6 +823,49 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 	})
 }
 
+func TestRequestObserverReportsRedirectsAndUnansweredAttempts(t *testing.T) {
+	const rules = "/repos/acme/web/rules/branches/feature%2Ftopic?per_page=100&page=2"
+	const pull = "/repos/acme/web/pulls/17"
+	refused := "http://" + testport.Refused(t) + pull
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/api/v3/repos/acme/web/rules/branches/feature%2Ftopic":
+			w.Header().Set("Location", "/api/v3"+pull)
+			w.WriteHeader(http.StatusMovedPermanently)
+		case "/api/v3" + pull:
+			fmt.Fprint(w, `{"oversize":true}`)
+		case "/api/v3/repos/acme/web/pulls/18":
+			w.Header().Set("Location", refused)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	}})
+	_, pemText := testKeyPEM(t)
+	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base+"/api/v3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []RequestAnswer
+	ctx := WithRequestObserver(t.Context(), func(answer RequestAnswer) { got = append(got, answer) })
+	if _, _, _, err := client.ReadWithin(ctx, "unregistered-token", rules, 4); err == nil {
+		t.Fatal("body past the limit was accepted")
+	}
+	if _, _, _, err := client.Read(ctx, "unregistered-token", "/repos/acme/web/pulls/18"); err == nil {
+		t.Fatal("redirect to a refused port succeeded")
+	}
+	const pullTemplate = "/repos/{owner}/{repo}/pulls/{number}"
+	want := []RequestAnswer{
+		{Method: "GET", PathTemplate: "/repos/{owner}/{repo}/rules/branches/{branch}", Answer: 301},
+		{Method: "GET", PathTemplate: pullTemplate, Answer: 200},
+		{Method: "GET", PathTemplate: pullTemplate, Answer: 307},
+		{Method: "GET", PathTemplate: pullTemplate, Answer: 0},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("observed %+v, want %+v", got, want)
+	}
+}
+
 // hangingGitHub is a client, built with options, of a GitHub that answers no request until the
 // request's own context ends, signalling arrived, when it is not nil, as each request reaches it.
 func hangingGitHub(t *testing.T, arrived chan<- struct{}, options ...Option) *Client {

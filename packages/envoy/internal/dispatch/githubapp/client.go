@@ -7,6 +7,7 @@ package githubapp
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rsa"
 	"encoding/base64"
@@ -569,14 +570,19 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	for _, option := range options {
 		option(c)
 	}
-	// The counter wraps the transport of a copy of the HTTP client the options left, so it counts
-	// whichever of WithRateCounter and WithHTTPClient came first, and a client a caller passed is
-	// never written.
+	// Both observers wrap the transport of a copy, so neither changes a client a caller passed.
+	// The request observer sees each redirect and the HTTP status before send reads the body.
+	observed := *c.http
+	transport := cmp.Or(observed.Transport, http.DefaultTransport)
 	if c.rate != nil {
-		counted := *c.http
-		counted.Transport = c.rate.Transport(counted.Transport)
-		c.http = &counted
+		transport = c.rate.Transport(transport)
 	}
+	var prefix string
+	if endpoint, err := url.Parse(c.base); err == nil {
+		prefix = endpoint.EscapedPath()
+	}
+	observed.Transport = requestObserverTransport{client: c, base: transport, prefix: prefix}
+	c.http = &observed
 	nowFunc := func() time.Time { return c.now() }
 	c.repositories = newTTLCache[string, int64](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.installations = newTTLCache[string, []Installation](installationsCacheTTL, nowFunc, c.sharedFetchContext)
@@ -1269,12 +1275,17 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 // this client minted the token, until the next mint after its expiry forgets it, and empty
 // otherwise, since nothing then says whose it is.
 func (c *Client) TokenScope(token string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if minted, ok := c.installationOf[token]; ok {
+	if minted, ok := c.mintedToken(token); ok {
 		return InstallationScope(minted.installation)
 	}
 	return ""
+}
+
+func (c *Client) mintedToken(token string) (mintedToken, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	minted, ok := c.installationOf[token]
+	return minted, ok
 }
 
 // RateBucket validates a reading against this process's established counter window.
@@ -1389,6 +1400,92 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 	}
 	c.keepAnsweredLimit(ctx, scope, http.MethodGet, target, status, header, body)
 	return body, status, header, nil
+}
+
+// RequestAnswer is one GitHub HTTP attempt. Answer is the HTTP status, or zero if the transport
+// returned no response. Installation is the installation ID, or zero if unknown.
+type RequestAnswer struct {
+	Method, PathTemplate string
+	Installation         int64
+	Answer               int
+}
+
+type requestObserverKey struct{}
+
+// WithRequestObserver reports each HTTP attempt made on ctx, including retries, redirects,
+// App installation lookups and token mints. No callback runs for a request held before sending.
+// The callback can run on a shared cache fetch's goroutine.
+func WithRequestObserver(ctx context.Context, observe func(RequestAnswer)) context.Context {
+	return context.WithValue(ctx, requestObserverKey{}, observe)
+}
+
+type requestObserverTransport struct {
+	client *Client
+	base   http.RoundTripper
+	prefix string
+}
+
+func (t requestObserverTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	observe, _ := req.Context().Value(requestObserverKey{}).(func(RequestAnswer))
+	if observe == nil {
+		return t.base.RoundTrip(req)
+	}
+	route := strings.TrimPrefix(req.URL.EscapedPath(), t.prefix)
+	template, installation := requestEndpoint(route)
+	if installation == 0 {
+		// Resolve before sending: a later mint can prune the token while this request runs.
+		token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+		minted, _ := t.client.mintedToken(token)
+		installation = minted.installation
+	}
+	response, err := t.base.RoundTrip(req)
+	answer := 0
+	if response != nil {
+		answer = response.StatusCode
+	}
+	observe(RequestAnswer{Method: req.Method, PathTemplate: template, Installation: installation, Answer: answer})
+	return response, err
+}
+
+// requestEndpoint recognizes merge-window routes by their fixed segments. No object names or
+// query strings enter the template. A new or redirected route still counts, without logging
+// arbitrary path text. For an App-authenticated route by installation ID, the path supplies it.
+func requestEndpoint(route string) (template string, installation int64) {
+	switch route {
+	case "/graphql", "/app/installations", "/installation/repositories":
+		return route, 0
+	}
+	if rest, ok := strings.CutPrefix(route, "/app/installations/"); ok {
+		id, suffix, _ := strings.Cut(rest, "/")
+		if n, err := strconv.ParseInt(id, 10, 64); err == nil && n > 0 {
+			switch suffix {
+			case "access_tokens":
+				return "/app/installations/{installation}/access_tokens", n
+			case "":
+				return "/app/installations/{installation}", n
+			}
+		}
+	}
+	if rest, ok := strings.CutPrefix(route, "/repos/"); ok {
+		const repo = "/repos/{owner}/{repo}"
+		_, rest, _ = strings.Cut(rest, "/")
+		_, rest, _ = strings.Cut(rest, "/")
+		switch {
+		case rest == "installation":
+			return repo + "/installation", 0
+		case strings.HasPrefix(rest, "rules/branches/"):
+			return repo + "/rules/branches/{branch}", 0
+		case strings.HasPrefix(rest, "pulls/"):
+			_, suffix, _ := strings.Cut(strings.TrimPrefix(rest, "pulls/"), "/")
+			switch suffix {
+			case "commits":
+				return repo + "/pulls/{number}/commits", 0
+			case "":
+				return repo + "/pulls/{number}", 0
+			}
+		}
+	}
+	return "/{other}", 0
 }
 
 // send is the one function that sends anything to GitHub, so it is where the shared limit on

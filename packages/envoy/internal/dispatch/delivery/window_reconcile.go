@@ -174,6 +174,55 @@ type windowPassCost struct {
 	// They count attribution lookups that returned without error, not all HTTP requests or retries.
 	headsWritten, headsRepaired, headsRead int
 	github, wait                           time.Duration
+	requestMu                              sync.Mutex // a shared installation lookup can report on its own goroutine
+	requests                               map[windowRequestKey]int
+}
+
+type windowRequestKey struct {
+	repository string
+	githubapp.RequestAnswer
+}
+
+type windowRequestCount struct {
+	Endpoint     string `json:"endpoint"`
+	Repository   string `json:"repository"`
+	Installation string `json:"installation"`
+	Answer       int    `json:"answer"`
+	Count        int    `json:"count"`
+}
+
+// observeRequests tags the whole repository read, including the Attributor's reads and its
+// token requests. Use the setting's spelling even after GitHub answers a different one.
+func (cost *windowPassCost) observeRequests(ctx context.Context, repo windowRepo) context.Context {
+	return githubapp.WithRequestObserver(ctx, func(answer githubapp.RequestAnswer) {
+		cost.requestMu.Lock()
+		defer cost.requestMu.Unlock()
+		if cost.requests == nil {
+			cost.requests = make(map[windowRequestKey]int)
+		}
+		cost.requests[windowRequestKey{repository: repo.full, RequestAnswer: answer}]++
+	})
+}
+
+func (cost *windowPassCost) requestCounts() []windowRequestCount {
+	cost.requestMu.Lock()
+	counts := make([]windowRequestCount, 0, len(cost.requests))
+	for key, count := range cost.requests {
+		var installation string
+		if key.Installation != 0 {
+			installation = strconv.FormatInt(key.Installation, 10)
+		}
+		counts = append(counts, windowRequestCount{
+			Endpoint: key.Method + " " + key.PathTemplate, Repository: key.repository,
+			Installation: installation, Answer: key.Answer, Count: count,
+		})
+	}
+	cost.requestMu.Unlock()
+	slices.SortFunc(counts, func(a, b windowRequestCount) int {
+		return cmp.Or(cmp.Compare(a.Endpoint, b.Endpoint), cmp.Compare(a.Repository, b.Repository),
+			cmp.Compare(a.Installation, b.Installation), cmp.Compare(a.Answer, b.Answer))
+	})
+	return counts
 }
 
 const (
@@ -350,8 +399,9 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			}
 			continue
 		}
+		readCtx := cost.observeRequests(ctx, repo)
 		if len(approvals) > 0 {
-			if err := r.readDirect(ctx, repo, approvals, &cost); err != nil {
+			if err := r.readDirect(readCtx, repo, approvals, &cost); err != nil {
 				errs = append(errs, fmt.Errorf("merge window approvals %s: %w", full, err))
 				if ends(err) {
 					stopped = r.repos[i+1:]
@@ -360,7 +410,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			}
 		}
 		if queueDue {
-			if _, err := r.readQueue(ctx, repo, &cost); err != nil {
+			if _, err := r.readQueue(readCtx, repo, &cost); err != nil {
 				errs = append(errs, fmt.Errorf("merge window queue %s: %w", full, err))
 				if ends(err) {
 					stopped = r.repos[i+1:]
@@ -368,7 +418,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 				}
 			}
 		}
-		if err := r.readLinkedHeads(ctx, repo, &cost, false); err != nil {
+		if err := r.readLinkedHeads(readCtx, repo, &cost, false); err != nil {
 			errs = append(errs, fmt.Errorf("merge window linked pull requests %s: %w", full, err))
 			if ends(err) {
 				stopped = r.repos[i+1:]
@@ -381,11 +431,11 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("merge window approvals left unread: %w", err))
 		}
 	}
-	if cost.queries > 0 || cost.headsRead > 0 {
+	if requests := cost.requestCounts(); len(requests) > 0 || cost.queries > 0 || cost.headsRead > 0 {
 		r.logger.Info("dispatch: merge window refresh", "failed", len(errs), "queries", cost.queries, "points", cost.points,
 			"github_time", cost.github, "wait", cost.wait, "checks_unread", cost.checksUnread,
 			"queue_entries_unread", cost.queueEntriesUnread, "heads_written", cost.headsWritten,
-			"heads_repaired", cost.headsRepaired, "heads_read", cost.headsRead)
+			"heads_repaired", cost.headsRepaired, "heads_read", cost.headsRead, "requests", requests)
 	}
 	return errors.Join(errs...)
 }
@@ -434,7 +484,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 		"queries", cost.queries, "points", cost.points, "github_time", cost.github, "wait", cost.wait,
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
 		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.headsRead,
-		"wall", r.now().Sub(start))
+		"wall", r.now().Sub(start), "requests", cost.requestCounts())
 	return errors.Join(errs...)
 }
 
@@ -445,6 +495,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if err != nil {
 		return err
 	}
+	ctx = cost.observeRequests(ctx, repo)
 	var prior string
 	if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = $1`, full).Scan(&prior); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err

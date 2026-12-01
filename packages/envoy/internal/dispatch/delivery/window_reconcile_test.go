@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -60,6 +64,9 @@ func (c *windowTestCI) set(state cistore.State, present bool, err error) {
 // further page of a pull request's reviews answers nextReviews by number, as the last page.
 type windowTestGitHub struct {
 	mu            sync.Mutex
+	requests      atomic.Int64
+	rulesETag     string
+	restRetry     bool // answer 502 once per pull request, then serve its payload
 	pulls         []map[string]any
 	direct        map[int]map[string]any
 	rest          map[int]map[string]any
@@ -221,7 +228,17 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		}
 		mustEncode(t, w, response)
 	})
-	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) {
+	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
+		state.mu.Lock()
+		etag := state.rulesETag
+		state.mu.Unlock()
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+			if req.Header.Get("If-None-Match") == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
 		mustEncode(t, w, []any{
 			map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}},
 			map[string]any{"type": "code_scanning", "parameters": map[string]any{"code_scanning_tools": []any{map[string]any{"tool": "CodeQL"}}}},
@@ -231,7 +248,12 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		state.restPulls++
-		state.restRead[fmt.Sprintf("%s/%s#%s", req.PathValue("owner"), req.PathValue("repo"), req.PathValue("number"))]++
+		key := fmt.Sprintf("%s/%s#%s", req.PathValue("owner"), req.PathValue("repo"), req.PathValue("number"))
+		state.restRead[key]++
+		if state.restRetry && state.restRead[key] == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		if state.beforeREST != nil {
 			state.beforeREST()
 		}
@@ -264,7 +286,11 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})
-	r := NewWindowReconcile(pool, fake.newTestClient(githubapp.WithLimits(ratelimit.New(pool))), ci, repos, nil)
+	client := newAppClient(t, githubtest.Spec{
+		Handle: fake.mux.ServeHTTP,
+		Record: func(*http.Request) { state.requests.Add(1) },
+	}, githubapp.WithLimits(ratelimit.New(pool)))
+	r := NewWindowReconcile(pool, client, ci, repos, nil)
 	r.wait = func(context.Context, time.Duration) error { return nil }
 	return r, state
 }
@@ -661,6 +687,68 @@ func TestAPullRequestNoEventReachedGetsItsHeadRow(t *testing.T) {
 	defer fake.mu.Unlock()
 	if fake.restPulls != reads {
 		t.Fatalf("a second pass read #11 over REST again (%d reads, want %d): its head row is written", fake.restPulls, reads)
+	}
+}
+
+func TestWindowPassCountsEachAnswer(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/WIDGETS"
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, repo)
+	fake.spelling = "acme/widgets"
+	fake.rulesETag = `"rules-v1"`
+	fake.restRetry = true
+	fake.pulls = append(fake.pulls, windowTestPull(11, "main"))
+	fake.rest[11] = map[string]any{
+		"number": 11, "title": "an approved change", "html_url": "https://github.com/acme/widgets/pull/11",
+		"state": "open", "updated_at": "2026-03-01T00:00:00Z",
+		"head": map[string]any{"ref": "branch-11", "sha": "head-11", "repo": map[string]any{"full_name": "acme/widgets"}},
+		"base": map[string]any{"ref": "main"},
+	}
+	var logs logtest.Buffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	const message = "dispatch: merge window reconcile pass"
+	const rules = "GET /repos/{owner}/{repo}/rules/branches/{branch}"
+	const pull = "GET /repos/{owner}/{repo}/pulls/{number}"
+	want := [][]windowRequestCount{
+		{
+			{"GET /repos/{owner}/{repo}/installation", repo, "", 200, 2},
+			{pull, repo, "1", 200, 1},
+			{pull, repo, "1", 502, 1},
+			{pull + "/commits", repo, "1", 200, 1},
+			{rules, repo, "1", 200, 1},
+			{"POST /app/installations/{installation}/access_tokens", repo, "1", 201, 1},
+			{"POST /graphql", repo, "1", 200, 2},
+		},
+		{
+			{rules, repo, "1", 304, 1},
+			{"POST /graphql", repo, "1", 200, 2},
+		},
+	}
+	for i, want := range want {
+		before := fake.requests.Load()
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatalf("pass %d: %v", i+1, err)
+		}
+		lines := strings.Split(strings.TrimSpace(logs.Lines(message)), "\n")
+		if len(lines) != i+1 {
+			t.Fatalf("pass %d: got %d log entries, want %d: %s", i+1, len(lines), i+1, lines)
+		}
+		var logged struct {
+			Requests []windowRequestCount `json:"requests"`
+		}
+		if err := json.Unmarshal([]byte(lines[i]), &logged); err != nil {
+			t.Fatal(err)
+		}
+		var total int64
+		for _, entry := range logged.Requests {
+			total += int64(entry.Count)
+		}
+		if received := fake.requests.Load() - before; total != received {
+			t.Errorf("pass %d logged %d requests, but GitHub received %d", i+1, total, received)
+		}
+		if !slices.Equal(logged.Requests, want) {
+			t.Errorf("pass %d requests:\n got %+v\nwant %+v", i+1, logged.Requests, want)
+		}
 	}
 }
 
