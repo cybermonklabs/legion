@@ -1,7 +1,8 @@
 # A CI job's result, and its read
 
 These two calls are part of the `dispatch` command, which the package's
-[README](../README.md) ("The `dispatch` command") describes.
+[README](../README.md) ("The `dispatch` command") describes. The jobs of `ci-results.yaml` make
+neither call: each uploads its report, and Dispatch reads the run ("A run Dispatch reads", below).
 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
@@ -107,6 +108,26 @@ own or names a workflow command. A refusal that starts with `::` has that first 
 `dispatch results --project <KEY> --commit <sha> [--check <id>]` is a session's read of those
 results, one line each, newest first, or the stored results as JSON with `--json`.
 
+## A run Dispatch reads
+
+`ci-results.yaml` reports its jobs' results with no results token and no `dispatch result`. Each
+of its jobs uploads its own test report as the artifact `spec-report--<job id>`, a zip of the one
+file `report.jsonl`, the job's `go test -json` output, kept 7 days, and Dispatch reads the run
+itself, with its own GitHub App, once the run completes. It reads a push run of
+`ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, and a scheduled run of
+`ci-results.yaml` at `main`, of a project's default repository. It hears of a run from GitHub's
+`workflow_run` event, and its CI reconcile pass reads each such run of the last 7 days that no
+event brought. It reads the spec files at the run's commit, takes the checks whose `test.job` is
+a job of the run, and gives each check the outcome of its test in that job's report, as
+`cmd/ci-report` plans a job's `dispatch result` calls from its report (`PlanReports` in
+`packages/envoy/internal/dispatch/specreport`): a check whose test the report does not hold, holds
+as skipped, or holds twice gets no result. It writes every result of an attempt at once, or
+records why it refused the run and writes none, and a second read of that attempt writes nothing.
+`dispatch results --project` reads these results as it reads a job's own, and each names
+Dispatch's read as its recorder (below). `packages/envoy/cmd/dispatch/README.md` ("CI reconcile",
+and the route `/api/v1/projects/{key}/results`) gives each condition of the read and the code it
+refuses a run with.
+
 ## The Go producer and the broker's grant
 
 A CI job writes a check from the spec files at its commit with:
@@ -155,7 +176,7 @@ A failure to prove the job, trade its token or obtain the required scope runs no
 
 `stored.attestation` is a bare, unsigned in-toto Statement v1 (`https://in-toto.io/Statement/v1`) with predicate type `https://github.com/cybermonklabs/legion/attestations/spec-check-result/v1` (`specresults.go` in `packages/envoy/internal/dispatch/specresults`). The statement is the immutable result row in a standard envelope, not a claim of cryptographic signing. A later DSSE envelope would have to sign exactly this stored statement.
 
-Dispatch derives the subject SHA, project, workflow, job, check run and run attempt from what GitHub and the broker authenticated. A request cannot substitute another commit or job. The recorder is the authenticated workflow run and session, **not** the person named in the broker's configuration; that person did not run the job and is not attributed as its recorder. Each accepted invocation appends a result. Retries of the same keyed write do not append it twice.
+Dispatch derives the subject SHA, project, workflow, job, check run and run attempt from what GitHub and the broker authenticated. A request cannot substitute another commit or job. The recorder is the authenticated workflow run and session, **not** the person named in the broker's configuration; that person did not run the job and is not attributed as its recorder. A result Dispatch wrote from its own read of a run (above) names that read as its recorder instead: the session `dispatch:ci-results-read`, the principal of the run's workflow, and `recorder.read`, the run's `repository`, its `run_id` and the `attempt` read, which no result of the command carries. Each accepted invocation appends a result. Retries of the same keyed write do not append it twice.
 
 A results-only credential reaches no other Dispatch route. A normal session can read the stored results, but cannot write one.
 
