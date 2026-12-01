@@ -34,6 +34,8 @@
 # daemon-go-race jobs 139278625746, 139299288812, 139321421627, 139337574008); a package with none
 # ran under a second or has no test. internal/ghroute had run in no merge group when it was listed,
 # so its time is one pull-request run's, 45683245721 (daemon-go job 139449902589).
+# internal/testenvoy had run in no CI run when it was listed, so its time is one run in an issue
+# pod (2026-12-01), most of it the package's one build of envoy's cmd/listener.
 # Rebalance from the times the legs' own runs print, `ok <package> <seconds>s`.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 packages/daemon:
@@ -154,6 +156,7 @@ packages/daemon:
       - internal/runtime/tmux                   # 38 s
       - internal/classify                       # 38 s
       - internal/testnats                       # 28 s
+      - internal/testenvoy                      # 21 s
       - internal/supervise                      # 13 s
       - internal/shim                           # 12 s
       - internal/memoryguard                    # 12 s
