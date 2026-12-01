@@ -6,12 +6,13 @@
 
 --- a/packages/envoy/internal/cipher/proxy/way/sign.go
 +++ b/packages/envoy/internal/cipher/proxy/way/sign.go
-@@ -117,7 +117,7 @@
+@@ -117,7 +117,8 @@
  // against is given back when the round trip has ended (Out.Release) and not when the signature
  // was made. The leftover scan reads the headers the command sent, less the three the signer wrote.
  func (s *sign) Inject(ctx context.Context, c *Call) (Out, *Refusal) {
 -	c.Request.Header.Del(proxyrules.CipherRepositoryHeader)
 +	// MUTANT: the call is signed again with Cipher-Repository still on it.
++	_ = proxyrules.CipherRepositoryHeader
  	signed, signedQuery, release, why := s.signAWS(ctx, c.Request, c.Authority, c.Placeholders, c.Secret.Slots, c.Now())
  	if why != "" {
  		// A refusal gave back whatever of the hashing budget it took, so there is no release.
