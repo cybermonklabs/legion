@@ -19,7 +19,8 @@
           "karpenter.sh/do-not-disrupt": "true",
           "legion.dev/daemon-api-version": "1000",
           "legion.dev/leak-checker-manifest-sha256": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
-          "legion.dev/pod-shape": "{\"image\":\"ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef\",\"resources\":{\"limits\":{\"cpu\":\"2\",\"ephemeral-storage\":\"80Gi\",\"memory\":\"8Gi\"},\"requests\":{\"cpu\":\"2\",\"ephemeral-storage\":\"6Gi\",\"memory\":\"8Gi\"}},\"disk\":\"20Gi\"}"
+          "legion.dev/pod-shape": "{\"image\":\"ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef\",\"resources\":{\"limits\":{\"cpu\":\"2\",\"ephemeral-storage\":\"80Gi\",\"memory\":\"8Gi\"},\"requests\":{\"cpu\":\"2\",\"ephemeral-storage\":\"6Gi\",\"memory\":\"8Gi\"}},\"disk\":\"20Gi\"}",
+          "legion.dev/settings-overlays": "{\"roles\":{\"architect\":{\"operator\":[],\"own\":[]},\"implementer\":{\"operator\":[],\"own\":[]},\"merger\":{\"operator\":[],\"own\":[]},\"planner\":{\"operator\":[],\"own\":[]},\"reviewer\":{\"operator\":[],\"own\":[]},\"tester\":{\"operator\":[],\"own\":[]}},\"arms\":[]}"
         },
         "labels": {
           "legion.dev/issue": "LEGION-208",

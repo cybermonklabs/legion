@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -313,8 +314,18 @@ var topLevelKeys = func() []keyDescriptor {
 			},
 		},
 		{
+			Name: rolesKey, Default: "the deployment defines no role of its own", RequiredBy: "no",
+			Description: "The roles the deployment defines of its own, which the loader and `legion config check` judge and the state's settings show, and which `worker_backends` and `worker_stall_backstop_hours` take; nothing runs such a role yet. Each key is a role's name, " + roleGrammarWords + ", and none of Legion's own names (" + codeWords(legionNames) + "), each value the role's `type` and `prompt_file`, and its optional `model` and `github_app`.",
+			Read:        reads(readRoles, func(f *fileConfig, v []Role) { f.Roles = v }),
+		},
+		{
+			Name: roleTypesKey, Default: "a role's type is one of Legion's five: " + codeWords(builtinTypes), RequiredBy: "no",
+			Description: "The types of a step the deployment adds to Legion's five, which a role of `roles` may then have: each " + roleGrammarWords + ", none of the five and named once.",
+			Read:        reads(readRoleTypes, func(f *fileConfig, v []plan.Type) { f.RoleTypes = v }),
+		},
+		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The issue roles that run on Claude Code instead of Oh My Pi: each key a phase worker's role (`planner`, `implementer`, `tester`, `reviewer`, `merger`), each value `omp` or `claude`; the architect and the controller always run on Oh My Pi.",
+			Description: "The issue roles that run on Claude Code instead of Oh My Pi: each key a phase worker's role (`planner`, `implementer`, `tester`, `reviewer`, `merger`) or a role of `roles`, each value `omp` or `claude`; the architect and the controller always run on Oh My Pi.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
@@ -507,6 +518,17 @@ func podDefault(side, issue, controller string) string {
 	return "the daemon's own " + side + " for that pod: `" + issue + "` for an issue pod, `" + controller + "` for the controller's"
 }
 
+// codeWords is words as a description lists them: each in backticks, comma-separated, in order.
+// The descriptions of `roles` and `role_types` list from the lists the readers read (legionNames,
+// builtinTypes), so the table holds no copy of them.
+func codeWords[W ~string](words []W) string {
+	quoted := make([]string, len(words))
+	for i, word := range words {
+		quoted[i] = "`" + string(word) + "`"
+	}
+	return strings.Join(quoted, ", ")
+}
+
 // nestedKeys is every mapping whose nested keys carry a description, by the path an operator
 // writes them under. describedMembers looks a group up by that path, so a reader that passes a
 // path this list does not hold is a bug TestNoKeyBypassesTheKeyTable catches, never a value.
@@ -542,6 +564,16 @@ var nestedKeys = []memberGroup{
 			Description: "The words themselves, written in the file."},
 		{Name: "prompt_file", Default: "the words come from `prompt`", RequiredBy: "when the hook names no `prompt`: a hook carries the words it puts in front of its roles",
 			Description: "A file the words are read from at boot, resolved against the directory of the file that set it, as `instructions` is; a missing, unreadable or empty one refuses the boot."},
+	}},
+	{Path: rolesKey + ".<NAME>", Members: []member{
+		{Name: "type", Default: "none: a role that names no type is refused", RequiredBy: "yes",
+			Description: "The role's type: one of Legion's five (" + codeWords(builtinTypes) + ") or a type `role_types` names."},
+		{Name: "prompt_file", Default: "none: a role that names no prompt file is refused", RequiredBy: "yes",
+			Description: "The file of the deployment's own words for the role, resolved against the directory of the file that set it, as a hook's `prompt_file` is; boot, `legion config check` and `legion probe-boot` read it as they read a hook's, and refuse one that is missing, unreadable or empty."},
+		{Name: "model", Default: "the role names no model", RequiredBy: "no",
+			Description: "The name of the role's model, a non-empty string that does not begin with `-` and holds no white space, no control character and no format character, since it is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written; `legion config check` and the state's settings show it as written where it holds no token's run, and the key `roles.<NAME>.model` in its place otherwise."},
+		{Name: "github_app", Default: "`review`", RequiredBy: "no",
+			Description: "The GitHub App the role names, `implement` or `review`; a role of the type `review` may name `review` alone."},
 	}},
 	{Path: "capabilities", Members: []member{
 		{Name: "decided", Default: "every capability the deployment leaves open is reported open", RequiredBy: "no",
