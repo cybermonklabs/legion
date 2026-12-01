@@ -911,30 +911,6 @@ func (r *personHandoverRig) processed(source, id string) bool {
 	return marked
 }
 
-// roleMessages is the body of every message the daemon has queued to a role of key, oldest
-// first, still in its outbox, as notices are.
-func (r *personHandoverRig) roleMessages(key string) []string {
-	r.t.Helper()
-	rows, err := r.pool.Query(r.t.Context(), `select payload->>'body' from outbox where kind = $1 and issue = $2 order by id`,
-		string(record.OutboxKindRoleMessage), key)
-	if err != nil {
-		r.t.Fatalf("read the role messages queued on %s: %v", key, err)
-	}
-	defer rows.Close()
-	var bodies []string
-	for rows.Next() {
-		var body string
-		if err := rows.Scan(&body); err != nil {
-			r.t.Fatalf("scan a role message queued on %s: %v", key, err)
-		}
-		bodies = append(bodies, body)
-	}
-	if err := rows.Err(); err != nil {
-		r.t.Fatalf("read the role messages queued on %s: %v", key, err)
-	}
-	return bodies
-}
-
 // record is the daemon's own record of key, which it must hold.
 func (r *personHandoverRig) record(key string) record.Issue {
 	r.t.Helper()

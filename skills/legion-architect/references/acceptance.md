@@ -20,7 +20,11 @@ Read, against the goal, every check and every requirement:
 
 3. where a reviewer step comes before your acceptance, the reviewer's approval of the head its Legion footer names, never its `commit_id` (`skill://legion-worker/references/merge-gate.md`), and each claim of its prose, against the code at that head;
 
-4. `gh pr view <n> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
+4. `gh pr view <n> -R <owner>/<repo> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
+
+- Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
+  A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
+  Read 4 does not hold for it after a change of base: a `CONFLICTING` head goes back, as your prompt says.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
@@ -34,12 +38,6 @@ Read, against the goal, every check and every requirement:
   a closed issue hides its open questions from the controller.
 
 - No `after_merge` result is asked here; the production check records it after the close.
-
-## A merge hold
-
-Before every `sign_off`, read the project's merge holds, `merge-holds-md`: a line that names the pull request's repository, or `all`, and whose end is not past holds the sign-off.
-While one holds, end the turn with a WAITING line that names it, and send the controller no message about a hold: it lifts a hold by deleting its line.
-Read "A merge hold" in acceptance-steps.md before every `sign_off`: it says how to read the document and a line, and what each wake does.
 
 ## The last round
 

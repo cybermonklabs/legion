@@ -193,6 +193,62 @@ func TestAnInsertATypedBlocksRuleCannotHoldIsRefused(t *testing.T) {
 	}
 }
 
+// readingFixture holds a decision and an ask, each closing with a reading, as a stored document
+// holds them (pmdoc.ParseRendering), and a paragraph at the document's own level.
+const readingFixture = "::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n\n" +
+	"::::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich day?\n\n- Friday\n- Monday\n\n:::reading{#r2}\nThe agent reads it as Monday.\n:::\n::::\n\n" +
+	"After.\n"
+
+// The readings a decision or an ask closes with are no part of its content rule
+// (pmdoc.TypedContent), so an insert anchored inside such a block is weighed by that rule over the
+// content before them. A paragraph beside the decision's own paragraph lands there, ahead of the
+// reading; one anchored after the reading would leave the reading before content, and is refused
+// naming the reading. A second option list after the ask's question is refused naming that list,
+// as it is in an ask that holds no reading.
+func TestAnInsertIntoABlockClosingWithAReadingIsWeighedOverItsContent(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.ParseRendering(readingFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := applyAlone(tree, model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, tree, "We ship on Friday."), Markdown: "And say so."})
+	if err != nil {
+		t.Fatalf("insert beside the decision's paragraph: %v", err)
+	}
+	if got := pmdoc.BlockNames(firstNodeOfType(written, "decision").Children); got != "two paragraphs and a reading" {
+		t.Fatalf("the decision holds %s, want two paragraphs and a reading", got)
+	}
+	for _, test := range []struct {
+		name, anchor, markdown, holder string
+		rule                           pmdoc.BlockContentRule
+		broken                         string
+	}{
+		{
+			name: "a paragraph after a decision's reading", anchor: "block:r1", markdown: "And say so.",
+			holder: "d1", rule: pmdoc.BlockContentBlocks, broken: "a reading",
+		},
+		{
+			name: "a second option list after the question of an ask closing with a reading", markdown: "- Sunday",
+			holder: "a1", rule: pmdoc.BlockContentParagraphsOptionalBulletList, broken: "a second bullet list",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			anchor := test.anchor
+			if anchor == "" {
+				anchor = "block:" + blockIDOfText(t, tree, "Which day?")
+			}
+			_, err := applyAlone(tree, model.EditOp{Op: "insert", After: anchor, Markdown: test.markdown})
+			var refusal *ErrInsertDoesNotFit
+			if !errors.As(err, &refusal) {
+				t.Fatalf("insert of %q after %q: error = %v, want ErrInsertDoesNotFit", test.markdown, anchor, err)
+			}
+			if refusal.HolderID != test.holder || refusal.Rule != test.rule || refusal.Broken != test.broken {
+				t.Fatalf("refusal = %+v, want it in %q under %s, broken by %s", refusal, test.holder, test.rule, test.broken)
+			}
+		})
+	}
+}
+
 // listIDOfText is the id of the innermost list holding text.
 func listIDOfText(t *testing.T, tree *pmdoc.Node, text string) string {
 	t.Helper()

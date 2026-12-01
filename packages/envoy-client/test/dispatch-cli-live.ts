@@ -12,8 +12,6 @@ import { type DispatchStack, useDispatchStackDirectory } from "./dispatch-stack"
 // typed-block-insert.live.test.ts, on where a document insert lands; each keeps the constants, the
 // writes and the sentences that are its own, and reads the harness they share from here.
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { PATH: SHELL_PATH, DISPATCH_CLI_ENTRY } = process.env;
 
 /**
