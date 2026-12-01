@@ -742,7 +742,7 @@ ENVOY_FORCED_ORDER_PKGS = {
     "2.10.29": ["./internal/testnats/hooktest/", "./consumernames/"],
 }
 DAEMON_FORCED_ORDER_STEP = "Forced-order tests of the daemon on the hooked nats-server the module links"
-DAEMON_FORCED_ORDER_PKGS = ["./internal/testnats/"]
+DAEMON_FORCED_ORDER_PKGS = ["./internal/testnats/", "./internal/intake/"]
 # The script's own test, envoy-go-race's step before the two above: packages/envoy/scripts/
 # forced-order.test.sh runs forced-order.sh in six cases, and the one run that gets as far as a
 # go test is over its fixture package, hooktest/skiponly, on the linked version; the other five

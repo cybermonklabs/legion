@@ -12,9 +12,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/natsversion"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -204,6 +207,20 @@ type ConsumerSpec struct {
 	// retried after NakDelay rather than applied without it. No preparer (a test) applies the fact
 	// as decoded, with no view, which queues nothing.
 	PrepareArtifact func(ctx context.Context, artifact DispatchArtifact) (DispatchArtifact, error)
+	// Names is how the three durables are named (config.Config.ConsumerNames, legion.yaml's
+	// `consumer_names`): "" and consumernames.ModeFixed are the fixed names
+	// legion-go-<project>-<kind> this package has always used, opened exactly as before
+	// (openConsumer) once the database's cutover marker is not "done" (refuseConvertedStore), and
+	// consumernames.ModeFresh a fresh physical name at each creation behind the selection record of
+	// intake_consumers (durable_names.go). Any other value is refused.
+	Names consumernames.Mode
+	// Connect opens a NATS connection named name, as the daemon's own connection is opened (its
+	// URLs, its user and its reconnect policy). On fresh names every call on a physical consumer
+	// name goes on a connection of that name's own, named GenerationConnection(physical), which the
+	// auth service may grant exactly that consumer (durable_names.go); fresh names refuse a spec
+	// with none. Connect may ignore ctx: the consumers stop waiting for a dial when their context
+	// ends and close the connection it makes late. Fixed names never call it.
+	Connect func(ctx context.Context, name string) (*nats.Conn, error)
 }
 
 // RetryLater is an error ConsumerSpec.ReviewPermission returns when its read must not be made again
@@ -239,11 +256,39 @@ type Consumers struct {
 	// not know which daemon owns a session, so each reads every report and acts only on a
 	// released claim of its own.
 	wake jetstream.Consumer
+	// names is how the three durables are reached, chosen once by ConsumerSpec.Names: fixedNaming
+	// on the fixed names, durableNames on fresh ones.
+	names consumerNaming
 
 	progress struct{ dispatch, github, wake *consumerProgress }
 
 	mu    sync.Mutex
 	repos []ghrepo.Repository
+}
+
+// consumerNaming is how Consumers reaches its three durables, each named by its fixed name, which
+// is its logical name on fresh names: fixedNaming (fixed_names.go) or durableNames
+// (durable_names.go).
+type consumerNaming interface {
+	// open settles config's durable, whose Durable is its fixed name, and returns the consumer to
+	// read, with this boot's configuration.
+	open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error)
+	// info is the info of the durable whose fixed name is name, read fresh, creating nothing.
+	info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
+	// watch runs beside Run until ctx ends; an error it returns ends Run.
+	watch(ctx context.Context) error
+	// close closes what the naming opened of its own.
+	close()
+}
+
+// Pool is what OpenConsumers opens on: the transactions facts are applied and positions kept in
+// (store.TxPool), and the one-statement reads the durables' naming makes outside any transaction,
+// of the selection records (pgstore.Querier, durable_names.go), of a checkpoint
+// (durableNames.missingRecord) and of the cutover marker (refuseConvertedStore). The daemon's
+// guarded pool (store.Pool) is both.
+type Pool interface {
+	store.TxPool
+	pgstore.Querier
 }
 
 // OpenConsumers creates or updates this project's Dispatch, GitHub and listener-wake durable
@@ -254,7 +299,13 @@ type Consumers struct {
 // while the listing is read. A consumer that exists keeps its position and the policy that created
 // it, and takes the rest of this boot's configuration. A consumer that applied messages before and
 // is now missing starts at the last one it applied (openConsumer). pool is required: it is where
-// facts are applied and positions kept.
+// facts are applied, positions kept and the durables' names read.
+//
+// On fresh names (ConsumerSpec.Names) each durable is the consumer its selection record selects,
+// opened the same way but never under its fixed name: one the record does not select yet is
+// created at a fresh name, at the next message for a new project, and one the record selects and
+// the stream no longer holds is created again at the start the record proves, never by time
+// (durable_names.go). Each boot writes each consumer's floor into its record.
 //
 // A NATS server that can skip a message on a consumer filtering on a wildcard and a literal at the
 // same token is refused before any consumer is opened, naming its version and the fixed releases
@@ -264,7 +315,7 @@ type Consumers struct {
 // The version is decided on one the connection reports: a connection reconnecting or draining when
 // the boot reaches this is looked at again, within ctx (the boot attempt's 30 s bootTimeout, the
 // bound the stream lookup after this has), and is never read as a server of no version.
-func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec) (*Consumers, error) {
+func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool Pool, spec ConsumerSpec) (*Consumers, error) {
 	if pool == nil {
 		return nil, errors.New("intake consumers need the Postgres pool facts are applied on")
 	}
@@ -275,12 +326,39 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, err
 	}
+	// The fixed names open nothing over a converted store, so their boot reads the cutover marker
+	// before anything else (refuseConvertedStore); the naming is chosen below, once the stream is
+	// open.
+	if spec.Names == consumernames.ModeFixed {
+		if err := refuseConvertedStore(ctx, pool, spec.Project); err != nil {
+			return nil, err
+		}
+	}
 	stream, err := js.Stream(ctx, notificationStream)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", notificationStream, err)
 	}
+	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, repos: slices.Clone(spec.Repositories)}
+	if spec.Names == consumernames.ModeFresh {
+		names, err := newDurableNames(js, pool, spec)
+		if err != nil {
+			return nil, err
+		}
+		if err := names.requireStreamID(ctx, dispatchConsumerName(spec.Project)); err != nil {
+			return nil, err
+		}
+		consumers.names = names
+	} else {
+		consumers.names = newFixedNaming(js, stream, pool, spec)
+	}
+	opened := false
+	defer func() {
+		if !opened {
+			consumers.Close()
+		}
+	}()
 
-	dispatch, err := openConsumer(ctx, js, stream, pool, spec.Logger, jetstream.ConsumerConfig{
+	consumers.dispatch, err = consumers.open(ctx, jetstream.ConsumerConfig{
 		Durable:        dispatchConsumerName(spec.Project),
 		FilterSubjects: []string{"notifications.dispatch.issue.>"},
 		AckPolicy:      jetstream.AckExplicitPolicy,
@@ -289,11 +367,11 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, fmt.Errorf("open the Dispatch durable consumer: %w", err)
 	}
-	github, err := openConsumer(ctx, js, stream, pool, spec.Logger, githubConsumerConfig(spec, spec.Repositories))
+	consumers.github, err = consumers.open(ctx, githubConsumerConfig(spec, spec.Repositories))
 	if err != nil {
 		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
 	}
-	wake, err := openConsumer(ctx, js, stream, pool, spec.Logger, jetstream.ConsumerConfig{
+	consumers.wake, err = consumers.open(ctx, jetstream.ConsumerConfig{
 		Durable:       wakeConsumerName(spec.Project),
 		FilterSubject: legionWakeSubject,
 		AckPolicy:     jetstream.AckExplicitPolicy,
@@ -302,13 +380,33 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, fmt.Errorf("open the listener wake durable consumer: %w", err)
 	}
-	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, dispatch: dispatch, github: github, wake: wake,
-		repos: slices.Clone(spec.Repositories)}
-	opened := spec.Now()
-	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
-	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
-	consumers.progress.wake = &consumerProgress{name: wakeConsumerName(spec.Project), opened: opened}
+	now := spec.Now()
+	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: now}
+	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: now}
+	consumers.progress.wake = &consumerProgress{name: wakeConsumerName(spec.Project), opened: now}
+	opened = true
 	return consumers, nil
+}
+
+// Close closes the connections Consumers opened of its own: on fresh names, each generation's
+// (ConsumerSpec.Connect). The daemon's own connection, the one OpenConsumers was handed, is the
+// caller's. It may be called more than once, and from any goroutine.
+func (c *Consumers) Close() {
+	if c != nil && c.names != nil {
+		c.names.close()
+	}
+}
+
+// open opens config's durable, whose Durable is its fixed name, through the naming the boot chose.
+func (c *Consumers) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	return c.names.open(ctx, config)
+}
+
+// consumerInfo is the info of the durable whose fixed name is name, read fresh through a handle of
+// its own: the fixed name itself on fixed names, and the consumer its selection record selects on
+// fresh ones.
+func (c *Consumers) consumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	return c.names.info(ctx, name)
 }
 
 func githubConsumerConfig(spec ConsumerSpec, repositories []ghrepo.Repository) jetstream.ConsumerConfig {
@@ -333,7 +431,7 @@ func (c *Consumers) SetRepositories(ctx context.Context, repositories []ghrepo.R
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	github, err := openConsumer(ctx, c.js, c.stream, c.pool, c.spec.Logger, githubConsumerConfig(c.spec, repositories))
+	github, err := c.open(ctx, githubConsumerConfig(c.spec, repositories))
 	if err != nil {
 		return fmt.Errorf("update the GitHub durable consumer's repositories: %w", err)
 	}
@@ -486,11 +584,10 @@ func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosi
 // the store read's error when the counts said idle and the store could not confirm it
 // (unconfirmed, in which case position.Idle is the counts').
 func (c *Consumers) dispatchPosition(ctx context.Context) (position DispatchConsumerPosition, unconfirmed, err error) {
-	consumer, err := c.stream.Consumer(ctx, dispatchConsumerName(c.spec.Project))
+	info, err := c.consumerInfo(ctx, dispatchConsumerName(c.spec.Project))
 	if err != nil {
 		return DispatchConsumerPosition{}, nil, fmt.Errorf("read Dispatch consumer info: %w", err)
 	}
-	info := consumer.CachedInfo()
 	position = DispatchConsumerPosition{
 		AckFloorStream: int64(info.AckFloor.Stream),
 		Idle:           info.NumPending == 0 && info.NumAckPending == 0,
@@ -606,12 +703,11 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 	defer cancel()
 	handled := progress.lastHandled()
 	lag := ConsumerLag{Name: progress.name, LastHandledAt: handled}
-	consumer, err := c.stream.Consumer(ctx, progress.name)
+	info, err := c.consumerInfo(ctx, progress.name)
 	if err != nil {
 		lag.Unavailable = "read the consumer's info: " + err.Error()
 		return lag
 	}
-	info := consumer.CachedInfo()
 	lag.Waiting = info.NumPending + uint64(info.NumAckPending)
 	if lag.Waiting == 0 {
 		return lag
@@ -680,7 +776,9 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 // committed refusal is logged then acknowledged. Each message acknowledged or terminated is
 // recorded as its consumer's last handled (Lag). The Dispatch consumer's own position, and
 // admission's hold on it, are the daemon's boot-owned concern (workflowRuntime.pollHoldRelease),
-// not intake's: this loop knows nothing about either.
+// not intake's: this loop knows nothing about either. Beside it runs the naming's watch: on fixed
+// names, a read of the cutover marker again after each reconnect of the daemon's connection, and a
+// store found converted ends Run with its refusal, which stops the daemon.
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	c.mu.Lock()
 	dispatch, github := c.dispatch, c.github
@@ -695,6 +793,7 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	group.Go(func() error {
 		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, handlers)
 	})
+	group.Go(func() error { return c.names.watch(consumeContext) })
 	return group.Wait()
 }
 
@@ -703,7 +802,7 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 // message's acknowledgement window to that message's own work; the constant says why. Each
 // message handled is recorded in progress at spec.Now.
 func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) error {
-	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: time.Now}
+	lag := &lagWatch{consumer: progress.name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
 	dropped := newDroppedSettlements()
 	consuming, err := consumer.Consume(func(message jetstream.Msg) {
@@ -1314,6 +1413,16 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	}
 	if spec.Now == nil {
 		spec.Now = time.Now
+	}
+	switch spec.Names {
+	case "":
+		spec.Names = consumernames.ModeFixed
+	case consumernames.ModeFixed, consumernames.ModeFresh:
+	default:
+		return ConsumerSpec{}, fmt.Errorf("intake consumer naming mode %q is neither %q nor %q", spec.Names, consumernames.ModeFixed, consumernames.ModeFresh)
+	}
+	if spec.Names == consumernames.ModeFresh && spec.Connect == nil {
+		return ConsumerSpec{}, errors.New("intake consumers on fresh names need Connect: each generation's calls go on a connection of its own")
 	}
 	return spec, nil
 }

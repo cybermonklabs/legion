@@ -14,6 +14,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/natsversion"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
@@ -151,12 +153,20 @@ func (s source) seed() (string, error) {
 // without a credential. Every connection it opens pings as detectSilentCuts sets, because the
 // daemon dials NATS here and nowhere else: the pings are this package's, not a caller's to pass.
 //
+// Every connection it opens also keeps no reconnect buffer (nats.ReconnectBufSize(-1)): a publish
+// made while the connection is cut fails at once, where nats.go's default would hold it and send
+// it on the new connection. Each daemon connection creates or updates consumers of the daemon's
+// family, and a create that a guard passed before a cut must not reach the server after a hold's
+// release on its own, unchecked. An acknowledgement made while cut fails too and is logged; its
+// message is delivered again, which the daemon applies once.
+//
 // name is what the connection calls itself to the server, and it is a parameter rather than an
 // option because an option can be forgotten and an unnamed connection is one nobody can place:
 // an operator reading /connz on the Envoy NATS sees which process holds each connection, and a
 // test fixture reporting a connection a test left open can say which client it was. The daemon
 // names its build after its name (ConnectionName). It is appended after the caller's own options,
-// beside detectSilentCuts, so a caller's own nats.Name does not win here.
+// beside detectSilentCuts and the empty reconnect buffer, so a caller's own nats.Name or buffer
+// does not win here.
 func Connect(urls []string, seed string, name string, options ...nats.Option) (*nats.Conn, error) {
 	if seed != "" {
 		user, err := userKey(seed, "the NATS nkey seed")
@@ -169,8 +179,8 @@ func Connect(urls []string, seed string, name string, options ...nats.Option) (*
 		}
 		options = append(options, nats.Nkey(public, user.Sign))
 	}
-	// Last, so these pings and this name hold whatever a caller passed before them.
-	options = append(options, detectSilentCuts, nats.Name(name))
+	// Last, so these pings, this buffer and this name hold whatever a caller passed before them.
+	options = append(options, detectSilentCuts, nats.ReconnectBufSize(-1), nats.Name(name))
 	return nats.Connect(strings.Join(urls, ","), options...)
 }
 
@@ -290,7 +300,11 @@ func WithLastError(err error, conn *nats.Conn) error {
 	return err
 }
 
-// Unreachable reports whether err means NATS is not reachable yet, as against a misconfiguration
+// Unreachable reports whether err means NATS is not reachable yet, or not reachable for now: a
+// request made while the connection is cut fails at once with nats.ErrReconnectBufExceeded, since
+// every daemon connection keeps no reconnect buffer (Connect), and a read of the server's version
+// made while it is cut answers natsversion.ErrNotConnected at its deadline; the boot waits each cut
+// out as it waits out a server not up yet. It answers false for a misconfiguration
 // — a permission or an authorization violation the server itself refuses, a TLS alert, on the
 // handshake or on a later record (tlsalert.In: a server that demands a client certificate, say, or
 // speaks no TLS version this client does), or a malformed seed (userKey, before any dial is
@@ -312,7 +326,7 @@ func Unreachable(err error) bool {
 	if errors.Is(err, nats.ErrPermissionViolation) || errors.Is(err, nats.ErrAuthorization) || tlsalert.In(err) {
 		return false
 	}
-	if errors.Is(err, nats.ErrNoServers) {
+	if errors.Is(err, nats.ErrNoServers) || errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, natsversion.ErrNotConnected) {
 		return true
 	}
 	var opErr *net.OpError

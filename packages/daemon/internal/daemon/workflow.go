@@ -90,7 +90,10 @@ type workflowRuntime struct {
 	// own ordering, and internal/daemon runs under the race detector in CI
 	// (.github/workflows/ci.yaml, the step "Test the concurrent packages under the race
 	// detector").
-	conn      atomic.Pointer[nats.Conn]
+	conn atomic.Pointer[nats.Conn]
+	// dialed, when a test sets it, hears the name of each NATS connection the daemon's one dial
+	// (dial) opens, so a test can tell that a connection went through it; nil in production.
+	dialed    func(name string)
 	consumers *intake.Consumers
 	// setRepositories replaces the repositories GitHub intake hears, the one route the runtime
 	// reaches that stream call by (updateSubscription). The boot leaves it nil, which means
@@ -1074,7 +1077,7 @@ func engineHooks(hooks []config.Hook, prompts map[string]string) []workflow.Hook
 // looks once the connection reports itself closed, and Close does not clear what the connection
 // last recorded.
 func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc natsConnection) error {
-	conn, err := natsauth.Connect(cfg.NatsURLs, nc.seed, natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision), natsauth.LogEvents(w.log), natsauth.ReconnectForever())
+	conn, err := w.dial(cfg, nc, natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision))
 	if err != nil {
 		return fmt.Errorf("connect Envoy NATS: %w", err)
 	}
@@ -1104,6 +1107,16 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		AckWait: cfg.WorkerRPCTimeout, NakDelay: time.Second, Logger: w.log,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
+		Names: cfg.ConsumerNames,
+		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
+			generation, err := w.dial(cfg, nc, name)
+			if err == nil {
+				// The generation's connection is closed by the consumers, never by the runtime, so
+				// its watch ends when the connection does rather than with a context.
+				go w.reconnectWatchdogWith(context.Background(), generation, name)
+			}
+			return generation, err
+		},
 	})
 	if err != nil {
 		conn.Close()
@@ -1116,6 +1129,18 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	}
 	w.bootID = fmt.Sprintf("%d", time.Now().UnixNano())
 	return nil
+}
+
+// dial opens a NATS connection named name as nc, the user readBoot chose. It is the daemon's one
+// dial: its own connection (connect) and each fresh generation's (intake.ConsumerSpec.Connect) go
+// through it alone, so every credential and option the daemon's connection carries, each
+// generation's carries too. A credential the daemon learns to present, the NATS auth service's
+// service token among them, is added here, never at one call.
+func (w *workflowRuntime) dial(cfg config.Config, nc natsConnection, name string) (*nats.Conn, error) {
+	if w.dialed != nil {
+		w.dialed(name)
+	}
+	return natsauth.Connect(cfg.NatsURLs, nc.seed, name, natsauth.LogEvents(w.log), natsauth.ReconnectForever())
 }
 
 // phaseHolds answers supervise's Deps.PhaseHolds from the issue record: a task carries the phase
@@ -2273,24 +2298,28 @@ const defaultReconnectWarnEvery = 3 * time.Minute
 // reports disconnected, with a LastError, on demand.
 type connStatus interface {
 	IsConnected() bool
+	IsClosed() bool
 	LastError() error
 }
 
 // reconnectWatchdog logs a warn once the downtime since conn last connected reaches
 // reconnectWarnEvery, and every reconnectWarnEvery after that while conn stays disconnected —
 // never on the first poll that merely finds it down, which would log a downtime near zero and
-// make this almost as noisy as nats.go's own reconnect wait. Each warn names the downtime so far
-// and conn's own LastError, usually empty during a plain refused dial (nats.go clears its own
-// last-seen error on every failed attempt) and naming the failure's own cause while a handshake
-// keeps failing (nats.go leaves that one in place across attempts), so an operator reading the
-// log sees that NATS has been down, for how long, and why when nats.go has anything to say,
-// instead of just the one disconnect line a reconnect that keeps failing never reaches a
-// reconnected or a closed line to follow.
+// make this almost as noisy as nats.go's own reconnect wait. Each warn names the connection, the
+// downtime so far and conn's own LastError, usually empty during a plain refused dial (nats.go
+// clears its own last-seen error on every failed attempt) and naming the failure's own cause while
+// a handshake keeps failing (nats.go leaves that one in place across attempts), so an operator
+// reading the log sees that NATS has been down, for how long, and why when nats.go has anything to
+// say, instead of just the one disconnect line a reconnect that keeps failing never reaches a
+// reconnected or a closed line to follow. It watches the daemon's own connection beside Run; each
+// fresh generation's connection is watched from its dial until it closes (connect).
 func (w *workflowRuntime) reconnectWatchdog(ctx context.Context) {
-	w.reconnectWatchdogWith(ctx, w.conn.Load())
+	if conn := w.conn.Load(); conn != nil {
+		w.reconnectWatchdogWith(ctx, conn, conn.Opts.Name)
+	}
 }
 
-func (w *workflowRuntime) reconnectWatchdogWith(ctx context.Context, conn connStatus) {
+func (w *workflowRuntime) reconnectWatchdogWith(ctx context.Context, conn connStatus, name string) {
 	interval := w.reconnectPollInterval
 	if interval <= 0 {
 		interval = defaultReconnectPollInterval
@@ -2308,6 +2337,9 @@ func (w *workflowRuntime) reconnectWatchdogWith(ctx context.Context, conn connSt
 			return
 		case <-ticker.C:
 		}
+		if conn.IsClosed() {
+			return
+		}
 		if conn.IsConnected() {
 			disconnectedSince, warnedAt = time.Time{}, time.Time{}
 			continue
@@ -2319,7 +2351,7 @@ func (w *workflowRuntime) reconnectWatchdogWith(ctx context.Context, conn connSt
 		if downtime < warnEvery || (!warnedAt.IsZero() && time.Since(warnedAt) < warnEvery) {
 			continue
 		}
-		w.log.Warn("NATS has not reconnected", "downtime", downtime.Round(time.Second).String(), "error", conn.LastError())
+		w.log.Warn("NATS has not reconnected", "connection", name, "downtime", downtime.Round(time.Second).String(), "error", conn.LastError())
 		warnedAt = time.Now()
 	}
 }
@@ -2596,14 +2628,17 @@ func (w *workflowRuntime) releaseReadied(ctx context.Context) {
 	}
 }
 
-// closeNATS closes the workflow's Envoy NATS connection and nothing else, so run can close it at
-// the stop's budget without waiting for the rest of stop. It is safe on a nil runtime, as stop is,
-// and safe to call more than once and from any goroutine: nats.Conn.Close is idempotent, and the
-// connection is read through an atomic pointer.
+// closeNATS closes the workflow's Envoy NATS connection, and the connections its consumers opened
+// of their own (intake.Consumers.Close, each fresh consumer name's), and nothing else, so run can
+// close them at the stop's budget without waiting for the rest of stop. It is safe on a nil
+// runtime, as stop is, and safe to call more than once and from any goroutine: nats.Conn.Close and
+// Consumers.Close are idempotent, the connection is read through an atomic pointer, and consumers
+// is written only by the boot, before any goroutine that calls this starts.
 func (w *workflowRuntime) closeNATS() {
 	if w == nil {
 		return
 	}
+	w.consumers.Close()
 	if conn := w.conn.Load(); conn != nil {
 		conn.Close()
 	}
