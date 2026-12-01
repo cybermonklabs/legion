@@ -169,19 +169,41 @@ func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
 	return new(big.Int)
 }
 
+// budget holds the deep depth's check bounds to the job's limit. A depth in legs runs each leg as a
+// job of its own, so each leg's bounds must fit; a leg without exhaustive counts no TLC run, and one
+// with exhaustive but not simulate counts every check simulation would have decided.
 func (v validator) budget(depth object, facts *modelFacts) error {
-	var total *big.Int
 	if facts.kind == "lean" {
-		total = new(big.Int).Mul(big.NewInt(int64(facts.deepFuzz)), big.NewInt(int64(duration(depth.get("fuzz")))))
-	} else {
-		props := slices.DeleteFunc(slices.Clone(facts.props), func(p property) bool { return !p.routing().ChecksAt("deep") })
-		total = tlcBudget(facts.config, depth, props, facts.faults, searchStages)
-		if slices.ContainsFunc(props, func(p property) bool {
-			return p.routing().ChecksStage("exhaustive") && p.kind == "hold" && !p.temporal
-		}) {
-			total.Add(total, &facts.familyTimeout)
+		return v.withinBudget("depths.deep", new(big.Int).Mul(big.NewInt(int64(facts.deepFuzz)), big.NewInt(int64(duration(depth.get("fuzz"))))))
+	}
+	props := slices.DeleteFunc(slices.Clone(facts.props), func(p property) bool { return !p.routing().ChecksAt("deep") })
+	families := slices.ContainsFunc(props, func(p property) bool {
+		return p.routing().ChecksStage("exhaustive") && p.kind == "hold" && !p.temporal
+	})
+	type group struct {
+		field  string
+		stages []string
+	}
+	groups := []group{{"depths.deep", searchStages}}
+	if legs, ok := depth.get("legs").([]any); ok {
+		groups = groups[:0]
+		for i, leg := range legs {
+			groups = append(groups, group{fmt.Sprintf("depths.deep.legs[%d]", i), texts(leg.(object), "stages")})
 		}
 	}
+	for _, g := range groups {
+		total := tlcBudget(facts.config, depth, props, facts.faults, g.stages)
+		if families && slices.Contains(g.stages, "exhaustive") {
+			total.Add(total, &facts.familyTimeout)
+		}
+		if err := v.withinBudget(g.field, total); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (v validator) withinBudget(field string, total *big.Int) error {
 	if total.Cmp(big.NewInt(int64(deepMinutes*time.Minute))) <= 0 {
 		return nil
 	}
@@ -191,7 +213,7 @@ func (v validator) budget(depth object, facts *modelFacts) error {
 	if ns.Sign() != 0 {
 		seconds += strings.TrimRight(fmt.Sprintf(".%09d", ns.Int64()), "0")
 	}
-	return v.error("depths.deep", fmt.Sprintf("check bounds total %ss, exceeding the %d-minute job limit (%ds)", seconds, deepMinutes, deepMinutes*60))
+	return v.error(field, fmt.Sprintf("check bounds total %ss, exceeding the %d-minute job limit (%ds)", seconds, deepMinutes, deepMinutes*60))
 }
 
 func (v validator) depths(value any, facts modelFacts) error {
@@ -217,7 +239,7 @@ func (v validator) depths(value any, facts modelFacts) error {
 			continue
 		}
 		var required string
-		optional := "seeds cases"
+		optional := "seeds cases legs"
 		if name == "ci" {
 			required = "limit"
 		} else {

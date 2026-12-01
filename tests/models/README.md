@@ -45,6 +45,7 @@ The validator refuses unknown fields.
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the CI leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
+| `depths.<depth>.legs` | Optional array of two or more legs for a Quint model's `ci` or `deep` depth, each with a unique `name` (lowercase words joined by `-`) and a non-empty array of `stages`. CI runs each leg as a job of its own, side by side, with `run <id> --leg <name>`, so the depth's wait is its slowest leg's. Each stage the depth runs must be in exactly one leg, except `typecheck`, which legs may repeat; a leg names only stages the depth runs, so no check drops out of the depth and none runs twice. A planted fault is checked against its property's results, so every stage that checks the property of a fault is in one leg. The depth's `limit` applies to each leg, and at `deep` each leg's bounds must fit the 350-minute budget. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. |
 | `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults. Holds keep the stage's `module`. |
 | `depths.<depth>.exhaustive` | Quint exhaustive settings: positive TLC `workers`, JVM `heap` such as `2G`, and optional `main` and `module` overrides. |
@@ -139,6 +140,7 @@ The summary reports the model's wall time against its limit and notes any overru
 Repeat `--stage` or `--property` to select stages or properties.
 Each name must belong to at least one selected model.
 Without `--stage`, `run` selects every stage of each selected model.
+`--leg NAME` runs one leg of the model's depth (see `depths.<depth>.legs`): the leg's stages, and only the properties and faults those stages decide, so a leg reports no `NOTRUN` for a check another leg decides. It needs one model named by its ID and refuses `--stage` and `--depth sim`.
 
 | Model | Stage | What it checks |
 | --- | --- | --- |
@@ -291,7 +293,8 @@ Otherwise it exits `0`.
 
 `select --depth ci|deep` prints one JSON array on one line, in manifest order.
 GitHub Actions can use it as a matrix with `fromJSON(...)`.
-Each entry has `id`, `kind` and five Boolean flags:
+Each entry has `id`, `model`, `leg`, `kind` and five Boolean flags.
+A model whose depth has `legs` gives one entry per leg: `id` is `<model>/<leg>`, `leg` is the leg's name, and the flags follow the leg's own stages and the checks they decide; the CI job runs it with `--leg`. Any other model gives one entry whose `id` is the model's and whose `leg` is empty.
 
 - `java`: the leg runs Quint exhaustive checks, including any selected family.
 - `lean`: the model uses Lean.
@@ -300,7 +303,7 @@ Each entry has `id`, `kind` and five Boolean flags:
 - `bun`: a selected family at this depth uses `bun` as its generator.
 
 Without filters, `select` includes every model. Use `--all` for the same selection or repeat `--model ID` to select named models.
-Repeat `--stage` or `--property` to filter as with `run`.
+Repeat `--stage` or `--property` to filter as with `run`; `--stage` keeps each leg that runs a named stage.
 Unknown names exit `2`. No matching models print `[]` and exit `0`.
 
 #### Select by change

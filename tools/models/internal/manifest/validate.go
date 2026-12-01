@@ -387,6 +387,9 @@ func (v validator) model(ctx context.Context, m object) error {
 			return err
 		}
 	}
+	if err := v.legs(m, facts); err != nil {
+		return err
+	}
 	return v.budget(m.obj("depths").obj("deep"), &facts)
 }
 

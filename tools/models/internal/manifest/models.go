@@ -153,6 +153,23 @@ type Depth struct {
 	Seeds                []string // Go test seeds in decimal.
 	Cases                json.Number
 	Fuzz, Limit          string
+	Legs                 []Leg // The depth's stages in CI legs that run side by side, or none.
+}
+
+// Leg is one CI leg of a depth: a run of these stages of the model, which reports the checks they
+// decide.
+type Leg struct {
+	Name   string
+	Stages []string
+}
+
+// Leg returns the leg of the depth named name.
+func (d Depth) Leg(name string) (Leg, bool) {
+	i := slices.IndexFunc(d.Legs, func(l Leg) bool { return l.Name == name })
+	if i < 0 {
+		return Leg{}, false
+	}
+	return d.Legs[i], true
 }
 
 type Search struct {
@@ -225,7 +242,11 @@ func runnerDepth(o object) Depth {
 		n, _ := ParseSeed(seed) // Load already checked the syntax and range.
 		seeds[i] = strconv.FormatUint(n, 10)
 	}
-	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit")}
+	var legs []Leg
+	if o.has("legs") {
+		legs = array(o, "legs", func(l object) Leg { return Leg{Name: l.text("name"), Stages: texts(l, "stages")} })
+	}
+	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
 }
 
 func objects[T any](values []any, convert func(object) T) []T {

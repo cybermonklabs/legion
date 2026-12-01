@@ -19,6 +19,22 @@ func (p Property) ChecksStage(stage string) bool {
 		(stage == "exhaustive" || stage == "simulate" && !p.Temporal)
 }
 
+// DecidingStages are the stages whose result decides p.
+func (p Property) DecidingStages() []string {
+	switch {
+	case p.Stage != "":
+		return []string{p.Stage}
+	case p.GoTest != "":
+		return []string{"go-tests", "fuzz"}
+	case p.Theorem != "":
+		return []string{"axioms"}
+	case p.Temporal:
+		return []string{"exhaustive"}
+	default:
+		return []string{"simulate", "exhaustive"}
+	}
+}
+
 // QuintEntry identifies a check's effective source and the field that chose its module.
 type QuintEntry struct{ Main, Module, ModuleField string }
 
