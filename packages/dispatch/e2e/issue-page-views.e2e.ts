@@ -1,10 +1,11 @@
 /*
- * INFRA-6968's browser rows, A1 to A22 of the design's part 8: the new issue page's
+ * INFRA-6968's browser rows: A1 to A26 of the design's part 8 - the new issue page's
  * Conversation with its Outline and Contents, Spec, Verification, Plan and Decisions, at every
  * width, on a seed of the largest real issues' counts (`issue-page-views-seed.ts`), by touch or
- * with a mouse as each row names. Each row fails at this part's base on `main` on the design's
- * own rule, but A10, A15, A20 and A16, which guard what the base already does; A17 is one row for
- * each line of the design's part 3.3.
+ * with a mouse as each row names - and F1 to F6 of check `c-focus` (plan Task 11's state table,
+ * spec R4), where the focus goes when what holds it leaves. Each row fails at this part's base on
+ * `main` on its own rule, but A10, A15, A20, A16, F2, F4 and F6, which guard what the base
+ * already does; A17 is one row for each line of the design's part 3.3.
  *
  * What these rows read
  * ====================
@@ -93,7 +94,11 @@
  * "menu"]` below 1280 px and the toggles above (`pickPreset`), Close in the sheet's head, a
  * focused row's line of acts `[data-row-acts]` and each act `[data-row-act]` (A24), a cut's
  * control `[data-node-more]`, which A25 reads the absence of, and the rail
- * `[data-testid="icon-rail"]` (A26).
+ * `[data-testid="icon-rail"]` (A26); for the focus rows, the header's Approve and its document's
+ * chip `[data-approval-artifact]` (`approval-chip-box.ts`), a Decisions part
+ * `[data-decisions-part]` (read beside the build's `[data-group]`) and its entries' Keep
+ * `button[data-row-action="keep"]`, and a failed read's line `[data-failed-read]` with its Retry
+ * inside Verification's `[data-verification-unreadable="<read>"]`.
  *
  * The inventory (A16). The recorder row, which runs only under `RECORD_VIEWS_INVENTORY=1`, reads
  * each state of `INVENTORY_STATES` at 390×844 and 1440×900 and prints one JSON document between
@@ -107,7 +112,7 @@
 import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, type Route, test } from "@playwright/test";
 import { shortDay } from "../web/src/features/issue-page/node-time";
 import {
   CONTROL_LABELS,
@@ -117,6 +122,9 @@ import {
   SPEC_WORDS,
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
+import { editArtifact, editAsk, getAsk, requestApproval, reviewArtifact } from "./api";
+import { blockId } from "./editor";
+import { asPlanner } from "./issue-layout-seed-support";
 import { closeDetails, gotoIssue, openDetails } from "./issue-page";
 import { focusedNodeId, pickPreset } from "./issue-page-i";
 import {
@@ -190,13 +198,18 @@ import {
   checkWords,
   DECISIONS,
   expectSeedRead,
+  type FocusIssue,
+  LANDING_QUESTION,
+  LANDING_QUESTION_REWORDED,
   LONG_COMMENT_LAST_WORD,
   LONG_DECISION_LAST_WORD,
   LONG_LAST_WORD,
+  OTHER_PERSON,
   SECOND_READER,
   VIEWS_SIZES,
   type ViewsSeed,
   viewsSeedOnce,
+  writeFocusIssue,
 } from "./issue-page-views-seed";
 import { settledState, settledValue } from "./settled";
 import { touchDrag } from "./touch";
@@ -635,26 +648,35 @@ test("A7 Decisions sets each entry 24 px from the next with a 1 px line between,
       expect(gaps.length, `Decisions draws no two entries in one part at ${where}`).toBeGreaterThan(
         0
       );
-      expect(
-        gaps
-          .filter((gap) => gap.space < 24 || !gap.line)
-          .map((gap) => `${gap.between}: ${gap.space} px${gap.line ? "" : ", no line"}`),
-        `entries of Decisions stand closer than 24 px or with no 1 px line between them at ${where}`
-      ).toEqual([]);
-      await expect(viewHeader(page), `Decisions draws no header at ${where}`).toHaveCount(1);
+      // Each half of the rule is read whether or not the other holds, so a failure names both.
+      expect
+        .soft(
+          gaps
+            .filter((gap) => gap.space < 24 || !gap.line)
+            .map((gap) => `${gap.between}: ${gap.space} px${gap.line ? "" : ", no line"}`),
+          `entries of Decisions stand closer than 24 px or with no 1 px line between them at ${where}`
+        )
+        .toEqual([]);
       const parts = await settledValue("Decisions' parts", () =>
         page.evaluate(() =>
           [
-            ...document.querySelectorAll("[data-issue-page] [data-decisions-body] [data-group]"),
-          ].map((part) => part.getAttribute("data-group") ?? "")
+            ...document.querySelectorAll(
+              "[data-issue-page] [data-decisions-body] :is([data-group], [data-decisions-part])"
+            ),
+          ].map(
+            (part) => part.getAttribute("data-group") ?? part.getAttribute("data-decisions-part")
+          )
         )
       );
       expect(parts.length, `Decisions draws no part at ${where}`).toBeGreaterThan(0);
+      await expect.soft(viewHeader(page), `Decisions draws no header at ${where}`).toHaveCount(1);
       const counts = viewHeader(page).getByRole("link").filter({ hasText: /\d/ });
-      await expect(
-        counts,
-        `Decisions' header does not count each of its ${parts.length} parts at ${where}`
-      ).toHaveCount(parts.length);
+      await expect
+        .soft(
+          counts,
+          `Decisions' header does not count each of its ${parts.length} parts at ${where}`
+        )
+        .toHaveCount(parts.length);
     });
   }
 });
@@ -688,15 +710,24 @@ test("A8 each row of Spec, Verification, Steps and Decisions takes the column's 
         }
         const rows = await rowEdges(page, VIEW_BODIES[view]);
         expect(rows.length, `${where} draws no row`).toBeGreaterThan(0);
+        // A row of level L starts at the column's left edge plus at most L - 1 indents of 24 px,
+        // the largest indent any view draws (part 5.1): a row drawn in a second or third column
+        // beside another starts far past that. Ends short of the right edge are counted per view,
+        // so they do not bury the failure's first lines.
         const lefts = new Map<number, number>();
+        const short: { readonly id: string; readonly px: number }[] = [];
         for (const row of rows) {
-          if (Math.abs(row.right - row.column.right) > 1) {
+          const indent = (row.level - 1) * 24;
+          if (row.left - row.column.left > indent + 1) {
             failures.push(
-              `${where}: ${row.id} ends ${Math.round(row.column.right - row.right)} px short of the column's right edge`
+              `${where}: ${row.id} (level ${row.level}) starts ${Math.round(row.left - row.column.left)} px right of the column's left edge, past its level's ${indent} px`
             );
           }
           if (row.left < row.column.left - 1)
             failures.push(`${where}: ${row.id} starts left of the column`);
+          if (Math.abs(row.right - row.column.right) > 1) {
+            short.push({ id: row.id, px: Math.round((row.column.right - row.right) * 10) / 10 });
+          }
           const level = lefts.get(row.level);
           if (level === undefined) lefts.set(row.level, row.left);
           else if (Math.abs(level - row.left) > 1) {
@@ -704,6 +735,11 @@ test("A8 each row of Spec, Verification, Steps and Decisions takes the column's 
               `${where}: ${row.id} starts ${Math.round(row.left - level)} px off the other rows of level ${row.level}`
             );
           }
+        }
+        if (short.length > 0) {
+          failures.push(
+            `${where}: ${short.length} rows do not end at the column's right edge, the first ${short[0]?.id} by ${short[0]?.px} px`
+          );
         }
         for (const [at, row] of rows.entries()) {
           for (const other of rows.slice(at + 1)) {
@@ -1060,8 +1096,31 @@ async function landed(page: Page, seed: ViewsSeed): Promise<number> {
   return top;
 }
 
-// SLOW(>=2s): the views seed, then the landing issue loaded, scrolled to its top and waited on
-// until its reads went quiet.
+/**
+ * The agent who asked the landing issue's last question puts it in other words through the API,
+ * as another session does while the reader reads, and waits until the page has redrawn its row
+ * and gone quiet. The words go between the short and the long form, so the row's height changes
+ * on every run over the same database. It is how the base moves the page back after the
+ * reader's own scroll (survey C1): `holdOnScreen` lets go at the reader's first act
+ * (`reader-acts.ts`), but the focused row places itself again whenever its own size changes
+ * (`NodeRow.tsx`'s `useRowOnScreen`, a `ResizeObserver` on the row), whatever the reader did
+ * since - design part 5.1: after the first scroll, wheel, touch or key, the page does not move
+ * back to it.
+ */
+async function rewordLandingQuestion(page: Page, seed: ViewsSeed): Promise<void> {
+  const asked = (await getAsk(seed.landing.question)).ask.question;
+  const words = asked === LANDING_QUESTION ? LANDING_QUESTION_REWORDED : LANDING_QUESTION;
+  await settleAfter(page, async () => {
+    await editAsk(seed.landing.question, { question: words }, asPlanner);
+    await expect(
+      rowOf(page, seed.landing.question).first(),
+      "the landing question's row did not take its new words"
+    ).toContainText(words);
+  });
+}
+
+// SLOW(>=2s): the views seed, then the landing issue loaded, scrolled to its top, its question
+// reworded by the agent through the API, and waited on until its reads went quiet.
 test("A14 on a page that lands at its end, a scroll to the top stays at the top @views", async ({
   browser,
 }) => {
@@ -1073,6 +1132,7 @@ test("A14 on a page that lands at its end, a scroll to the top stays at the top 
       await page.mouse.move(DESKTOP.width / 2, DESKTOP.height / 2);
       await page.mouse.wheel(0, -top - DESKTOP.height);
     });
+    await rewordLandingQuestion(page, seed);
     const after = await settledValue("where the page stands after the scroll", () =>
       page.evaluate(() => window.scrollY)
     );
@@ -1302,18 +1362,20 @@ test("A17 a press on an entry closes the sheet and puts the outline at the entry
   await withViews(browser, seed, PHONE, async (page) => {
     await openView(page, seed, "conversation");
     await settleAfter(page, () => outlineControl(page).click());
-    await settleAfter(page, () => contentsEntry(sheet(page), seed.comments.anchored).click());
+    // The reader's thread anchored to statement 2 stands a level down in the outline: a press on
+    // an entry there is what puts the outline anywhere but its top level.
+    await settleAfter(page, () => contentsEntry(sheet(page), seed.comments.nested).click());
     await expect(sheet(page), "the sheet stayed open after a press on an entry").toHaveCount(0);
     await expect
       .poll(() => focusedNodeId(page), { message: "the focus is not on the entry's row" })
-      .toBe(seed.comments.anchored);
+      .toBe(seed.comments.nested);
     // The whole outline, every level drawn, is at the entry's row: a thread of another branch is
     // still in the page.
     await expect(
       rowOf(page, seed.comments.late),
       "the outline is zoomed into the entry's branch, not at its row"
     ).toHaveCount(1);
-    const top = await settledTop(rowOf(page, seed.comments.anchored));
+    const top = await settledTop(rowOf(page, seed.comments.nested));
     expect(
       top !== null && top >= 0 && top < PHONE.height,
       "the entry's row is not on the screen"
@@ -1522,7 +1584,7 @@ test("A17 t f opens the Filter menu with the caret in its words box, at every wi
 });
 
 // SLOW(>=2s): the views seed, then at three sizes the landing issue loaded and scrolled by wheel,
-// key and touch, each waited on until the page's reads went quiet.
+// key and touch, its question reworded by the agent, each waited on until the reads went quiet.
 test("A17 once the landing put its row on the screen, the page stays where the reader scrolled @views", async ({
   browser,
 }) => {
@@ -1544,7 +1606,7 @@ test("A17 once the landing put its row on the screen, the page stays where the r
       expect(scrolled, `${gesture} at ${sizeName(size)} did not scroll the page up`).toBeLessThan(
         landedAt - 100
       );
-      await settleAfter(page, async () => {});
+      await rewordLandingQuestion(page, seed);
       const later = await settledValue("where the page stands later", () =>
         page.evaluate(() => window.scrollY)
       );
@@ -1825,7 +1887,22 @@ test("A22 at 390 px other parents stand in two lines, a focused step draws its o
   const seed = seeded();
   await withViews(browser, seed, PHONE, async (page) => {
     await openView(page, seed, "conversation");
-    const parents = await otherParentsLines(rowOf(page, seed.sevenParents).first());
+    // The step stands a level down, under statement 20. Where the page draws that level it is
+    // read as drawn; where it draws one level alone (the base's `NARROW_LEVELS` below 1024 px),
+    // the reader reaches it as the base lets them, by zooming into the statement with `.`, so
+    // the row's other parents are read on either page.
+    const step = rowOf(page, seed.sevenParents).first();
+    const statement = rowOf(page, seed.statements[19] ?? "").first();
+    const reached = await settledState("the seven-parents step under statement 20", [
+      ["drawn", step],
+      ["under its statement", statement],
+    ]);
+    if (reached === "under its statement") {
+      await statement.focus();
+      await settleAfter(page, () => page.keyboard.press("."));
+      await expect(step, "the zoom into statement 20 draws no row of the step").toHaveCount(1);
+    }
+    const parents = await otherParentsLines(step);
     expect
       .soft(parents, "the row of the step with seven other parents draws no line of them (C6)")
       .not.toBeNull();
@@ -2207,4 +2284,258 @@ test("A26 each view's column is the window less the rail, the insets and the pan
   expect(failures, `views whose column keeps a width of its own:\n${failures.join("\n")}`).toEqual(
     []
   );
+});
+
+// Rows F1 to F6, check `c-focus` (plan Task 11's state table, spec R4): where the focus goes when
+// what holds it leaves the page. A control the reader's own act takes away hands the focus on, as
+// each place of the base does (the header's keeper, decision 216; Decisions' list, decision 110;
+// a failed read's line, decisions 207 and 214). A control another session's change takes away
+// leaves the focus on the page's body and the page where it stands: the reader did nothing, so
+// nothing of the page moves under them. Each row writes a small issue of its own
+// (`writeFocusIssue`), since each changes what it reads.
+
+/** Where the focus rests once the page has settled, and where the page stands: `body` where the
+ *  page's body holds it, else the element that does, by its tag and the words it is named by. */
+function focusNow(page: Page): Promise<{ readonly at: string; readonly scroll: number }> {
+  return settledValue("where the focus rests", () =>
+    page.evaluate(() => {
+      const active = document.activeElement;
+      const at =
+        active === null || active === document.body
+          ? "body"
+          : `${active.tagName.toLowerCase()} "${(active.getAttribute("aria-label") ?? active.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60)}"`;
+      return { at, scroll: Math.round(window.scrollY) };
+    })
+  );
+}
+
+/** The header's Approve of the focus issue's spec, whose approval request waits on the reader. */
+async function headerApprove(page: Page, seed: ViewsSeed, issue: FocusIssue): Promise<Locator> {
+  await requestApproval(issue.specArtifactId, { summary: "Read it." });
+  await openView(page, seed, "conversation", { key: issue.key });
+  const approve = page
+    .locator("[data-issue-page] header[data-issue-header]")
+    .getByRole("button", { exact: true, name: "Approve" });
+  await expect(approve, "the header draws no Approve while the spec's request waits").toBeVisible();
+  await approve.focus();
+  await expect(approve, "the header's Approve took no focus").toBeFocused();
+  return approve;
+}
+
+// SLOW(>=2s): a focus issue written, an approval asked, one load of its page, and another
+// reader's approval written and waited on until the header redraws.
+test("F1 a header control another session's change takes away leaves the focus on the body, the page where it stands @views", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const seed = seeded();
+  const issue = await writeFocusIssue("F1: another session answers the request");
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    const approve = await headerApprove(page, seed, issue);
+    const before = await focusNow(page);
+    await settleAfter(page, async () => {
+      await reviewArtifact(issue.specArtifactId, { state: "approved" }, { login: OTHER_PERSON });
+      await expect(approve, "the header still draws Approve once bob answered").toHaveCount(0);
+    });
+    const after = await focusNow(page);
+    expect(after.at, "another session's change moved the focus off the page's body").toBe("body");
+    expect(after.scroll, "another session's change moved the page").toBe(before.scroll);
+  });
+});
+
+// SLOW(>=2s): a focus issue written, an approval asked, one load of its page, and the reader's
+// Approve pressed and waited on until the header redraws.
+test("F2 a header control the reader's own act takes away hands the focus to the keeper's fallback in the header @views", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const seed = seeded();
+  const issue = await writeFocusIssue("F2: the reader answers the request");
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    const approve = await headerApprove(page, seed, issue);
+    await settleAfter(page, async () => {
+      await approve.click();
+      await expect(approve, "the header still draws Approve once the reader approved").toHaveCount(
+        0
+      );
+    });
+    // The keeper's first fallback for an action of a chip's box is that chip (decision 216).
+    await expect(
+      page.locator(`[data-issue-page] header [data-approval-artifact="${issue.specArtifactId}"]`),
+      `the reader's Approve left the focus on ${(await focusNow(page)).at}, not on the spec's chip`
+    ).toBeFocused();
+  });
+});
+
+/** The ids of the review list's entries, in the order Decisions draws them: its part named
+ *  `review`, as the build groups it or as the base parts it. */
+function reviewList(page: Page): Promise<string[]> {
+  return settledValue("the review list", () =>
+    page.evaluate(() =>
+      [
+        ...document.querySelectorAll(
+          '[data-issue-page] [data-decisions-body] :is([data-group="review"], [data-decisions-part="review"]) [data-node-row]'
+        ),
+      ].map((row) => row.getAttribute("data-node-id") ?? "")
+    )
+  );
+}
+
+// SLOW(>=2s): a focus issue written, one load of its Decisions, and another session's delete of
+// a decision written and waited on until the list redraws.
+test("F3 a decision another session deletes leaves the focus on the body, the page where it stands @views", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const seed = seeded();
+  const issue = await writeFocusIssue("F3: another session deletes a decision");
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "decisions", { key: issue.key });
+    const listed = await reviewList(page);
+    expect(listed.length, "the review list does not hold the issue's three decisions").toBe(3);
+    const focused = listed[0] ?? "";
+    const row = rowOf(page, focused).first();
+    await row.focus();
+    await expect(row, "the decision took no focus").toBeFocused();
+    const before = await focusNow(page);
+    const at = issue.decisions.indexOf(focused);
+    const paragraph = await blockId(issue.decisionsArtifactId, issue.paragraphs[at] ?? "");
+    await settleAfter(page, async () => {
+      await editArtifact(
+        issue.decisionsArtifactId,
+        {
+          ops: [
+            { block: issue.headings[at] ?? "", op: "delete" },
+            { block: paragraph, op: "delete" },
+          ],
+        },
+        asPlanner
+      );
+      await expect(row, "the deleted decision is still drawn").toHaveCount(0);
+    });
+    const after = await focusNow(page);
+    expect(after.at, "another session's delete moved the focus off the page's body").toBe("body");
+    expect(after.scroll, "another session's delete moved the page").toBe(before.scroll);
+  });
+});
+
+// SLOW(>=2s): a focus issue written, one load of its Decisions, and the reader's Keep pressed and
+// waited on until the list redraws.
+test("F4 a decision the reader keeps out of the review list hands the focus to the decision after it @views", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const seed = seeded();
+  const issue = await writeFocusIssue("F4: the reader keeps a decision");
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "decisions", { key: issue.key });
+    const listed = await reviewList(page);
+    expect(listed.length, "the review list does not hold the issue's three decisions").toBe(3);
+    const [kept = "", after = ""] = listed;
+    const row = rowOf(page, kept).first();
+    await row.focus();
+    await settleAfter(page, async () => {
+      await row.locator('button[data-row-action="keep"]').click();
+      await expect
+        .poll(() => reviewList(page), { message: "Keep did not take the decision out of the list" })
+        .not.toContain(kept);
+    });
+    await expect
+      .poll(() => focusedNodeId(page), {
+        message: "Keep did not hand the focus to the decision that stood after it",
+      })
+      .toBe(after);
+  });
+});
+
+/** A failed read's Retry in Verification's line for `read` (`coverage`, `results`). */
+function retryOf(page: Page, read: string): Locator {
+  return page.locator(
+    `[data-issue-page] [data-verification-unreadable="${read}"] [data-failed-read] button`
+  );
+}
+
+/** Refuses `read` of the focus issue with a server error until the answer `refuses` returns is
+ *  called, which lets the read answer again. */
+async function refuseRead(page: Page, key: string, read: string): Promise<() => Promise<void>> {
+  const address = `**/api/v1/issues/${key}/${read}`;
+  const refuse = (route: Route) =>
+    route.fulfill({ json: { code: "INTERNAL", error: "boom" }, status: 500 });
+  await page.route(address, refuse);
+  return () => page.unroute(address, refuse);
+}
+
+// SLOW(>=2s): a focus issue written, one load of its Verification with a read refused until its
+// line stands, and another session's edit written and waited on until the line leaves.
+test("F5 a failed read's line that a refetch nobody asked for takes away leaves the focus on the body @views", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const seed = seeded();
+  const issue = await writeFocusIssue("F5: a refetch answers a failed read");
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    const lift = await refuseRead(page, issue.key, "coverage");
+    await openView(page, seed, "verification", { key: issue.key });
+    const retry = retryOf(page, "coverage");
+    await expect(retry, "Verification draws no line for its refused coverage read").toBeVisible();
+    await retry.focus();
+    await expect(retry).toBeFocused();
+    const before = await focusNow(page);
+    await lift();
+    // A version of one of the issue's documents refreshes its coverage read (`event-refresh.ts`),
+    // which now answers, and the line leaves with nobody's press.
+    await settleAfter(page, async () => {
+      await editArtifact(
+        issue.specArtifactId,
+        {
+          ops: [
+            {
+              find: "Statement 3 of the focus rows holds.",
+              op: "replace",
+              with: "Statement 3 of the focus rows holds, as written again.",
+            },
+          ],
+        },
+        asPlanner
+      );
+      await expect(retry, "the coverage read's line stayed once the read answered").toHaveCount(0);
+    });
+    const after = await focusNow(page);
+    expect(after.at, "the line the refetch took away handed the focus on").toBe("body");
+    expect(after.scroll, "the line the refetch took away moved the page").toBe(before.scroll);
+  });
+});
+
+// SLOW(>=2s): a focus issue written, one load of its Verification with two reads refused until
+// their lines stand, and the first Retry pressed and waited on until its line leaves.
+test("F6 a failed read's line the reader's Retry takes away hands the focus to the next failed read's Retry @views", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const seed = seeded();
+  const issue = await writeFocusIssue("F6: the reader retries a failed read");
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    const liftCoverage = await refuseRead(page, issue.key, "coverage");
+    await refuseRead(page, issue.key, "results");
+    await openView(page, seed, "verification", { key: issue.key });
+    const coverage = retryOf(page, "coverage");
+    const results = retryOf(page, "results");
+    await expect(
+      coverage,
+      "Verification draws no line for its refused coverage read"
+    ).toBeVisible();
+    await expect(results, "Verification draws no line for its refused results read").toBeVisible();
+    await coverage.focus();
+    await liftCoverage();
+    await settleAfter(page, async () => {
+      await coverage.click();
+      await expect(coverage, "the coverage read's line stayed once its Retry answered").toHaveCount(
+        0
+      );
+    });
+    await expect(
+      results,
+      `the Retry that answered left the focus on ${(await focusNow(page)).at}, not on the next failed read's Retry`
+    ).toBeFocused();
+  });
 });

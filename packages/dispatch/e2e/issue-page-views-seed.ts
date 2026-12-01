@@ -21,12 +21,13 @@
  * - **135 asks**, 47 answered: 30 by the reader and 17 by bob. The other 88 are open and handed
  *   to bob, so none waits on the reader and the parent's page opens at its top. One of them is
  *   an `ask` block of the spec, under which the reader's first thread is anchored, so a Contents
- *   entry stands under another.
+ *   entry stands under another; a second thread of hers is anchored to statement 2, so it stands
+ *   a level down in the outline under a node that is no entry.
  * - **Decisions** in each part of root R2's Decisions (open questions, waiting for review, the
  *   reader's, others', the agents' that no statement rests on), and decisions of `decisions.md`
  *   tied to statements in each kind the design's part 5.2 names (`DECISIONS`).
- * - **600 comments**, three pages of 200, in 200 threads the reader began, 80 of them six
- *   levels deep.
+ * - **600 comments**, three pages of 200: 200 threads the reader began, 79 of them six levels
+ *   deep and one five, and one first-level comment of an agent's, longer than any screen.
  * - **The landing issue** (`LANDING_TITLE`): 40 notes of the reader's and, as its last thread, an
  *   open question that waits on the reader, so the page lands at its end (rows A14 and A17).
  *
@@ -106,13 +107,23 @@ export const VIEWS_READER = "alice";
 export const SECOND_READER = "carol";
 
 /** The other person, who answers 17 questions and holds every open one. */
-const OTHER_PERSON = "bob";
+export const OTHER_PERSON = "bob";
 
 /** The parent's title, by which the seed is found again. */
 const PARENT_TITLE = "The views hold the largest issue at its real counts";
 
 /** The small issue's title. */
 export const LANDING_TITLE = "The page lands on the reader's last question";
+
+/** The landing issue's last question, as the agent first asks it, and the longer words it puts it
+ *  in once the reader has scrolled away (rows A14 and A17): the row of a question it rewords grows
+ *  by lines, which is what the base brings back on screen. */
+export const LANDING_QUESTION = "Does the page stay where the reader scrolled?";
+export const LANDING_QUESTION_REWORDED =
+  "Does the page stay where the reader scrolled, now that the agent who asked has put this " +
+  "question again in many more words, so that the row it stands on grows by several lines " +
+  "while the reader is reading somewhere else on the page, as a live update from another " +
+  "session redraws it?";
 
 /** The design's part 2 sizes, which the seed asserts it wrote. */
 export const VIEWS_SIZES = {
@@ -181,10 +192,11 @@ export const LONG_COMMAND =
 export const LONG_OPENING = `Statement ${LONG_STATEMENT} of the views runs to twelve thousand words.`;
 export const LONG_LAST_WORD = `far${VIEWS_SIZES.longWords - 10}.`;
 
-/** The agent's reply, in the reader's third thread, that is longer than any screen and longer
- *  than six lines at 390 px: `main` cuts an agent's words and not a person's. It cites the parent,
- *  so the `f` key has a link of its own to stop on (rows A24, A25). */
-export const LONG_COMMENT_OPENING = "Reply 2 in thread 3 runs at length.";
+/** The agent's comment at the first level of the outline, which the base draws at every width,
+ *  longer than any screen and longer than six lines at 390 px: `main` cuts an agent's words and
+ *  not a person's. It cites the parent, so the `f` key has a link of its own to stop on (rows A24,
+ *  A25). */
+export const LONG_COMMENT_OPENING = "An agent's note on the views runs at length.";
 const LONG_COMMENT_WORDS = 2_500;
 export const LONG_COMMENT_LAST_WORD = `near${LONG_COMMENT_WORDS}.`;
 
@@ -363,8 +375,10 @@ export interface ViewsSeed {
     /** A thread near the start of the outline, and one near its end. */
     readonly early: string;
     readonly late: string;
-    /** The thread longer than any screen, and a thread of one short line. */
+    /** The agent's comment longer than any screen, and a thread of one short line. */
     readonly long: string;
+    /** The reader's thread anchored to statement 2, a level down in the outline. */
+    readonly nested: string;
     readonly short: string;
     /** The rows of one six-level thread, from its root to its sixth level. */
     readonly deep: readonly string[];
@@ -722,8 +736,9 @@ async function seedDecisions(
   return decisionsId;
 }
 
-/** The 600 comments: 200 threads of the reader's, one anchored under the spec's question and one
- *  that asks a change of a decision, and 80 of them five replies deep. */
+/** The 600 comments: 200 threads of the reader's - one anchored under the spec's question, one to
+ *  statement 2's words, and one that asks a change of a decision - 79 of them five replies deep
+ *  and one four, and the agent's long comment at the first level. */
 async function seedComments(key: string, decisionsId: string): Promise<void> {
   await createComment(key, {
     anchor: { artifact: "spec", quote: SPEC_QUESTION },
@@ -733,22 +748,31 @@ async function seedComments(key: string, decisionsId: string): Promise<void> {
     anchor: { artifact: decisionsId, quote: DECISIONS.changed.words },
     body: DECISIONS.changed.change,
   });
+  // Written before the reader's plain threads, so the last of those is still the outline's last
+  // thread of hers (`ViewsSeed.comments.late`).
+  await createComment(
+    key,
+    {
+      body: `${LONG_COMMENT_OPENING} It reads dispatch://${key} beside it.\n\n${longWords("near", LONG_COMMENT_WORDS)}`,
+    },
+    asPlanner
+  );
   const plain = VIEWS_SIZES.threads - 2;
   const roots = await inTens(plain, async (at) => {
-    const comment = await createComment(key, {
-      body: `Thread ${at + 1} of the reader opens here.`,
-    });
+    const body = `Thread ${at + 1} of the reader opens here.`;
+    // Thread 4 is anchored to statement 2's words, so the outline draws it under that statement.
+    const comment = await createComment(
+      key,
+      at === 3 ? { anchor: { artifact: "spec", quote: statementWords(2) }, body } : { body }
+    );
     return comment.id;
   });
   let parents = roots.slice(0, VIEWS_SIZES.deepThreads);
   for (let level = 2; level <= VIEWS_SIZES.depth; level += 1) {
-    const under = parents;
+    // The last deep thread stops a level short, for the agent's comment above: 600 in all.
+    const under = level === VIEWS_SIZES.depth ? parents.slice(0, -1) : parents;
     parents = await inTens(under.length, async (at) => {
-      const body =
-        level === 2 && at === 2
-          ? `${LONG_COMMENT_OPENING} It reads dispatch://${key} beside it.\n\n${longWords("near", LONG_COMMENT_WORDS)}`
-          : `Reply ${level} in thread ${at + 1}.`;
-      const input = { body, reply_to: under[at] ?? "" };
+      const input = { body: `Reply ${level} in thread ${at + 1}.`, reply_to: under[at] ?? "" };
       const reply =
         level % 2 === 0
           ? await createComment(key, input, asPlanner)
@@ -771,7 +795,7 @@ async function seedLanding(parent: string): Promise<void> {
   }
   const question = await createAsk(
     issue.key,
-    { question: "Does the page stay where the reader scrolled?", urgency: "high" },
+    { question: LANDING_QUESTION, urgency: "high" },
     asPlanner
   );
   // Handed to the reader by name, so it waits on her whoever the project's default assignee is.
@@ -904,8 +928,12 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
   );
   held(
     comments.some((comment) => comment.body.startsWith(LONG_COMMENT_OPENING)) &&
-      byBody("Thread 10 of the reader opens here.") !== "",
-    "the long thread or the short one is missing"
+      byBody("Thread 10 of the reader opens here.") !== "" &&
+      comments.some(
+        (comment) =>
+          comment.body === "Thread 4 of the reader opens here." && comment.anchor !== null
+      ),
+    "the agent's long comment, the short thread or the thread under statement 2 is missing"
   );
 
   const asks = await listIssueAsks(key);
@@ -955,6 +983,7 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
       early: byBody("Thread 2 of the reader opens here."),
       late: roots.at(-1)?.id ?? "",
       long: comments.find((comment) => comment.body.startsWith(LONG_COMMENT_OPENING))?.id ?? "",
+      nested: byBody("Thread 4 of the reader opens here."),
       short: byBody("Thread 10 of the reader opens here."),
     },
     covered: statement(COVERED_STATEMENT),
@@ -1006,4 +1035,83 @@ export async function viewsSeedOnce(): Promise<ViewsSeed> {
 export function expectSeedRead(seed: ViewsSeed | undefined): ViewsSeed {
   expect(seed, "the file's setup read no views seed").toBeDefined();
   return seed as ViewsSeed;
+}
+
+/** What a focus row (F1 to F6, check `c-focus`) reads of the small issue it writes for itself. */
+export interface FocusIssue {
+  readonly key: string;
+  readonly specArtifactId: string;
+  readonly decisionsArtifactId: string;
+  /** The node id of each of its three agent decisions, in the document's order, each waiting for
+   *  the reader's review and tied to one statement. */
+  readonly decisions: readonly string[];
+  /** The paragraph each decision holds, in the same order, which a delete of it takes away. */
+  readonly paragraphs: readonly string[];
+  /** The heading block of each decision, in the same order. */
+  readonly headings: readonly string[];
+}
+
+/** The words of decision `index` of a focus issue, tied to its statement `index`. */
+function focusDecision(key: string, index: number): { heading: string; paragraph: string } {
+  return {
+    heading: `## Decision ${index} of the focus rows`,
+    paragraph: `Decision ${index} of the focus rows holds its own place. Shapes ${specBlockRef(key, requirementBlockId(index))}.`,
+  };
+}
+
+/**
+ * A small issue of the reader's own for one focus row, written in the views' project beside the
+ * seed: three statements, a Verification document of three checks, and a decisions document of
+ * three agent decisions, each tied to one statement, so each waits for her review. Each focus row
+ * writes its own, since each changes what it reads - an approval answered, a decision deleted or
+ * kept, a document edited - and the rows and the seed must read the same counts on a second run
+ * over the same database. Waits until the decisions read holds each decision tied and waiting.
+ */
+export async function writeFocusIssue(title: string): Promise<FocusIssue> {
+  const statements = [1, 2, 3].map(
+    (index) =>
+      `:::requirement{#${requirementBlockId(index)}}\nStatement ${index} of the focus rows holds.\n:::`
+  );
+  const issue = await createIssue({
+    force: true,
+    project: VIEWS_PROJECT,
+    spec: `${statements.join("\n\n")}\n`,
+    title,
+  });
+  const key = issue.key;
+  await patchIssue(key, { assignee: VIEWS_READER });
+  const checks = [1, 2, 3].map(
+    (index) =>
+      `:::check{#${checkBlockId(index)} serves="${specBlockRef(key, requirementBlockId(index))}" surface="browser"` +
+      ` run="bun run e2e" when="before_merge" negative_control="Draw no row and the run fails."}\n` +
+      `Check ${index} of the focus rows holds.\n:::`
+  );
+  await createIssueArtifact(key, {
+    content: `How the focus rows are proved.\n\n${checks.join("\n\n")}\n`,
+    name: "verification.md",
+  });
+  const words = [1, 2, 3].map((index) => focusDecision(key, index));
+  const decisions = await createIssueArtifact(key, {
+    content: `${words.map((one) => `${one.heading}\n\n${one.paragraph}`).join("\n\n")}\n`,
+    name: "decisions.md",
+  });
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    const read = (await getIssueDecisions(key)).decisions ?? [];
+    const waiting = read.filter((one) => one.waiting_review && (one.links ?? []).length > 0);
+    if (waiting.length === words.length) break;
+    held(Date.now() <= deadline, `${key}'s decisions are not all tied and waiting within 20 s`);
+    await pause(100);
+  }
+  const headings = await Promise.all(
+    words.map((one) => blockId(decisions.artifact.id, one.heading))
+  );
+  return {
+    decisions: headings.map((heading) => nodeOf(decisions.artifact.slug, heading)),
+    decisionsArtifactId: decisions.artifact.id,
+    headings,
+    key,
+    paragraphs: words.map((one) => one.paragraph),
+    specArtifactId: issue.primary_artifact_id ?? "",
+  };
 }

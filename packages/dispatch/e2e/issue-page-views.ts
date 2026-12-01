@@ -887,8 +887,10 @@ export function decisionGaps(page: Page): Promise<EntryGap[]> {
   return settledValue("the space between Decisions' entries", () =>
     page.evaluate(() => {
       const gaps: { between: string; line: boolean; space: number }[] = [];
+      // A part of Decisions: the build's group (`data-group`), or the base's own part
+      // (`data-decisions-part`), so the rule is read on the entries whichever draws them.
       for (const part of document.querySelectorAll(
-        "[data-issue-page] [data-decisions-body] [data-group]"
+        "[data-issue-page] [data-decisions-body] :is([data-group], [data-decisions-part])"
       )) {
         const entries = [...part.querySelectorAll<HTMLElement>("[data-node-row]")].filter(
           (row) => row.checkVisibility() && row.parentElement?.closest("[data-node-row]") === null
@@ -993,19 +995,35 @@ export function factsReading(row: Locator): Promise<FactsReading> {
   );
 }
 
-/** The lines a row draws its other parents on (A22's C6): the line of links `data-other-parents`
- *  holds, by its height over its line height, and the links it holds. */
+/**
+ * The lines a row draws its other parents on (A22's C6), and how many it names: the links of the
+ * one line `data-other-parents` holds, or where no such line is drawn, the "Also under" chips a
+ * row draws one for each other parent (`NodeRow.tsx`), so the rule is read on whichever the page
+ * draws. The lines are the distinct tops of every line box those draw, a chip that wraps
+ * counting each of its lines. Null where the page draws no such row; read with no wait, so a
+ * row the page does not draw answers at once.
+ */
 export function otherParentsLines(row: Locator): Promise<{ links: number; lines: number } | null> {
   return settledValue("a row's other parents", () =>
-    row.evaluate((element) => {
+    row.evaluateAll((elements, alsoUnder) => {
+      const element = elements.find((one) => one.checkVisibility());
+      if (element === undefined) return null;
       const line = element.querySelector<HTMLElement>("[data-other-parents]");
-      if (line === null) return null;
-      const lineHeight = Number.parseFloat(getComputedStyle(line).lineHeight);
-      return {
-        links: line.querySelectorAll("a").length,
-        lines: lineHeight > 0 ? Math.round(line.getBoundingClientRect().height / lineHeight) : 0,
-      };
-    })
+      const parents =
+        line === null
+          ? [...element.querySelectorAll<HTMLElement>("[data-node-chip]")].filter((chip) =>
+              (chip.textContent ?? "").trim().startsWith(alsoUnder)
+            )
+          : [...line.querySelectorAll<HTMLElement>("a")];
+      const tops: number[] = [];
+      for (const parent of parents) {
+        for (const box of parent.getClientRects()) {
+          if (box.height === 0) continue;
+          if (!tops.some((top) => Math.abs(top - box.top) <= 2)) tops.push(box.top);
+        }
+      }
+      return { links: parents.length, lines: tops.length };
+    }, CONTROL_LABELS.also_under)
   );
 }
 
