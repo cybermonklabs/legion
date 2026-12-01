@@ -317,12 +317,10 @@ create function design_news_standing()
 $$;
 
 -- design_news_told_in is 20261119203047's one read of what each audience took, record by record: a
--- standing credit counts on the record its item names (design_news_recipient), so a confirmed
--- delivery to one agent raises that agent's record and no other, and the opening it carried clears
--- that record's alone. A copy a fresh agent's record inherited of such a credit counts as one on that
--- record while the confirmation it is bound to stands and its turn has not run
--- (design_news_standing). A record a standing credit names while it has no row is read as a row
--- that knows only what the credits give and owes no opening.
+-- standing credit (design_news_standing) counts on the record its item names
+-- (design_news_recipient), so a confirmed delivery to one agent raises that agent's record and no
+-- other, and the opening it carried clears that record's alone. A record a standing credit names
+-- while it has no row is read as a row that knows only what the credits give and owes no opening.
 create function design_news_told_in(tree text)
   returns table (issue text, audience text, agent text, session text, versions jsonb, opening_owed boolean, opening_seq integer,
     told_at timestamptz)

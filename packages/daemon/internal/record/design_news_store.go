@@ -170,10 +170,8 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue string, au
 		issue, string(agent.Name), agent.Session, at, *source); err != nil {
 		return fmt.Errorf("write the record %s's fresh agent %s starts from %q's: %w", issue, agent.Name, *source, err)
 	}
-	// Each item and opening of the issue's holder audience of a credit that stands
-	// (design_news_standing) and counts on the source record now, for the run the issue stands in,
-	// grouped by the confirmation it is bound to. Each item and opening of a copy the source record
-	// inherited names the source record, so the copy is among them.
+	// Each item and opening of a copy the source record inherited names the source record, so the
+	// copy is among them.
 	if _, err := tx.Exec(ctx, `insert into design_news_inherited (issue, audience, agent, claim_token, confirmed_at, carried)
 		select $1::text, 'holder', $2::text, standing.claim_token, standing.confirmed_at,
 			jsonb_build_object(
