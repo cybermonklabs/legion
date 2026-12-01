@@ -245,12 +245,13 @@ describe("the block reads each state", () => {
     expect(waitReadsDocuments(answerOf(gate))).toBe(false);
   });
 
-  test("A14: accepting, retro, merging and awaiting_merge are past review", () => {
+  test("A14: accepting, retro, merging, awaiting_merge and verifying are past review", () => {
     const phases = {
       accepting: "Accepting",
       awaiting_merge: "Merging",
       merging: "Merging",
       retro: "Retro",
+      verifying: "Verifying",
     };
     for (const [phase, word] of Object.entries(phases)) {
       const block = blockOf({ phase, slot: null });

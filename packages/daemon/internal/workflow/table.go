@@ -153,6 +153,9 @@ func backwardRows(line []phase.Phase) []Row {
 // Legion works it, and merging keeps the retro that the phase before it wrote. The phases where an
 // issue waits rather than works have no status of their own: the issue keeps the one it already
 // shows, which is what the empty status does, since no write is enqueued for one (Engine.status).
+// Two waits have a status of their own: verifying shows testing, since what it waits for is the
+// checks of the merged work, and awaiting_children shows in_progress, since the parent's work is
+// under way (dispatch://INFRA-3320 R11).
 func PhaseStatus(to phase.Phase) string {
 	return phaseStatus[to]
 }
@@ -176,7 +179,10 @@ var phaseStatus = map[phase.Phase]string{
 	phase.Accepting:        "needs_review",
 	phase.Retro:            "retro",
 	phase.Merging:          "retro",
-	phase.Done:             "done",
+	// The issue's work merged and its close waits for the checks of its goal: Dispatch's own word for
+	// testing on a production-like surface.
+	phase.Verifying: "testing",
+	phase.Done:      "done",
 	// The issue waits on an unfinished Dispatch issue and runs nothing.
 	phase.Held: "",
 }

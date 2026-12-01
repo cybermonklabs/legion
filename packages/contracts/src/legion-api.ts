@@ -75,9 +75,12 @@ export const LegionInstant = timestamp.regex(
  * or `accepting` as the first step of its walk after the implementer's (`testing` on the default
  * steps) unless its pull request merged meanwhile. `accepting` is the architect's acceptance,
  * where the issue's task places its `acceptance:owner` step (in the default steps, between the
- * reviewer's approval and retro): no worker runs it. The merger merges in `merging`, and the
- * daemon closes the issue when it reads that merge (`done`); the production check after the close
- * is no phase (`check` on the issue record). */
+ * reviewer's approval and retro): no worker runs it. The merger merges in `merging`, and an issue
+ * whose work merged waits in `verifying` (the verifying entry) for what its close waits on
+ * (`closeWait` on the issue record): its checks, its production check, the issues beneath it,
+ * its open children and its open defects. The daemon closes the issue (`done`) once nothing is
+ * left; the production check it waits on is no phase (`check` on the issue record). A caller
+ * whose contract is below the entry is served `merging` in place of `verifying`. */
 export const LEGION_WORKFLOW_PHASES = [
   "admitted",
   "awaiting_person",
@@ -89,6 +92,7 @@ export const LEGION_WORKFLOW_PHASES = [
   "accepting",
   "retro",
   "merging",
+  "verifying",
   "integrating",
   "done",
   "held",
@@ -850,6 +854,72 @@ const legionPodHold = z.object({
   detail: nonEmptyString.optional(),
 });
 
+/** One issue a close waits for (`closeWait.beneath` and `closeWait.openChildren`): its key, its
+ * status and since when it holds the close. */
+const legionCloseWaitIssue = z.object({
+  key: issueKey.optional(),
+  status: z.string().optional(),
+  since: timestamp.optional(),
+});
+
+/** `api.CloseWaitView` — what the close of an issue waits for (the verifying entry), each item
+ * with since when it stands. An issue in `verifying` carries every item: since when the close
+ * waits; each issue beneath it still in the workflow and each open Dispatch child; each check of
+ * its Verification document whose state is no pass, with its `when` and Dispatch's answer and
+ * reason; the production check where it holds the close, with the generation and merge commit it
+ * is of and its outcome or its next look; each open reported defect, with its kind, the role that
+ * reported it, its text, the head it was seen at and the check it is about; how many next changes
+ * the issue has started; the checks a person must approve since the approved version; and why the
+ * newest read of Dispatch's states does not count. An issue in `retro` or `merging`, or held from
+ * either, that holds a reported defect carries its defects and `nextChanges` alone. Each word is a
+ * string, an empty one included, and not an enum, so a state, an answer, a cause or a kind a later
+ * daemon adds, or an empty one the daemon writes as it is, is read rather than refused, and the
+ * reader takes every member as optional, since no plugin code reads them (LEGION_ANSWER_READS). */
+const legionCloseWait = z.object({
+  since: timestamp.optional(),
+  beneath: z.array(legionCloseWaitIssue).optional(),
+  openChildren: z.array(legionCloseWaitIssue).optional(),
+  checks: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        when: z.string().optional(),
+        answer: z.string().optional(),
+        reason: z.string().optional(),
+        since: timestamp.optional(),
+      })
+    )
+    .optional(),
+  production: z
+    .object({
+      state: z.string().optional(),
+      generation: z.number().int().nonnegative().optional(),
+      merge: z.string().optional(),
+      outcome: z.string().optional(),
+      nextLookAt: timestamp.optional(),
+      since: timestamp.optional(),
+    })
+    .optional(),
+  defects: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        kind: z.string().optional(),
+        role: z.string().optional(),
+        text: z.string().optional(),
+        head: z.string().optional(),
+        check: z.string().optional(),
+        since: timestamp.optional(),
+      })
+    )
+    .optional(),
+  nextChanges: z.number().int().nonnegative().optional(),
+  unapproved: z
+    .object({ checks: z.array(z.string()).optional(), since: timestamp.optional() })
+    .optional(),
+  unread: z.object({ cause: z.string().optional(), since: timestamp.optional() }).optional(),
+});
+
 /** `api.ClaimLeftView` — why the newest claim release that judged the issue's Dispatch holder left
  * that holder's claim (daemon API entry 20261127202231 (claim-left), dispatch://INFRA-3144). A
  * move of the issue out of the workflow, and each session the daemon leaves behind, queue the
@@ -1118,6 +1188,12 @@ const legionIssue = z.object({
    * and a caller whose plugin declares a contract below 246 is served every issue without it
    * (the daemon's `withoutPodHold`), which is why a reader takes it as optional. */
   podHold: legionPodHold.optional(),
+  /** What the close of an issue waits for (the verifying entry, `legionCloseWait`): present on
+   * an issue in `verifying`, and on one in `retro` or `merging`, or held from either, that holds a
+   * reported defect, where it carries those defects alone; absent from every other issue and from
+   * every issue of the body the route serves a caller below the entry, which is why a reader takes
+   * it as optional. */
+  closeWait: legionCloseWait.optional(),
   /** Why the newest claim release that judged the issue's Dispatch holder left that holder's claim
    * (`legionClaimLeft`): absent where no release left one, or where the newest that judged the
    * holder took the claim or found none. A daemon before entry 20261127202231 (claim-left) writes

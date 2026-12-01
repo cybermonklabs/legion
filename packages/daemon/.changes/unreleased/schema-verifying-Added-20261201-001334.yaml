@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The daemon API's verifying entry (20261130235917): an issue whose pull request merged and whose
+  close waits stands in its own phase, `verifying`, which `LEGION_WORKFLOW_PHASES` names from the
+  entry on. `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` serve such an issue with
+  `phase: verifying` and `closeWait`, what its close waits for, read from the issue's stored wait
+  (`api.CloseWaitView`), and an issue in verifying reads `why` `waiting`. A caller whose contract is
+  below the entry is served `merging` in place of `verifying` (`phaseStandIn`) and every issue
+  without `closeWait`. `phase.Verifying` joins the phases, after `merging` in `phase.All` and
+  outside `phase.Order`: no role works it and it holds no slot, and Dispatch shows it at `testing`.
+  The entry ships no store migration: the issues' wait columns are the done-by-checks release's
+  `20261130081101_done_by_checks`'s.
+time: 2026-12-01T00:13:34Z
+custom:
+    Issue: schema-verifying
