@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { inboxQuery } from "../../api/queries";
+import { readOut } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -56,8 +57,7 @@ export function AssignToMe({
     const landed = wasPending.current && !write.pending && !write.failed;
     wasPending.current = write.pending;
     if (!landed) return;
-    const query = client.getQueryCache().find({ exact: true, queryKey: inboxKey });
-    const read = query?.state.fetchStatus === "idle" ? undefined : query?.promise;
+    const read = readOut(client, inboxKey);
     if (read === undefined) return;
     setReading(true);
     void holdThrough(read, press.current).then(() => setReading(false));

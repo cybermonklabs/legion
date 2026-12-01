@@ -102,7 +102,6 @@ export function SubscribedAgents({
       </ul>
       {confirming === undefined ? null : (
         <UnsubscribeDialog
-          handOffOnConfirm
           message={`Unsubscribe ${confirmingLabel} from ${ownerLabel}? They will be told.`}
           onCancel={() => setConfirming(undefined)}
           onConfirm={() => {

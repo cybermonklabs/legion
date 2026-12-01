@@ -474,7 +474,6 @@ export function AskRecipients({
         // route session, or subscribed to the owner still hears the ask, and the card then shows
         // it under that group.
         <UnsubscribeDialog
-          handOffOnConfirm
           label="Unfollow"
           message={`Unfollow ${followerLabel(confirming.sessionId)} from this ask? ${stillReachesUnfollowed(
             confirming.sessionId
@@ -489,7 +488,6 @@ export function AskRecipients({
         // Unsubscribing cuts the subscription only: a claimant or the route session still hears a
         // person's answer and replies, and the card then shows it under that group.
         <UnsubscribeDialog
-          handOffOnConfirm
           message={[
             `Unsubscribe ${text.sessionText(confirming.sessionId, subscribers.find((row) => row.session_id === confirming.sessionId)?.title)} from ${subscription?.label}?`,
             issueReach(confirming.sessionId),

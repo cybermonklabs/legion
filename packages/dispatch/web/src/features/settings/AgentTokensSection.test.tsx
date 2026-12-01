@@ -955,7 +955,7 @@ async function mintLostWith(
   };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  render(
+  const { unmount } = render(
     <QueryClientProvider client={queryClient}>
       {/* The shell draws Settings inside main. */}
       <main>
@@ -987,6 +987,7 @@ async function mintLostWith(
       revokeAgentToken.mockRestore();
     },
     revokeAgentToken,
+    unmount,
     user,
   };
 }
@@ -1044,6 +1045,29 @@ test("a mint answered KEY_COMMITTED offers the one token made since the press, c
     expect(page.revokeAgentToken).toHaveBeenCalledTimes(1);
   } finally {
     realClock();
+    page.restore();
+  }
+});
+
+test("leaving Settings while the replacement revoke is pending does not mint another token", async () => {
+  const lost = madeAt("lost", "reviewer", 60_000);
+  const page = await mintLostWith(userEvent.setup(), [lost, token], [true]);
+  const revoked = Promise.withResolvers<void>();
+  page.revokeAgentToken.mockReturnValueOnce(revoked.promise);
+  page.createAgentToken.mockClear();
+
+  try {
+    await page.user.click(
+      await screen.findByRole("button", { name: "Revoke it and mint another" })
+    );
+    await waitFor(() => expect(page.revokeAgentToken).toHaveBeenCalledWith(lost.id, keyedAttempt));
+    page.unmount();
+    await act(async () => {
+      revoked.resolve();
+      await settle();
+    });
+    expect(page.createAgentToken).not.toHaveBeenCalled();
+  } finally {
     page.restore();
   }
 });

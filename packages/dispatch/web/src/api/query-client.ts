@@ -91,6 +91,12 @@ function fetchOut(query: Query): Promise<unknown> | undefined {
   return query.state.fetchStatus === "idle" ? undefined : query.promise;
 }
 
+/** The promise of the in-flight read for this exact key, if any. */
+export function readOut(client: QueryClient, key: QueryKey): Promise<unknown> | undefined {
+  const query = client.getQueryCache().find({ exact: true, queryKey: key });
+  return query === undefined ? undefined : fetchOut(query);
+}
+
 /** Whether `event` ends a fetch of its query on an answer, data or an error, or takes the query
  *  out of the cache, where nothing draws it any more. A value put into the query
  *  (`setQueryData`, a manual success) answers no fetch, and neither does the state a cancel puts

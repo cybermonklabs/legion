@@ -547,7 +547,8 @@ export function ApprovalChip({
   // shows the refusal and takes no focus.
   useEffect(() => {
     if (formRefusal === undefined) return;
-    if (!takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current)) return;
+    if (!takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current, { kind: "chip" }))
+      return;
     if (focusIsFreeFor(chipRef.current)) approveButton.current?.focus();
   }, [formRefusal, formRefusalKey, refusalSurface]);
   if (approval === undefined || approval.state === "draft") {

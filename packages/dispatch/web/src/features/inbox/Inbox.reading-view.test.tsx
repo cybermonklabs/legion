@@ -191,10 +191,6 @@ test("below 1280 px an answer given in the reading view reads the next row, and 
   }
 });
 
-// R2 of the spec: the landing of the write a control's own press started takes that control
-// off the page, so the focus goes to a control that stays, never to the page body. The answer
-// to the last ask takes the reading view and its form with it; with nothing left to read, the
-// focus belongs on the list that says so, as it does once Dismiss takes the last thread.
 test("below 1280 px Answer to the last ask, pressed from the keyboard, keeps the focus off the page body once it lands", async () => {
   const user = userEvent.setup();
   const only = inboxIssue("ask-a", "CORE-1", "Which approach?", {
@@ -242,10 +238,6 @@ test("below 1280 px Answer to the last ask, pressed from the keyboard, keeps the
   }
 });
 
-// The same landing as the row above, for Decline to answer: at 1280 px the reading column's
-// keeper hands the focus on, but below it the decline of the last ask takes the reading view,
-// its dialog's opener and the form away, and the focus falls to BODY (measured in Chromium at
-// 1024 px against the real server).
 test("below 1280 px Decline to answer of the last ask keeps the focus off the page body once it lands", async () => {
   const user = userEvent.setup();
   const only = inboxIssue("ask-a", "CORE-1", "Which approach?");
@@ -257,9 +249,14 @@ test("below 1280 px Decline to answer of the last ask keeps the focus off the pa
     served = [];
     return {
       ...only,
-      answer: { at: "2026-09-11T03:00:00Z", selected: [], text: input.note ?? "", user: "alice" },
-      state: "declined",
-    } as never;
+      resolution: {
+        actor: { id: "alice", kind: "user" },
+        at: "2026-09-11T03:00:00Z",
+        kind: "declined",
+        reason: input.note ?? "",
+      },
+      state: "resolved",
+    };
   });
   const { unmount } = renderInbox();
   const stopFocusFixup = emulateChromiumFocusFixup();

@@ -332,7 +332,10 @@ export function useAskAnswerForm({
   const refusalSurface = useRefusalSurface();
   const takeRefusalFocus = useCallback(
     (root: Element | null, restoreDisabled: boolean) =>
-      takeFormRefusalFocus(formRefusalKey, refusalSurface, root, restoreDisabled),
+      takeFormRefusalFocus(formRefusalKey, refusalSurface, root, {
+        kind: "answerForm",
+        restoreDisabled,
+      }),
     [formRefusalKey, refusalSurface]
   );
   const initialChangeConsumed = useRef(false);

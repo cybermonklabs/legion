@@ -237,19 +237,7 @@ for (const [write, title] of inboxWrites) {
           name = inColumns ? "Inbox items" : "Inbox";
           target = page.getByRole("region", { exact: true, name });
         }
-        try {
-          await settledState("focus after the write, not BODY", [
-            [name, target.and(page.locator(":focus"))],
-          ]);
-        } catch (error) {
-          const active = await page.evaluate(() => {
-            const node = document.activeElement;
-            return node === null
-              ? "no element"
-              : `${node.tagName} ${node.getAttribute("aria-label") ?? node.getAttribute("data-testid") ?? ""}`.trim();
-          });
-          throw new Error(`Expected focus on ${name}; received ${active}`, { cause: error });
-        }
+        await expectHandoff(target, name);
       });
     }
   }

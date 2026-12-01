@@ -2056,6 +2056,8 @@ export function Inbox({
   // with it and mounting a fresh one a commit later.
   const page = (listContent: ReactNode, subject: InboxListRow | undefined): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
+    // Keep the divider between selections while a row is available to the pane.
+    const showPaneDivider = subject !== undefined || presented.current.length !== 0;
     const listColumn = (
       <section
         aria-label="Inbox items"
@@ -2113,7 +2115,6 @@ export function Inbox({
               // The two columns are a grid of two fractions, so the share the reader dragged the
               // divider to is exactly the share the pane takes, at any width; the divider is the
               // column between them and takes its own.
-              // Keep the divider between selections while a row is available to the pane.
               //
               // One row, `minmax(0, 1fr)`: an implicit `auto` row is as tall as the taller
               // column, so a long document in the pane would make the row - and with it both
@@ -2124,15 +2125,14 @@ export function Inbox({
                 className="grid min-h-0 flex-1"
                 ref={columnsRef}
                 style={{
-                  gridTemplateColumns:
-                    subject !== undefined || presented.current.length !== 0
-                      ? `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`
-                      : "minmax(0, 1fr)",
+                  gridTemplateColumns: showPaneDivider
+                    ? `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`
+                    : "minmax(0, 1fr)",
                   gridTemplateRows: "minmax(0, 1fr)",
                 }}
               >
                 {listColumn}
-                {subject !== undefined || presented.current.length !== 0 ? (
+                {showPaneDivider ? (
                   <PaneDivider
                     columns={columnsRef}
                     onWidthChange={setPaneWidth}

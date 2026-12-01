@@ -156,7 +156,7 @@ export function takeFormRefusalFocus(
   key: string,
   surface: number,
   root: Element | null,
-  restoreDisabled?: boolean
+  caller: { kind: "chip" } | { kind: "answerForm"; restoreDisabled: boolean }
 ): boolean {
   const refusal = refusals.get(key);
   if (refusal === undefined || !refusal.focusOwed) return false;
@@ -165,7 +165,7 @@ export function takeFormRefusalFocus(
   if (surface !== press.surface) {
     if (drawn.has(press.surface) || surface <= press.at) return false;
     const stillAtHandOff =
-      restoreDisabled !== undefined &&
+      caller.kind === "answerForm" &&
       root !== null &&
       focusOnHeldControlLanding(press.handOff ?? null, root);
     if (!free && !stillAtHandOff) return false;
@@ -173,7 +173,7 @@ export function takeFormRefusalFocus(
   refusal.focusOwed = false;
   // The original answer form can also restore its own disabled control. The header checks its
   // own focus eligibility.
-  return surface !== press.surface || restoreDisabled !== false || free;
+  return surface !== press.surface || caller.kind === "chip" || caller.restoreDisabled || free;
 }
 
 /** Whether the reason of `key`'s refusal is still to go in the request's draft, and takes it once:

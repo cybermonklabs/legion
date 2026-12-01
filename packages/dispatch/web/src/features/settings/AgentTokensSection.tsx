@@ -1,6 +1,6 @@
 import { DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
@@ -243,6 +243,13 @@ export function AgentTokensSection(): ReactNode {
     lost: LostMint;
     candidates: readonly AgentToken[];
   } | null>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
   // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 is
@@ -365,17 +372,20 @@ export function AgentTokensSection(): ReactNode {
     setReplacement({ candidates, lost });
     void revokeToken
       .mutateAsync(token.id)
-      .then(() =>
-        createToken.mutateAsync({
+      .then(() => {
+        if (!mounted.current) return;
+        return createToken.mutateAsync({
           before: listedIds(),
           name: token.name,
           scopes: heldScopes(token.scopes),
-        })
-      )
+        });
+      })
       // The hooks show their own refusals. Release the offer even if another press
       // replaced either hook's observer before this replacement settled.
       .catch(() => undefined)
-      .finally(() => setReplacement(null));
+      .finally(() => {
+        if (mounted.current) setReplacement(null);
+      });
   };
   const replacing = replacement !== null || revokeToken.isPending || createToken.isPending;
   const mintBusyLabel = createToken.isPending ? "Creating token…" : undefined;
