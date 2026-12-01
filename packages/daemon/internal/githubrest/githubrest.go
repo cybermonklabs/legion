@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
@@ -108,24 +109,16 @@ func pagedClient() *http.Client {
 // again in the same scope keeps the answers kept before it. A client with no Scope sends every GET
 // whole, ETags or not, since nothing would keep its answers apart from another client's.
 type Client struct {
-	Token       string
-	API         string
-	Scope       string
-	ETags       *ETags
-	refusalOp   fault.Op
-	tellRefusal func(context.Context, *fault.Error)
+	Token string
+	API   string
+	Scope string
+	ETags *ETags
 }
 
 // WithETags is the client with every GET conditional on what etags kept for its Scope
 // (Client.ETags), which a client with no Scope ignores.
 func (c Client) WithETags(etags *ETags) Client {
 	c.ETags = etags
-	return c
-}
-
-// WithRefusals supplies the operation and the recipient's writer without changing the reply.
-func (c Client) WithRefusals(op fault.Op, tell func(context.Context, *fault.Error)) Client {
-	c.refusalOp, c.tellRefusal = op, tell
 	return c
 }
 
@@ -418,13 +411,7 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 		return kept.next, "", response.Header, json.Unmarshal(kept.body, into)
 	}
 	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
-		refusal := c.refusal(method, request.URL, response, answer)
-		if c.tellRefusal != nil {
-			if failure := refusal.Fault(c.refusalOp); failure.Class == fault.Permanent {
-				c.tellRefusal(ctx, failure)
-			}
-		}
-		return "", "", response.Header, refusal
+		return "", "", response.Header, c.refusal(method, request.URL, response, answer)
 	}
 	next = nextPage(response.Header.Get("Link"))
 	if conditional {
@@ -481,9 +468,7 @@ func PathUnder(api string, target *url.URL) string {
 	return target.Path
 }
 
-// RateLimited says whether response, whose body is body, is GitHub's rate limit: a 429, or a 403
-// carrying x-ratelimit-remaining: 0 or a retry-after, or one whose body says it is the secondary
-// limit, which GitHub's REST documentation allows with neither header set.
+// RateLimited says whether this response limits the installation.
 func RateLimited(response *http.Response, body []byte) bool {
 	return fault.GitHub(fault.GitHubRateLimit, response.StatusCode, response.Header, string(body)) == fault.Transient
 }
@@ -501,7 +486,7 @@ func Limit(response *http.Response, body []byte) (bool, Budget) {
 
 // NamesSecondaryLimit reports whether the text names a secondary limit.
 func NamesSecondaryLimit(text string) bool {
-	return fault.GitHubNamesSecondaryLimit(text)
+	return githubrate.NamesSecondaryLimit(text)
 }
 
 // timeoutMessage is what GitHub says in the body of its answer, a 502, to a GraphQL query that ran
@@ -612,9 +597,22 @@ func (a *Answer) Error() string {
 
 // Fault classifies the answer for the operation that made the request.
 func (a *Answer) Fault(op fault.Op) *fault.Error {
-	class := fault.GitHub(op, a.Status, nil, a.Body)
+	headers := http.Header{
+		"X-Ratelimit-Remaining": {a.Limit.Remaining},
+		"Retry-After":           {a.Limit.RetryAfter},
+	}
+	class := fault.GitHub(op, a.Status, headers, a.Body)
 	if a.RateLimited {
 		class = fault.Transient
 	}
 	return &fault.Error{Boundary: fault.GitHubBoundary, Op: op, Class: class, Code: strconv.Itoa(a.Status), Err: a}
+}
+
+// FaultOf classifies a GitHub HTTP answer in err, or returns nil if none arrived.
+func FaultOf(op fault.Op, err error) *fault.Error {
+	var answer *Answer
+	if errors.As(err, &answer) {
+		return answer.Fault(op)
+	}
+	return nil
 }

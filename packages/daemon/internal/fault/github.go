@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
@@ -17,6 +18,10 @@ const (
 	GitHubInstallation             Op = "read_app_installation"
 	GitHubOwnInstallation          Op = "read_own_app_installation"
 	GitHubInstallationRepositories Op = "list_installation_repositories"
+	GitHubCoreCounter              Op = "read_github_core_counter"
+	GitHubInstallationCoreCounter  Op = "read_installation_core_counter"
+	GitHubPullRequest              Op = "read_github_pull_request"
+	GitHubHandoffPullRequest       Op = "read_handoff_pull_request"
 	GitHubRepository               Op = "read_github_repository"
 	GitHubRateLimit                Op = "read_github_rate_limit"
 	GitHubRepositoryLimit          Op = "read_github_repository_limit"
@@ -34,20 +39,24 @@ const (
 // caller still owns the result: for example, a read of a tarball does not
 // retry on every status an App token exchange retries.
 func GitHub(op Op, status int, header http.Header, body string) Class {
+	limit := githubrate.LimitOf(status, header.Get("X-RateLimit-Remaining"), header.Get("Retry-After"), body)
+	if (op == GitHubCoreCounter || op == GitHubInstallationCoreCounter) && header != nil {
+		if _, err := githubrate.CoreBucket(header); err == nil {
+			return NoFault
+		}
+	}
+	switch limit {
+	case githubrate.SpentPrimaryLimit, githubrate.PrimaryLimitWithoutRemaining, githubrate.SecondaryLimit:
+		return Transient
+	case githubrate.RepositoryLimit:
+		if op == GitHubRepositoryLimit {
+			return Transient
+		}
+	}
+	if op == GitHubRateLimit || op == GitHubRepositoryLimit {
+		return NoFault
+	}
 	success := accepted(status)
-	if op == GitHubRateLimit {
-		if status == http.StatusTooManyRequests || status == http.StatusForbidden && GitHubLimitSignals(header, body) {
-			return Transient
-		}
-		return NoFault
-	}
-	if op == GitHubRepositoryLimit {
-		// Some repositories get this answer with a nonzero remaining budget.
-		if status == http.StatusForbidden && strings.Contains(strings.ToLower(body), "api rate limit exceeded") {
-			return Transient
-		}
-		return NoFault
-	}
 	if op == GitHubArchive || op == GitHubVisibility || op == GitHubForkRepository {
 		success = status == http.StatusOK
 	}
@@ -58,13 +67,20 @@ func GitHub(op Op, status int, header http.Header, body string) Class {
 	case ReviewsAtCompletion:
 		// A failed review read never refuses the completion (INFRA-3498 R5).
 		return Transient
+	case GitHubHandoffPullRequest:
+		if status >= 400 && status < 500 {
+			return NoFault // the completion uses the answer as unread
+		}
+		return Transient
+	case GitHubPullRequest:
+		return Transient // the mergeability and merge-queue reads come back
 	case GitHubOwnInstallation:
 		// Own-installation reads follow no redirect: it means not installed here.
 		if status >= 300 && status < 400 {
 			return Gone
 		}
 		fallthrough
-	case GitHubInstallation, GitHubRepository, GitHubVisibility, GitHubForkRepository:
+	case GitHubInstallation, GitHubRepository, GitHubCoreCounter, GitHubVisibility, GitHubForkRepository:
 		if status == http.StatusNotFound {
 			return Gone
 		}
@@ -80,16 +96,18 @@ func GitHub(op Op, status int, header http.Header, body string) Class {
 			return CallerFault
 		}
 	case GitHubBaseRules:
-		// Both the Pro and Team messages carry this substring. A genuine
-		// refusal of the repository or of its credential is not "no rules".
-		if status == http.StatusForbidden && strings.Contains(githubMessage(body), "make this repository public to enable this feature") {
+		switch {
+		case status == http.StatusNotFound:
 			return Gone
+		case status == http.StatusForbidden && strings.Contains(githubMessage(body), "make this repository public to enable this feature"):
+			return NoFault // the plan has no rulesets or classic protection
 		}
 	case GitHubBranchCreate:
 		// A ref already there is success; an invalid ref or commit is not.
 		if status == http.StatusUnprocessableEntity && githubMessage(body) == "Reference already exists" {
 			return NoFault
 		}
+		return Transient // the outbox retries branch creation
 	case GitHubReviewPermission:
 		switch status {
 		case http.StatusNotFound:
@@ -101,7 +119,12 @@ func GitHub(op Op, status int, header http.Header, body string) Class {
 		default:
 			return Transient
 		}
-	case GitHubReviewBody, GitHubInstallationRepositories:
+	case GitHubReviewBody:
+		if status == http.StatusUnauthorized {
+			return CallerFault
+		}
+		return Transient // intake redelivers the review
+	case GitHubInstallationRepositories, GitHubInstallationCoreCounter:
 		if status == http.StatusUnauthorized {
 			return CallerFault
 		}
@@ -111,12 +134,12 @@ func GitHub(op Op, status int, header http.Header, body string) Class {
 		if status == http.StatusUnauthorized {
 			return CallerFault
 		}
-		if status >= http.StatusInternalServerError || GitHub(GitHubRateLimit, status, header, body) == Transient {
+		if status >= http.StatusInternalServerError {
 			return Transient
 		}
 		return Permanent
 	}
-	if httpoutage.Is(status) || GitHub(GitHubRateLimit, status, header, body) == Transient {
+	if httpoutage.Is(status) {
 		return Transient
 	}
 	return Permanent
@@ -135,15 +158,7 @@ func githubMessage(body string) string {
 // GitHubLimitSignals accepts signals even off a documented limit status,
 // including GraphQL's 200 or an App exchange's 422.
 func GitHubLimitSignals(header http.Header, text string) bool {
-	return header.Get("X-RateLimit-Remaining") == "0" || header.Get("Retry-After") != "" || GitHubNamesSecondaryLimit(text)
-}
-
-// GitHubNamesSecondaryLimit recognizes current and older abuse-limit text.
-// The hyphenated wording keeps what the leak guard recognized before it
-// shared this rule with the REST client.
-func GitHubNamesSecondaryLimit(text string) bool {
-	message := strings.ToLower(text)
-	return strings.Contains(message, "secondary rate limit") || strings.Contains(message, "secondary rate-limit") || strings.Contains(message, "abuse detection mechanism")
+	return header.Get("X-RateLimit-Remaining") == "0" || header.Get("Retry-After") != "" || githubrate.NamesSecondaryLimit(text)
 }
 
 // GitHubRedirect lists the redirects followed by Go's HTTP client.
@@ -177,12 +192,16 @@ func githubOperations() []Operation {
 		{GitHubBoundary, GitHubOwnInstallation, Controller, append([]KnownError{{"404 or 3xx", Gone}}, ordinary...)},
 		{GitHubBoundary, GitHubInstallationRepositories, Controller, append([]KnownError{{"401", CallerFault}}, ordinary...)},
 		{GitHubBoundary, GitHubRepository, Controller, append([]KnownError{{"404", Gone}}, ordinary...)},
-		{GitHubBoundary, GitHubRateLimit, Controller, []KnownError{{"429 or 403 with rate limit signals", Transient}}},
-		{GitHubBoundary, GitHubRepositoryLimit, Controller, []KnownError{{"403 naming the primary rate limit", Transient}}},
-		{GitHubBoundary, GitHubReviewBody, Architect, append([]KnownError{{"401", CallerFault}}, ordinary...)},
+		{GitHubBoundary, GitHubCoreCounter, Controller, append([]KnownError{{"404 without usable counter headers", Gone}}, ordinary...)},
+		{GitHubBoundary, GitHubInstallationCoreCounter, Controller, append([]KnownError{{"401 without usable counter headers", CallerFault}}, ordinary...)},
+		{GitHubBoundary, GitHubPullRequest, Architect, []KnownError{{"unread answer", Transient}}},
+		{GitHubBoundary, GitHubHandoffPullRequest, Architect, []KnownError{{"rate limit or unread non-4xx answer", Transient}}},
+		{GitHubBoundary, GitHubRateLimit, Controller, []KnownError{{"installation rate limit", Transient}}},
+		{GitHubBoundary, GitHubRepositoryLimit, Controller, []KnownError{{"installation or repository rate limit", Transient}}},
+		{GitHubBoundary, GitHubReviewBody, Architect, []KnownError{{"401", CallerFault}, {"other unread answer", Transient}}},
 		{GitHubBoundary, GitHubReviewPermission, Architect, []KnownError{{"404", Gone}, {"403", Permanent}, {"401", CallerFault}, {"other refusal", Transient}}},
-		{GitHubBoundary, GitHubBranchCreate, Architect, ordinary},
-		{GitHubBoundary, GitHubBaseRules, Architect, append([]KnownError{{"403 on a plan with no rulesets", Gone}}, ordinary...)},
+		{GitHubBoundary, GitHubBranchCreate, Architect, []KnownError{{"refusal other than an existing ref", Transient}}},
+		{GitHubBoundary, GitHubBaseRules, Architect, append([]KnownError{{"404: no branch", Gone}}, ordinary...)},
 		{GitHubBoundary, GitHubArchive, Controller, []KnownError{{"401", CallerFault}, {"outage or rate limit except 408", Transient}, {"other non-200 answer", Permanent}}},
 		{GitHubBoundary, GitHubVisibility, Controller, append([]KnownError{{"404", Gone}}, ordinary...)},
 		{GitHubBoundary, GitHubForkRepository, Log, append([]KnownError{{"404", Gone}}, ordinary...)},

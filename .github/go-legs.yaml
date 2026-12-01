@@ -145,6 +145,7 @@ packages/daemon:
       - internal/repocache/fakegcs/cmd/fakegcs
       - internal/subreaper
       - internal/startwalk
+      - internal/notify/publishfixture
     3:
       - internal/workspace                      # 176 s
       - internal/runtime/sandbox                # 156 s
@@ -467,7 +468,6 @@ packages/envoy:
       - pgdsn
       - internal/dispatch/answerswindow
       - internal/dpopproof/dpopprooftest
-      - internal/modelreplay
       - modelreplay
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
@@ -559,7 +559,7 @@ packages/envoy:
     listenerwire: envoy-go-build
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips
-    # The replay test requires the pinned Quint executable, which the Go legs do not install.
+    # The formal-models lane runs the fixture replay with its pinned Quint.
     modelreplay/fixturelock: formal-models
   # The leg that runs a package no place names: envoy-go's last, the rest of the module.
   unlisted: envoy-go

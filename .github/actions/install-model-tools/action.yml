@@ -27,4 +27,3 @@ runs:
             printf '%s\n' "${value%/*}" >> "$GITHUB_PATH"
           fi
         done <<< "$installed"
-        printf 'MODELS_TOOLS_DIR=%s\n' "$tools_dir" >> "$GITHUB_ENV"

@@ -13,7 +13,6 @@
 #
 # The other rows read their pins from these files:
 # .github/actions/install-model-tools/quint_bundles.py for Quint, its evaluator and Apalache,
-# whose version the models command passes to every `quint verify --apalache-version`,
 # `packages/daemon/docker/worker.Dockerfile#ARG MISE_VERSION` for mise,
 # `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` for jj,
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` for uv, whose `primary_digest` is

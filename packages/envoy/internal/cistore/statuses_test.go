@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -192,8 +194,8 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 	if _, err := recordStatus(s, other.status("ci/build", "pending", t1)); err == nil {
 		t.Fatal("the store took a pending status of a head it holds no record of")
 	}
-	if held, err := s.HasRecord(other.owner, other.repo, other.number, other.sha); err != nil || held {
-		t.Fatalf("a refused status of a head with no record left a record %v (%v), want none", held, err)
+	if _, err := s.kv().Get(other.key()); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("a refused status of a head with no record left a record (%v), want none", err)
 	}
 }
 

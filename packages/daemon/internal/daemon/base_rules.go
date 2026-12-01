@@ -79,7 +79,7 @@ type githubBranch struct {
 // on it reads them, so GitHub's 304, which costs the installation's rate limit nothing, answers
 // most of them with the rules read before.
 func (w *workflowRuntime) readBaseRules(ctx context.Context, github githubrest.Client, pr record.PullRequest, base string) record.BaseRules {
-	rules := baseRules(ctx, github.WithETags(w.etags).WithRefusals(fault.GitHubBaseRules, w.boundaryRefusals(pr.Issue)), base)
+	rules := baseRules(ctx, github.WithETags(w.etags), base, w.boundaryRefusals(pr.Issue))
 	attributes := []any{"repo", pr.Repo, "pullRequest", pr.Number, "base", base,
 		"required", rules.Required, "strict", rules.Strict, "unread", rules.Unread}
 	if rules.Unread != "" {
@@ -91,13 +91,13 @@ func (w *workflowRuntime) readBaseRules(ctx context.Context, github githubrest.C
 }
 
 // baseRules is readBaseRules' two reads and what they come to, without its log line.
-func baseRules(ctx context.Context, github githubrest.Client, base string) record.BaseRules {
+func baseRules(ctx context.Context, github githubrest.Client, base string, tell func(context.Context, *fault.Error)) record.BaseRules {
 	path := ghbranch.RefPath(base)
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	rulesets, err := githubrest.GetPages[githubBranchRule](read, github, "/rules/branches/"+path)
 	cancel()
 	if err != nil {
-		return unreadRules(err)
+		return unreadRules(ctx, err, tell)
 	}
 	var required []string
 	strict := false
@@ -119,7 +119,7 @@ func baseRules(ctx context.Context, github githubrest.Client, base string) recor
 	err = github.Get(read, "/branches/"+path, &branch)
 	cancel()
 	if err != nil {
-		return unreadRules(err)
+		return unreadRules(ctx, err, tell)
 	}
 	if protection := branch.Protection; protection.Enabled && protection.RequiredStatusChecks.EnforcementLevel != "off" {
 		required = append(required, protection.RequiredStatusChecks.Contexts...)
@@ -134,12 +134,16 @@ func baseRules(ctx context.Context, github githubrest.Client, base string) recor
 // unreadRules is what a failed read of the base's rules comes to: no rules for GitHub's refusal of
 // rulesets to a plan that has none (fault.GitHubBaseRules). Otherwise, Unread names GitHub's
 // answer — the request, its status and GitHub's message — or the error.
-func unreadRules(err error) record.BaseRules {
+func unreadRules(ctx context.Context, err error, tell func(context.Context, *fault.Error)) record.BaseRules {
 	var answer *githubrest.Answer
 	if !errors.As(err, &answer) {
 		return record.BaseRules{Unread: err.Error()}
 	}
-	if !answer.RateLimited && fault.GitHub(fault.GitHubBaseRules, answer.Status, nil, answer.Body) == fault.Gone {
+	failure := answer.Fault(fault.GitHubBaseRules)
+	switch failure.Class {
+	case fault.Permanent:
+		tell(ctx, failure)
+	case fault.NoFault:
 		return record.BaseRules{}
 	}
 	var body struct {

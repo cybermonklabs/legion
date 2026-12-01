@@ -114,7 +114,7 @@ func (e ErrRefusedByHolder) Error() string {
 
 // ErrPublishDenied is a role publish the listener answered 403 because the NATS server refused the
 // forward under the listener's own publish permissions, so the listener forwarded nothing: its body's
-// error opens with publishDeniedPrefix (packages/daemon/internal/fault/envoy.go).
+// error opens with fault.EnvoyPublishDeniedPrefix.
 // Message is that error, which names the subject the grant does not cover; it is bounded by
 // refusalBodyLimit as the refusal is. Sending it again changes nothing until an operator changes the
 // listener's grant. Any other 403 (one whose error does not open with the prefix, or whose body is
@@ -430,14 +430,11 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 // names, reason roleholder.Unclaimed, no holder at all. A 200 is read within answerBodyLimit, an
 // error body within refusalBodyLimit. Every other answer is an error, which the caller reads as
 // an answer it does not have: the daemon's forget of a session its claim does not hold refuses on
-// one, and on every holder it names that is that session (supervise.Deps.RoleHolder). An answer
-// the listener gives the same way however often it is asked — a body read whole that does not
-// decode, a 404 naming no holder under any reason but unclaimed, its own 500
-// (listenerwire.FaultStatus, a claim record it cannot decode on this route), and any status but
-// 200, 404 and an outage — is a *RoleLookupRefused, a fault an operator fixes. A listener it
-// cannot reach, an answer whose body could not be read to its end (unreadAnswer), and every
-// listener outage status (listenerwire.Outage, which says where each comes from) are plain errors
-// the caller waits on and asks again about; the wait is bounded by the caller's own. The
+// one, and on every holder it names that is that session (supervise.Deps.RoleHolder). A 200 that
+// names no holder, a readable 404 naming no holder under a reason other than unclaimed, and a
+// non-outage status other than 200 or 404 are *RoleLookupRefused, a fault an operator fixes.
+// An unreachable listener, an interrupted body read, an unreadable 404, and a listener outage
+// are errors the caller waits on and asks again about. The caller bounds the wait. The
 // listener answers from a direct get of its role-claim bucket, which a lagging copy of the bucket
 // can answer for the milliseconds after a claim write: the race any read of the bucket has, and a
 // forget made on such an answer is no worse than one made a moment earlier (review round 16 of
@@ -473,12 +470,13 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 	}
 	body, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
 	if answerKind == fault.EnvoyRoleRefusal {
-		if readErr != nil {
-			return "", "", unreadAnswer("look up the holder of role "+role, response.Status, readErr)
-		}
-		var refusal listenerwire.RoleRefusal
-		if json.Unmarshal(body, &refusal) != nil {
-			return "", "", refused("the listener's 404 is unreadable: " + excerpt(body, cut))
+		refusal, bodyFailure := fault.EnvoyRoleRefusalBody(fault.EnvoyRoleLookup, body, cut, readErr)
+		if bodyFailure.Class == fault.Transient {
+			if readErr != nil {
+				return "", "", unreadAnswer("look up the holder of role "+role, response.Status, &bodyFailure)
+			}
+			bodyFailure.Err = fmt.Errorf("the listener's 404 is unreadable: %s", excerpt(body, cut))
+			return "", "", fmt.Errorf("look up the holder of role %s: %w", role, &bodyFailure)
 		}
 		switch {
 		case refusal.Holder != "":
@@ -494,13 +492,10 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 	return "", "", refused(fmt.Sprintf("listener returned %s: %s", response.Status, excerpt(body, cut)))
 }
 
-// RoleLookupRefused is a role lookup the listener answered the same way however often it is
-// asked (RoleHolder): a wrong bearer (401, 403), a claim record it cannot decode (500), a body read
-// whole that does not decode, a 404 naming no holder under a reason it does not know, or any other
-// status that is neither an answer it reads nor an outage. Status is the answer's HTTP status and
-// Reason what was wrong with it. Asking again changes nothing until an operator fixes the listener
-// or the daemon's bearer, so a caller that retries on a backoff logs it as the fault it is rather
-// than as a wait.
+// RoleLookupRefused is a role lookup that needs an operator to correct the fault, not a wait.
+// It includes a wrong bearer (401, 403), an unreadable claim record (500), a 200 that names no
+// holder, and a readable 404 that names neither a holder nor the reason unclaimed.
+// Status is the answer's HTTP status and Reason describes what was wrong with the answer.
 type RoleLookupRefused struct {
 	Status int
 	Reason string

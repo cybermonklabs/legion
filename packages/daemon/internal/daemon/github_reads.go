@@ -187,9 +187,11 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 	if err != nil {
 		return githubrest.Client{}, githubPullRequest{}, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
 	}
-	github = github.WithRefusals(fault.GitHubREST, w.boundaryRefusals(pr.Issue))
 	var pull githubPullRequest
 	if err := github.WithETags(w.etags).Get(ctx, fmt.Sprintf("/pulls/%d", pr.Number), &pull); err != nil {
+		if failure := githubrest.FaultOf(fault.GitHubPullRequest, err); failure != nil {
+			err = failure
+		}
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	return github, pull, nil
