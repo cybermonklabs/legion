@@ -15,6 +15,7 @@ import {
   DISPATCH_AS_OF_NOT_SERVED,
   DISPATCH_AS_OF_SEARCH_NOT_FILLED,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
+  DISPATCH_ASKS_HEADER,
   DISPATCH_EVENT_TYPES,
   DISPATCH_INVALID_AS_OF,
   DISPATCH_LOGIN_CHANGED,
@@ -961,6 +962,12 @@ const BusUnansweredPrefix = ${JSON.stringify(BUS_UNANSWERED_PREFIX)}
 const DispatchLoginHeader = ${JSON.stringify(DISPATCH_LOGIN_HEADER)}
 const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
 
+// DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
+// with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
+// be served markdown with none of an ask block's eight server-owned attributes. Generated from
+// DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
+const DispatchAsksHeader = ${JSON.stringify(DISPATCH_ASKS_HEADER)}
+
 // IDAmbiguous is the code of the 409 an id written as a prefix two items or more carry is
 // refused with, on a page address, a dispatch:// reference and a dashboard address in text, and
 // on a route that takes an id in its path; the refusal's candidates list the items it names.
@@ -1385,12 +1392,13 @@ ${keep}
 // renderers below read. `x-ordered` marks an object whose keys carry their declaration order and
 // `x-go-type` names the Go type holding such an object; an object without `x-ordered` is a plain
 // map, keyed by its property names. `x-go-constants` names the Go constant of each value of a
-// string enum.
+// string enum. `default` is the value a field holds where the manifest names none.
 type BlockProp = {
   description?: string;
   type?: "object" | "array" | "string" | "integer" | "boolean";
   $ref?: string;
   const?: string;
+  default?: unknown;
   enum?: string[];
   items?: BlockProp;
   anyOf?: BlockProp[];
@@ -1445,7 +1453,9 @@ function blockGoType(prop: BlockProp): string {
     case "integer":
       return "int";
     case "boolean":
-      return "bool";
+      // A flag true by default is held as a pointer: an absent one then reads as its default,
+      // and a false one is written back rather than dropped as the zero value `omitempty` drops.
+      return prop.default === true ? "*bool" : "bool";
     case "array":
       if (!prop.items) throw new Error("a block schema array has no items");
       return `[]${blockGoType(prop.items)}`;

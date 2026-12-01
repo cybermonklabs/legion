@@ -247,6 +247,54 @@
         "x-test-hook": true
       }
     },
+    "/api/v2/_test/artifacts/{id}/ask-attributes": {
+      "get": {
+        "description": "Test hook: read the attributes each ask block of a document holds in this process's live tree. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2TestArtifactsByIdAskAttributes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveAskAttributes"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true
+      }
+    },
     "/api/v2/_test/artifacts/{id}/hold-persistence": {
       "post": {
         "description": "Test hook: hold this process's appends of a document's browser updates for a duration.",
@@ -1661,7 +1709,7 @@
     },
     "/api/v2/artifacts/{id}": {
       "get": {
-        "description": "Read one artifact, of any owner and any kind. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. 404 ARTIFACT_NOT_FOUND. At a cut the route reads the artifact as it stood at the cut: its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut. include=text answers the markdown and the document token of the document's newest version at the cut, and include=blocks the blocks of that version. A document made after the cut, or removed after it, is 404 ARTIFACT_NOT_FOUND: a removal keeps no row of the document. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /approval/documents, /approval/content_sha256, /approval/content_sha256_source, /token, /blocks/*/token, /blocks/*/embedding, /blocks/*/id, /blocks/*/table/rows/*/id, /blocks/*/table/rows/*/cells/*/id, /blocks/*/references. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+        "description": "Read one artifact, of any owner and any kind. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. 404 ARTIFACT_NOT_FOUND. At a cut the route reads the artifact as it stood at the cut: its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut. include=text answers the markdown and the document token of the document's newest version at the cut, and include=blocks the blocks of that version. A document made after the cut, or removed after it, is 404 ARTIFACT_NOT_FOUND: a removal keeps no row of the document. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /approval/documents, /approval/content_sha256, /approval/content_sha256_source, /token, /blocks/*/token, /blocks/*/embedding, /blocks/*/id, /blocks/*/table/rows/*/id, /blocks/*/table/rows/*/cells/*/id, /blocks/*/references. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2ArtifactsById",
         "parameters": [
           {
@@ -3932,7 +3980,7 @@
     },
     "/api/v2/artifacts/{id}/spec-form": {
       "get": {
-        "description": "Read the form of The Spec in one version of a document, with no side effect: version=N, or the latest settled version. The answer names the scope, the root, the part the document plays, the count of each kind of text and the findings: findings holds at most 500 of them, and findings_total counts them all. finding_lines are the lines that list those findings, as dispatch spec-form prints them: a head that counts the texts that break the form when Dispatch refuses the approval, then one line for each finding, as the refusal of an approval request writes it, then a line that says how many it lists when it lists fewer than findings_total. It also names the list of terms of the root. The scope is covered, list, no_root, root, outside or not_spec. It lists the findings of a document out of scope too. refuses_approval says if Dispatch refuses an approval request or an approval of that version. unread names each approved document under the root whose approved version Dispatch cannot read, so that no rule compared its texts. A version that the document does not have is 404 VERSION_NOT_FOUND.",
+        "description": "Read the form of The Spec in one version of a document, with no side effect: version=N, or the latest settled version. The answer names the scope, the root, the part the document plays, the count of each kind of text and the findings: findings holds at most 500 of them, and findings_total counts them all. finding_lines are the lines that list those findings, as dispatch spec-form prints them: a head that counts the texts that break the form when Dispatch refuses the approval, then one line for each finding, as the refusal of an approval request writes it, then a line that says how many it lists when it lists fewer than findings_total. It also names the list of terms of the root. The scope is covered, list, no_root, root, outside or not_spec. It lists the findings of a document out of scope too. refuses_approval says if Dispatch refuses an approval request or an approval of that version. unread names each approved document under the root whose approved version Dispatch cannot read, so that no rule compared its texts. A version that is not a whole number from 1 to 2147483647 is 400 INVALID_QUERY, and a version in that range that the document does not have is 404 VERSION_NOT_FOUND.",
         "operationId": "getApiV2ArtifactsByIdSpecForm",
         "parameters": [
           {
@@ -10509,7 +10557,7 @@
     },
     "/api/v2/issues/{key}/artifacts": {
       "get": {
-        "description": "List an issue's documents, files and images, its spec among them, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist. At a cut the route lists the documents, files and images that the issue held then, and slug= those at that slug or of that file name then. Each artifact has its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut, paged by limit and offset as now, and include=blocks gives each document the blocks of its newest version at the cut. A document removed after the cut is not listed: a removal keeps no row of the document. An issue made after the cut is 404 ISSUE_NOT_FOUND. At a cut a query that names include=text is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/approval/documents, /items/*/approval/content_sha256, /items/*/approval/content_sha256_source, /items/*/blocks/*/token, /items/*/blocks/*/embedding, /items/*/blocks/*/id, /items/*/blocks/*/table/rows/*/id, /items/*/blocks/*/table/rows/*/cells/*/id, /items/*/blocks/*/references. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+        "description": "List an issue's documents, files and images, its spec among them, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist. At a cut the route lists the documents, files and images that the issue held then, and slug= those at that slug or of that file name then. Each artifact has its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut, paged by limit and offset as now, and include=blocks gives each document the blocks of its newest version at the cut. A document removed after the cut is not listed: a removal keeps no row of the document. An issue made after the cut is 404 ISSUE_NOT_FOUND. At a cut a query that names include=text is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/approval/documents, /items/*/approval/content_sha256, /items/*/approval/content_sha256_source, /items/*/blocks/*/token, /items/*/blocks/*/embedding, /items/*/blocks/*/id, /items/*/blocks/*/table/rows/*/id, /items/*/blocks/*/table/rows/*/cells/*/id, /items/*/blocks/*/references. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2IssuesByKeyArtifacts",
         "parameters": [
           {
@@ -20477,7 +20525,7 @@
     },
     "/api/v2/projects/{key}/artifacts": {
       "get": {
-        "description": "List a project's documents, files and images, oldest first: its own and its issues' but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=\u003ckey\u003e one issue's. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, of the owners the list holds: one row for an owner that holds one, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; 404 PROJECT_NOT_FOUND for a project that does not exist. At a cut the route lists the documents, files and images that the project held then, its own and its issues' but the issues' specs, issue=none its own, and slug= those at that slug or of that file name then. Each artifact has its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut, paged by limit and offset as now, and include=blocks gives each document the blocks of its newest version at the cut. A document removed after the cut is not listed: a removal keeps no row of the document. A project made after the cut is 404 PROJECT_NOT_FOUND. At a cut a query that names include=text, or issue=\u003cvalue\u003e is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/approval/documents, /items/*/approval/content_sha256, /items/*/approval/content_sha256_source, /items/*/blocks/*/token, /items/*/blocks/*/embedding, /items/*/blocks/*/id, /items/*/blocks/*/table/rows/*/id, /items/*/blocks/*/table/rows/*/cells/*/id, /items/*/blocks/*/references. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+        "description": "List a project's documents, files and images, oldest first: its own and its issues' but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=\u003ckey\u003e one issue's. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, of the owners the list holds: one row for an owner that holds one, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; 404 PROJECT_NOT_FOUND for a project that does not exist. At a cut the route lists the documents, files and images that the project held then, its own and its issues' but the issues' specs, issue=none its own, and slug= those at that slug or of that file name then. Each artifact has its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut, paged by limit and offset as now, and include=blocks gives each document the blocks of its newest version at the cut. A document removed after the cut is not listed: a removal keeps no row of the document. A project made after the cut is 404 PROJECT_NOT_FOUND. At a cut a query that names include=text, or issue=\u003cvalue\u003e is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/approval/documents, /items/*/approval/content_sha256, /items/*/approval/content_sha256_source, /items/*/blocks/*/token, /items/*/blocks/*/embedding, /items/*/blocks/*/id, /items/*/blocks/*/table/rows/*/id, /items/*/blocks/*/table/rows/*/cells/*/id, /items/*/blocks/*/references. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2ProjectsByKeyArtifacts",
         "parameters": [
           {
@@ -25912,6 +25960,12 @@
         "properties": {
           "approval": {
             "$ref": "#/components/schemas/ArtifactApprovalWithTrees"
+          },
+          "asks": {
+            "items": {
+              "$ref": "#/components/schemas/TextAsk"
+            },
+            "type": "array"
           },
           "blocks": {
             "items": {
@@ -37539,6 +37593,25 @@
         ],
         "type": "object"
       },
+      "LiveAskAttributes": {
+        "additionalProperties": false,
+        "properties": {
+          "blocks": {
+            "additionalProperties": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "blocks"
+        ],
+        "type": "object"
+      },
       "LiveWritePauseState": {
         "additionalProperties": false,
         "properties": {
@@ -45709,6 +45782,47 @@
         },
         "required": [
           "ok"
+        ],
+        "type": "object"
+      },
+      "TextAsk": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "answered_at": {
+            "type": "string"
+          },
+          "answered_by": {
+            "type": "string"
+          },
+          "block_id": {
+            "type": "string"
+          },
+          "copied_from": {
+            "type": "string"
+          },
+          "copied_from_document": {
+            "type": "string"
+          },
+          "selected": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "answered",
+              "resolved"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "block_id"
         ],
         "type": "object"
       },

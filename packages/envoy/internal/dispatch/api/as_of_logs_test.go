@@ -1,8 +1,8 @@
 // as_of_logs_test.go holds the three event logs at a cut to the cases the equality harness
 // (as_of_equality_test.go) does not write: the events of posts deleted after the cut in each log,
 // beside a post deleted before it and an edited message; the page of the whole log that reaches
-// the cut; the validator of an issue's log at a cut; and the validator of an issue's log and of
-// its comments at a cut, after a write that moves only what the answer at the cut leaves out.
+// the cut; the validator of an issue's log at a cut; and the validator of an issue's comments at
+// a cut, after a write that moves only what the answer at the cut leaves out.
 package api
 
 import (
@@ -381,23 +381,22 @@ func TestAnIssueLogETagAtACutIsNotThePresentsETag(t *testing.T) {
 // over the cut and the bytes it sends, and those bytes hold none of the members the answer leaves
 // out. So a write after the cut that moves only such a member moves neither the answer at the cut
 // nor its ETag: the list read again at the cut is the same bytes under the same ETag, and a reader
-// that holds that ETag is answered 304. The lists are an issue's comments and its event log, on
-// /api/v1 and on /api/v2. The comments hold a reply to a block of a comment, whose text the block
-// index gives now: after the cut the reconciliation re-indexes that comment, with no event, and
-// rewrites the text (refs.IndexOwedItemBlocks). The log holds an ask's event, whose
-// referenced_by_count the reference graph gives now: a comment written after the cut cites one of
-// the ask's options. Each answer at the cut names its member in Dispatch-As-Of-Absent and does not
-// hold it, and each present answer holds the member, with another value after the writes than
-// before them.
+// that holds that ETag is answered 304. The lists are an issue's comments, on /api/v1 and on
+// /api/v2. They hold a reply to a block of a comment, and the member is the text of the reply's
+// block, which the block index gives now: after the cut the reconciliation re-indexes that
+// comment, with no event, and rewrites the text (refs.IndexOwedItemBlocks). The writes after the
+// cut are the block index's rewrite and a comment written after the cut, which the answer at the
+// cut does not hold. The event log has no row, because at a cut an event page holds none of the
+// members it leaves out: queueAskDetails reads no count and no parts at a cut, and a present
+// delete has already taken out the body of a post deleted after the cut. Each answer at the cut
+// names its member in Dispatch-As-Of-Absent and does not hold it, and each present answer holds
+// the member, with another value after the writes than before them.
 func TestAListAtACutKeepsItsETagWhileOnlyWhatItLeavesOutMoves(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASDV")
 	handler, database := world.handler, world.served.deps.Store
 	quoted := world.comment(t, map[string]any{"body": "Alpha.\n\nBeta."})
 	reply := world.comment(t, map[string]any{"body": "On beta.", "reply_to": quoted, "reply_to_block": "b2"})
-	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks", map[string]any{
-		"question": "Which day do we ship?", "options": []map[string]string{{"label": "Monday"}, {"label": "Tuesday"}},
-	})).ID
 	world.settle(t)
 	// What an older build that cut its excerpts another way leaves of the quoted comment: the
 	// block's excerpt, and a sum of the comment's body that this build does not write, so the block
@@ -415,28 +414,15 @@ func TestAListAtACutKeepsItsETagWhileOnlyWhatItLeavesOutMoves(t *testing.T) {
 		text, held := block["text"]
 		return pointerJoin(place, "text"), text, held
 	}
-	// askCount is the place in doc, an answer that pages the issue's log, of the
-	// referenced_by_count of the ask's first event, with the count there and whether doc holds it.
-	askCount := func(t *testing.T, doc any) (string, any, bool) {
-		t.Helper()
-		opened := askObjects(doc)[ask]
-		if len(opened) == 0 {
-			t.Fatalf("the log holds no event of ask %s: %s", ask, abbreviateValue(doc))
-		}
-		count, held := opened[0].object[model.ReferencedByCountKey]
-		return pointerJoin(opened[0].path, model.ReferencedByCountKey), count, held
-	}
 	issue := "/issues/" + world.issue
 	lists := []struct {
 		route, target string
 		// member is the place in an answer of the list of the member the writes after the cut
-		// move, a string or a number, with its value there and whether the answer holds it.
+		// move, with its value there and whether the answer holds it.
 		member func(t *testing.T, doc any) (string, any, bool)
 	}{
 		{"GET /api/v1/issues/{key}/comments", "/api/v1" + issue + "/comments", replyText},
 		{"GET /api/v2/issues/{key}/comments", "/api/v2" + issue + "/comments", replyText},
-		{"GET /api/v1/issues/{key}/events", "/api/v1" + issue + "/events", askCount},
-		{"GET /api/v2/issues/{key}/events", "/api/v2" + issue + "/events", askCount},
 	}
 	// read is one GET of target, which must answer 200, with its decoded body.
 	read := func(t *testing.T, what, target string) (*httptest.ResponseRecorder, any) {
@@ -469,7 +455,11 @@ func TestAListAtACutKeepsItsETagWhileOnlyWhatItLeavesOutMoves(t *testing.T) {
 	if indexed, err := refs.IndexOwedItemBlocks(t.Context(), database.Pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: quoted}, testOrigins); err != nil || !indexed {
 		t.Fatalf("the reconciliation indexed the quoted comment = %v (%v), want it indexed", indexed, err)
 	}
-	world.comment(t, map[string]any{"body": "We take " + askPartRef(world.issue, ask, "b2") + "."})
+	// The block index's rewrite raises no counter of the present list's validator
+	// (comment_watermarks counts the writes to comments, their mentions and their deliveries), so a
+	// comment written after the cut, which the list at the cut does not hold, makes the present list
+	// read again.
+	world.comment(t, map[string]any{"body": "A comment written after the cut."})
 	world.settle(t)
 
 	for index, list := range lists {

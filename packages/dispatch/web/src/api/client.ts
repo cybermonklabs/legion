@@ -3,6 +3,7 @@ import {
   answerNotKept,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
+  DISPATCH_ASKS_HEADER,
   DISPATCH_LOGIN_HEADER,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -270,6 +271,12 @@ export type ReferenceSourceKind = "artifact" | "ask" | "comment" | "message";
  *  policy, as a dropped connection is. A body that keeps moving, either way, goes on however long
  *  it takes: the deadline is on the silence, not the transfer. */
 export const REQUEST_DEADLINE_MS = 30_000;
+
+/** What a read of the text routes sends beside the page's own headers: `Dispatch-Asks: 1`
+ *  (`DISPATCH_ASKS_HEADER`), which says the page reads each ask's state and answer from the
+ *  answer's `asks` member, so Dispatch serves markdown with none of an ask block's server-owned
+ *  attributes rather than the form it keeps for one release for the readers of the release before. */
+const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
 
 /** How many references one `getReferenceTargets` may name: `REFERENCE_TARGETS_MAX`, the literal in
  *  `@legion/contracts` that is generated into Go and that the server reads as its own cap
@@ -2058,22 +2065,26 @@ export class DispatchApiClient {
     return items.reverse();
   }
 
-  /** A document's live text: its markdown, the token a write of it goes under and the version
-   *  it stands on, as members of the document's own read (`include=text`). The route answers the
-   *  text only as `include` asks for it, so this read names the answer it makes present
-   *  (`ArtifactText`). */
+  /** A document's live text: its markdown, the token a write of it goes under, the version it
+   *  stands on and its asks, as members of the document's own read (`include=text`). The route
+   *  answers the text only as `include` asks for it, so this read names the answer it makes
+   *  present (`ArtifactText`). The page reads each ask's state and answer from `asks`, so it sends
+   *  `Dispatch-Asks: 1` (`readsAsks`) and is served markdown with none of an ask block's
+   *  server-owned attributes. */
   async getArtifactText(id: string): Promise<ArtifactText> {
     return (await this.read(
       "/api/v2/artifacts/{id}",
       { id },
-      { include: ["text"] }
+      { include: ["text"] },
+      readsAsks
     )) as ArtifactText;
   }
 
   /** The markdown, version and whole-document token of the document `owner` holds under `slug`,
    *  which may be its slug or an unambiguous filename, as the upload of a name reads the base it
    *  replaces: the row of the owner's list at that exact slug, else the one row of that filename
-   *  (`slug=`, `include=text`; a project's own documents, `issue=none`). `404
+   *  (`slug=`, `include=text`; a project's own documents, `issue=none`), read as
+   *  `getArtifactText` reads it (`readsAsks`). `404
    *  ARTIFACT_NOT_FOUND` where the owner holds nothing under the name, which is what the first
    *  upload of a name reads; `400 ARTIFACT_REFERENCE_AMBIGUOUS` where more than one document
    *  answers to the filename; `400 NOT_DOCUMENT` where a file or a picture does, which carries no
@@ -2090,12 +2101,14 @@ export class DispatchApiClient {
         ? await this.read(
             "/api/v2/issues/{key}/artifacts",
             { key: owner.issue },
-            { include: ["text"], slug }
+            { include: ["text"], slug },
+            readsAsks
           )
         : await this.read(
             "/api/v2/projects/{key}/artifacts",
             { key: owner.project },
-            { include: ["text"], issue: "none", slug }
+            { include: ["text"], issue: "none", slug },
+            readsAsks
           )
       ).items ?? [];
     const label = `${"issue" in owner ? owner.issue : owner.project}/${slug}`;

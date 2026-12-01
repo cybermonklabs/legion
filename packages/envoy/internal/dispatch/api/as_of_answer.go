@@ -114,6 +114,15 @@ func (a *pastAnswer) leave(members []string) {
 	}
 }
 
+// left is the members the answer leaves out so far (leaveOut), which sentAtTheCut takes out of
+// an encoded answer as finish takes them out of the body the handler writes. It reads them under
+// mu, since a handler's own goroutines can name members through leaveOut while it reads.
+func (a *pastAnswer) left() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.members
+}
+
 // sentAtTheCut is body, the encoded answer of the request ctx serves, as the answer sends it:
 // with each member the handler has left out so far (leaveOut) taken out, which is what finish
 // does to the body the handler writes. A handler that makes a validator of its answer makes it of
@@ -125,10 +134,7 @@ func sentAtTheCut(ctx context.Context, body []byte) ([]byte, error) {
 	if answer == nil {
 		return body, nil
 	}
-	answer.mu.Lock()
-	members := answer.members
-	answer.mu.Unlock()
-	return asof.OmitAbsent(body, members)
+	return asof.OmitAbsent(body, answer.left())
 }
 
 // misnamedAbsent reports a past-time answer that names a member asof.AbsentFields does not hold

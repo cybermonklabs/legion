@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 
+import { issueAsksQuery } from "../../api/queries";
 import type {
   Actor,
   Comment,
@@ -37,7 +38,7 @@ import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { isStatement } from "./issue-tree";
 import { useMarginDrawer } from "./margin-slot";
-import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
  * Where the reader writes on the issue page (R16): the one line at the foot

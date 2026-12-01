@@ -2,6 +2,7 @@ import {
   AGENT_STREAM_LIMITS,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
+  DISPATCH_ASKS_HEADER,
   parseAsOfAbsent,
 } from "@legion/contracts";
 import type {
@@ -91,6 +92,9 @@ interface ApiOptions {
   /** In two-process mode, the process the round-robin proxy sends the call to; absent, whichever
    *  takes its turn (e2e/round-robin-proxy.ts). */
   process?: DispatchProcess;
+  /** Headers the call sends beside the harness's own: a text read's `Dispatch-Asks`
+   *  (`asTheDashboardReadsIt`). */
+  headers?: Readonly<Record<string, string>>;
 }
 
 /** The name of the session cookie the server issues at sign-in, dev or GitHub. */
@@ -301,6 +305,7 @@ async function fetchResponse(
     headers["Idempotency-Key"] = options.idempotencyKey;
   }
   if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
+  if (options.headers !== undefined) Object.assign(headers, options.headers);
 
   return fetch(new URL(path, options.baseUrl ?? baseUrl), {
     body: payload === undefined ? undefined : JSON.stringify(payload),
@@ -1276,13 +1281,22 @@ export function followAsk(id: string, sessionID: string, actor: Actor) {
   );
 }
 
+/** `options` with `Dispatch-Asks: 1` (`DISPATCH_ASKS_HEADER`), which every reader of this build
+ *  that reads a text route's `asks` sends, the dashboard and `dispatch doc-read` among them: the
+ *  route then serves markdown with none of an ask block's server-owned attributes, and each
+ *  ask's state and answer in `asks`. A request without it is served the form kept for one release
+ *  for the readers of the release before. */
+function asTheDashboardReadsIt(options: ApiOptions): ApiOptions {
+  return { ...options, headers: { ...options.headers, [DISPATCH_ASKS_HEADER]: "1" } };
+}
+
 /** The document's current canonical markdown, as the server's live room holds it
- *  (`include=text`). */
+ *  (`include=text`), read as the dashboard reads it (`asTheDashboardReadsIt`). */
 export async function getArtifactText(id: string, options: ApiOptions = {}): Promise<ArtifactText> {
   return (await get(
     "/api/v2/artifacts/{id}",
     { params: { id }, query: { include: ["text"] } },
-    options
+    asTheDashboardReadsIt(options)
   )) as ArtifactText;
 }
 
@@ -1338,7 +1352,8 @@ export async function getArtifactBlocks(id: string, options: ApiOptions = {}) {
 }
 
 /** The same markdown by the issue's slug,
- *  `GET /api/v2/issues/{key}/artifacts?slug=&include=text`. */
+ *  `GET /api/v2/issues/{key}/artifacts?slug=&include=text`, read as the dashboard reads it
+ *  (`asTheDashboardReadsIt`). */
 export async function getIssueArtifactText(
   issue: string,
   slug: string,
@@ -1348,7 +1363,7 @@ export async function getIssueArtifactText(
     await get(
       "/api/v2/issues/{key}/artifacts",
       { params: { key: issue }, query: { include: ["text"], slug } },
-      options
+      asTheDashboardReadsIt(options)
     ),
     `issue ${issue}'s slug ${slug}`
   ) as ArtifactText;
@@ -1368,6 +1383,14 @@ export async function listArtifactVersions(id: string, options: ApiOptions = {})
       options
     )
   ).items;
+}
+
+/** The number of the newest version of the document `id` (`latest_version`); it throws where the
+ *  document holds none. */
+export async function latestVersion(id: string): Promise<number> {
+  const artifact = await getArtifact(id);
+  if (artifact.latest_version === null) throw new Error(`document ${id} has no version`);
+  return artifact.latest_version;
 }
 
 /**
