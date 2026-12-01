@@ -119,7 +119,7 @@ type outbox struct {
 	// (classify.StandingGate), and whose kept approval pair a root architect's start task names. A
 	// hand-over writes its catch-up through the engine, with the engine's own steps. A test that
 	// builds the runner by hand and leaves it nil holds the list of a deployment that gates no
-	// step: the single step spec, which no person approves (record.RequiredSteps).
+	// step: the single step spec, which no person approves (record.TreeGate.Required).
 	gatedSteps []record.DesignStep
 	// engine is the workflow engine, which attach sets: a hand-over of what a tree keeps writes its
 	// catch-up through it and tells the owner its owed acceptance after it (workflow's

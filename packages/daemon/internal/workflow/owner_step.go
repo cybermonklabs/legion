@@ -706,7 +706,7 @@ const (
 // at its owner's acceptance (ownersAcceptance), outside a lingering tree:
 //
 //   - An open run whose stored agent is not the owner (record.OwnerClaim): the release before
-//     started it under the architect above the issue (its acceptingAgent). That run ends stopped,
+//     started it under the architect above the issue. That run ends stopped,
 //     and run 2 of the acceptance starts under the owner (startStandingStep, whose start ends the
 //     run its place held), so Dispatch keeps run 1 with the agent it named and its end, and run 2
 //     names the owner. The owner is told run 2 as one owner-step, with the task of the acceptance

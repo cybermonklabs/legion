@@ -14,7 +14,7 @@ import (
 
 // firstPhaseRead is the phase admission reads that the first step of key's run starts in, before
 // that step settles the plan (record.ReadFirstPhases), under an open design gate of key's tree and
-// engine's default steps, as admission hands them (admit's lineFacts).
+// engine's default steps, as admission hands them (Engine.DefaultSteps).
 func firstPhaseRead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) phase.Phase {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)

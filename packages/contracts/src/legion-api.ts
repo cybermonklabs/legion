@@ -3077,7 +3077,7 @@ export const legionReviewedCommit = z
  * worker's grant names its own issue, so `issue` may be left out and, when given, must be the
  * grant's (`ISSUE_NOT_GRANTS`). Since entry 20261125161152 (gate-basis), the daemon refuses it on an issue in
  * `awaiting_children` (`WAITING_ON_CHILDREN`, naming its open Dispatch children and the start it
- * holds), which stands in no phase a move back acts on (dispatch://INFRA-3320, R11).
+ * holds), which stands in no phase a move back acts on.
  * Since entry 20261129201812 (review-commit) it takes `commit`, the commit the caller read
  * (`legionReviewedCommit`): the owner names it on a move of a review step of its own that waited
  * for a merge forward that landed, and the daemon records it as that step's reviewed commit,
@@ -3135,7 +3135,7 @@ export const LegionEscalateRequest = z.strictObject({
  * Dispatch child of the issue is open (`SIGNOFF_CHILD_OPEN`, naming each with its Dispatch
  * status): the daemon answers the first of the three that holds (dispatch://INFRA-3320, R8). On an
  * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
- * children and the start it holds, before any of those (R11).
+ * children and the start it holds, before any of those.
  * Since entry 20261129201812 (review-commit) it takes `commit`, the commit the caller read
  * (`legionReviewedCommit`), as `LegionPhaseBackwardRequest` does. */
 export const LegionSignOffRequest = z.strictObject({

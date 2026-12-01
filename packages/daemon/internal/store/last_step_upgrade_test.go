@@ -34,9 +34,10 @@ func (servedRepository) ResolveRepository(resolved string) (workflow.Resolution,
 	return workflow.Resolution{Repo: resolved, DefaultBranch: "main", GitHubRepo: resolved}, nil
 }
 
-// lastStepRig is a database the release before lastStepMigration wrote, every migration below it
-// applied, and the engine of this release that runs on it once it boots (boot). Production
-// checks are on, so a close that opened one would show it.
+// lastStepRig is a database migrated through lastStepMigration-1 and seeded with this release's
+// record.Store writers, whose writes touch only columns that schema holds, and the engine of
+// this release that runs on it once it boots (boot). Production checks are on, so a close that
+// opened one would show it.
 type lastStepRig struct {
 	t       *testing.T
 	st      *store.Store

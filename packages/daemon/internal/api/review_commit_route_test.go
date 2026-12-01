@@ -225,7 +225,7 @@ func TestAReviewersMoveWithNoPullRequestRecordsTheCommitItRead(t *testing.T) {
 // place holds one: on `planner acceptance:owner implementer` with no pull request record, where the
 // planner's report names no commit, the owner's request_backward_move to planning with returnTo 1
 // and no commit, posted to /legion/v1/phase/backward, is refused 409 OWNER_COMMIT_REQUIRED and
-// changes nothing (the issue stays in accepting, its phases rows as before); naming X it is taken,
+// changes nothing (the issue stays in accepting, its phases rows unchanged); naming X it is taken,
 // and after the planner reports again the acceptance's next owner-step names X. On `acceptance:owner
 // tester`, the sign_off posted to /legion/v1/signoff with no commit is refused the same way, and
 // naming X it is taken and records X. The control: a route that builds its fact without the

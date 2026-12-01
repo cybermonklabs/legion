@@ -1391,7 +1391,7 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 
 // reviewRound is what issue's review round comes to, row being its reviewer's and pr its pull
 // request as a fact left them. Where a worker does the review step, the review event decides it,
-// and the reviewer's handoff records its findings (dispatch://INFRA-714/spec R1); a review step
+// and the reviewer's handoff records its findings; a review step
 // the owner does (record.Issue.OwnersPlace) has no round: it ends by the owner's own report, its
 // verdict (handoff's reviewing case), so this answers no round there, whatever review GitHub
 // holds. So no reader acts on one or asks GitHub for its merge state (settleRound,

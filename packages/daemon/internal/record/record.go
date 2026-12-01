@@ -1933,8 +1933,8 @@ func (m MergeForward) Ask(pull int, covers MergeForwardStep) MergeForwardMessage
 // MergeForwardOpen says whether pr holds an ask of a merge forward that has not ended by the pull
 // request's own state: pr is open and holds an ask (MergeForward) that has not landed and that its
 // agent was not told is no longer its work (MergeForward.Withdrawn). A withdrawn ask is owed to
-// nobody (MergeForwardOwedAt), so its agent makes no merge for it, and the record keeps it only
-// for its completion fence. It is the pull request's half of whether a merge forward asked of the
+// nobody (MergeForwardOwedAt), so its agent makes no merge for it, and the record keeps it for
+// its completion fence and for the reads that find who withdrew it. It is the pull request's half of whether a merge forward asked of the
 // owner is open (OwnersMergeForward).
 func (pr PullRequest) MergeForwardOpen() bool {
 	return pr.State == PullRequestOpen && pr.MergeForward != nil && pr.MergeForward.Landed == "" && !pr.MergeForward.Withdrawn

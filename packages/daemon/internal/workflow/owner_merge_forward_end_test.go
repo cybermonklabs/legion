@@ -48,7 +48,7 @@ func askedAtReview(t *testing.T, words ...string) (*pgxpool.Pool, *Engine, recor
 // landing; the move back into implementing, which clears the ask; the close of the pull request;
 // its merge; the owner's stop of the task; the hold that a failed reviewer's claim leaves; the
 // issue's leave of the workflow; and a newer ask that reaches another claim, written as every write
-// of the pull request is (putPullRequest). A new generation (clearGeneration) is an end too, which
+// of the pull request is (putPullRequest). A new generation (Engine.ClearGeneration) is an end too, which
 // TestAChildSetBackToTodoGivesItsOwnersSlotItsOwnAppBack drives. The linger of the tree and the
 // daemon's delete of a pull request record whose name another issue holds (a rename collision)
 // write nothing: every role of a tree that lingers is suspended, the rename pass deletes no record

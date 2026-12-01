@@ -1568,7 +1568,7 @@ func TestAConflictKeepsPhaseWhenABasePushReadsAnIssueAfterImplementing(t *testin
 // stands with no CI and nobody is told. The synchronize that carries the pushed head is the fact
 // that asks: the push of the same commits, delivered before it, moves no head of the record and
 // asks nothing, so one push to the branch asks for one ladder. In planning, which is none of the
-// phases a merge forward is asked in (record.MergeForwardPhases), a head push reads nothing.
+// phases a merge forward is asked in (classify.MergeStateReadOwed), a head push reads nothing.
 func TestAConflictKeepsPhaseWhenAHeadPushInImplementingAsksARead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

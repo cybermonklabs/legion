@@ -484,7 +484,7 @@ const testerVerdictLabel = "Tester's verdict"
 // the move left. Its callers are the transition, the return out of awaiting_children
 // (ReturnFromChildren), a task started again (restartTask), and a held retro (StartHeldRetro), so a
 // move into a phase starts the same things whichever makes it: a held accepting whose pull request
-// merged during the wait goes back on today's path into accepting (dispatch://INFRA-3320 R12).
+// merged during the wait goes back into accepting by the same path.
 //
 // A phase worker, role, is started on work, the task composed for it, in a start stamped with that
 // phase and with the entry it raises for that role (enter), which keeps work as the task the role

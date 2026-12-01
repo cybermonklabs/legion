@@ -39,7 +39,7 @@ func stepStartsAt(t *testing.T, pool *pgxpool.Pool, key, kind string, place int)
 // owns the issue (here the root's own), as one notice owner-step that carries the step's task, from
 // each path that starts a step: a transition (the gate's opening into `implementer:owner`), a task
 // started again after its stop (restartTask), the retro of a parent held for its child
-// (startHeldRetro) and the move into the owner's acceptance of the default steps. Each writes the
+// (Engine.StartHeldRetro) and the move into the owner's acceptance of the default steps. Each writes the
 // run's one start record under the owner's claim and the entry on the step's phases row, and
 // starts no claim. An issue with no plan rows at the move into accepting writes the start record of
 // its default steps' acceptance under the architect, raises no entry, and tells one owner-step of
