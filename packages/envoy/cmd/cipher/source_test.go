@@ -104,21 +104,26 @@ func TestASourceWithNoSettingsNamesTheBrokerItself(t *testing.T) {
 // names every secret it puts in the command's environment, the broker AGENT_SECRETS_URL names and
 // the kind of its store, never a value, and it is written before the command runs - a reader of
 // the command's own log sees the source above its first line. The line is quoted wherever that
-// output is, so for every store kind it names no host, account, region or project.
+// output is, so for every store kind it names no host, account, region or project. A broker of
+// this release lists its declared kinds beside its store, and the line names the store alone.
 func TestExecFormNamesItsSourceBeforeItExecs(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
 	keyDir := newKeyDir(t)
 	const prefix = "agent-secrets: GRANT_ME from the broker AGENT_SECRETS_URL names"
+	withKinds := func(settings Settings) *Settings {
+		settings.Kinds = []SettingsKind{{Name: "github", Variables: []string{"GH_TOKEN", "GITHUB_TOKEN"}}, {Name: "example", Variables: []string{}}}
+		return &settings
+	}
 	for _, row := range []struct {
 		name     string
 		settings *Settings // nil: a broker too old to serve GET /v1/settings
 		line     string
 	}{
-		{"gcp", &fakeSettings, prefix + " (GCP Secret Manager)\n"},
-		{"aws", &Settings{Store: aws.Name, Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}, prefix + " (AWS Secrets Manager)\n"},
+		{"gcp", withKinds(fakeSettings), prefix + " (GCP Secret Manager)\n"},
+		{"aws", withKinds(Settings{Store: aws.Name, Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}), prefix + " (AWS Secrets Manager)\n"},
 		{"a broker from before the store field", &Settings{Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}, prefix + " (AWS Secrets Manager)\n"},
-		{"a store this release does not know", &Settings{Store: "vault"}, prefix + " (vault)\n"},
+		{"a store this release does not know", withKinds(Settings{Store: "vault"}), prefix + " (vault)\n"},
 		{"no settings route", nil, prefix + "\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

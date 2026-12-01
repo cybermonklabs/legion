@@ -242,14 +242,18 @@ func CheckKind(k Kind) error {
 		}
 	}
 	for _, v := range k.Variables {
-		if !shellName(v) {
+		if !ShellName(v) {
 			return fmt.Errorf("variables names %q, which is no shell variable name", v)
 		}
 	}
 	return nil
 }
 
-func shellName(v string) bool {
+// ShellName reports whether v is a shell variable name: an ASCII letter or _, then ASCII letters,
+// digits and _. It is the rule a kind's variables are held to (CheckKind), and the rule the
+// client holds a run's NAME=VARIABLE to, so a VARIABLE a run gives meets the rule the variables a
+// release names meet.
+func ShellName(v string) bool {
 	if v == "" {
 		return false
 	}

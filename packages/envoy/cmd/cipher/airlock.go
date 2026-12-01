@@ -33,6 +33,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/fileowner"
 )
 
@@ -990,4 +991,197 @@ func noProxyHost(entry string) string {
 		}
 	}
 	return strings.TrimSuffix(host, ".")
+}
+
+// nameArg is one word of a run before --: the secret it names, which the request signs and the
+// release answers for, and the variable NAME=VARIABLE gives it, "" for a word with no =.
+type nameArg struct{ Name, Variable string }
+
+// parseNameArgs reads each word of a run before -- as NAME or NAME=VARIABLE, cut at its first =,
+// so the request signs NAME alone, never VARIABLE. A word that names no secret, empty or with
+// nothing before its =, is refused here. Every other rule of the form is refuseNameArgs', which
+// holds them in the order they need, after the broker's kinds are read.
+func parseNameArgs(words []string) ([]nameArg, error) {
+	args := make([]nameArg, len(words))
+	for i, word := range words {
+		name, variable, _ := strings.Cut(word, "=")
+		if name == "" {
+			return nil, errors.New("a word before -- names no secret: each is NAME or NAME=VARIABLE")
+		}
+		args[i] = nameArg{Name: name, Variable: variable}
+	}
+	return args, nil
+}
+
+// bareNames is the secret each of args names, in order: what the request signs, what the release
+// is checked against and what the source line names.
+func bareNames(args []nameArg) []string {
+	names := make([]string, len(args))
+	for i, arg := range args {
+		names[i] = arg.Name
+	}
+	return names
+}
+
+// kindLabel is a dotted name's kind label, the text before its first dot, and whether name is a
+// dotted name at all: an uppercase name holds no dot and does not name its kind.
+func kindLabel(name string) (string, bool) {
+	label, _, dotted := strings.Cut(name, ".")
+	return label, dotted
+}
+
+// firstDottedName is the first of args that is a dotted name, "" for a run of none: a run that
+// names one reads the broker's kinds before it asks anything (readKinds).
+func firstDottedName(args []nameArg) string {
+	for _, arg := range args {
+		if _, dotted := kindLabel(arg.Name); dotted {
+			return arg.Name
+		}
+	}
+	return ""
+}
+
+// kindOf is the kind of kinds that name's kind label names, false for an uppercase name and for a
+// label that is no kind of them.
+func kindOf(name string, kinds []SettingsKind) (SettingsKind, bool) {
+	label, dotted := kindLabel(name)
+	if !dotted {
+		return SettingsKind{}, false
+	}
+	i := slices.IndexFunc(kinds, func(k SettingsKind) bool { return k.Name == label })
+	if i < 0 {
+		return SettingsKind{}, false
+	}
+	return kinds[i], true
+}
+
+// refuseNameArgs is the refusal of a run's names that the client makes before it asks the broker
+// for anything, nil for a run that passes every rule. words are the run's words before --, which
+// parseNameArgs read into args: an empty VARIABLE (NAME=) reads there as none, so the rules read
+// each word for its =. kinds are the kinds the broker declares (readKinds), nil for a run that
+// names no dotted name and reads none, and environ is the environment the command inherits.
+//
+// The rules of two names come first: a name given twice, two dotted names of one kind whatever
+// their variables, and two names that claim one variable (claims). The rules of one name come
+// after them: a VARIABLE that is empty or no shell name, a VARIABLE among sessionIdentityVars that
+// the parent holds (buildChildEnv keeps the parent's value there on every run, so the two always
+// collide), a dotted name of no kind with no VARIABLE, which nothing names a variable for, and a
+// VARIABLE for a dotted name whose kind declares more than one variable, which it cannot stand in
+// for. So a pair refused whatever its variables is named whole, even where one of its VARIABLEs is
+// refused on its own too. A VARIABLE that is no shell name is not printed: such a word may be a
+// credential pasted in the wrong place.
+func refuseNameArgs(words []string, args []nameArg, kinds []SettingsKind, environ []string) error {
+	for i, arg := range args {
+		for _, other := range args[i+1:] {
+			if other.Name == arg.Name {
+				return fmt.Errorf("%s is named twice", arg.Name)
+			}
+		}
+	}
+	for i, arg := range args {
+		kind, ok := kindOf(arg.Name, kinds)
+		if !ok {
+			continue
+		}
+		for _, other := range args[i+1:] {
+			if otherKind, ok := kindOf(other.Name, kinds); ok && otherKind.Name == kind.Name {
+				return fmt.Errorf("%s and %s are two secrets of the kind %s, and a run takes one secret of a kind, whatever its variable", arg.Name, other.Name, kind.Name)
+			}
+		}
+	}
+	claimedBy := map[string]string{}
+	for i, arg := range args {
+		for _, variable := range claims(words[i], arg, kinds) {
+			first, claimed := claimedBy[variable]
+			switch {
+			case !claimed:
+				claimedBy[variable] = arg.Name
+			case first != arg.Name:
+				return fmt.Errorf("%s and %s both claim %s", first, arg.Name, variableWords(variable))
+			}
+		}
+	}
+	oneName := []func(word string, arg nameArg) error{
+		func(word string, arg nameArg) error {
+			switch {
+			case !strings.Contains(word, "="):
+				return nil
+			case arg.Variable == "":
+				return fmt.Errorf("%s= gives no variable after its =", arg.Name)
+			case !proxyrules.ShellName(arg.Variable):
+				return fmt.Errorf("the variable %s= gives is no shell variable name: letters, digits and _, the first not a digit %s", arg.Name, valueNotPrinted)
+			}
+			return nil
+		},
+		func(_ string, arg nameArg) error {
+			if sessionIdentityVars[arg.Variable] && envHas(environ, arg.Variable) {
+				return fmt.Errorf("%s=%s names %s, which the command keeps as this session's own", arg.Name, arg.Variable, arg.Variable)
+			}
+			return nil
+		},
+		func(_ string, arg nameArg) error {
+			label, dotted := kindLabel(arg.Name)
+			if _, ok := kindOf(arg.Name, kinds); dotted && !ok && arg.Variable == "" {
+				return fmt.Errorf("%s is a dotted name, and %s is no kind the broker declares, so nothing names its variable: give it one as %s=VARIABLE", arg.Name, label, arg.Name)
+			}
+			return nil
+		},
+		func(_ string, arg nameArg) error {
+			kind, ok := kindOf(arg.Name, kinds)
+			if !ok || arg.Variable == "" {
+				return nil
+			}
+			if variables := distinctVariables(kind.Variables); len(variables) > 1 {
+				return fmt.Errorf("%s=%s: the kind %s declares %d variables (%s), and =VARIABLE takes the place of a kind's one variable", arg.Name, arg.Variable, kind.Name, len(variables), strings.Join(variables, ", "))
+			}
+			return nil
+		},
+	}
+	for _, rule := range oneName {
+		for i, arg := range args {
+			if err := rule(words[i], arg); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// claims is each variable arg claims before the request, from the word it was read from: its
+// VARIABLE where it gives one; else its own name for an uppercase name, and each variable of its
+// kind for a dotted name of a kind. A dotted name of no kind with no VARIABLE claims nothing, and
+// neither does NAME=, which a rule of one name refuses.
+func claims(word string, arg nameArg, kinds []SettingsKind) []string {
+	switch {
+	case arg.Variable != "":
+		return []string{arg.Variable}
+	case strings.Contains(word, "="):
+		return nil
+	}
+	if _, dotted := kindLabel(arg.Name); !dotted {
+		return []string{arg.Name}
+	}
+	kind, _ := kindOf(arg.Name, kinds)
+	return kind.Variables
+}
+
+// variableWords names variable in a refusal: by name where it is a shell name, and otherwise
+// without it, since a word that is no variable name may be a credential pasted in the wrong place.
+func variableWords(variable string) string {
+	if proxyrules.ShellName(variable) {
+		return "the variable " + variable
+	}
+	return "one variable, which is no shell variable name " + valueNotPrinted
+}
+
+// distinctVariables is variables with each repeat after its first left out, in order: a kind that
+// lists one variable twice declares one variable (proxyrules.CheckKind refuses no repeat).
+func distinctVariables(variables []string) []string {
+	var distinct []string
+	for _, v := range variables {
+		if !slices.Contains(distinct, v) {
+			distinct = append(distinct, v)
+		}
+	}
+	return distinct
 }

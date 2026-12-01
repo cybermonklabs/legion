@@ -91,6 +91,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -1207,6 +1208,8 @@ func cmdSelf(name string, args []string, stdout, stderr io.Writer) int {
 // cmdExec implements the default "agent-secrets NAME... [--reason TEXT]
 // [--wait DURATION] -- <command> [args...]" form: it requests the named secrets, waits out a
 // pending decision, and syscall.Execs the command with the granted values in its environment.
+// Each NAME may be given as NAME=VARIABLE (parseNameArgs); the request names NAME alone, and a
+// form the client cannot carry out is refused before anything is asked (refuseNameArgs).
 // Nothing runs when no NAME is given, and nothing runs while any requested secret is still
 // pending or was denied — a denial of any single name denies the whole request (requests.Machine
 // aggregates the decision), so this never partially execs with some secrets missing.
@@ -1232,7 +1235,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 
-	flagArgs, names := splitArgs(before, map[string]bool{"reason": true, "wait": true, "ttl": true, "target": true})
+	flagArgs, words := splitArgs(before, map[string]bool{"reason": true, "wait": true, "ttl": true, "target": true})
 	flags := newFlagSet("", stderr)
 	reason := flags.String("reason", "", "why these secrets are needed; necessary where a person approves")
 	wait := flags.Duration("wait", 30*time.Minute, "how long to wait for a pending request")
@@ -1250,10 +1253,18 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
 		return exitUsageError
 	}
-	if len(names) == 0 {
+	if len(words) == 0 {
 		fmt.Fprintln(stderr, "agent-secrets: at least one secret NAME is required")
 		return exitUsageError
 	}
+	nameArgs, err := parseNameArgs(words)
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was asked\n", err)
+		return exitUsageError
+	}
+	// The request, the target, the check of what was released and the source line take the bare
+	// names: a VARIABLE says where a value goes in the command, never what is asked for.
+	names := bareNames(nameArgs)
 	locations, err := record.TargetLocations(names, targets)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
@@ -1275,8 +1286,21 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	ctx := context.Background()
 	// Every line below names where the values come from, and the broker's store is read once for
 	// all of them: the injection line, and each refusal, whether the request is refused, waits
-	// out its decision, or releases no value.
+	// out its decision, or releases no value. A run that names a dotted name reads the settings
+	// before it asks anything, for the kinds (readKinds), and its lines name that answer.
 	src := sync.OnceValue(func() source { return c.source(ctx) })
+	var kinds []SettingsKind
+	if dotted := firstDottedName(nameArgs); dotted != "" {
+		read, declared, exit := readKinds(ctx, c, dotted, stderr)
+		if exit != 0 {
+			return exit
+		}
+		src, kinds = func() source { return read }, declared
+	}
+	if err := refuseNameArgs(words, nameArgs, kinds, os.Environ()); err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was asked\n", err)
+		return exitUsageError
+	}
 	result, _, err := c.CreateRequest(ctx, signer, names, *reason, ttl, requestSessionID(), locations)
 	if err != nil {
 		refuse(stderr, "agent-secrets", src(), err)
@@ -1438,6 +1462,33 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0 // unreachable: syscall.Exec replaces this process on success
+}
+
+// readKinds reads the kinds the broker declares (GET /v1/settings) for a run that names the dotted
+// name dotted, before the run asks for anything: refuseNameArgs needs them for a dotted name. The
+// read is strict, where the source line's own read is best effort (source.describe). A broker that
+// serves no settings route (a 404) or whose settings carry no kinds is from before the kinds, and
+// the run is refused as one this broker cannot carry out, exit 2; any other failed read exits 1.
+// It answers the source that answer describes, which the run's lines name in place of a read of
+// their own, and the declared kinds; or the exit status of the refusal it printed, 0 for none.
+func readKinds(ctx context.Context, c *client, dotted string, stderr io.Writer) (source, []SettingsKind, int) {
+	read := brokerSource(c.baseURL)
+	settings, err := c.Settings(ctx)
+	var refused *apiError
+	switch {
+	case err == nil:
+		read = read.withSettings(settings)
+	case errors.As(err, &refused) && refused.Status == http.StatusNotFound:
+		// A broker from before the settings route names no kinds either.
+	default:
+		fmt.Fprintf(stderr, "agent-secrets: %s could not say which kinds it declares (GET /v1/settings), which the dotted name %s needs: %v; nothing was asked\n", read, dotted, err)
+		return source{}, nil, 1
+	}
+	if settings.Kinds == nil {
+		fmt.Fprintf(stderr, "agent-secrets: %s declares no kinds, as a broker from before the kinds does; nothing was asked: the broker is too old for the dotted name %s\n", read, dotted)
+		return source{}, nil, exitUsageError
+	}
+	return read, settings.Kinds, 0
 }
 
 // projectNotNamedHint is the line a denial for an unnamed private project adds: what the session

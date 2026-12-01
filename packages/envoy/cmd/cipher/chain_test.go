@@ -573,14 +573,17 @@ func TestAUnitWithNoEnvironmentReadsTheConfigFile(t *testing.T) {
 // TestUseCommandOutsideASessionReachesTheMachineSource is Review Focus 2: a process that inherited
 // AGENT_SECRETS_HELPER_SOCK but is in no session the helper registered is skipped by the helper
 // and reaches the machine, which trades its own identity, registers one enrollment and keeps it in
-// the machine cache. Each backend's row reads the injection line its own store names.
+// the machine cache. Each backend's row reads the injection line its own store names. The broker
+// is one of this release, whose settings list its declared kinds beside the exchange audience.
 func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv at google.go:141).
 	binary := chainBinary(t)
 	for _, b := range backends.All() {
 		store := b.ID()
 		t.Run(store, func(t *testing.T) {
-			broker := newChainBroker(t, storeSettings(store, "agent-secrets-vm"))
+			settings := storeSettings(store, "agent-secrets-vm")
+			settings["kinds"] = []map[string]any{{"name": "github", "variables": []string{"GH_TOKEN", "GITHUB_TOKEN"}}, {"name": "example", "variables": []string{}}}
+			broker := newChainBroker(t, settings)
 			r := newChainRig(t, binary, broker)
 			r.withMetadata()
 			sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
