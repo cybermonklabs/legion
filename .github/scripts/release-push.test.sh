@@ -2063,7 +2063,7 @@ echo "Case: go-release-notices.sh refuses each failed target list read"
 mkdir -p "$nf/packages/daemon" "$nf/scripts" "$nf/bin"
 cat > "$nf/scripts/go-third-party-notices.sh" <<'NOTICES'
 #!/usr/bin/env bash
-printf 'notices %s\n' "$1" >> "$CALLS"
+printf 'notices %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$1" >> "$CALLS"
 printf 'notice\n' > "$1"
 NOTICES
 chmod +x "$nf/scripts/go-third-party-notices.sh"
@@ -2097,7 +2097,8 @@ done
 
 echo "Case: go-release-notices.sh builds and links legion for each target before its notices"
 # Each run's environment holds CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0
-# and target are set inside: by the loop's exports and release-build-legion.sh's for_target.
+# and target are set inside: the go line's by release-build-legion.sh's for_target, the notices
+# line's by the loop's export.
 printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
 # notices_build_run <name> [VAR=value...]: runs go-release-notices.sh into $nf/<name> with its own
 # calls file, $nf/<name>.calls, and the stubs first on PATH, each VAR=value set after those; leaves
@@ -2119,8 +2120,8 @@ notices_build_run() {
 legion_build='-C packages/daemon build -buildvcs=false -ldflags -X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1: -o /dev/null ./cmd/legion'
 notices_build_run notices-build
 check "two legion targets: exits 0 (got $rc)" "$(is "$rc" 0)"
-check "each target's go build of ./cmd/legion, with the release's -X list, its GOOS, GOARCH and CGO_ENABLED 0, then its notices (calls: ${calls//$'\n'/; })" \
-  "$(is "$calls" "$(printf 'go 0 linux amd64 %s\nnotices %s\ngo 0 darwin arm64 %s\nnotices %s' \
+check "each target's go build of ./cmd/legion, with the release's -X list, its GOOS, GOARCH and CGO_ENABLED 0, then its notices with the same three (calls: ${calls//$'\n'/; })" \
+  "$(is "$calls" "$(printf 'go 0 linux amd64 %s\nnotices 0 linux amd64 %s\ngo 0 darwin arm64 %s\nnotices 0 darwin arm64 %s' \
     "$legion_build" "$nd/legion-linux-amd64" "$legion_build" "$nd/legion-darwin-arm64")")"
 
 echo "Case: a failed legion build stops the script"

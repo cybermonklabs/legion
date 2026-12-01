@@ -195,7 +195,7 @@ check "modules with more than its target: exits 2 printing nothing, with the usa
   "$(is "$status|$out|$(contains "$err" '^::error::release-build-legion.sh: modules takes a target alone; usage: release-build-legion.sh ')" '2||true')"
 
 echo "case: link builds ./cmd/legion for the target as the build does, with placeholder -X values"
-# A stub go first on PATH logs where it ran, its environment and each argument in brackets.
+# The brackets show the -ldflags value reaches go as one argument.
 root=$(fixture link)
 mkdir -p "$root/bin"
 cat > "$root/bin/go" <<'SH'
@@ -207,7 +207,7 @@ cat > "$root/bin/go" <<'SH'
 } >> "${0%/*}/go.calls"
 SH
 chmod +x "$root/bin/go"
-PATH="$root/bin:$PATH" run_mode "$root" link linux/amd64
+CGO_ENABLED=1 GOOS=plan9 GOARCH=386 PATH="$root/bin:$PATH" run_mode "$root" link linux/amd64
 link_call=$(cat "$root/bin/go.calls" 2>/dev/null || true)
 placeholders='-X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:'
 check "exits 0" "$(is "$status" 0)"
@@ -215,14 +215,23 @@ check "one go call, from the root: the build of ./cmd/legion in packages/daemon 
   "$(is "$link_call" "dir=$(cd "$root" && pwd -P) CGO_ENABLED=0 GOOS=linux GOARCH=amd64 args=[-C][packages/daemon][build][-buildvcs=false][-ldflags][$placeholders][-o][/dev/null][./cmd/legion]")"
 check "writes neither out/ nor assets/" "$([ ! -e "$root/out" ] && [ ! -e "$root/assets" ] && echo true || echo false)"
 
-echo "case: link sets the -X names the build links, in the build's order"
-# x_names <text>: the name each -X flag of <text> sets, one per line.
-x_names() { grep -oE -- '-X [^ =]+' <<<"$1" | cut -d' ' -f2 || true; }
-build_names=$(x_names "$(go version -m "$work/build/out/legion-linux-amd64/legion" 2>&1 || true)")
-link_names=$(x_names "$link_call")
-check "the build's linux/amd64 binary carries -X names" "$([ -n "$build_names" ] && echo true || echo false)"
-check "link's call sets the same names in the same order (build: ${build_names//$'\n'/ }; link: ${link_names//$'\n'/ })" \
-  "$(is "$link_names" "$build_names")"
+echo "case: link runs the build's go call for the target, but for the -X values and the output"
+root=$(fixture link-as-build)
+mkdir -p "$root/bin"
+cp "$work/link/bin/go" "$root/bin/go"
+PATH="$root/bin:$PATH" run_build "$root"
+check "the build with the logging go: exits 0 (got $status: $out)" "$(is "$status" 0)"
+build_call=$(grep -F ' GOOS=linux GOARCH=amd64 ' "$root/bin/go.calls" || true)
+: > "$root/bin/go.calls"
+PATH="$root/bin:$PATH" run_mode "$root" link linux/amd64
+link_call=$(cat "$root/bin/go.calls")
+# normalise <call>: <call> with each -X <name>=<value> as -X <name>, and the output as OUT.
+normalise() { sed -E 's/-X ([^ =]+)=[^] ]*/-X \1/g; s/\[-o]\[[^]]*]/[-o][OUT]/' <<<"$1"; }
+build_call=$(normalise "$build_call")
+link_call=$(normalise "$link_call")
+check "link's linux/amd64 call is the build's, -X values and output aside (build: $build_call; link: $link_call)" \
+  "$(is "$link_call" "$build_call")"
+check "its -ldflags argument opens with an -X name" "$(contains "$link_call" '\[-ldflags]\[-X [^] ]')"
 
 echo "case: link with the real go links the command, and fails where the linker refuses an -X"
 root=$(fixture link-go)

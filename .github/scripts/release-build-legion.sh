@@ -34,13 +34,11 @@
 # modules: `go list -m` in packages/daemon with that environment, the go.mod of each main module:
 # in workspace mode each module the go.work uses, whose require lines all feed the one version
 # selection the binary is built with, whether or not a package of it is linked.
-# link: the build's `go build` of ./cmd/legion for <os>/<arch>, with its environment, -buildvcs and
-# -X list, into /dev/null, with placeholder values: revision
-# 0000000000000000000000000000000000000000, release v0.0.0, both plugin versions 0.0.0, and `v1:`,
-# the stamp of a commit of no entry. It links as well as compiles, so an -X whose variable is not a
-# string, which compiles but the linker refuses, fails it as it would fail the release. The build
-# and link take the -X list from the one function release_ldflags, so an -X variable the release
-# gains reaches link too.
+# link: the build's `go build` of ./cmd/legion for <os>/<arch>, with its environment, flags and -X
+# list, into /dev/null, with placeholder values. It links as well as compiles, so an -X whose
+# variable is not a string, which compiles but the linker refuses, fails it as it would fail the
+# release. The build and link run the one go build line of go_build and take the -X list from
+# release_ldflags, so a flag or an -X variable the release gains reaches link too.
 # The modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them, and write
 # nothing. A mode the script does not know, a mode without a target, and `modules` or `link` with
 # more than its target exit 2 with the usage.
@@ -68,6 +66,11 @@ release_ldflags() {
   printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
 }
 
+# go_build <os>/<arch> <ldflags> <output>: the release's go build of ./cmd/legion for that target.
+go_build() {
+  for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
+}
+
 build() {
   local list target dir flags
   local -a each
@@ -81,8 +84,7 @@ build() {
   for target in "${each[@]}"; do
     dir="legion-${target%/*}-${target#*/}"
     mkdir -p "out/$dir"
-    for_target "$target" go -C packages/daemon build -buildvcs=false -ldflags "$flags" \
-      -o "$GITHUB_WORKSPACE/out/$dir/legion" ./cmd/legion
+    go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/legion"
     (cd packages/daemon && for_target "$target" \
       ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
     tar czf "assets/$dir.tar.gz" -C out "$dir"
@@ -113,7 +115,7 @@ case $1 in
     else
       [ $# -eq 0 ] || refuse "link takes a target alone"
       flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
-      for_target "$target" go -C packages/daemon build -buildvcs=false -ldflags "$flags" -o /dev/null ./cmd/legion
+      go_build "$target" "$flags" /dev/null
     fi
     ;;
   *) refuse "unknown mode $1" ;;
