@@ -150,6 +150,9 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	// A blobless clone at the run's head, on its branch.
 	dir := filepath.Join(t.TempDir(), "legion")
 	testgit.Git(t, filepath.Dir(dir), "clone", "-q", "--no-checkout", "--filter=blob:none", "https://github.com/"+repo, dir)
+	if err := baseHeld(ctx, dir, id, base); err != nil {
+		t.Fatal(err)
+	}
 	testgit.Git(t, dir, "fetch", "-q", "origin", head)
 	testgit.Git(t, dir, "checkout", "-q", "-B", meta.HeadBranch, head)
 
@@ -202,6 +205,9 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 				if wpull, err = pullAt(ctx, gh, repo, pull.Number, wmeta.CreatedAt); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if err := baseHeld(ctx, dir, wid, wpullBase(wpull, base)); err != nil {
+				t.Fatal(err)
 			}
 			testgit.Git(t, dir, "fetch", "-q", "origin", wHead)
 			testgit.Git(t, dir, "checkout", "-q", "-B", meta.HeadBranch, wHead)

@@ -244,9 +244,14 @@ var ghRetryDelay = 5 * time.Second
 // ghRetry is ghJSON, tried again after GitHub answers HTTP 502 (a transient server error), five
 // times with a doubling wait; any other error, a 404 among them, is returned at once.
 func ghRetry(ctx context.Context, gh, path string, v any) error {
+	return ghRetryArgs(ctx, gh, []string{path}, v)
+}
+
+// ghRetryArgs is ghRetry of `gh api <args>`, which can carry flags: a GraphQL query's fields.
+func ghRetryArgs(ctx context.Context, gh string, args []string, v any) error {
 	delay := ghRetryDelay
 	for try := 0; ; try++ {
-		err := ghJSON(ctx, gh, path, v)
+		err := ghArgsJSON(ctx, gh, args, v)
 		if err == nil || try == 5 || !strings.Contains(err.Error(), "HTTP 502") {
 			return err
 		}
@@ -630,8 +635,21 @@ func labelsAt(ctx context.Context, gh, repo string, number int, at string) ([]st
 	}
 }
 
-// pullAt is pull request number of repo as a run at the time at saw it: its base branch, as GitHub
-// holds it now (a pull request's base rarely moves), and its labels then (labelsAt).
+// ghArgsJSON runs `gh api <args>` and decodes its standard output into v.
+func ghArgsJSON(ctx context.Context, gh string, args []string, v any) error {
+	name := "gh api " + strings.Join(args, " ")
+	out, err := proc.Output(ctx, proc.Command{ID: name, Args: append([]string{gh, "api"}, args...), Timeout: time.Minute})
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal([]byte(out), v); err != nil {
+		return fmt.Errorf("%s printed no JSON of the expected shape: %w", name, err)
+	}
+	return nil
+}
+
+// pullAt is pull request number of repo as a run at the time at saw it: its base branch then
+// (baseAt) and its labels then (labelsAt).
 func pullAt(ctx context.Context, gh, repo string, number int, at string) (*PullRequest, error) {
 	var pull struct {
 		Base struct {
@@ -641,11 +659,73 @@ func pullAt(ctx context.Context, gh, repo string, number int, at string) (*PullR
 	if err := ghRetry(ctx, gh, fmt.Sprintf("repos/%s/pulls/%d", repo, number), &pull); err != nil {
 		return nil, err
 	}
+	base, err := baseAt(ctx, gh, repo, number, at, pull.Base.Ref)
+	if err != nil {
+		return nil, err
+	}
 	labels, err := labelsAt(ctx, gh, repo, number, at)
 	if err != nil {
 		return nil, err
 	}
-	return &PullRequest{Number: number, Base: pull.Base.Ref, Labels: labels}, nil
+	return &PullRequest{Number: number, Base: base, Labels: labels}, nil
+}
+
+// baseChanges lists a pull request's base changes, oldest first: a person's
+// (BaseRefChangedEvent) and GitHub's own when a stacked pull request's base branch merged
+// (AutomaticBaseChangeSucceededEvent), each with the branch it left. REST's issue events carry
+// neither branch name.
+const baseChanges = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      timelineItems(itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT], first: 100) {
+        filteredCount
+        nodes {
+          ... on BaseRefChangedEvent { createdAt previousRefName }
+          ... on AutomaticBaseChangeSucceededEvent { createdAt oldBase }
+        }
+      }
+    }
+  }
+}`
+
+// baseAt is the base branch pull request number of repo had at the time at (RFC 3339): the
+// branch the first base change after at left, else current, the base it has now.
+func baseAt(ctx context.Context, gh, repo string, number int, at, current string) (string, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	var page struct {
+		Data struct {
+			Repository struct {
+				PullRequest struct {
+					TimelineItems struct {
+						FilteredCount int `json:"filteredCount"`
+						Nodes         []struct {
+							CreatedAt       string `json:"createdAt"`
+							PreviousRefName string `json:"previousRefName"`
+							OldBase         string `json:"oldBase"`
+						} `json:"nodes"`
+					} `json:"timelineItems"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	args := []string{"graphql", "-f", "query=" + baseChanges, "-f", "owner=" + owner, "-f", "name=" + name, "-F", fmt.Sprintf("number=%d", number)}
+	if err := ghRetryArgs(ctx, gh, args, &page); err != nil {
+		return "", err
+	}
+	items := page.Data.Repository.PullRequest.TimelineItems
+	if items.FilteredCount != len(items.Nodes) {
+		return "", fmt.Errorf("#%d has %d base changes and GitHub listed %d, so its base at %s cannot be replayed", number, items.FilteredCount, len(items.Nodes), at)
+	}
+	for _, n := range items.Nodes {
+		if n.CreatedAt <= at {
+			continue
+		}
+		if left := n.PreviousRefName + n.OldBase; left != "" {
+			return left, nil
+		}
+		return "", fmt.Errorf("#%d's base change at %s names no branch it left", number, n.CreatedAt)
+	}
+	return current, nil
 }
 
 // loadCensus reads testdata/overlay-census.json: each row's census key and class. A row with a
@@ -684,4 +764,23 @@ func loadCensus() (map[string]run.Marker, error) {
 		out[key] = m
 	}
 	return out, nil
+}
+
+// baseHeld is nil when origin of the clone dir holds the branch base that run id tested against.
+// A base origin no longer holds is UNKNOWN: the merge CI tested cannot be made again from it.
+func baseHeld(ctx context.Context, dir string, id int64, base string) error {
+	cmd := proc.Command{ID: "git ls-remote " + base, Args: []string{"git", "-C", dir, "ls-remote", "--exit-code", "origin", "refs/heads/" + base}, Timeout: time.Minute}
+	r, err := proc.RunCommand(ctx, cmd)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%s: %w", cmd.ID, err)
+	case r.StartErr != nil || r.Incomplete != "":
+		return fmt.Errorf("%s did not run: %v %s", cmd.ID, r.StartErr, r.Incomplete)
+	case r.ExitCode == 0 && strings.TrimSpace(r.Stdout) != "":
+		return nil
+	case r.ExitCode == 2:
+		// --exit-code: origin answered, and holds no such ref.
+		return fmt.Errorf("UNKNOWN: run %d tested against %s, its pull request's base then, which origin no longer holds", id, base)
+	}
+	return fmt.Errorf("%s: exit %d: %s", cmd.ID, r.ExitCode, strings.TrimSpace(r.Stderr))
 }

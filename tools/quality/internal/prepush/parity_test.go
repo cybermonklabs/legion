@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
 // local is a local result of the steps given.
@@ -244,10 +245,45 @@ func TestPullAtReadsTheBaseAndTheLabelsThen(t *testing.T) {
 	gh := fakeGH(t, map[string]string{
 		"repos/acme/repo/pulls/7":                             `{"number":7,"base":{"ref":"legion/INFRA-1-tree"}}`,
 		"repos/acme/repo/issues/7/events?per_page=100&page=1": `[{"event":"labeled","label":{"name":"full-ci"},"created_at":"2026-11-21T00:00:00Z"},{"event":"labeled","label":{"name":"late"},"created_at":"2026-11-24T00:00:00Z"}]`,
+		"graphql": `{"data":{"repository":{"pullRequest":{"timelineItems":{"totalCount":40,"filteredCount":0,"nodes":[]}}}}}`,
 	})
 	pr, err := pullAt(context.Background(), gh, "acme/repo", 7, "2026-11-23T00:00:00Z")
 	if err != nil || pr.Number != 7 || pr.Base != "legion/INFRA-1-tree" || !slices.Equal(pr.Labels, []string{"full-ci"}) {
 		t.Fatalf("pullAt = %+v, %v", pr, err)
+	}
+}
+
+// A stacked pull request's base moves to main when its base branch merges (GitHub's automatic
+// base change), and a person can move it too: a run before a change saw the branch the change
+// left, which the timeline names, so pullAt gives the base the run tested against.
+func TestPullAtReadsTheBaseTheRunHad(t *testing.T) {
+	gh := fakeGH(t, map[string]string{
+		"repos/acme/repo/pulls/7":                             `{"number":7,"base":{"ref":"main"}}`,
+		"repos/acme/repo/issues/7/events?per_page=100&page=1": `[]`,
+		"graphql": `{"data":{"repository":{"pullRequest":{"timelineItems":{"totalCount":219,"filteredCount":2,"nodes":[` +
+			`{"createdAt":"2026-11-16T15:52:52Z","oldBase":"legion/INFRA-1-tree","newBase":"legion/INFRA-2-tree"},` +
+			`{"createdAt":"2026-11-18T00:00:00Z","previousRefName":"legion/INFRA-2-tree","currentRefName":"main"}]}}}}}`,
+	})
+	for _, tc := range []struct{ at, want string }{
+		{"2026-11-16T00:00:00Z", "legion/INFRA-1-tree"},
+		{"2026-11-17T00:00:00Z", "legion/INFRA-2-tree"},
+		{"2026-11-19T00:00:00Z", "main"},
+	} {
+		pr, err := pullAt(context.Background(), gh, "acme/repo", 7, tc.at)
+		if err != nil || pr.Base != tc.want {
+			t.Errorf("at %s pullAt = %+v, %v; want base %s", tc.at, pr, err, tc.want)
+		}
+	}
+	// More base changes than one page holds cannot be replayed whole, and are refused. GitHub's
+	// totalCount counts every item of the timeline whatever the item types asked; filteredCount
+	// counts the base changes.
+	many := fakeGH(t, map[string]string{
+		"repos/acme/repo/pulls/7":                             `{"number":7,"base":{"ref":"main"}}`,
+		"repos/acme/repo/issues/7/events?per_page=100&page=1": `[]`,
+		"graphql": `{"data":{"repository":{"pullRequest":{"timelineItems":{"totalCount":101,"filteredCount":101,"nodes":[]}}}}}`,
+	})
+	if pr, err := pullAt(context.Background(), many, "acme/repo", 7, "2026-11-16T00:00:00Z"); err == nil {
+		t.Errorf("a timeline of 101 base changes listing none gives %+v", pr)
 	}
 }
 
@@ -354,5 +390,25 @@ func TestALiveStepIsComparedLive(t *testing.T) {
 		return strings.Contains(f, "daemon API contract") && strings.Contains(f, "GitHub's state now")
 	}) {
 		t.Fatalf("the not-compared list %v does not name the live step", not)
+	}
+}
+
+// A run whose base branch GitHub has since deleted (a stacked pull request's base merges, and its
+// branch goes) cannot be merged again: baseHeld names it UNKNOWN, rather than the merge failing
+// on a target outside main's history.
+func TestBaseHeldNamesADeletedBase(t *testing.T) {
+	origin := testgit.Init(t, map[string]string{"a.txt": "a\n"})
+	dir := filepath.Join(t.TempDir(), "clone")
+	testgit.Git(t, filepath.Dir(dir), "clone", "-q", origin, dir)
+	ctx := context.Background()
+	if err := baseHeld(ctx, dir, 7, "main"); err != nil {
+		t.Fatalf("a base origin holds gives %v", err)
+	}
+	err := baseHeld(ctx, dir, 7, "legion/INFRA-1-tree")
+	if err == nil || !strings.HasPrefix(err.Error(), "UNKNOWN: run 7 tested against legion/INFRA-1-tree") {
+		t.Fatalf("a deleted base gives %v", err)
+	}
+	if err := baseHeld(ctx, filepath.Join(t.TempDir(), "none"), 7, "main"); err == nil || strings.HasPrefix(err.Error(), "UNKNOWN") {
+		t.Fatalf("a clone that cannot be read gives %v, want the error itself", err)
 	}
 }
