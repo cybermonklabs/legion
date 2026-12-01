@@ -25,6 +25,13 @@ import {
   seedPane,
   session,
 } from "./keyboard-inbox";
+import {
+  answerTo,
+  distinctKeys,
+  dropFirstAnswer,
+  runClockUntil,
+  watchStoredPuts,
+} from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -460,6 +467,7 @@ test.describe("inbox selection", () => {
 
   // A folded band is off the page: the reader has no checkbox to untick there, and may well have
   // set that row's moment by hand since marking it. A pick must not write it.
+  // SLOW(>=2s): The row snoozes two asks, waits for the bulk write to retry, and reads both moments back.
   test("a bulk pick leaves a folded row's own snooze alone", async ({ browser }) => {
     await createProject({ key: "CORE", name: "Core" });
     const first = await createIssue({ project: "CORE", title: "Deferred by hand" });
@@ -471,14 +479,14 @@ test.describe("inbox selection", () => {
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
+      await page.clock.install();
       await openInbox(page, 2);
       const rows = page.locator("[data-inbox-row]");
       const bar = page.getByRole("group", { name: "Selected rows" });
-      const writes: string[] = [];
-      await page.route("**/api/v1/me/asks/*/snooze", (route) => {
-        writes.push(new URL(route.request().url()).pathname);
-        return route.fallback();
-      });
+      const path = `/api/v1/me/asks/${live.id}/snooze`;
+      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PUT");
+      // Count writes to any ask, including one the reader did not pick.
+      const writes = await watchStoredPuts(page, "**/api/v1/me/asks/*/snooze");
 
       await markFromKeyboard(page, 2);
       await expect(bar).toContainText("2 selected");
@@ -496,11 +504,16 @@ test.describe("inbox selection", () => {
       // own picker with it, so focus is back on the page and `h` is the bar's.
       await page.mouse.move(0, 0);
       await page.keyboard.press("h");
+      const retry = answerTo(page, "PUT", path);
       await bar.getByRole("combobox", { name: "Snooze selected asks" }).selectOption("next-week");
+      expect((await runClockUntil(page, retry)).status()).toBe(200);
+      expect(await firstAnswer).toBe(200);
       await expect.poll(() => moment(live.id)).toBeTruthy();
 
       expect(await moment(deferred.id)).toBe(byHand);
-      expect(writes.length).toBe(2);
+      const keys = distinctKeys(writes);
+      expect(writes.length).toBeGreaterThan(keys.length);
+      expect(keys).toEqual([expect.any(String), expect.any(String)]);
     } finally {
       await context.close();
     }
@@ -508,30 +521,29 @@ test.describe("inbox selection", () => {
 
   // One pick at a time: a second while the first is in the air re-sends every id and lets the
   // stale answer overwrite the live one's.
+  // SLOW(>=2s): The row holds a two-ask snooze through a second pick, then waits for a retry.
   test("the bulk picker is inert while its pick is in flight", async ({ browser }) => {
     await seedInbox();
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
+      await page.clock.install();
       await openInbox(page);
-      let release: (() => void) | undefined;
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
+      const held = Promise.withResolvers<void>();
+      const path = `/api/v1/me/asks/${await askIdOf(page, 0)}/snooze`;
+      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PUT");
+      // The hold runs before the drop route, so neither write reaches Dispatch during the second pick.
       await page.route("**/api/v1/me/asks/*/snooze", async (route) => {
-        await held;
+        await held.promise;
         return route.fallback();
       });
+      const writes = await watchStoredPuts(page, "**/api/v1/me/asks/*/snooze");
 
       await markFromKeyboard(page, 2);
       const bar = page.getByRole("group", { name: "Selected rows" });
       const picker = bar.getByRole("combobox", { name: "Snooze selected asks" });
       await page.keyboard.press("h");
       await expect(picker).toBeFocused();
-      const writes: string[] = [];
-      page.on("request", (request) => {
-        if (request.method() === "PUT") writes.push(request.url());
-      });
       await picker.selectOption("tomorrow");
 
       // Inert, not taken away: a control that disabled itself would drop the reader to the
@@ -539,14 +551,20 @@ test.describe("inbox selection", () => {
       await expect(bar).toContainText("Snoozing 2…");
       await expect(picker).toBeDisabled();
       await expect(picker).toBeFocused();
+      await expect.poll(() => distinctKeys(writes).length).toBe(2);
       // A second pick from the keyboard the reader still holds: an arrow on a focused native
       // select changes it and fires `change`, and the bar ignores it while its own write is out.
       await page.keyboard.press("ArrowDown");
-      expect(writes.length).toBe(2);
+      expect(distinctKeys(writes)).toHaveLength(2);
 
-      release?.();
+      const retry = answerTo(page, "PUT", path);
+      held.resolve();
+      expect((await runClockUntil(page, retry)).status()).toBe(200);
+      expect(await firstAnswer).toBe(200);
       await expect(bar).toHaveCount(0);
-      expect(writes.length).toBe(2);
+      const keys = distinctKeys(writes);
+      expect(writes.length).toBeGreaterThan(keys.length);
+      expect(keys).toEqual([expect.any(String), expect.any(String)]);
     } finally {
       await context.close();
     }
