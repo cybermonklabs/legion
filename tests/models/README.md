@@ -196,12 +196,12 @@ A fault that names `simulate` or inherits that binding from its property is judg
 An unstaged fault lets TLC decide a sampled miss when both stages check the property.
 For a Lean property checked by Go, the runner uses `go-tests` and does not fuzz.
 
-`--jobs N` limits concurrent faults and defaults to the machine's CPU count.
-When the model runs TLC, this limit is `--jobs` divided by its number of TLC workers, rounded down to at least one.
-Set `--jobs 1` to run faults in sequence.
-The result rows, report and summary keep faults in manifest order.
+`--jobs N` limits concurrent independent search checks, Quint test files and faults, and defaults to the machine's CPU count.
+A TLC search uses `max(1, jobs / workers)` concurrent checks; Rust simulation and Quint test files use up to `jobs`. Neither pool starts more checks than it has tasks.
+A combined hold or witness run stays one task. Holds left undecided by a combined violation run in a second bounded batch.
+Set `--jobs 1` to run each batch in sequence. Result rows, reports and summaries keep property, test-file or fault declaration order; timings are collected in task order, never completion order.
 Lean build and axioms faults use `none` for their bounds.
-Ctrl-C stops all running checkers.
+Ctrl-C stops running checkers and leaves queued tasks unstarted. A model-limit expiry records `NORESULT` for the remaining tasks without starting more checker processes.
 
 ### Results
 

@@ -5,8 +5,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"sync"
-	"sync/atomic"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -31,42 +29,14 @@ func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTa
 	if len(ordered) == 0 {
 		return
 	}
-	type result struct {
-		index int
-		rows  []report.Row
-	}
-	parallel := faultConcurrency(s.options.Jobs, workers, len(ordered))
-	results := make(chan result, parallel)
-	var pool sync.WaitGroup
-	var next atomic.Int64
-	for range parallel {
-		pool.Go(func() {
-			for ctx.Err() == nil || limitDetail(ctx, "") != "" {
-				i := int(next.Add(1) - 1)
-				if i >= len(ordered) {
-					return
-				}
-				results <- result{i, ordered[i](ctx)}
-			}
-		})
-	}
-	go func() {
-		pool.Wait()
-		close(results)
-	}()
-	pending := make(map[int][]report.Row)
-	printIndex := 0
-	for finished := range results {
-		pending[finished.index] = finished.rows
-		for rows, ok := pending[printIndex]; ok; rows, ok = pending[printIndex] {
-			for _, row := range rows {
-				s.results.Time(m.ID, row.Stage+" fault "+row.Fault, row.Bounds, row.Elapsed)
-				s.record(row)
-			}
-			delete(pending, printIndex)
-			printIndex++
+	runCheckPool(ctx, s.options.Jobs, workers, len(ordered), func(ctx context.Context, i int) []report.Row {
+		return ordered[i](ctx)
+	}, func(_ int, rows []report.Row) {
+		for _, row := range rows {
+			s.results.Time(m.ID, row.Stage+" fault "+row.Fault, row.Bounds, row.Elapsed)
+			s.record(row)
 		}
-	}
+	})
 }
 
 func (s *session) faultTree(ctx context.Context, m manifest.Model, f manifest.Fault, opts treeOptions) (string, error) {

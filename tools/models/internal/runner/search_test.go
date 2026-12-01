@@ -240,7 +240,7 @@ func TestTLCRerunsCombinedHoldAndUsesKindBounds(t *testing.T) {
 		return checker.Output{Text: tlcOK}
 	}
 	s.runSearchForTest(t, *m, []string{"exhaustive"})
-	want := []string{"--invariants first second 1s", "--invariant=first 1s", "--invariant=second 1s", "--invariant=expected 2s", "--no-invariant --temporal=live 3s", "--no-invariant --observation=reached 4s", "--invariant=first 5s"}
+	want := []string{"--invariants first second 1s", "--invariant=expected 2s", "--no-invariant --temporal=live 3s", "--no-invariant --observation=reached 4s", "--invariant=first 1s", "--invariant=second 1s", "--invariant=first 5s"}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("got %v, want %v", calls, want)
 	}

@@ -59,7 +59,7 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 		b.Workers = "1"
 	}
 	// Workers is a validated positive integer. Atoi saturates on overflow,
-	// which still limits the fault pool to one worker.
+	// which still limits the checker pool to one worker.
 	q.workers, _ = strconv.Atoi(b.Workers.String())
 	if b.Heap == "" {
 		b.Heap = "1G"
@@ -132,13 +132,9 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, flags []
 	return q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: limit}), seed
 }
 
-func (q *search) run(ctx context.Context, tree string, flags []string, kind string, fault bool) (checker.Output, string) {
+func (q *search) run(ctx context.Context, tree string, flags []string, kind string) (checker.Output, string) {
 	dir := filepath.Join(tree, q.model.Dir)
-	out, seed := q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, flags, q.timeout(kind))
-	if !fault {
-		q.results.Time(q.model.ID, q.stage, kind+" "+q.limits, out.Elapsed)
-	}
-	return out, seed
+	return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, flags, q.timeout(kind))
 }
 
 func (q *search) forProperty(p manifest.Property) *search {
@@ -199,7 +195,7 @@ func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind
 		row.Verdict = q.javaRequired()
 		return row
 	}
-	out, seed := q.run(ctx, tree, flagsFor(p), kind, fault != "")
+	out, seed := q.run(ctx, tree, flagsFor(p), kind)
 	v := verdict.QuintSearch(out, p, q.module, q.tlc(), deferAbsence, q.bounds.Samples)
 	if v.Status == "" {
 		explored := v.Exploration
@@ -218,71 +214,6 @@ func groupedFlags(flags []string, props []manifest.Property) []string {
 		flags = append(flags, p.Name)
 	}
 	return flags
-}
-
-func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows bool) map[string]report.Row {
-	var holds, witnesses []manifest.Property
-	for _, p := range props {
-		switch {
-		case p.Kind == "hold" && !p.Temporal:
-			holds = append(holds, p)
-		case searchKind(p) == "witness":
-			witnesses = append(witnesses, p)
-		}
-	}
-	rows := make(map[string]report.Row, len(props))
-	if len(holds) != 0 && !q.unavailable() && limitDetail(ctx, "") == "" {
-		out, seed := q.run(ctx, tree, groupedFlags([]string{"--invariants"}, holds), "hold", false)
-		verdicts := verdict.QuintHolds(out, holds, q.tlc(), q.bounds.Samples)
-		var unresolved verdict.Exploration
-		if len(verdicts) < len(holds) {
-			unresolved = verdict.QuintExplored(out, q.tlc(), q.bounds.Samples)
-		}
-		for _, p := range holds {
-			v, ok := verdicts[p.Name]
-			if !ok {
-				if !follows || !p.ChecksStage("exhaustive") {
-					continue
-				}
-				v = sampledMiss("simulation stopped at a violation")
-				v.Exploration = unresolved
-			}
-			row := q.row(p.Name, "hold", v)
-			row.Seed, row.Elapsed = seed, out.Elapsed
-			rows[p.Name] = row
-		}
-	}
-	if len(witnesses) != 0 && !q.tlc() && limitDetail(ctx, "") == "" {
-		searched := q.forProperty(witnesses[0])
-		out, seed := searched.run(ctx, tree, groupedFlags([]string{"--no-invariant", "--witnesses"}, witnesses), "witness", false)
-		verdicts := verdict.QuintWitnesses(out, witnesses, q.bounds.Samples)
-		var unresolved verdict.Exploration
-		if len(verdicts) < len(witnesses) {
-			unresolved = verdict.QuintExplored(out, false, q.bounds.Samples)
-		}
-		for _, p := range witnesses {
-			v, ok := verdicts[p.Name]
-			if !ok {
-				v = sampledMiss("sampling found no deciding trace")
-				v.Exploration = unresolved
-			}
-			row := searched.row(p.Name, "witness", v)
-			row.Seed, row.Elapsed = seed, out.Elapsed
-			rows[p.Name] = row
-		}
-	}
-	for _, p := range props {
-		row, ok := rows[p.Name]
-		if !ok {
-			row = q.one(ctx, tree, p, searchKind(p), "", !q.tlc() && p.Kind != "hold")
-		}
-		if follows && p.ChecksStage("exhaustive") {
-			row = deferSample(row)
-		}
-		rows[p.Name] = row
-		q.record(row)
-	}
-	return rows
 }
 
 func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest.Depth, tasks faultTasks) (*search, error) {

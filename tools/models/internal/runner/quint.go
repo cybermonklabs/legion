@@ -84,21 +84,28 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		seed, samples = depth.Simulate.Seed, depth.Simulate.Samples.String()
 	}
 	seen := map[string]bool{}
+	unique := files[:0]
 	for _, file := range files {
 		if seen[file] {
 			continue
 		}
 		seen[file] = true
-		seed = s.simulationSeed(seed)
-		args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=rust", "--seed=" + seed, "--max-samples=" + samples, "--verbosity=3"}
+		unique = append(unique, file)
+	}
+	runCheckPool(ctx, s.options.Jobs, 1, len(unique), func(ctx context.Context, i int) report.Row {
+		file := unique[i]
+		currentSeed := s.simulationSeed(seed)
+		args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=rust", "--seed=" + currentSeed, "--max-samples=" + samples, "--verbosity=3"}
 		if file == filepath.Join(m.Dir, m.Quint.Main) {
 			args = append(args, "--main", m.Quint.Module)
 		}
 		out := s.capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, m.Dir), Env: s.env})
 		bounds := "file=" + file + " samples=" + samples
-		s.results.Time(m.ID, "test", bounds, out.Elapsed)
-		s.record(report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed})
-	}
+		return report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: backend, Bounds: bounds, Seed: currentSeed, Elapsed: out.Elapsed}
+	}, func(_ int, row report.Row) {
+		s.results.Time(m.ID, "test", row.Bounds, row.Elapsed)
+		s.record(row)
+	})
 	return nil
 }
 
