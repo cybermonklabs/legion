@@ -23,6 +23,7 @@ type GoWorkspace struct {
 	replacements []goReplacement
 	modulePaths  map[string]string
 	links        map[string]string
+	left         map[string]bool // directories a ".." in link text goes up from
 	root         string
 	roots        []string
 }
@@ -77,7 +78,7 @@ func components(path string) []string {
 }
 
 func workspace(ctx context.Context, root, original string, modules ...string) (GoWorkspace, error) {
-	result := GoWorkspace{modulePaths: map[string]string{}, links: map[string]string{}, roots: modules}
+	result := GoWorkspace{modulePaths: map[string]string{}, links: map[string]string{}, left: map[string]bool{}, roots: modules}
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return result, err
@@ -107,7 +108,8 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 	// filepath.EvalSymlinks do: a link's text stands in place of the link, and
 	// the components after it are read from where that text leads. Joining the
 	// text instead would clean away a ".." before the link it follows and read
-	// another module. Every link passed through is an input of the model, and
+	// another module. Every link passed through is an input of the model, and so
+	// is every directory a ".." goes up from, since the kernel reads it, and
 	// every step stays inside the repository. An absolute target is measured
 	// against the repository boundary as text, which cleans a ".." in it, so a
 	// ".." there is refused rather than read where the kernel would follow a
@@ -126,6 +128,10 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 			part := rest[0]
 			rest = rest[1:]
 			if part == ".." {
+				if left, _ := filepath.Rel(root, current); left != "." {
+					result.Inputs = append(result.Inputs, left)
+					result.left[left] = true
+				}
 				current = filepath.Dir(current)
 				if !Within(root, current) {
 					return "", outside(current)
@@ -253,7 +259,14 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 
 // CopyLinks preserves immediate link targets and relative link text. Absolute
 // targets are re-rooted into the copy without flattening replacement chains.
+// It creates each directory a ".." goes up from, which no copied module holds,
+// so the copied links lead where the kernel reads.
 func (w GoWorkspace) CopyLinks(tree string) error {
+	for _, name := range slices.Sorted(maps.Keys(w.left)) {
+		if err := os.MkdirAll(filepath.Join(tree, name), 0o755); err != nil {
+			return err
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(w.links)) {
 		link := filepath.Join(tree, name)
 		target := w.links[name]

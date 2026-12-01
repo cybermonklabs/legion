@@ -58,13 +58,15 @@ func TestFaultRetargetsChainedReplacement(t *testing.T) {
 
 // The runner must check the module the source program reads. "sub/../lib" with
 // sub -> deep/dir is deep/lib for the kernel and for Go; a tree built on lib
-// would report a PASS about another module.
+// would report about another module. A fault's tree reads the copied links, so
+// it also needs deep/dir, the directory the ".." leaves, which no model path
+// names.
 func TestReplacementFollowsLinkBeforeDotDot(t *testing.T) {
 	s, m := replacementFixture(t)
+	file(t, s.Root, "lib/lib.go", "package lib\nfunc Value() int { return 2 }\n")
 	file(t, s.Root, "deep/lib/go.mod", "module example.com/lib\ngo 1.23\n")
-	file(t, s.Root, "deep/lib/lib.go", "package lib\nfunc Value() int { return 2 }\n")
+	file(t, s.Root, "deep/lib/lib.go", "package lib\nfunc Value() int { return 1 }\n")
 	file(t, s.Root, "deep/dir/keep", "")
-	m.Code = append(m.Code, "deep")
 	if err := os.Symlink("deep/dir", filepath.Join(s.Root, "sub")); err != nil {
 		t.Fatal(err)
 	}
@@ -75,12 +77,17 @@ func TestReplacementFollowsLinkBeforeDotDot(t *testing.T) {
 	env := checker.Environment()
 	env["GOWORK"] = "off"
 	source := checker.Capture(t.Context(), checker.Command{Args: []string{"go", "test", "./checks"}, Dir: filepath.Join(s.Root, "mod"), Env: env})
-	if source.Code == 0 || source.Incomplete() {
-		t.Fatalf("source control must fail TestLib against deep/lib: %+v", source)
+	if source.Code != 0 || source.Incomplete() {
+		t.Fatalf("source control must pass against deep/lib (lib fails TestLib): %+v", source)
 	}
-	t.Logf("source reads deep/lib and fails: %s", source.Text)
-	row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
-	if err != nil || row.Verdict.Status != verdict.Fail {
-		t.Fatalf("the runner says %+v (%v) where the source program fails: it must read deep/lib too", row.Verdict, err)
+	baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+	if err != nil || baseline.Verdict.Status != verdict.Pass {
+		t.Fatalf("the runner says %+v (%v) where the source program passes: it must read deep/lib too", baseline.Verdict, err)
+	}
+	f := manifest.Fault{Name: "break", Patch: "patches/break.patch", Violates: "agrees"}
+	file(t, s.Root, f.Patch, "--- a/deep/lib/lib.go\n+++ b/deep/lib/lib.go\n@@ -1,2 +1,2 @@\n package lib\n-func Value() int { return 1 }\n+func Value() int { return 2 }\n")
+	rows := s.goFault(t.Context(), m, f, m.GoTests[0], "", "", manifest.Depth{}, baseline)
+	if len(rows) != 1 || rows[0].Verdict.Status != verdict.Pass {
+		t.Fatalf("a fault on deep/lib, the module the source reads, gives %+v, want it caught", rows)
 	}
 }

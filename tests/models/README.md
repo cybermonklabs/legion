@@ -270,7 +270,7 @@ The text on either side of the shard number must match the template.
 For example, with 16 shards, `data/{shard}.json` matches `data/3.json` but not `data/16.json`.
 Changes to the family's repository generator program or files named by arguments without `{shard}` also select its model.
 Changes to a Go test's module pins, package, compiled repository-local dependencies or embedded files also select its model, including dependencies in local replacement modules.
-A change to a local replacement's declared path or any symlink used to resolve it also selects the model.
+A change to a local replacement's declared path, any symlink used to resolve it, or a directory that a `..` in link text goes up from also selects the model.
 Changes to the PostgreSQL service settings select models with a PostgreSQL Go test.
 Changes to root `go.work` or `go.work.sum` select all matching models.
 If `go list` cannot find the packages, the runner selects the model and prints why.

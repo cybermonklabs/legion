@@ -2,6 +2,7 @@ package selection
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -50,5 +51,46 @@ func TestReplacementLinkRetargetSelectsModel(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// "sub/../lib" goes up from sub. A change that makes sub a directory in place
+// of sub -> deep/dir makes Go read lib in place of deep/lib, so it selects the
+// model although nothing under lib changed.
+func TestMiddleLinkBecomingDirectorySelectsModel(t *testing.T) {
+	root := t.TempDir()
+	for name, text := range map[string]string{
+		"app/go.mod":      "module example.com/app\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../linkedlib\n",
+		"lib/go.mod":      "module example.com/lib\ngo 1.23\n",
+		"deep/lib/go.mod": "module example.com/lib\ngo 1.23\n",
+		"deep/dir/keep":   "",
+		"sub/keep":        "",
+	} {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("sub/../lib", filepath.Join(root, "linkedlib")); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kernel, err := filepath.EvalSymlinks(filepath.Join(root, "linkedlib")); err != nil || kernel != filepath.Join(resolved, "lib") {
+		t.Fatalf("kernel control: linkedlib resolves to %s (%v), want lib", kernel, err)
+	}
+	model := Model{Model: manifest.Model{ID: "example", Dir: "models/example", GoTests: []manifest.GoTest{{Module: "app", Package: "checks"}}}}
+	list := func(context.Context, manifest.GoTest) (map[string][]string, error) { return nil, nil }
+	var stderr bytes.Buffer
+	if got := Changed(t.Context(), root, []Model{model}, []string{"elsewhere/file"}, list, &stderr); len(got) != 0 || stderr.Len() != 0 {
+		t.Fatalf("unrelated change control selected %d models; stderr=%s", len(got), &stderr)
+	}
+	if got := Changed(t.Context(), root, []Model{model}, []string{"sub", "sub/keep"}, list, &stderr); len(got) != 1 || stderr.Len() != 0 {
+		t.Errorf("sub becoming a directory selected %d models, want 1; stderr=%s", len(got), &stderr)
 	}
 }

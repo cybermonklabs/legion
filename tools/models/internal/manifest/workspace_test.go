@@ -112,6 +112,43 @@ func TestWorkspaceFollowsLinksBeforeDotDot(t *testing.T) {
 	}
 }
 
+// The kernel goes up from deep/dir when it reads "sub/../lib" with
+// sub -> deep/dir, so deep/dir is an input of the model, and a copy of the
+// workspace needs deep/dir for its copied links to lead to deep/lib.
+func TestWorkspaceCopiesDirectoryLeftByDotDot(t *testing.T) {
+	f := newFixture(t)
+	f.write("app/go.mod", "module example.com/app\ngo 1.23\nreplace example.com/lib => ../linkedlib\n")
+	f.write("lib/go.mod", "module example.com/lib\ngo 1.23\n")
+	f.write("deep/lib/go.mod", "module example.com/lib\ngo 1.24\n")
+	f.write("deep/dir/keep", "")
+	link(t, f.root, "sub", "deep/dir")
+	link(t, f.root, "linkedlib", "sub/../lib")
+	w, err := Workspace(t.Context(), f.root, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(w.Inputs, "deep/dir") {
+		t.Errorf("Inputs are %v, want deep/dir, the directory the \"..\" leaves", w.Inputs)
+	}
+	tree := t.TempDir()
+	for _, directory := range w.Directories { // The runner copies each module.
+		data, err := os.ReadFile(filepath.Join(f.root, directory, "go.mod"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, tree, filepath.Join(directory, "go.mod"), string(data))
+	}
+	if err := w.CopyLinks(tree); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(tree, "linkedlib", "go.mod")); err != nil || !strings.Contains(string(data), "go 1.24") {
+		t.Errorf("the copy reads linkedlib/go.mod as %q (%v), want deep/lib's", data, err)
+	}
+	if _, err := w.InTree(t.Context(), tree); err != nil {
+		t.Errorf("the copy's workspace cannot be read: %v", err)
+	}
+}
+
 // The boundary holds for every step of the walk, not for the cleaned text: the
 // kernel leaves the repository through "up/../lib" when up points outside it.
 func TestWorkspaceRefusesDotDotThroughOutsideLink(t *testing.T) {
