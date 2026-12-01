@@ -614,8 +614,12 @@ var errCreateRefused = &jetstream.APIError{Code: 403, Description: "the connecti
 // the connection reserved for it, subscribing the candidate's deliver subject first, as the fixed
 // mode's take-over does, so the candidate is push-bound from the moment it exists. Its config is
 // this build's, or the predecessor's when that carries a higher configuration generation
-// (createConfig, newestConfig), named name and marked with its logical name. A create the server
-// answered with an error is a *jetstream.APIError, one at the stream's max_consumers wraps
+// (createConfig, newestConfig), named name and marked with its logical name. The predecessor is
+// the one this process read, or, where this process has not read it, the one the server answers
+// on the candidate's connection (predecessorOf): a predecessor the server does not hold leaves
+// this build's config, and a read that fails sends no create, so the operation stays open for the
+// next attempt rather than create the generation without a newer build's settings. A create the
+// server answered with an error is a *jetstream.APIError, one at the stream's max_consumers wraps
 // consumernames.ErrConsumerLimit, and any other failure is a create whose outcome is unknown, which
 // the protocol settles with an info.
 func (d *heldDurable) createFresh(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
@@ -626,7 +630,11 @@ func (d *heldDurable) createFresh(ctx context.Context, name string, start consum
 	if !d.holds() {
 		return nil, notSent(errHoldNotHeld)
 	}
-	config := d.createConfig(name, d.fresh.read[candidate.old])
+	predecessor, err := d.predecessorOf(ctx, candidate)
+	if err != nil {
+		return nil, notSent(fmt.Errorf("read %s's predecessor %s before its create: %w", name, candidate.old, err))
+	}
+	config := d.createConfig(name, predecessor)
 	switch start.Native {
 	case consumernames.NativeNew:
 		config.DeliverPolicy, config.OptStartSeq = natsgo.DeliverNewPolicy, 0
@@ -666,6 +674,30 @@ func (d *heldDurable) createFresh(ctx context.Context, name string, start consum
 		return nil, fmt.Errorf("%w: %w", errCreateRefused, err)
 	}
 	return nil, err
+}
+
+// predecessorOf is the consumer candidate replaces as this process last read it, nil for a
+// candidate that replaces none. One this process has not read -- the current of a replace another
+// holder left open, whose start Step 0 finds saved, so it recovers the replace without reading the
+// current -- is read on the candidate's connection, which its generation's grant gives the
+// predecessor's info, and kept in freshNaming.read as freshServer.Info keeps it. A predecessor the
+// server does not hold is nil.
+func (d *heldDurable) predecessorOf(ctx context.Context, candidate *candidateConn) (*natsgo.ConsumerInfo, error) {
+	if candidate.old == "" {
+		return nil, nil
+	}
+	if info := d.fresh.read[candidate.old]; info != nil {
+		return info, nil
+	}
+	info, err := candidate.client.JS().ConsumerInfo(bus.Stream, candidate.old, natsgo.Context(ctx))
+	if errors.Is(err, natsgo.ErrConsumerNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	d.fresh.read[candidate.old] = info
+	return info, nil
 }
 
 // errNotSent marks a create this intake did not send -- its hold lost, its candidate not bound --
