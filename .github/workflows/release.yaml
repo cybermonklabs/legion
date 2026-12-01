@@ -153,8 +153,6 @@ jobs:
 
   # why: .github/ci-notes/release.md#what-legion_build-releases-and-why-it-holds-no-credential
   legion_build:
-    # Only main releases, as .github/ci-notes/release.md#what-legion_build-releases-and-why-it-holds-no-credential
-    # says; a workflow_dispatch on main runs it as a push does.
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
@@ -184,11 +182,7 @@ jobs:
       - name: Resolve plugin versions for the smoke test and worker image
         id: plugin_versions
         run: .github/scripts/release-plugin-versions.sh
-      # The stamp of this commit's contract entries in main's merge order, which the build links in
-      # (.github/scripts/release-build-legion.sh says why it refuses to build without one). The
-      # checkout's fetch-depth 0 holds this commit's history and main's: it fetches every branch
-      # into refs/remotes/origin, so refs/remotes/origin/main is there, the main the script reads.
-      # As the tags are, it is read before setup-go, so no dependency code has run yet.
+      # why: .github/ci-notes/release.md#how-legion_build-stamps-the-contract-order
       - name: Read the contract entries' merge order
         id: contract_order
         if: steps.version.outputs.skip != 'true'
@@ -224,7 +218,7 @@ jobs:
           LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
         run: .github/scripts/release-build-legion.sh
 
-      # why: .github/ci-notes/release.md#what-legion_builds-smoke-test-holds
+      # why: .github/ci-notes/release.md#how-legion_build-stamps-the-contract-order
       - name: Smoke test
         if: steps.version.outputs.skip != 'true'
         env:
@@ -255,10 +249,7 @@ jobs:
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
 
-      # This release's own changelog entries, as in pi_envoy_build and for the reasons
-      # .github/ci-notes/release.md#what-the-envoy-plugins-changelog-step-renders gives: the
-      # fragments under packages/daemon/.changes/unreleased/ that this release's own commits first
-      # added, and the `notes` line fold-notes prints says whether there were any.
+      # why: .github/ci-notes/release.md#what-the-envoy-plugins-changelog-step-renders
       - name: Render this release's changelog entries
         id: notes
         if: steps.version.outputs.skip != 'true'
@@ -282,13 +273,24 @@ jobs:
   legion_names:
     needs: legion_build
     if: always() && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true'
-    # contents: read is for the called workflow's checkout.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: read
-    uses: ./.github/workflows/release-notes-names.yaml
-    with:
-      artifact: legion-notes
-      notes: ${{ needs.legion_build.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.legion_build.outputs.notes == 'true'
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: ./.github/actions/private-names-release-notes
+        if: needs.legion_build.outputs.notes == 'true'
+        with:
+          artifact: legion-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # why: .github/ci-notes/release.md#what-pi_envoy_build-hands-to-publish
   pi_envoy_build:
@@ -404,13 +406,24 @@ jobs:
   pi_envoy_names:
     needs: pi_envoy_build
     if: always() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true'
-    # contents: read is for the called workflow's checkout.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: read
-    uses: ./.github/workflows/release-notes-names.yaml
-    with:
-      artifact: pi-envoy-notes
-      notes: ${{ needs.pi_envoy_build.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.pi_envoy_build.outputs.notes == 'true'
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: ./.github/actions/private-names-release-notes
+        if: needs.pi_envoy_build.outputs.notes == 'true'
+        with:
+          artifact: pi-envoy-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
   pi_legion_build:
@@ -468,9 +481,7 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         run: bun install --frozen-lockfile
 
-      # The committed manifest declares no contract number: the pack writes the one of this tree
-      # (scripts/daemon-contract.sh), which the prepack's bundle inlines with the rest of the
-      # manifest, as it writes the version.
+      # why: .github/ci-notes/release.md#what-pi_legion_builds-version-step-writes
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
         env:
@@ -529,13 +540,24 @@ jobs:
   pi_legion_names:
     needs: pi_legion_build
     if: always() && needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true'
-    # contents: read is for the called workflow's checkout.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: read
-    uses: ./.github/workflows/release-notes-names.yaml
-    with:
-      artifact: pi-legion-notes
-      notes: ${{ needs.pi_legion_build.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.pi_legion_build.outputs.notes == 'true'
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: ./.github/actions/private-names-release-notes
+        if: needs.pi_legion_build.outputs.notes == 'true'
+        with:
+          artifact: pi-legion-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # why: .github/ci-notes/release.md#what-claude_envoy_build-packs-and-why-it-builds-the-plugin-first
   claude_envoy_build:
