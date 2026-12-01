@@ -19,7 +19,6 @@ import { ROW_LINK } from "./row-references";
 /** The block's words (`page-words.ts`). */
 const LEGION = CONTROL_LABELS.legion;
 
-/** What stands between two parts of one line of the block. */
 const BETWEEN = " · ";
 
 /** One part of the block's place and wait, in its words; each number, key and member of the wait

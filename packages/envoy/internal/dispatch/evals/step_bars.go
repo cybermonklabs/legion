@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
-	"github.com/sjawhar/envoy/internal/legionrole"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // The bars of the roles a deployment defines (dispatch://INFRA-2918). Beside its seven bars,
@@ -30,11 +30,11 @@ import (
 
 // isStepBar reports whether name, a series of legion-phase-time, is the bar of a role the
 // deployment defines in one of its cuts (metrics.SplitCutSeries): a role of an issue
-// (legionrole.IsRole) that names none of the seven bars (phaseTimeBars). The bar a step no read
+// (legionclaim.IsRole) that names none of the seven bars (phaseTimeBars). The bar a step no read
 // named the role of stands on (metrics.barsOf's role "") is none, since a series has a name.
 func isStepBar(name string) bool {
 	role, _ := metrics.SplitCutSeries(name)
-	return legionrole.IsRole(role) && !slices.Contains(phaseTimeBars, role)
+	return legionclaim.IsRole(role) && !slices.Contains(phaseTimeBars, role)
 }
 
 // stepBar is the first version of series name of evalID, the bar of a role the deployment defines

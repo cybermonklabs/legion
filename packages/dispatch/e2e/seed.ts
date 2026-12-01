@@ -168,6 +168,29 @@ export async function setEventCreatedAt(eventId: number, iso: string): Promise<v
   );
 }
 
+/** Makes `number` the number the next issue created in `project` takes. The server numbers an
+ *  issue from its project's counter and takes no number from a create. */
+export async function setNextIssueNumber(project: string, number: number): Promise<void> {
+  await sql(
+    `UPDATE projects SET next_number = ${Number(number)} WHERE key = ${sqlLiteral(project)}`
+  );
+}
+
+/** Dates an issue and every event of it back by `interval`, a Postgres interval such as
+ *  `12 minutes`. The server stamps every time itself, so a time in the past is fixtured on the
+ *  rows: the events' `created_at`, and the issue row's `created_at`, `updated_at` and
+ *  `last_event_at`. The last is the trap: it stands beside `last_seq` as the time of the issue's
+ *  newest event, and a read that finds the two agree - the priorities read's newest event under a
+ *  priority - takes it and never reads the events, so dating the events alone changes nothing
+ *  there. */
+export async function dateIssueBack(key: string, interval: string): Promise<void> {
+  const by = `interval ${sqlLiteral(interval)}`;
+  await sql(
+    `UPDATE events SET created_at = created_at - ${by} WHERE issue_key = ${sqlLiteral(key)}`,
+    `UPDATE issues SET created_at = created_at - ${by}, updated_at = updated_at - ${by}, last_event_at = last_event_at - ${by} WHERE key = ${sqlLiteral(key)}`
+  );
+}
+
 /** Dates a seeded comment or message: the server stamps `created_at` itself, so two rows in one
  *  second or one millisecond with chosen fractions can only be fixtured on the row. */
 export async function setCreatedAt(

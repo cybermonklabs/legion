@@ -135,7 +135,6 @@ var readRowDrives = map[string]rowDrive{
 	// page of the record, and the settings its row with each source's reconcile progress.
 	"GET /api/v1/projects/{key}/production-events": {target: "/api/v1/projects/$deliveryProject/production-events",
 		statement: statementOf(`\bwith\s+matched\s+as\s*\(\s*select\s+\*,\s*coalesce\(finished_at,\s*detected_at\)\s+as\s+at\b`)},
-	"GET /api/v1/settings/repo-projects": {target: "/api/v1/settings/repo-projects", statement: statementOf(`\bfrom\s+repo_projects\s+order\s+by\s+repo\b`)},
 	// The handler asks GitHub; its one statement is the GitHub client's read of the rate limit
 	// GitHub last answered, which it reads before it asks.
 	"GET /api/v1/github/app-installation/{owner}/{repo}": {target: "/api/v1/github/app-installation/acme/widgets",

@@ -2323,11 +2323,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "named",
   },
   {
-    file: `${FEATURES}/refs/RefPickerList.tsx`,
-    holds: "the picker's own name for a group of rows",
-    written: "group.heading",
-  },
-  {
     file: `${FEATURES}/verification/VerificationTab.tsx`,
     holds:
       "the page's words for the server's reason it cannot say where a result's commit stands, a word of its model the page words, or shows as given when it is new",

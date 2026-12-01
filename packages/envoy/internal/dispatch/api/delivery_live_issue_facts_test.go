@@ -483,11 +483,14 @@ func closeLegionEntry(entry legionBoardFacts, at time.Time) legionBoardFacts {
 // that one entry, whole, and none of the entries that only grew. The board a page then holds, each
 // entry closed at the moment of a GET an hour later, is that GET's body to the stored precision.
 //
-// The hub's clock runs an hour behind the wall clock, which the GET route reads, so the GET is
-// later than every answer the hub sent and every growing value has grown by an hour since.
+// The hub's clock is held an hour behind the wall clock, which the GET route reads
+// (newHeldHubClock: the wall clock plus what the test has moved it by, its timers firing only when
+// the test moves it), so the GET is later than every answer the hub sent and every growing value
+// has grown by an hour since.
 func TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves(t *testing.T) {
 	t.Parallel()
-	clock := &fakeHubClock{offset: -time.Hour}
+	clock := newHeldHubClock()
+	clock.Set(clock.Now().Add(-time.Hour))
 	rig := newClockedHubRig(t, clock)
 	seedLegionProjects(t, rig.handler, "INFRA")
 	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.internal:13370")
@@ -524,13 +527,31 @@ func TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves(t *testing.T) {
 		t.Fatalf("INFRA-3's entry is of %v with the growth %+v, want null for both: its row grows only its parked hours, which the entry does not carry",
 			root.AsOf, root.Growth)
 	}
-	rig.settle(t)
+	// The listener's first connection and the relay's feed each mark the board (dirtyLegionViews,
+	// applyFeed); both recomputes wait for a move of the clock, and run out first, so the deltas
+	// read below are the intake's and the write's.
+	rig.waitFor(t, 0, "the listener's first connection", noteIs("connected"))
+	rig.settlePastQuiet(t)
 	held := snapshot.Body
 
 	// The Legion intake's next read, a minute on: the header carries it, and no stored row moved.
 	clock.Advance(time.Minute)
 	seedLegionRead(t, rig.database, "INFRA", clock.Now(), "")
 	notifyChannel(t, rig.database, legion.StateChannel, "INFRA")
+	// The notification marks the board on the listener's goroutine (dirtyLegionProject), with no
+	// note, and its recompute is due a quiet after the mark: the row waits for the mark, then moves
+	// the clock past the quiet.
+	waitUntil(t, "the notification to mark the board", func() bool {
+		rig.hub.mu.Lock()
+		defer rig.hub.mu.Unlock()
+		for _, view := range rig.hub.generation.views {
+			if view.dirty {
+				return true
+			}
+		}
+		return false
+	})
+	clock.Advance(viewQuiet)
 	read := conn.delta(t, "b")
 	if entries := read.Maps["issues"]; len(entries) != 0 {
 		t.Fatalf("a recompute a minute later that moved no stored row sent the issues entries %v, want none: an open entry's grown values are no change of its row",
@@ -557,7 +578,10 @@ func TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves(t *testing.T) {
 		legionfacts.ProjectWrite{Project: "INFRA", Rows: []legionfacts.Row{rootRow}, Stated: []string{"INFRA-3"}}); err != nil {
 		t.Fatalf("write INFRA-3's moved row: %v", err)
 	}
+	// The catch-up marks the board for the row's change before it returns; the move then makes the
+	// recompute due.
 	rig.hub.catchUpNow()
+	clock.Advance(viewQuiet)
 	write := conn.delta(t, "b")
 	if sent := slices.Sorted(maps.Keys(write.Maps["issues"])); !slices.Equal(sent, []string{"INFRA-3"}) {
 		t.Fatalf("the write of INFRA-3's row sent the issues entries %v, want INFRA-3's alone", sent)

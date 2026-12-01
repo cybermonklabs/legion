@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -528,5 +529,55 @@ func TestV2PatchHoldsTheDefaultRepositoryOfADeliveryProjectToItsSources(t *testi
 	}
 	if moved, _ := patchedDefaultRepository(t, "ALPHA's move to acme/alpha-two", patchDefaultRepositoryV2(t, handler, "ALPHA", "acme/alpha-two")); moved != `"acme/alpha-two"` {
 		t.Fatalf("ALPHA's move answered default_repository %s, want acme/alpha-two", moved)
+	}
+}
+
+// An issue read at a cut resolves its project's default repository without the repository mapping
+// table. With the table dropped, a cut before migration 20261119000230's applied_at answers 200
+// with resolved_repo null because the default is unknown there. A cut at the present time answers
+// 200 with the project's present default.
+func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createTestProject(t, handler, "RESY")
+	setDefaultRepository(t, handler, "RESY", "acme/widgets")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into repo_projects (repo, project, is_default, created_by)
+		values ('acme/mapped', 'RESY', true, '{"kind":"user","id":"alice"}'::jsonb)
+	`); err != nil {
+		t.Fatalf("insert RESY's mapping: %v", err)
+	}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "RESY", "title": "An issue with no repository of its own"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create RESY-1: status=%d body=%s", created.Code, created.Body.String())
+	}
+
+	// Put applied_at after every event of RESY-1 so a cut just before it still finds the issue.
+	var appliedAt time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		update schema_migrations set applied_at = clock_timestamp() where version = 20261119000230 returning applied_at
+	`).Scan(&appliedAt); err != nil {
+		t.Fatalf("move the migration's applied_at: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `drop table repo_projects`); err != nil {
+		t.Fatalf("drop repo_projects: %v", err)
+	}
+
+	for _, row := range []struct {
+		name string
+		cut  asof.Cut
+		want *string
+	}{
+		{"before the migration", asof.CutAt(appliedAt.Add(-time.Microsecond)), nil},
+		{"at the present time", databaseCut(t, database), new("acme/widgets")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue, _ := readAsAlice[model.Issue](t, handler, withAsOf(t, "/api/v1/issues/RESY-1", row.cut))
+			if !stringPointersEqual(issue.ResolvedRepo, row.want) {
+				t.Errorf("RESY-1 resolved_repo = %s, want %s", repoName(issue.ResolvedRepo), repoName(row.want))
+			}
+		})
 	}
 }

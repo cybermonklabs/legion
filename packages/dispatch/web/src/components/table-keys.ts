@@ -9,8 +9,6 @@ import { CONTROL } from "./control-names";
  *  it as in that table, not only in its box (`useRowKeymap`'s `moveFrom`). */
 export const TABLE_FRAME_ATTRIBUTE = "data-table-frame";
 
-/** The frame's mark, spread on the element that holds the table's control row, box and pager
- *  (`TABLE_FRAME_ATTRIBUTE`). */
 export const TABLE_FRAME_MARK = { [TABLE_FRAME_ATTRIBUTE]: "" };
 
 /** One key a reader walks the table with, as the page that draws the table names it: the
@@ -24,9 +22,7 @@ export interface RowKeyBinding {
   readonly label: string;
 }
 
-/** What the table's keys are called and where they apply. */
 export interface RowKeymap {
-  /** The scope the bindings are registered in, which the page pushes while it is open. */
   readonly scope: KeymapScope;
   readonly next: RowKeyBinding;
   readonly previous: RowKeyBinding;
@@ -117,8 +113,6 @@ export function useRowKeymap<TData>({
   };
   const rowElement = (key: string) =>
     scrollRef.current?.querySelector<HTMLElement>(`[${rowAttribute}="${CSS.escape(key)}"]`);
-  // Focuses a drawn row or control directly, scrolls an undrawn row in first and focuses it once
-  // it lands, and ignores a key no row of this page holds.
   const focusRow: FocusRow = (key, selector, placement, onLand) => {
     const row = rowElement(key);
     if (row) {

@@ -54,7 +54,7 @@ func stepHistoryDays(t *testing.T, r rig, project string, now time.Time) []Proje
 
 // TestIsStepBarTellsARoleTheDeploymentDefinesFromTheSevenBars: a series of legion-phase-time is
 // the bar of a role the deployment defines, in any of its cuts, where its name before the cut is a
-// role of an issue (legionrole.IsRole) and none of the seven bars'; the seven are not, nor is the
+// role of an issue (legionclaim.IsRole) and none of the seven bars'; the seven are not, nor is the
 // bar a step no read named the role of stands on (metrics.barsOf's role ""), whose series has no
 // name in the all cut.
 func TestIsStepBarTellsARoleTheDeploymentDefinesFromTheSevenBars(t *testing.T) {

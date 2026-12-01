@@ -709,7 +709,7 @@ func TestAPartialPutThatWaitedForAnotherSaveKeepsWhatThatSaveWrote(t *testing.T)
 	go func() {
 		answered <- putProjectDelivery(t, rig.handler, "ALPHA", map[string]any{"population_authors": []string{"hubot"}})
 	}()
-	waitForLockWait(t, rig.database, projectLockWait)
+	waitForLockWait(t, rig.database, projectLockWait, answered)
 	watch.release(t, holder)
 
 	response := awaitResponse(t, answered)
@@ -790,7 +790,7 @@ func TestAnEnableThatWaitedForAWriteOfItsRepositoryProvesTheRepositoryThatWriteL
 					"delivery": true, "targets": map[string]any{"deploy-frequency": 9},
 				})
 			}()
-			waitForLockWait(t, rig.database, projectLockWait)
+			waitForLockWait(t, rig.database, projectLockWait, answered)
 			watch.release(t, holder)
 			response := awaitResponse(t, answered)
 
