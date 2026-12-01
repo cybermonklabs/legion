@@ -15,7 +15,9 @@ body: |-
     no longer delays the other sessions: every consumer create waited for that read, so one read
     lost for 5 s made every registration behind it run past its 3.5 s budget and answer 503. The
     next read now starts once the lost one has been out 250 ms, and the creates that arrive
-    together still share one read.
+    together still share one read. The client reports a reconnect before it writes its
+    `envoy nats reconnected` line, so a lost request's failure waits for no slow log write, and a
+    line that the reconnect's own work writes can come before that line.
 time: 2026-11-14T23:49:48.000000000Z
 custom:
     Issue: pr2404

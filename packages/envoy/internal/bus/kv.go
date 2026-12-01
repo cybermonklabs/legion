@@ -429,16 +429,19 @@ func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 // client has since replaced, which is closed, so nats.go fails a call on it at once - is waited
 // for as Bounded waits. The watch is taken as BoundedOnConnection takes its own (boundedBeside),
 // on a goroutine of its own beside call, which starts at once, so the wait ends at ctx's end
-// whatever taking the watch costs. Finding that client (clientOwning) takes each live client's
-// lock in turn, and Client.ResendRefusedCore, the send the listener's self-health probe makes of
-// its role lane when it finds the lane inactive (cmd/listener's checkRoleLane), holds its client's
-// lock while it reads the connection's status through nats.go's connection lock, which nats.go
-// holds through a reconnect's dial and handshake. Client.CoreSubOK, which /healthz asks of that
-// lane, and the recovery's subscriptionsHealthy read that status with the lock released
-// (connOpen). Taken on the caller's goroutine, the watch kept call from starting until another
-// client's held handshake ended, up to its connect timeout (connectTimeout, 5 s), past the
-// caller's bound: the listener's role lane reads a claim within 2 s
-// (TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake). The cost is
+// whatever taking the watch costs: the owner's watch reads its connection's reconnect count, which
+// waits for nats.go's connection lock, and nats.go holds that lock through a reconnect's dial and
+// handshake. Two things keep a read off another client's held handshake, and either one is
+// enough: the watch beside call, and finding the owner (clientOwning), which takes no client's
+// lock and reads each live client's copy of its connection. Client.ResendRefusedCore, the send the
+// listener's self-health probe makes of its role lane when it finds the lane inactive
+// (cmd/listener's checkRoleLane), holds its client's lock while it reads the connection's status
+// through nats.go's connection lock; Client.CoreSubOK, which /healthz asks of that lane, and the
+// recovery's subscriptionsHealthy read that status with the lock released (connOpen). A lookup
+// that took each live client's lock in turn, with the watch taken on the caller's goroutine, would
+// keep call from starting until that client's held handshake ended, up to its connect timeout
+// (connectTimeout, 5 s), past the caller's bound: the listener's role lane reads a claim within
+// 2 s (TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake). The cost is
 // BoundedOnConnection's: a reconnect after call sent its request and before the watch read the
 // connection's reconnect count is not seen, and call is then waited for until ctx ends, or, under
 // a ctx that can never end, until its own MaxWait.

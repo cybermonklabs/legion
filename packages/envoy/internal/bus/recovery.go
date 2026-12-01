@@ -44,7 +44,8 @@ func (c *Client) callbacks() connectCallbacks {
 // event's work begins.
 //
 // The event is reported here, on the callback goroutine and before the work is queued, so a
-// publish waiting for the reconnect goes on without waiting for the re-subscribe and the hooks.
+// publish waiting for the reconnect goes on without waiting for the re-subscribe and the hooks,
+// or for the reconnect's log line, which options writes once this callback has returned.
 func (c *Client) queueReconnect(nc *nats.Conn) {
 	c.connectionChanged()
 	c.countConnectionEvent(nc)

@@ -280,6 +280,12 @@ type connectCallbacks struct {
 	// reconnected, when not nil, runs on each reconnect of the connection (nats.go's
 	// ReconnectedCB), never on its first connect: a client that connects in the background hears
 	// that one through connectFirstInBackground's connected instead, once the client has installed it.
+	// It runs before the line this package logs for the reconnect, the opposite of disconnected,
+	// which runs after its line: a reconnect is a connection event the client reports to the
+	// callers waiting on one (Client.queueReconnect), and a log write can wait on its sink for
+	// longer than a request lost with the connection may take to fail. The work of the reconnect
+	// (Client.workThroughReconnects) starts before that line too, so a line the work writes can
+	// come before it.
 	reconnected func(*nats.Conn)
 	// disconnected, when not nil, runs once the connection has disconnected, after the line this
 	// package logs for it: a disconnect is a connection event the client reports to the callers
@@ -305,7 +311,8 @@ type connectCallbacks struct {
 // lost server is reconnected in place, forever, so JetStream handles taken from the connection
 // keep working; ReconnectedCB calls callbacks.reconnected, which hands the re-subscribe and a run
 // of the reconnect hooks to a goroutine of the client's, off nats.go's callback goroutine
-// (Client.queueReconnect). DisconnectedErrCB logs the disconnect and then calls
+// (Client.queueReconnect), and only then logs the reconnect, so a caller waiting on the event
+// waits for no log write. DisconnectedErrCB logs the disconnect and then calls
 // callbacks.disconnected: the reconnect loop keeps every subscription open through an outage, so a
 // KV watcher never ends on its own and only this callback says its cache stopped following the
 // bucket. ClosedCB fires on Close or Drain, and also when nats.go gives up on the connection
@@ -387,11 +394,19 @@ func options(logger *slog.Logger, name string, urls []string, callbacks connectC
 		throttle.reset()
 		// ConnectedUrl is the server's URL.String(), userinfo and all, and a server nats.go
 		// discovered inherits the configured URL's (nats.go v1.55.0 ConnectedUrl), so the line names
-		// the server by its position alone (natsconn.ServerPosition).
-		logger.Info("envoy nats reconnected", slog.String("name", name), slog.String("server", natsconn.ServerPosition(urls, nc.ConnectedUrl())))
+		// the server by its position alone (natsconn.ServerPosition). It is read before the event
+		// is reported, since ConnectedUrl is empty once the connection is not connected: the line
+		// names the server this reconnect reached even when the connection drops again before the
+		// line is written.
+		server := natsconn.ServerPosition(urls, nc.ConnectedUrl())
+		// The event is reported before the line is written: a log write can wait on its sink (a
+		// file under write-back, a full pipe) for longer than a request lost with the connection
+		// may take to fail, and every caller waiting on the event (ConnectionChanged) and every
+		// connection watch would wait behind that write.
 		if callbacks.reconnected != nil {
 			callbacks.reconnected(nc)
 		}
+		logger.Info("envoy nats reconnected", slog.String("name", name), slog.String("server", server))
 	}
 	// A connection that connects only after failing to (connectInBackground) reports its first
 	// connection here rather than as a reconnect, and that ends its outage as a reconnect does.

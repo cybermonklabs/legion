@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -248,22 +249,102 @@ func TestAKeyValueReadLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 	}
 }
 
+// heldReconnectLine is a log handler that discards every record but the client's
+// `envoy nats reconnected` line, whose Handle closes entered, once, and then waits until release is
+// closed: a write that waits on its sink, as one to a file under write-back or to a full pipe can.
+type heldReconnectLine struct {
+	entered chan struct{}
+	enter   sync.Once
+	release chan struct{}
+}
+
+func (h *heldReconnectLine) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *heldReconnectLine) Handle(_ context.Context, record slog.Record) error {
+	if record.Message != "envoy nats reconnected" {
+		return nil
+	}
+	h.enter.Do(func() { close(h.entered) })
+	<-h.release
+	return nil
+}
+
+func (h *heldReconnectLine) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h *heldReconnectLine) WithGroup(string) slog.Handler { return h }
+
+// A KV read waited for through BoundedOn, lost with its connection, fails with
+// ErrRequestLostWithConnection within lostRequestAfterReconnect of the reconnect while the
+// client's `envoy nats reconnected` line is held in its logger's handler (heldReconnectLine): the
+// client reports the reconnect before it writes the line. nats.go runs the reconnect's callback on
+// the connection's one callback goroutine, so a line written before the report would hold the
+// report, and the connection watch the read waits under, for as long as the write waited on its
+// sink, and the read would fail only at its deadline.
+// It must not run in parallel: the read must fail within 500 ms of the reconnect it times.
+func TestALostRequestFailsAtTheReconnectWhileTheReconnectLineIsHeld(t *testing.T) {
+	const (
+		bucket = "envoy_read_lost_under_held_line"
+		key    = "ses_read_lost_under_held_line"
+	)
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
+	h := &heldReconnectLine{entered: make(chan struct{}), release: make(chan struct{})}
+	client, err := Connect([]string{relay.URL()}, WithLogger(slog.New(h)))
+	if err != nil {
+		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
+	if err != nil {
+		t.Fatalf("open JetStream through the relay: %v", err)
+	}
+	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+	// Cleanups run last-registered first, so the held line is let go before the bucket's delete
+	// and the client's Close: nats.go runs the close's callback (onClosed) on the goroutine the
+	// line holds, after the line, so a line held through the Close would keep that callback
+	// waiting and that goroutine alive past the row.
+	t.Cleanup(func() { close(h.release) })
+	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	if _, err := kv.Put(key, []byte("row")); err != nil {
+		t.Fatalf("write the key the row reads: %v", err)
+	}
+
+	requireLostWithTheConnection(t, relay, client.Connection(), "a KV read whose reconnect line is held", func(ctx context.Context) error {
+		_, _, err := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
+		return err
+	})
+
+	// The client wrote its reconnect line through this handler, which holds it until the row's
+	// cleanup, so the read failed while the line was not yet written. The row reads the key no
+	// more: the held line keeps the connection's callback goroutine busy until then.
+	select {
+	case <-h.entered:
+	case <-time.After(lostRequestWait):
+		t.Fatalf("the client wrote no envoy nats reconnected line within %s of the read's failure", lostRequestWait)
+	}
+}
+
 // A read through BoundedOn waits for no other client's connection. The listener's self-health
 // probe sends its role lane's subscription again whenever it finds the lane inactive, as it does
 // while the lane's connection reconnects (cmd/listener's checkRoleLane), and that send
 // (Client.ResendRefusedCore) reads the lane's connection status under the client's own lock and
 // through nats.go's connection lock, which nats.go holds through a reconnect's dial and handshake.
 // Client.CoreSubOK, which /healthz asks of the lane, and the recovery's subscriptionsHealthy read
-// that status with the client's lock released (connOpen), so neither waits under it. Finding the
-// client that owns a read's connection (clientOwning) takes each live client's lock in turn, so a
-// read that took its connection watch before its call started waited out the role lane's held
+// that status with the client's lock released (connOpen), so neither waits under it. Two things
+// keep a read off the role lane's held handshake, and either one is enough: BoundedOn takes its
+// connection watch on a goroutine of its own beside the call (boundedBeside), and finding the
+// client that owns a read's connection (clientOwning) takes no client's lock and reads each live
+// client's copy of its connection. A lookup that took each live client's lock in turn, with the
+// watch taken before the call started, would keep the read waiting out the role lane's held
 // handshake, up to its connect timeout (5 s), past its own bound: the role lane reads a claim
 // within 2 s (cmd/listener's roleHolderReadTimeout). Here another client's reconnect handshake is
 // held (testnats.HandshakeHold) and its ResendRefusedCore holds that client's lock meanwhile, and
 // the read must answer within that handshake attempt. It reads through a handle on a connection no
-// client owns, for which that search passes every live client: a handle whose own client the
-// search found first would end it before the held one on some reads and not on others.
-// It must not run in parallel: its read's watch holds liveClientsMu, the process's, up to 5 s.
+// client owns, for which the lookup reads every live client's copy, the held client's among them.
+// It must not run in parallel: its read must answer within the held handshake's attempt, a
+// wall-clock bound.
 func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) {
 	const (
 		bucket = "envoy_read_beside_held_handshake"
