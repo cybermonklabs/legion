@@ -197,7 +197,7 @@ type Config struct {
 	// each start of a phase worker carries (StartOrOwe) and the rows of the moves a conflicting
 	// head makes, which each issue's walk adds to the table of its line (TableFor, Walk). The zero
 	// value is the daemon's own rule (record.SlotRule.OrMain), which every engine a caller builds
-	// without one runs; a replay of a recorded window sets the rule it replays.
+	// without one runs.
 	SlotRule record.SlotRule
 	// ReadTotals reads the totals of each live launch of agents, before a fact's transaction
 	// (ReadFact), each read bounded by 5 s. It answers each read that gave totals. A step's start
@@ -282,8 +282,7 @@ func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
 // held (claimFailed) and at each escalation of a hold (retryOrEscalate), naming the issue, its
 // tree, the phase it was held from, the role and the reason. The other two moves into held write
 // lines of their own: the stop of a task `workflow: a task is stopped` (stopTask), and a parent's
-// hold before its retro `workflow: a parent is held before its retro` (holdBeforeRetro). A replay
-// of a recorded window starts a hold at this line (internal/replay's PhaseHeld).
+// hold before its retro `workflow: a parent is held before its retro` (holdBeforeRetro).
 const PhaseHeldLine = "workflow: a phase is held"
 
 // ExperimentSource is the random source every `random` experiment is drawn with
@@ -694,26 +693,22 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // ReleaseReason is the daemon's own reason for that release, which the restarted role's task and
 // the log line of the release both carry: it names the status write that made it, since no caller
-// of the status route names a reason of its own (R7). A replay of a recorded window reads the
-// release of a held root by it.
+// of the status route names a reason of its own (R7).
 const ReleaseReason = "the issue was set to todo while its phase was held"
 
 // OperatorRetryReason is the reason of the operator's retry of a phase (restartPhase), which the
-// restarted role's task and the log line of the retry carry, and by which a replay of a recorded
-// window tells that retry from the release of a hold.
+// restarted role's task and the log line of the retry carry.
 const OperatorRetryReason = "the operator retried this phase's worker"
 
 // SignOffChildInWorkflow is the code of the refusal of a sign-off (signOff) and of a tree's close
-// (closeRoot) while an issue beneath is still in the workflow, which a replay of a recorded window
-// reads as a held sign-off.
+// (closeRoot) while an issue beneath is still in the workflow.
 const SignOffChildInWorkflow = "SIGNOFF_CHILD_IN_WORKFLOW"
 
 // SignOffHeld says whether code is the code of a refusal of a sign-off that holds it for the work
 // under the issue rather than refusing it: an issue beneath still in the workflow
 // (SignOffChildInWorkflow), a root that rests on its approval still in the workflow, an open
 // Dispatch child, or the parent's own wait in awaiting_children on its open children
-// (the spec of #4592, R8 and R11). A replay of a recorded window reads each as a held sign-off,
-// which it applies again as the work under the issue moves.
+// (the spec of #4592, R8 and R11).
 func SignOffHeld(code string) bool {
 	switch code {
 	case SignOffChildInWorkflow, signOffRestingRoot, signOffChildOpen, waitingOnChildren:
@@ -1555,8 +1550,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	// The hold's beginning is a line of its own once the fact commits, so a window of the daemon's
 	// log read later says when the phase stopped and why: the cause the failed claim names, or
-	// unrecorded for a fact that names none (noticeFailure). A replay of the window starts the
-	// hold at this line, which a phase changed line does not carry.
+	// unrecorded for a fact that names none (noticeFailure), which a phase changed line does not
+	// carry.
 	e.logOnCommit(ctx, PhaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", from,
 		"role", fact.Role, "reason", cmp.Or(string(fact.Cause), string(supervise.CauseUnrecorded)))
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "held", Role: fact.Role, Phase: from,
@@ -2994,8 +2989,8 @@ func heldAcceptanceBack(w Walk) string {
 // rule for the sign-off (signOff), the close of a root (closeRoot), and the retro of a parent that
 // no sign-off accepts, which it holds (retroHeld) and releases (StartHeldRetro). The second and the
 // third came with cybermonklabs/legion#4592, and are read only under a rule that holds an
-// acceptance for them (record.SlotRule.OpenChildHoldsAcceptance, the daemon's own): under the
-// rules of the recorded windows, whose releases came before it, the first alone holds it.
+// acceptance for them (record.SlotRule.OpenChildHoldsAcceptance, the daemon's own): under a rule
+// that holds none for them, as under the daemon's releases before it, the first alone holds it.
 func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (acceptanceHold, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
@@ -3082,10 +3077,11 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // dispatch://INFRA-3320 R8): the issue's requirements are proved by the checks of the issues under
 // it together, so it is accepted after them, before the admission pass that would move it. Those
 // two hold it only under a rule that holds an acceptance for them
-// (record.SlotRule.OpenChildHoldsAcceptance, the daemon's own), and not under the rules of the
-// recorded windows, whose releases held it for an issue beneath it in the workflow alone. A
-// parent that the wait has already moved stands in awaiting_children, no phase that sign_off acts
-// on, and is refused with the wait's own code, naming its open children (waitingRefusal, R11).
+// (record.SlotRule.OpenChildHoldsAcceptance, the daemon's own), and not under a rule that holds
+// none, as under the daemon's releases before #4592, which held it for an issue beneath it in the
+// workflow alone. A parent that the wait has already moved stands in awaiting_children, no phase
+// that sign_off acts on, and is refused with the wait's own code, naming its open children
+// (waitingRefusal, R11).
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {

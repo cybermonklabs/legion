@@ -1,13 +1,12 @@
 // Package signals holds R11's signals as the daemon's code defines them: each signal's value at a
 // moment, and the next moment after it at which the signal would cross a limit if no new event
-// came. It imports the standard library alone, so the replay of a recorded window and the daemon's
-// own admission pass read one definition, and nothing in the daemon imports the replay.
+// came. It imports the standard library alone, so a reader of the signals takes no package of the
+// daemon with it.
 //
 // A caller supplies what it knows as plain values: the moments of its holders, kills and waits,
-// the provider's minutes, and where its record holds each signal (Coverage). The replay reads
-// them from a window's files and from the models fitted on the window; the daemon reads them
-// from its events. Coverage edges, minutes of the future the record already holds, and the decoding
-// of files and events stay with the caller.
+// the provider's minutes, and where its record holds each signal (Coverage). Coverage edges,
+// minutes of the future the record already holds, and the decoding of what the caller reads them
+// from stay with the caller.
 //
 // Every crossing is computed by the comparison a reading makes (Value.Binds): a moment is a
 // crossing where the signal binds at it by that comparison and did not bind before, or the other

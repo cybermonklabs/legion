@@ -1056,7 +1056,7 @@ func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 // one statement that writes a start and the refusal of a start with no task or no phase from the
 // one implementation rather than from a second start path that would have to keep in step with
 // this one. rule is the slot rule whose phases mark the start (record.SlotRule.PhaseKeepsSlot):
-// the engine's own for every start it writes (Engine.started, Config.SlotRule), so a replay under
+// the engine's own for every start it writes (Engine.started, Config.SlotRule), so an engine under
 // a rule that keeps a slot in another phase writes the start of that phase waiting for one, and
 // the daemon's own for the exported StartOrOwe its tests call.
 func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.SlotRule, issue string, payload record.SuperviseRequest,

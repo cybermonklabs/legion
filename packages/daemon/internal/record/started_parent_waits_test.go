@@ -45,13 +45,12 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 	// Under a rule whose wait stops no phase under way (SlotRule.WaitStopsPhase off), the rules the
 	// recorded windows ran before cybermonklabs/legion#4592, an open child holds no started
 	// parent, so none is read.
-	for _, name := range []string{"legion-v20.42.5", "legion-v19.57.3", "legion-v22.14.1"} {
-		rule, kept := SlotRuleNamed(name)
-		if !kept || rule.WaitStopsPhase {
-			t.Fatalf("the rule %s = %+v (kept %t), want one whose wait stops no phase", name, rule, kept)
+	for _, rule := range recordedRules() {
+		if rule.WaitStopsPhase {
+			t.Fatalf("the rule %s = %+v, want one whose wait stops no phase", rule.Name, rule)
 		}
 		if parents := rule.StartedParents(issues, owed); len(parents) != 0 {
-			t.Errorf("StartedParents under %s = %v, want none: its wait stops no phase", name, parents)
+			t.Errorf("StartedParents under %s = %v, want none: its wait stops no phase", rule.Name, parents)
 		}
 	}
 	// The children-first candidates are a judgement of their own: under every tree's open gate

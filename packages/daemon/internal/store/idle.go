@@ -490,11 +490,10 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 // through it too (queuePauseStopRow, queuePauseNotice).
 //
 // at is the store's clock as a statement's argument (Store.stamp): nil for the daemon's own store,
-// whose rows are due and created at Postgres's now(), as they always were, and a replay's simulated
-// moment for a store on a clock (UseClock), so a row a replay's pause queues comes due at the
-// window's moment the pause stands at, as the daemon's comes due at its own now, and not at the
-// moment the replay ran, after every window's end. created_at is named with next_at, since a
-// column default reads no clock but the database's.
+// whose rows are due and created at Postgres's now(), as they always were, and the clock's moment
+// for a store on a clock (UseClock), so a row a pause on such a store queues comes due at the
+// clock's moment the pause stands at, as the daemon's comes due at its own now. created_at is
+// named with next_at, since a column default reads no clock but the database's.
 //
 // project is the caller's project, its Dispatch key or its claim token's spelling, and a row keyed
 // by an issue of another project is refused (claim.KeyOfProject): only that project's daemon runs

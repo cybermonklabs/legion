@@ -466,8 +466,7 @@ func HeldList(issues []Issue, slots []Slot, line []LineEntry, dropped []HeldIssu
 // Waiting, and that pass's facts from the same calls Waiting makes: the pass's one chain
 // (passOver: the records by key and the chain over them), one queuedRoots, and over it one
 // liveRoots and one unopenedRoots. HeldList builds its facts here, and so does a reader outside
-// the line that asks the line's own question of an issue (FirstPhaseStartsNow), such as a replay
-// of a recorded window.
+// the line that asks the line's own question of an issue (FirstPhaseStartsNow).
 func HeldFactsOf(issues []Issue, slots []Slot, facts LineFacts) HeldFacts {
 	pass := passOver(issues, facts)
 	slotted := make(map[string]struct{}, len(slots))

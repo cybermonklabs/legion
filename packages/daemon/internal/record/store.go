@@ -60,13 +60,12 @@ func NewStore() *Postgres { return &Postgres{} }
 // RoleRuns), a row's age (RoleRuns), an issue's moved_at (PutIssue), processed_events'
 // processed_at (MarkProcessed), the refill mark (TakeDispatchRefill), a tree lifecycle's
 // updated_at (OpenTreeLifecycle) and the due time of a state row (PutIssue, PutSlot, ReleaseSlot,
-// ReleaseSlotForWait, ReleaseTreeSlots, QueueAdmissionBlock) — takes clock's time instead. A
-// replay of a recorded window builds its store with one, on the simulated clock its admission pass
-// and its engine read, so the times the pass writes are the window's and not the moment the replay
-// ran, and a release mark the pass writes from its own clock (Store.ReleaseSlotForWait) and an
-// owed start's created_at sort in the line as the pass wrote them. The daemon keeps NewStore and
-// Postgres's clock, for the reason QueuedSupervise's Age gives: a row's created_at and the time it
-// is read against come from one clock.
+// ReleaseSlotForWait, ReleaseTreeSlots, QueueAdmissionBlock) — takes clock's time instead, so
+// the times a pass writes on it are the clock's, and a release mark the pass writes from its own
+// clock (Store.ReleaseSlotForWait) and an owed start's created_at sort in the line as the pass
+// wrote them. No caller of the daemon builds one: the daemon keeps NewStore and Postgres's clock,
+// for the reason QueuedSupervise's Age gives: a row's created_at and the time it is read against
+// come from one clock.
 func NewStoreWithClock(clock func() time.Time) *Postgres { return &Postgres{clock: clock} }
 
 // stamp is the store's clock as a statement's argument: the time a statement that reads
@@ -4138,8 +4137,8 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // stand in no part of the line and nothing would ever deliver or repair it.
 //
 // The lapse is judged against the store's clock: the database's own for the daemon's store, the
-// one moment a read with no caller's now can ask for, and a replay's simulated clock for a store
-// built with one (NewStoreWithClock). The lane that wrote the lease and the rows' other readers
+// one moment a read with no caller's now can ask for, and the store's own clock for a store built
+// with one (NewStoreWithClock). The lane that wrote the lease and the rows' other readers
 // compare against the daemon's clock, which the deployment keeps on the same time.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
 	rows, err := tx.Query(ctx, `select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
@@ -4479,8 +4478,7 @@ func (s *Postgres) RenewOutboxLease(ctx context.Context, tx pgx.Tx, id int64, le
 // next_at after now among the rows no live lease holds, so a lane with nothing to run sleeps until
 // it rather than polls. A row due already is not it, nor one another lane is running whose lease
 // outlasts its next_at. False is none; issue "" is every issue of project, as DueRows reads it,
-// and kinds nil every kind. A lane asks it of its own issue; a replay of a recorded window, which
-// runs every lane of its project in one stub, asks it of the whole project.
+// and kinds nil every kind. A lane asks it of its own issue.
 func (s *Postgres) NextDue(ctx context.Context, tx pgx.Tx, project, issue string, kinds []OutboxKind, now time.Time) (time.Time, bool, error) {
 	var next *time.Time
 	if err := tx.QueryRow(ctx, `select min(next_at) from outbox

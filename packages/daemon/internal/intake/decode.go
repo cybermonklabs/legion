@@ -670,7 +670,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 // IssueEventClaim reads an issue event's claim, `<kind>:<id>`, "" for null, and whether the event
 // showed it at all: an absent field is unknown, and so is a claim that is no claim object or one
 // naming no actor, each of those two named in unread. The daemon's decoder reads every claim an
-// event carries by it, and a replay reads the claims of its copy of Dispatch by it.
+// event carries by it.
 func IssueEventClaim(raw json.RawMessage, unread *[]string) (string, bool) {
 	if raw == nil {
 		return "", false

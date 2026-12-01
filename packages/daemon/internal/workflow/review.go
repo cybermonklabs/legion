@@ -166,9 +166,8 @@ const conflictConfirmWait = time.Minute
 // A line is a read whose fact committed, not every call made to GitHub: a read whose fact rolled
 // back writes none, and its caller reads again; a fact applied again under an event id already
 // applied writes none, since no handler runs for it; a read of a pull request the record does not
-// hold writes none; and a fact minted by something that read no GitHub - a test's, or the replay's
-// made-up conflict (internal/replay's conflictFor) - writes one all the same. The replay's trace
-// reads it, and its collector of git's verdicts reads each read's head and base commit from it.
+// hold writes none; and a fact minted by something that read no GitHub - a test's - writes one all
+// the same.
 const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was read"
 
 // mergeability records what GitHub's last read found for whether the pull request's head can be
@@ -176,7 +175,7 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 // acts on a conflict only once a second read has confirmed it and R0's decision says the head
 // must be merged forward now (classify.ConflictNeedsMerge). Each read of a pull request the record
 // holds is logged before anything is decided of it, the reads dropped below included
-// (MergeStateReadLine, the replay's spec, R9).
+// (MergeStateReadLine).
 //
 // A head that conflicts with its base is judged in two reads (dispatch://INFRA-4374 R2). GitHub
 // computes mergeability in a background job and can answer CONFLICTING about a base it has not

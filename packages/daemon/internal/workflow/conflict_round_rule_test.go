@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -28,13 +29,40 @@ func ruledWorkBackEngine(rule record.SlotRule, reviewRoundCap int, hooks ...Hook
 	return New(engine.store, cfg, engine.log)
 }
 
-// namedRule is the slot rule the repository keeps under name.
+// namedRule is the slot rule a test of this package names: main, the daemon's own (record.MainRule),
+// or one of the rules three releases of the daemon ran, as values of the test's own built on
+// record.MainRule: legion-v20.42.5 moves a conflicting head back to implementing
+// (record.ConflictMovesBack); legion-v19.57.3 keeps a started issue's slot in every phase of the
+// workflow until the merger's ready mark, gives no slot back for a wait on another issue and moves
+// a conflicting head back by red checks (record.ConflictChecksRed); and legion-v22.14.1 asks the
+// implementer to merge the base forward in every phase (record.ConflictImplementerMergesForward).
+// Each release came before the line's band by priority, the wait that stops a started parent's
+// phase and the acceptance an open child holds, R10's start of a P0 outside the cap, the retro
+// after a close and the conflict deferred for the round, so each of those rules makes none of
+// those choices.
 func namedRule(t *testing.T, name string) record.SlotRule {
 	t.Helper()
-	rule, ok := record.SlotRuleNamed(name)
-	if !ok {
+	rule := record.MainRule
+	rule.KeepsSlotIn = slices.Clone(record.MainRule.KeepsSlotIn)
+	if name == rule.Name {
+		return rule
+	}
+	rule.Name = name
+	switch name {
+	case "legion-v20.42.5":
+		rule.Commit, rule.Conflict = "958173da0ea4cd03290a1964edf9eb92e6685200", record.ConflictMovesBack
+	case "legion-v19.57.3":
+		rule.Commit, rule.Conflict, rule.ReleaseAtReady = "9542c6fbbecd184ccee73523ab3defa39d6cf23a", record.ConflictChecksRed, true
+		rule.KeepsSlotIn = []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing, phase.Testing,
+			phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging, phase.Held}
+		rule.LinkWaitGivesBack, rule.ChildrenWaitGivesBack = false, false
+	case "legion-v22.14.1":
+		rule.Commit, rule.Conflict = "bafd3618eb58722419c77f34174c1b77525c891b", record.ConflictImplementerMergesForward
+	default:
 		t.Fatalf("no slot rule is named %q", name)
 	}
+	rule.PriorityFirst, rule.WaitStopsPhase, rule.OpenChildHoldsAcceptance = false, false, false
+	rule.StartsNow, rule.RetroAfterClose, rule.ConflictDefersForRound = false, false, false
 	return rule
 }
 

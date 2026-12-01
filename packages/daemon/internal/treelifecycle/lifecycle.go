@@ -155,8 +155,8 @@ func Open(ctx context.Context, tx pgx.Tx, project, tree string, authority Author
 // updated_at of the row it creates, and of the row whose next epoch it opens. A zero at is the
 // database's own now(), which is what Open stamps. A store on a clock of its own
 // (record.NewStoreWithClock, store.Store.UseClock) opens a tree through it with that clock's
-// time, so a replay of a recorded window that promotes a queued root stamps the tree's lifetime
-// with the window's time and not with the moment the replay ran.
+// time, so a promotion of a queued root on such a store stamps the tree's lifetime with the
+// clock's time.
 func OpenAt(ctx context.Context, tx pgx.Tx, project, tree string, authority Authority, at time.Time) (Lifecycle, error) {
 	if at.IsZero() {
 		return Open(ctx, tx, project, tree, authority)

@@ -38,8 +38,7 @@ const waitingOnChildren = "WAITING_ON_CHILDREN"
 // each move of a parent into awaiting_children (awaitChildren: its issue, its tree, the phase it
 // left, the start it holds and its open children) and at each return out of it
 // (ReturnFromChildren: its issue, its tree, the start it held, the phase it goes back to and
-// whether its pull request merged during the wait). A replay of a recorded window reads both as
-// the parent's phase moves.
+// whether its pull request merged during the wait).
 const (
 	ParentWaitsLine   = "workflow: a parent waits on its open children"
 	ParentReturnsLine = "workflow: a parent's open children are finished, so it goes back to the step its return takes"
@@ -266,8 +265,8 @@ func (e *Engine) childrenHolding(ctx context.Context, tx pgx.Tx, issue record.Is
 // It is the reader of the engine's rule's wait that stops the phase under way
 // (record.SlotRule.WaitStopsPhase, the daemon's own since cybermonklabs/legion#4592), as the
 // admission pass's judgement of the started parents is (record.SlotRule.StartedParents): under a
-// rule whose wait stops nothing, the rules the recorded windows ran, no open child holds any start
-// of a started parent, so no move, release or restart moves one into awaiting_children.
+// rule whose wait stops nothing, as under the daemon's releases before #4592, no open child holds
+// any start of a started parent, so no move, release or restart moves one into awaiting_children.
 func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue record.Issue, to phase.Phase, pr *record.PullRequest) ([]record.OpenChild, error) {
 	if !e.cfg.SlotRule.WaitStopsPhase || !record.OpenChildHolds(to) || (pr != nil && pr.State == record.PullRequestMerged) {
 		return nil, nil
@@ -438,8 +437,8 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) 
 // at this pass, and the slot it held is the pass's own release to free, since awaiting_children
 // keeps none (record.PhaseKeepsSlot).
 //
-// Under a rule whose wait stops no phase (record.SlotRule.WaitStopsPhase off: the rules the
-// recorded windows ran, and cover) it moves no parent at all, whatever open children it is given.
+// Under a rule whose wait stops no phase (record.SlotRule.WaitStopsPhase off, as under the
+// daemon's releases before #4592) it moves no parent at all, whatever open children it is given.
 //
 // A parent standing anywhere else is left as it stands, by the phase check that opens this
 // function (record.OpenChildHolds): held, whose release is a start the guard in retryPhase reads,

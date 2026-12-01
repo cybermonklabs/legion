@@ -14,9 +14,8 @@ import (
 // the row an event carries must already be written when they look; and admission promotes from
 // the records the engine has just written.
 //
-// It is the one statement of the chain: the daemon builds its handlers with it, and so does a
-// replay of a recorded window, so the replay runs the daemon's own pass rather than a copy of its
-// order.
+// It is the one statement of the chain: the daemon builds its handlers with it, and so do the
+// tests that apply a fact through the daemon's own chain.
 func Handlers(records record.Store, project string, engine *workflow.Engine, admission *Admission) []intake.Handler {
 	return []intake.Handler{blockers.NewMirror(records, project), engine, admission}
 }

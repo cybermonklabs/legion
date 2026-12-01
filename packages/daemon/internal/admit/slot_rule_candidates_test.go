@@ -2,7 +2,6 @@ package admit
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"time"
 
@@ -13,48 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// keptRule is the rule the repository keeps under name (record.SlotRuleNamed), and fails t where it
-// keeps none.
-func keptRule(t *testing.T, name string) record.SlotRule {
-	t.Helper()
-	rule, kept := record.SlotRuleNamed(name)
-	if !kept {
-		t.Fatalf("the repository keeps no rule named %q", name)
-	}
-	return rule
+// waitGraces is the two graces the rows of the grace's reader take one each as their own
+// (record.SlotRule.WaitGrace): five minutes, the grace
+// TestAWaitGivesItsSlotBackOnlyOnceItHasLastedTheGrace is worked for, and an hour.
+func waitGraces() []time.Duration {
+	return []time.Duration{5 * time.Minute, time.Hour}
 }
-
-// keptWaitGraces is each grace a rule the repository keeps names (record.SlotRule.WaitGrace), in
-// the order of record.SlotRules, which the rows of the grace's reader take one each as their own, so
-// that each kept rule with a grace makes a row's choice the row's way
-// (TestEveryKeptRuleTakesTheReadersRows); none where the repository keeps no such rule, which leaves
-// no row that moves the grace and fails TestTheChoicesOfARuleAreTheReadersRows.
-func keptWaitGraces() []time.Duration {
-	var graces []time.Duration
-	for _, rule := range record.SlotRules() {
-		if rule.WaitGrace > 0 && !slices.Contains(graces, rule.WaitGrace) {
-			graces = append(graces, rule.WaitGrace)
-		}
-	}
-	return graces
-}
-
-// firstSlotTables is a replay's rule tables as far as the first slots go (RuleTables): the moment
-// of each issue's first slot in its generation, by key, held as data and added to the facts of a
-// pass under a rule that places the line's returned part by it (record.LineReturnedByFirstSlot,
-// record.LineFacts.FirstSlots). The daemon keeps no such moment and runs no such rule; a replay
-// keeps them in a table of its own database (the replay's ruleTables), whose keeping that
-// package's tests read.
-type firstSlotTables map[string]time.Time
-
-func (tables firstSlotTables) ReadRuleFacts(_ context.Context, _ pgx.Tx, _ []record.Issue, facts *record.LineFacts) error {
-	if facts.Rule.OrMain().Order == record.LineReturnedByFirstSlot {
-		facts.FirstSlots = tables
-	}
-	return nil
-}
-
-func (firstSlotTables) KeepCovers(context.Context, pgx.Tx, map[string]string) error { return nil }
 
 // graceWaiter, graceBlocker and graceQueued are the issues of the grace's test: a root holding the
 // one slot in implementing, an issue Legion is not given that it is linked to, and a root handed
@@ -105,23 +68,20 @@ func graceWord(t *testing.T, pool *pgxpool.Pool) string {
 	return slotWord(t, pool, graceWaiter) + "; " + markWord(t, pool, graceWaiter) + "; " + treeWord(t, pool, graceQueued) + "; " + wait
 }
 
-// Under the rule wait-grace a wait on another issue gives the slot back only once it has lasted
-// the grace (record.SlotRule.WaitGrace): the pass that finds a slot holder waiting marks the
-// wait's start on its slot (record.Slot.WaitsSince) and keeps its slot, so a wait that ends inside
-// the grace frees no slot, writes no mark of a release for a wait and puts the holder in no place
-// of the line; and the first pass at or after the wait's start plus the grace gives the slot back
-// as the daemon's own rule gives it back at once, the mark of the release at that pass's moment,
-// where the holder stands in the line's returned part. Under a cap of one, ACME-1 holds the slot in
-// implementing and ACME-3, a root handed to Legion, waits for it. A person links ACME-1 to ACME-2
-// at 12:00 and takes the link off at 12:01, and links it again at 12:10, which the passes at
-// 12:14:59 and 12:15 read, the grace being five minutes. Under main the first pass, at 12:00,
-// gives the slot back and ACME-3 takes it.
+// Under a rule with a grace of five minutes (wait-grace) a wait on another issue gives the slot
+// back only once it has lasted the grace (record.SlotRule.WaitGrace): the pass that finds a slot
+// holder waiting marks the wait's start on its slot (record.Slot.WaitsSince) and keeps its slot,
+// so a wait that ends inside the grace frees no slot, writes no mark of a release for a wait and
+// puts the holder in no place of the line; and the first pass at or after the wait's start plus
+// the grace gives the slot back as the daemon's own rule gives it back at once, the mark of the
+// release at that pass's moment, where the holder stands in the line's returned part. Under a cap
+// of one, ACME-1 holds the slot in implementing and ACME-3, a root handed to Legion, waits for it.
+// A person links ACME-1 to ACME-2 at 12:00 and takes the link off at 12:01, and links it again at
+// 12:10, which the passes at 12:14:59 and 12:15 read, the grace being five minutes. Under main the
+// first pass, at 12:00, gives the slot back and ACME-3 takes it.
 func TestAWaitGivesItsSlotBackOnlyOnceItHasLastedTheGrace(t *testing.T) {
 	t.Run("wait-grace", func(t *testing.T) {
-		rule := keptRule(t, "wait-grace")
-		if rule.WaitGrace != 5*time.Minute {
-			t.Fatalf("the rule wait-grace keeps a grace of %s, and this test is worked for five minutes", rule.WaitGrace)
-		}
+		rule := ruleWith("wait-grace", func(rule *record.SlotRule) { rule.WaitGrace = 5 * time.Minute })
 		pool, link, pass := graceWorld(t, rule)
 		step := func(at time.Time, id, want string) {
 			t.Helper()

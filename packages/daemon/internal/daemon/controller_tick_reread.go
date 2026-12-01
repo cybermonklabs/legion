@@ -50,10 +50,9 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) []intake.IssueSta
 
 // waitedOn is the distinct keys of everything this daemon holds something back for, in one short
 // read-only transaction: blockers.WaitedOn's selection of the keys and of the parents whose
-// Dispatch children the turn reads, which a replay of a recorded window calls too, so the two read
-// the same keys and children. It judges under the daemon's own rule, and the clock it hands over
-// decides nothing there; it is the runtime's own (clockNow), the one every other judgement of this
-// runtime reads.
+// Dispatch children the turn reads. It judges under the daemon's own rule, and the clock it hands
+// over decides nothing there; it is the runtime's own (clockNow), the one every other judgement of
+// this runtime reads.
 func (w *workflowRuntime) waitedOn(ctx context.Context) ([]string, []string, error) {
 	var keys, parents []string
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -64,10 +63,10 @@ func (w *workflowRuntime) waitedOn(ctx context.Context) ([]string, []string, err
 	return keys, parents, err
 }
 
-// readObserved is Dispatch's answer for keys and for the children of parents, read by the plan a
-// replay of a recorded window reads its ticks by too (blockers.ReadPlan). Where no issue has
-// started a phase, it is one GetIssue for each key while they number blockers.ReadFanout or fewer;
-// above that it is one whole-project listing, whose every summary is taken — it is one request
+// readObserved is Dispatch's answer for keys and for the children of parents, read by the plan
+// blockers.ReadPlan gives. Where no issue has started a phase, it is one GetIssue for each key
+// while they number blockers.ReadFanout or fewer; above that it is one whole-project listing,
+// whose every summary is taken — it is one request
 // for all of them, and a summary of a key not asked for is a reading of Dispatch like any other,
 // which changes a value only where the copy holds it from an older reading or from none
 // (record.Store.PutDispatchIssue). A key of another project is read one at a time in every

@@ -2568,8 +2568,8 @@ type Handover struct {
 // fence over the records read in one transaction: the child issue still in the tree its hand-over
 // record names, that record (handover) uncancelled and of the tree and linger the write names, and
 // the tree's root lingering at that generation. A record the read found none of (nil) holds
-// nothing. The daemon's executor reads it before the write, and a replay's worker stub before its
-// own; intake enforces the durable fence again when the write's event arrives.
+// nothing. The daemon's executor reads it before the write; intake enforces the durable fence
+// again when the write's event arrives.
 func HandOverHolds(issue, root *Issue, handover *Handover, write StatusWrite) bool {
 	return issue != nil && handover != nil && !handover.Cancelled && root != nil && issue.Tree == handover.Tree &&
 		handover.Tree == write.HandOverTree && handover.Generation == write.HandOverLinger && root.LingersAt(handover.Generation)

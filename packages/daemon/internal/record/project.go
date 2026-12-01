@@ -705,43 +705,39 @@ type LineFacts struct {
 	// merging for the merge itself: the merger's ready mark, at which a rule that keeps a slot in
 	// merging and gives it back there (SlotRule.ReleaseAtReady) takes the slot back. It is read
 	// only for such a rule (ReadLineFactsUnder) and is empty under every other, the daemon's own
-	// among them, so a pass under those reads nothing for it. A replay of a release whose ready
-	// was a move rather than a handoff writes that mark in a table of its own database instead,
-	// which its pass reads in here beside the phases rows (admit's RuleTables).
+	// among them, so a pass under those reads nothing for it.
 	Ready map[string]struct{}
 	// Covers is the covers that stand under a rule whose start may take a cover (SlotRule.Take,
 	// TakeCover), by the key of each covered waiter: the issue that holds that waiter's slot for it
 	// while the waiter waits on it, the holder. A cover is kept rather than judged again on each
 	// pass, since it stays until its holder is done or leaves the work, or until the waiter no
 	// longer waits on it, whatever else begins to wait meanwhile: judged again, a new link or an
-	// older waiter could take it from its waiter and the count would rise with no start. The daemon
-	// runs its own rule and keeps none; a replay under such a rule keeps them in a table of its own
-	// database, which the pass reads in here (admit's RuleTables). Nil under every other rule.
+	// older waiter could take it from its waiter and the count would rise with no start. No read of
+	// the daemon fills it: the daemon runs its own rule and keeps none. Nil under every other rule.
 	Covers map[string]string
 	// BeneathWaits is, under a rule whose start may take a cover (SlotRule.Take, TakeCover), the
 	// issues beneath each issue past its review whose close waits for them (OpenBeneath): a parent
 	// whose sign-off the workflow holds while an issue beneath it is in the workflow, and an issue
 	// whose pull request merged while one is (workflow's closeMerged). Each such wait is a wait a
-	// cover reads (blockers.CoverWaits), as the rule's spec adds them. The daemon runs its own rule
-	// and reads none; a replay under such a rule reads them from its own records and a table of its
-	// own database (admit's RuleTables). Nil under every other rule.
+	// cover reads (blockers.CoverWaits), as the rule's spec adds them. No read of the daemon fills
+	// it: the daemon runs its own rule and reads none. Nil under every other rule.
 	BeneathWaits map[string][]string
 	// FirstSlots is, under a rule that orders the line by first slots (SlotRule.Order,
 	// LineReturnedByFirstSlot and LineReworkFirst) or by arrival (LineArrival), the moment of each
 	// issue's first slot in its current generation, by key, which Waiting places a returned issue
-	// by, and, under LineReworkFirst, a tree already open by its root's. The daemon keeps no such
-	// moment once a slot goes back, and runs no such rule; a replay under one keeps them in a table
-	// of its own database, which the pass reads in here (admit's RuleTables), and an issue it holds
-	// none of is placed by the moment its work came back. Under a rule that places by arrival it is
-	// also the moment an issue with no arrival (Arrivals) is placed by. Nil under every other rule.
+	// by, and, under LineReworkFirst, a tree already open by its root's. No read of the daemon
+	// fills it: the daemon keeps no such moment once a slot goes back and runs no such rule, and an
+	// issue the facts hold none of is placed by the moment its work came back. Under a rule that
+	// places by arrival it is also the moment an issue with no arrival (Arrivals) is placed by. Nil
+	// under every other rule.
 	FirstSlots map[string]time.Time
 	// Arrivals is, under a rule that places issues by their arrival in the line (SlotRule.Order,
 	// LineReworkFirst and LineArrival), the moment each issue arrived in the line in its current
-	// generation, by key: the moment the record first held it in that generation. The daemon keeps
-	// no such moment (an issue's MovedAt moves with each move) and runs no such rule; a replay under
-	// one keeps them in a table of its own database, which the pass reads in here (admit's
-	// RuleTables), and an issue it holds none of is placed by its first slot (FirstSlots) and then by
-	// the moment its record last moved (Issue.MovedAt). Nil under every other rule.
+	// generation, by key: the moment the record first held it in that generation. No read of the
+	// daemon fills it: the daemon keeps no such moment (an issue's MovedAt moves with each move) and
+	// runs no such rule, and an issue the facts hold none of is placed by its first slot
+	// (FirstSlots) and then by the moment its record last moved (Issue.MovedAt). Nil under every
+	// other rule.
 	Arrivals map[string]time.Time
 	// StartedParentWaits is the open Dispatch children of each issue whose phases have started,
 	// by parent key (readChildWaits over SlotRule.StartedParents, under the facts' rule: none under
@@ -1157,9 +1153,8 @@ func readLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 //
 // Under a rule that keeps a slot in merging and gives it back at the merger's ready mark
 // (SlotRule.ReleaseAtReady) it also reads that mark (LineFacts.Ready): the merger's phases rows
-// of the issues standing in merging, in one read (Store.MergersReady), which only a replay under
-// such a rule pays. Every other rule, the daemon's own among them, reads nothing beyond
-// ReadLineFacts.
+// of the issues standing in merging, in one read (Store.MergersReady). Every other rule, the
+// daemon's own among them, reads nothing beyond ReadLineFacts.
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
 	rule SlotRule,
 ) (LineFacts, error) {
@@ -1518,8 +1513,7 @@ func KeepsSlot(issue Issue) bool {
 // same phases and under another rule names the working phases that rule keeps no slot in. This
 // one, the daemon's own rule's answer, is asked by the readers that mean the phases after the
 // review of the default steps whatever rule they judge under: the cover's wait
-// (blockers.CoverWaits), and the replay's measures of the work past the review, whose recorded
-// windows ran the default steps.
+// (blockers.CoverWaits).
 //
 // It is not Accepted, and the two must not be merged: Accepted names the two phases whose head,
 // the one the last step of the task passed, the daemon has accepted, which is the rule the
@@ -1614,8 +1608,7 @@ func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
 // would do: a step dropped from gates.design before anything registered it leaves no row behind,
 // so no rule over the stored rows can tell that the list changed, and the boot reads its list
 // before the catch-up has applied anything. The daemon's boot holds every root this names out of
-// its admission pass until its catch-up has applied it, and a replay of a recorded window holds
-// the same roots at each boot it makes.
+// its admission pass until its catch-up has applied it.
 func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() {
 		return false
@@ -2175,9 +2168,7 @@ func FirstPhaseMayStart(issue Issue) bool {
 // line's starting part, read in Waiting's order. queued says whether issue is a root that waits
 // for its tree to be opened (QueuedRoot over its tree's lifecycle and its own gate), which its
 // promotion starts and not this branch. It is the one statement of those holds: Waiting reads it
-// of each issue it may offer a first phase, and a replay of a recorded window reads it of each
-// issue whose recorded first start it has still to make, to rank that issue's tree by a start the
-// daemon would make.
+// of each issue it may offer a first phase.
 //
 // The issue must stand where its first phase can start (FirstPhaseMayStart), and its tree must
 // run: its root recorded among the pass's issues, not lingering, and live, since the line is

@@ -43,8 +43,8 @@ var HolderStates = []HolderState{HolderWorking, HolderStopped, HolderPerson, Hol
 // HolderFacts is everything one slot holder's state is read from: its record, its slot, and what
 // its claims, its outbox rows, its hold, its wait on a person and its wait on another issue say,
 // each with the time it began where the record holds one. The admission pass (for the tick
-// notice), the state projection and a replay each gather these from their own reads and hand them
-// to HolderStateOf, so the three name a holder's state by one rule.
+// notice) and the state projection each gather these from their own reads and hand them to
+// HolderStateOf, so the two name a holder's state by one rule.
 type HolderFacts struct {
 	// Issue is the holder's record.
 	Issue Issue

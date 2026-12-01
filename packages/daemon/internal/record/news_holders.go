@@ -3,8 +3,7 @@ package record
 // news_holders.go is the one rule for who holds a member's news of the approved design: the claim
 // that holds its phase now (NewsClaims.HolderOf), what the record holds of that claim
 // (ReadOwedHolders), and whether a news-only start reaches it (NewsClaimTakes), so the daemon's
-// reconcile, its start and its send, and a replay of a recorded window, read the rule from one
-// place.
+// reconcile, its start and its send read the rule from one place.
 
 import (
 	"context"

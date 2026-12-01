@@ -55,9 +55,8 @@ const ReadFanout = 25
 // so only the parents held before their retro are read.
 //
 // It is the one selection of what a tick re-reads, which the daemon's tick (internal/daemon's
-// waitedOn) and a replay of a recorded window (internal/replay, which builds the tick's
-// observation from its copy of Dispatch) both call, so the two read the same keys and children.
-// The judgement drops the held rows, so now decides nothing here; it is the caller's own clock.
+// waitedOn) calls. The judgement drops the held rows, so now decides nothing here; it is the
+// caller's own clock.
 func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep, rule record.SlotRule,
 	now time.Time,
 ) (keys, parents []string, err error) {
@@ -117,7 +116,7 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 // are the ones Taken names (listProject and not all): the listing is the one read of Dispatch that
 // names an issue's children (dispatch.IssueSummary.Parent), and it already holds every key of this
 // project with the fields a single read gives (Observed), so no key of this project is read singly
-// as well. The daemon's tick and a replay's both read by it.
+// as well. The daemon's tick reads by it.
 func ReadPlan(project string, keys, parents []string) (listProject, all bool, single []string) {
 	switch {
 	case len(keys) > ReadFanout:

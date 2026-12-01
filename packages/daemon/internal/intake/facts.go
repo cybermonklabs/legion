@@ -204,8 +204,8 @@ func (i DispatchIssue) LabelledTriageRoot() bool {
 
 // AdmissionBound says whether the fact is an event admission records an unrecorded issue from: in
 // todo, handed to Legion or a child of a tree. The daemon's preparation of an event and of its
-// boot listing, and a replay's stand-in for it, read an unrecorded issue's repository and its
-// view in Dispatch only for such an event.
+// boot listing read an unrecorded issue's repository and its view in Dispatch only for such an
+// event.
 func (i DispatchIssue) AdmissionBound() bool {
 	return i.Status == "todo" && (i.HandedOver || i.Parent != "")
 }
@@ -926,8 +926,7 @@ func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 // and the blockers mirror do nothing for it. It carries nothing else, since the pass reads the
 // whole project and the signals as its caller supplies them (admit.Admission.UseSignals).
 //
-// No live code emits it: the daemon registers no timer in this version, and a replay of a recorded
-// window emits none until it supplies the signals to the pass.
+// No live code emits it: the daemon registers no timer in this version.
 type SignalDeadline struct {
 	At time.Time
 }
@@ -2946,9 +2945,9 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 
 // ApplyFactWith is ApplyFact on records: the record store that marks the fact applied
 // (MarkProcessed), forgets a refused report or an unspent fact (ForgetProcessed) and settles an
-// observed issue (settleObserved). A replay of a recorded window hands in the store built on its
-// simulated clock (record.NewStoreWithClock), the one its handlers write through, so a fact's
-// processed_at is the window's time and not the moment the replay ran.
+// observed issue (settleObserved). A caller on a store built on a clock of its own
+// (record.NewStoreWithClock) hands that store in, the one its handlers write through, so a fact's
+// processed_at is the clock's time; ApplyFact hands in the daemon's own store.
 func ApplyFactWith(ctx context.Context, pool store.TxPool, records *record.Postgres, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	joins := store.CommitScoped(ctx)
