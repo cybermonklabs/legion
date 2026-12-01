@@ -494,6 +494,7 @@ BROWSER_ALONE, BROWSER_MP, BROWSER_MERGE = "alone", "multiprocess", "merge"
 BROWSER_EMBEDDER = "embedder"
 BROWSER_VISUAL = "visual"
 BROWSER_RECORDINGS = "recordings"
+BROWSER_DASHBOARD = "dashboard"
 BROWSER_SITE_SELF = reads((BROWSER_SITE, "the browser suite reads the definition of the steps it runs"))
 
 
@@ -2886,6 +2887,7 @@ BROWSER_BINARIES_SCRIPT = """\
 mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
 CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
 CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd"""
+BROWSER_DASHBOARD_STEP = "Build dispatch dashboard"
 # The steps that read the stacks' connection limit before a browser step starts its stacks
 # (e2e/harness-postgres.ts takes it as DISPATCH_E2E_PG_CONNECTIONS): the binaries job's, for the
 # shard and alone jobs, whose containers have no Go, and the visual, multiprocess, embedder and
@@ -2933,6 +2935,7 @@ BROWSER_WAIT_STORE_STEP = "Wait for the S3-compatible server"
 BROWSER_STORE_CHECK_STEP = "Check that no write grew the file store"
 # One name, three steps: the shard, alone and recordings jobs' second read of the binaries artifact.
 BROWSER_FETCH_STEP = "Download the binaries again, after a first attempt that did not complete"
+BROWSER_DASHBOARD_FETCH_STEP = "Download the dashboard again, after a first attempt that did not complete"
 # One name, two steps: the shard job's and the alone job's, each running a script of its own,
 # since the shard job's machine also runs the file store whose log that job collects.
 BROWSER_RECORD_STEP = "What the run left behind"
@@ -3198,10 +3201,11 @@ def browser_gate(filter, job):
     of it runs under every caller (ci_filter_coverage.called_job_owners) and each gate reads all
     of it, the jobs a lane skips by its `lane` input among them: which jobs run is a literal each
     caller passes, not a gate."""
-    # The browser suite, every row of it: the binaries job, the shard legs, the three `-alone`
-    # projects and the bus project's leg, the recordings job, the two-process job, the visual job
-    # and the merge job, all in dispatch-browser.yaml, which ci.yaml's dispatch-browser,
-    # dispatch-browser-pr and dispatch-references jobs call (at_browser cites their steps).
+    # The browser suite, every row of it: the binaries job, the dashboard job, the shard legs, the
+    # three `-alone` projects and the bus project's leg, the recordings job, the two-process job,
+    # the fake-embedder job, the visual job and the merge job, all in dispatch-browser.yaml, which
+    # ci.yaml's dispatch-browser, dispatch-browser-pr and dispatch-references jobs call
+    # (at_browser cites their steps).
     #
     # ci_filter_coverage.py's check_table reads a gate whose ci.yaml job calls a local workflow
     # over the jobs of that workflow, so dispatch-browser.yaml's go commands, `env:` blocks and
@@ -3210,9 +3214,10 @@ def browser_gate(filter, job):
     # ENV_ALLOWED, or a `shell:`, in either job or in the file around it drops that step out of
     # the check's reduction, which then counts it as reading every Go file of the repository.
     # The gate keeps `workflow=CI`, as the docs gate does and for the same reason:
-    # dispatch-browser.yaml carries job ids of its own (binaries, shard, alone, multiprocess,
-    # merge) rather than one named for the caller, so ci.yaml is the file that holds a job named
-    # for the caller, and each citation names the browser job it is in.
+    # dispatch-browser.yaml carries job ids of its own (binaries, dashboard, shard, alone,
+    # recordings, multiprocess, embedder, visual, merge) rather than one named for the caller, so
+    # ci.yaml is the file that holds a job named for the caller, and each citation names the
+    # browser job it is in.
     #
     # This gate lists no script Run, and cannot: a Run pinned to a script's text is reduced only
     # where nothing around the ci.yaml job can move what the script compiles, and around_job
@@ -3267,7 +3272,7 @@ def browser_gate(filter, job):
         ], workflow=BROWSER_SITE),
     ], reads=reads(
         ("packages/dispatch/**", f"{BROWSER_SUITE_STEPS} run the suite, "
-         f"{at_browser('Build dispatch dashboard')} builds the SPA the rows read, and "
+         f"{at_browser(BROWSER_DASHBOARD_STEP, BROWSER_DASHBOARD)} builds the SPA the rows read, and "
          f"{at_browser(BROWSER_MERGE_STEP, BROWSER_MERGE)} merges their reports, in packages/dispatch"),
         ("packages/proof-editor/**", "`packages/dispatch/web/vite.config.ts#@legion/proof-editor` and `packages/dispatch/web/vite.config.ts#proof-sdk-upstream/src` aliases (build:web)"),
         # packages/contracts/src is no read of this table's either: the filter's listed block holds
@@ -3300,10 +3305,13 @@ def browser_gate(filter, job):
          f"{at_browser(BROWSER_PG_STEP)} and {at_browser(BROWSER_PG_STEP, BROWSER_ALONE)} "
          "run it for the reading of the image's PostgreSQL their stacks start"),
         (".github/scripts/dispatch-browser-latest-blobs.sh", at_browser(BROWSER_SELECT_STEP, BROWSER_MERGE)),
-        (".github/scripts/dispatch-browser-fetch-binaries.sh",
+        (".github/scripts/dispatch-browser-fetch-artifact.sh",
          f"{at_browser(BROWSER_FETCH_STEP)}, {at_browser(BROWSER_FETCH_STEP, BROWSER_ALONE)} and "
-         f"{at_browser(BROWSER_FETCH_STEP, BROWSER_RECORDINGS)} run it "
-         "when actions/download-artifact's first read of the binaries did not complete"),
+         f"{at_browser(BROWSER_FETCH_STEP, BROWSER_RECORDINGS)} retry the binaries; "
+         + ", ".join(at_browser(BROWSER_DASHBOARD_FETCH_STEP, job) for job in
+                     (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL,
+                      BROWSER_RECORDINGS))
+         + " retry the dashboard when the first download did not complete"),
         (".github/scripts/dispatch-browser-postgres-rows.sh",
          f"{at_browser(BROWSER_PG_ROWS_STEP, BROWSER_RECORDINGS)} runs it to start the image's "
          "PostgreSQL and run packages/dispatch's `bun run test:postgres` against it"),

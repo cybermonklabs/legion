@@ -3279,11 +3279,11 @@ holds).
 ## The browser suite jobs: their lanes, their inputs, and why the matrix is in the called file
 
 Every browser row of the Dispatch suite, which .github/workflows/dispatch-browser.yaml
-holds: the binaries job that builds the Go commands the lanes run, the shard legs, the three
-`-alone` projects a machine each, the recordings job, the two-process job, the fake-embedder job
-that runs on the pull-request and full lanes, the containerised visual review, and the merge job
-that joins the shard and alone reports into one and posts its caller's ci-ok report. Three jobs
-of this file call it.
+holds: the binaries job that builds the Go commands the lanes run, the dashboard job that
+builds the SPA they serve, the shard legs, the three `-alone` projects a machine each, the
+recordings job, the two-process job, the fake-embedder job that runs on the pull-request and
+full lanes, the containerised visual review, and the merge job that joins the shard and alone
+reports into one and posts its caller's ci-ok report. Three jobs of this file call it.
 
 Two lanes, and which run pays for which. dispatch-browser-pr runs `pull-request` on an ordinary
 pull request, over the `@pr` rows (.github/ci-notes/ci.md#what-the-lane-input-reads). Such a run
@@ -3357,9 +3357,9 @@ What it runs, and why it gates nothing.
 
 The reference rows' preview: every Chromium row of the eleven spec files
 the reference framework's Verification document names and the nine of the reading list's
-walk, through the `references` lane of dispatch-browser.yaml - its binaries job, its shard
-legs and its merge job, and none of its
-alone, two-process, embedder or visual jobs. The pull-request lane, the dispatch-browser-pr job,
+walk, through the `references` lane of dispatch-browser.yaml - its binaries job, its dashboard
+job, its shard legs and its merge job, and none of its
+alone, recordings, two-process, embedder or visual jobs. The pull-request lane, the dispatch-browser-pr job,
 runs only the few of those rows that carry `@pr`, so without this job a change to the
 reference framework got the rest from a run by hand.
 
