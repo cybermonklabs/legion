@@ -11,7 +11,8 @@ body: |-
     woken at the commit, settles each issue under its own lease (`check-states:<issue>`), computes
     its states as `GET /api/v1/issues/{key}/results` does, and appends an event for each state that
     differs from the one it published last, with a serial that counts the issue's events, and the
-    set form where only a head's set of checks moved. A pass at most a minute after the one before
+    set form where only a head's set of checks moved. A head without a repository aborts the
+    settle without publishing an event or consuming a serial. A pass at most a minute after the one before
     it settles a mark whose notification no process received, and a state that reads
     `read_failed` is read again 30 s later, doubling to 10 minutes. A `test` handoff waits up to
     30 s until the states its issue's due marks owe are published, stores and answers the serial

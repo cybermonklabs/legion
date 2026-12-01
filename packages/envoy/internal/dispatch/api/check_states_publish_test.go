@@ -53,6 +53,29 @@ func TestAStateEventIsPublishedForEachCheckAtEachOpenHead(t *testing.T) {
 	wantEvents(t, "the tester's fail of k1 at H1", settleOwed(t, rig), stateWant{"k1", eachHeadH1, "no", "fail"})
 }
 
+func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	ctx := t.Context()
+	good := headStates{repo: ciJobRepository, head: eachHeadH1, pullRequests: []int{70}, checks: []string{}}
+	bad := headStates{head: eachHeadH3, pullRequests: []int{71}, checks: []string{}}
+	if _, err := rig.settler.publish(ctx, rig.issue, nil, 0, nil, []headStates{good, bad}, false, formerHeadsReads{}); err == nil {
+		t.Fatal("a head without a repository was published, want the settle refused")
+	}
+	if serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 0 {
+		t.Fatalf("serial after the refused settle = %d, %v; want 0", serial, err)
+	}
+	events, err := rig.settler.publish(ctx, rig.issue, nil, 0, nil, []headStates{good}, false, formerHeadsReads{})
+	if err != nil {
+		t.Fatalf("publish the corrected settle: %v", err)
+	}
+	if len(events) != 1 || events[0].Type != model.CheckStateChangedEventType {
+		t.Fatalf("corrected settle returned %v, want one check state event", events)
+	}
+	if serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 1 {
+		t.Fatalf("serial after the corrected settle = %d, %v; want 1", serial, err)
+	}
+}
+
 // TestAChangeOfStatePublishesOneCheckStateChangedEvent: the tester's pass of k1 at H1 moves its
 // state from no to yes, and the event log of ACME-1 then holds exactly one new event, on ACME-1,
 // of the type check.state_changed, by the system actor of the check states. The tester's session

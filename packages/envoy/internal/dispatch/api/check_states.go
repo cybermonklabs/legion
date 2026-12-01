@@ -622,6 +622,9 @@ func (c *checkStatesSettler) publish(
 	}
 	var events []model.Event
 	appendState := func(payload model.CheckStateChangedEventPayload) (int64, error) {
+		if payload.Repo == "" {
+			return 0, fmt.Errorf("publish check states for %s at %s: the head names no repository", issue, payload.Head)
+		}
 		serial++
 		payload.Serial = serial
 		event, err := s.appendEvent(ctx, tx, owner.event(model.CheckStateChangedEventType, model.CheckStatesActor, payload))
