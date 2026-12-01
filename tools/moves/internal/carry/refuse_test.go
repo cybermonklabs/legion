@@ -73,15 +73,18 @@ func TestCarryRefusesDirtyOrRebase(t *testing.T) {
 		})
 	}
 
-	// A git rebase stopped in a colocated jj workspace is refused before any jj command runs,
-	// and git's rebase state is still there afterwards.
+	// A git rebase stopped in a colocated jj workspace, on a branch git has checked out (as an
+	// ordinary `git rebase -i` runs), is refused before any jj command runs: a jj command would
+	// import git's moved HEAD and clear the rebase state. The state is still there afterwards,
+	// and the refusal's Next line ends the rebase.
 	t.Run("a git rebase stopped in a colocated jj workspace", func(t *testing.T) {
 		testrepo.RequireJJ(t)
 		h := newRename(t, branchWork())
 		ws := filepath.Join(t.TempDir(), "ws")
 		testrepo.JJ(t, filepath.Dir(ws), "git", "clone", "--colocate", h.dir, ws)
 		testrepo.JJ(t, ws, "new", h.head)
-		if _, err := testrepo.Try(ws, "git", "-c", "sequence.editor=true", "rebase", "-i", "--exec", "false", h.base); err == nil {
+		testrepo.Git(t, ws, "checkout", "-q", "-b", "work")
+		if _, err := testrepo.Try(ws, "git", "-c", "sequence.editor=true", "rebase", "-i", "--force-rebase", "--exec", "false", h.base); err == nil {
 			t.Fatal("the rebase did not stop")
 		}
 		o := runCarry(t, carry.Options{Dir: ws})
@@ -90,6 +93,14 @@ func TestCarryRefusesDirtyOrRebase(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(ws, ".git", "rebase-merge")); err != nil {
 			t.Fatalf("git's rebase state is gone after the refusal: %v", err)
+		}
+		next := "`git -C '" + ws + "' rebase --abort`"
+		if !strings.Contains(o.printed, next) {
+			t.Fatalf("the refusal's Next line does not name %s:\n%s", next, o)
+		}
+		testrepo.Git(t, ws, "rebase", "--abort")
+		if branch := testrepo.Git(t, ws, "symbolic-ref", "--short", "HEAD"); branch != "work" {
+			t.Fatalf("after `git rebase --abort` HEAD is on %q, want work", branch)
 		}
 	})
 }
@@ -184,49 +195,103 @@ func TestCarryRefusesTwoSidedConflictStagesIndex(t *testing.T) {
 	}
 }
 
+// largerTargetChange is twoSided with main rewriting the whole of the moved settle.go after the
+// move, so the target's change is larger than the branch's one-line edit and jj picks the other
+// side as its +++++++ snapshot.
+func largerTargetChange(t *testing.T) (rename, string) {
+	t.Helper()
+	h := newRename(t, map[string]string{oldDir + "/settle.go": strings.Replace(settleBase, `"settled"`, `"settled by the branch"`, 1)})
+	testrepo.Git(t, h.dir, "checkout", "-q", "main")
+	h.upstream = testrepo.Commit(t, h.dir, map[string]string{newDir + "/settle.go": "package asks\n\n// Settle settles an ask, as main now does.\nfunc Settle() string {\n\ts := \"settled\"\n\ts += \" on main\"\n\ts += \", twice over\"\n\treturn s\n}\n"}, nil, "main rewrites the moved file")
+	testrepo.Git(t, h.dir, "checkout", "-q", "branch")
+	return h, newDir + "/settle.go"
+}
+
 // The same conflict in a jj workspace, colocated and not, exits 2 and leaves @ as the merge
 // [H, U] holding a jj conflict, which jj git push refuses, with no ref or bookmark of the carry's.
+// The report names the sides as jj labels them and the resolve tools that take each, checked
+// against the markers jj writes and the versions those tools give, where the branch's change is
+// the smaller and where the target's is.
 func TestCarryRefusesTwoSidedConflictJJNoPushableMarkers(t *testing.T) {
 	testrepo.RequireJJ(t)
 	testrepo.Isolate(t)
-	h, path := twoSided(t)
-	for _, mode := range []string{"--colocate", "--no-colocate"} {
-		t.Run(mode, func(t *testing.T) {
-			ws := filepath.Join(t.TempDir(), "ws")
-			testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, h.dir, ws)
-			testrepo.JJ(t, ws, "new", h.head)
-			o := runCarry(t, carry.Options{Dir: ws})
-			if o.err != nil || o.code != 2 {
-				t.Fatalf("want exit 2 for a conflict left:\n%s", o)
-			}
-			if !strings.Contains(o.stdout, "legion-carry: CONFLICT") || !strings.Contains(o.stdout, path) || !strings.Contains(o.stdout, "\nNext: ") {
-				t.Fatalf("the report names no CONFLICT, no %s or no Next line:\n%s", path, o)
-			}
-			if got := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@", "-T", `conflict ++ " " ++ parents.map(|c| c.commit_id()).join(" ")`); got != "true "+h.head+" "+h.upstream {
-				t.Fatalf("@ reads %q, want a conflict with parents %s %s", got, h.head, h.upstream)
-			}
-			if got := testrepo.JJ(t, ws, "file", "list", "-r", "@", "-T", `if(conflict, path ++ "\n")`); got != path {
-				t.Fatalf("@'s conflicted paths are %q, want %s", got, path)
-			}
-			content := testrepo.Read(t, ws, path)
-			label := "legion-carry: the target, main@origin"
-			if !strings.Contains(o.stdout, "the target is the side labelled \""+label+"\"") || !strings.Contains(o.stdout, "your branch with the moves applied is the snapshot side (+++++++)") {
-				t.Fatalf("the jj report does not describe jj's sides:\n%s", o.stdout)
-			}
-			snapshot, branch, diff := strings.Index(content, "\n+++++++ "), strings.Index(content, "settled by the branch"), strings.Index(content, "\n%%%%%%% ")
-			if snapshot < 0 || branch < snapshot || diff < branch || !strings.Contains(content[diff:], label) {
-				t.Fatalf("%s's markers are not as the report describes them (the branch in the +++++++ snapshot, the target the %%%%%%%%%%%%%% diff labelled %q):\n%s", path, label, content)
-			}
-			if strings.Contains(o.stdout, "(<<<<<<<) is") {
-				t.Fatalf("the jj report claims which side git's <<<<<<< marker holds:\n%s", o.stdout)
-			}
-			noLeftovers(t, ws)
-			remote := t.TempDir()
-			testrepo.Git(t, remote, "init", "-q", "--bare")
-			testrepo.JJ(t, ws, "git", "remote", "add", "pushable", remote)
-			testrepo.JJ(t, ws, "bookmark", "create", "carried", "-r", "@")
-			if out, err := testrepo.Try(ws, "jj", "git", "push", "--dry-run", "--remote", "pushable", "--bookmark", "carried"); err == nil || !strings.Contains(err.Error(), "conflict") {
-				t.Fatalf("jj git push --dry-run of the carried @ was not refused for its conflict: %v\n%s", err, out)
+	for _, shape := range []struct {
+		name    string
+		history func(t *testing.T) (rename, string)
+		branch  string
+		target  string
+		// targetSnapshot is whether jj shows the target as the +++++++ snapshot here.
+		targetSnapshot bool
+	}{
+		{"one line each", twoSided, `"settled by the branch"`, `"settled on main"`, false},
+		{"the target's change larger", largerTargetChange, `"settled by the branch"`, `", twice over"`, true},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			h, path := shape.history(t)
+			for _, mode := range []string{"--colocate", "--no-colocate"} {
+				ws := filepath.Join(t.TempDir(), "ws")
+				testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, h.dir, ws)
+				testrepo.JJ(t, ws, "new", h.head)
+				o := runCarry(t, carry.Options{Dir: ws})
+				if o.err != nil || o.code != 2 {
+					t.Fatalf("%s: want exit 2 for a conflict left:\n%s", mode, o)
+				}
+				if !strings.Contains(o.stdout, "legion-carry: CONFLICT") || !strings.Contains(o.stdout, path) || !strings.Contains(o.stdout, "\nNext: ") {
+					t.Fatalf("%s: the report names no CONFLICT, no %s or no Next line:\n%s", mode, path, o)
+				}
+				if got := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@", "-T", `conflict ++ " " ++ parents.map(|c| c.commit_id()).join(" ")`); got != "true "+h.head+" "+h.upstream {
+					t.Fatalf("%s: @ reads %q, want a conflict with parents %s %s", mode, got, h.head, h.upstream)
+				}
+				if got := testrepo.JJ(t, ws, "file", "list", "-r", "@", "-T", `if(conflict, path ++ "\n")`); got != path {
+					t.Fatalf("%s: @'s conflicted paths are %q, want %s", mode, got, path)
+				}
+				// The labels the report names are the labels jj writes on each side.
+				target, branch := "legion-carry: the target, main@origin", "legion-carry: your branch with the moves applied"
+				for _, phrase := range []string{
+					"the target is the side labelled \"" + target + "\"",
+					"your branch with the moves applied is the side labelled \"" + branch + "\" or with @'s own description \"Merge main@origin into the branch\"",
+					"jj picks per conflict which side it shows as the +++++++ snapshot",
+					"resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's",
+				} {
+					if !strings.Contains(o.stdout, phrase) {
+						t.Fatalf("%s: the report does not say %q:\n%s", mode, phrase, o.stdout)
+					}
+				}
+				content := testrepo.Read(t, ws, path)
+				branchLabelled := strings.Contains(content, "\""+branch+"\"") || strings.Contains(content, "\"Merge main@origin into the branch\" (restore destination)")
+				if !strings.Contains(content, "\""+target+"\"") || !branchLabelled {
+					t.Fatalf("%s: %s's markers do not carry the labels the report names:\n%s", mode, path, content)
+				}
+				snapshot := ""
+				for line := range strings.Lines(content) {
+					if strings.HasPrefix(line, "+++++++ ") {
+						snapshot = line
+					}
+				}
+				if strings.Contains(snapshot, target) != shape.targetSnapshot {
+					t.Fatalf("%s: jj's +++++++ snapshot side is %q here; this shape expects the target there: %v, so it does not show what it is for:\n%s", mode, snapshot, shape.targetSnapshot, content)
+				}
+				if strings.Contains(o.stdout, "(<<<<<<<) is") {
+					t.Fatalf("%s: the jj report claims which side git's <<<<<<< marker holds:\n%s", mode, o.stdout)
+				}
+				// The resolve tools the report names give the sides it says they give.
+				for tool, want := range map[string]string{":ours": shape.branch, ":theirs": shape.target} {
+					testrepo.JJ(t, ws, "new", "@")
+					testrepo.JJ(t, ws, "resolve", "--tool", tool, "root-file:\""+path+"\"")
+					if got := testrepo.Read(t, ws, path); !strings.Contains(got, want) || strings.Contains(got, "<<<<<<<") {
+						t.Fatalf("%s: `jj resolve --tool %s` gave %s as\n%s\nwant the side holding %s", mode, tool, path, got, want)
+					}
+					testrepo.JJ(t, ws, "abandon", "@")
+					testrepo.JJ(t, ws, "edit", "@-")
+				}
+				noLeftovers(t, ws)
+				remote := t.TempDir()
+				testrepo.Git(t, remote, "init", "-q", "--bare")
+				testrepo.JJ(t, ws, "git", "remote", "add", "pushable", remote)
+				testrepo.JJ(t, ws, "bookmark", "create", "carried", "-r", "@")
+				if out, err := testrepo.Try(ws, "jj", "git", "push", "--dry-run", "--remote", "pushable", "--bookmark", "carried"); err == nil || !strings.Contains(err.Error(), "conflict") {
+					t.Fatalf("%s: jj git push --dry-run of the carried @ was not refused for its conflict: %v\n%s", mode, err, out)
+				}
 			}
 		})
 	}
