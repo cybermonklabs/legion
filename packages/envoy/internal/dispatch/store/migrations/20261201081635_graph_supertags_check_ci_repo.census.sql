@@ -1,12 +1,15 @@
--- This migration writes the type nodes of the store alone: it writes one `attribute` node,
--- `check/ci_repo`, sets the attributes of the seven block type supertag nodes (callout, ask,
--- requirement, plan_task, check, decision and reading) to what
--- 20261129151022_graph_supertags_decision_reading left on them, the version moved from 12 to 13,
--- and appends the tuples that state each new value. Nothing but a migration writes a type node
--- (cmd/dispatch's requireNoRouteOrCommandWritesAType), and no migration between 20261129151022 and
--- this one writes one, so the seven supertag nodes hold what that one left and the update
--- rewrites only their version, and no `check/ci_repo` node exists for the insert to meet. Each
--- statement is a literal insert or a primary-key update to a literal, and it reads no row of
--- another table. The number of existing rows this migration would refuse or rewrite is therefore
--- 0.
+-- This migration inserts the attribute node check/ci_repo and its tuples, sets the attributes of
+-- the eight block type supertag nodes (callout, ask, requirement, plan_task, check, decision,
+-- reading and plan_role) to what 20261201075933_graph_supertags_plan_role left on them, the version
+-- moved from 13 to 14 and, on decision, reading and plan_role, creatable_since from 14 to 15, sets
+-- the attributes of the nine attribute nodes 20261129151022_graph_supertags_decision_reading wrote
+-- (decision's eight attributes and ask/shaped) to what 20261201075933 left on them,
+-- creatable_since moved from 14 to 15, and appends the tuples that state each moved value.
+-- 20261201075933 sorts below this one, so every store runs it first. Those rows are type nodes,
+-- and nothing but a migration writes a type node: no route and no command writes one
+-- (cmd/dispatch's requireNoRouteOrCommandWritesAType), and no migration sorts between
+-- 20261201075933 and this one. So the seventeen nodes hold what 20261201075933 left, and each
+-- update rewrites only the values it moves. No other migration writes a node check/ci_repo, so
+-- none exists for the insert to meet. It reads no row of another table. The number of existing
+-- rows this migration would refuse or rewrite is therefore 0.
 select 0

@@ -1,9 +1,9 @@
 kind: Added
 body: |-
-    The block schema is version 13 (above #5542's version 12), and `GET /api/v1/schema/blocks`
+    The block schema is version 14 (above version 13), and `GET /api/v1/schema/blocks`
     serves it. The `check` type gains `ci_repo`, a string that names one GitHub repository as
-    `owner/repo`. This release reads `ci_repo` from version 13 and creates it only from version
-    14: a write that adds `ci_repo` to a document that does not already hold it is refused and
+    `owner/repo`. This release reads `ci_repo` from version 14 and creates it only from version
+    15: a write that adds `ci_repo` to a document that does not already hold it is refused and
     stores nothing, with
     `this Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`.
     A document that already holds one stays editable, and a stored version that holds one is read.
@@ -18,12 +18,19 @@ body: |-
     with a renamed repository's old name read as its new name (its open ones there, or with none
     open there the one that merged last there, else `no_head` naming that repository), and read no
     check run of another repository for it.
-    This release creates the elements version 12 reads: the `decision` and `reading` blocks, every
-    attribute of `decision`, and an ask's `shaped`. So it follows a deployed release that reads
-    version 12, the first legion-envoy release that carries #5542: a release before that one
-    answers a document that holds one of them `409 DOC_NEWER_CONTENT`. Store migration
-    `20261201081635_graph_supertags_check_ci_repo` adds the `check/ci_repo` attribute node and
-    moves every block type to version 13; it runs after `20261129151022`.
+    The raise of the version also moves the `decision` and `reading` blocks, every attribute of
+    `decision`, an ask's `shaped` and the `plan_role` block from being created from version 14 to
+    being created from version 15, since this change writes none of them, so this release creates
+    none of them either; it reads each of them as the release before does. Store migration
+    `20261201081635_graph_supertags_check_ci_repo` adds the `check/ci_repo` attribute node, moves
+    every block type from 13 to 14 and moves those elements' `creatable_since` from 14 to 15; it
+    runs after `20261201075933_graph_supertags_plan_role`, which moves every block type to 13.
+
+    Apply `legion-envoy-v35.69.0`, the first release that holds migration
+    `20261129073743_pull_request_window_facts`, before this release, as for
+    `20261201075933_graph_supertags_plan_role`: while that migration is pending, the pre-deploy
+    census refuses this release's type migration `20261201081635_graph_supertags_check_ci_repo`
+    where `graph_nodes` or `graph_tuples` is above 1 GiB.
 time: 2026-12-01T08:16:35Z
 custom:
     Issue: INFRA-7154

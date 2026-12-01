@@ -262,7 +262,7 @@ func TestADecisionHoldsAnyBlocksItsUncertaintyHasNoDefaultAndReplacedReadsFalse(
 		if got, ok := decision.Attrs["uncertainty"]; ok != (value != "") || ok && got != value {
 			t.Errorf("uncertainty %q reads %v (present %t), want no default and each declared choice read back", value, got, ok)
 		}
-		// A build that cannot create replaced yet, as one at version 12, writes no default of it.
+		// This build does not write the default of an attribute it cannot create yet.
 		// The declaration supplies the value when the stored block does not name it.
 		got, present := decision.Attrs["replaced"]
 		if !present {

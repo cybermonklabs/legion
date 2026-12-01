@@ -2541,29 +2541,29 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Error("unset: CreateStaged true")
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
-			// Its reader: a process started with it takes a document that puts a check block
-			// carrying ci_repo, which its manifest stages for the next version, into a document
-			// that holds none. The same process started without it refuses that document, as an
-			// attribute it reads but cannot write yet. A subprocess runs the shipped manifest alone,
-			// so this case writes the element the shipped manifest stages now: check's ci_repo, on a
-			// check that keeps the rules of a check CI proves (ci_check set, no run, no when but the
-			// default before_merge, and a negative control), so the setting alone decides the
-			// answer. It moves to the next staged element at the version that makes ci_repo
-			// creatable; pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold holds the hook on
-			// a made-up element. This manifest creates the decision block, which version 12 staged,
-			// so each process, with the setting or without it, takes a document that puts a decision
-			// into a document that holds none.
+			// Its reader: a process started with it takes a document that puts a decision block, a
+			// plan that puts plan_role and a document that puts a check block carrying ci_repo, each
+			// of which its manifest stages for the next version, into a document that holds none.
+			// The same process started without it refuses each, as an element it reads but cannot
+			// write yet. A subprocess runs the shipped manifest alone, so this case writes the
+			// elements the shipped manifest stages now that stand in a document by themselves:
+			// decision, plan_role and check's ci_repo, since a reading sits in a decision or an ask
+			// and shaped is an attribute of an ask. The check keeps the rules of a check CI proves
+			// (ci_check set, no run, no when but the default before_merge, and a negative control),
+			// so the setting alone decides the answer. It moves to the next staged element at each
+			// version that makes one of them creatable; pmdoc's
+			// TestATestProcessCreatesAStagedElementOnlyWhenTold holds the hook on a made-up element.
+			// This manifest creates plan_task's merges, so each process, with the setting or without
+			// it, takes a plan that puts merges into a document that holds none.
 			t.Run("process", func(t *testing.T) {
-				gate, err := json.Marshal(map[string]string{
-					"name":    "gate.md",
-					"content": "The gate CI proves.\n\n:::check{#gate ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n",
-				})
-				if err != nil {
-					t.Fatal(err)
+				staged := []struct{ element, name, content string }{
+					{`typed block "decision"`, "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
+					{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
+					{`attribute "ci_repo" of typed block "check"`, "gate.md", "The gate CI proves.\n\n:::check{#gate ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"},
 				}
-				document, err := json.Marshal(map[string]string{
-					"name":    "decision.md",
-					"content": "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n",
+				merges, err := json.Marshal(map[string]string{
+					"name":    "merges.md",
+					"content": ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n",
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -2571,26 +2571,36 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				for _, run := range []struct {
 					env     map[string]string
 					status  int
-					refusal string
+					refuses bool
 				}{
-					{env: nil, status: http.StatusBadRequest, refusal: `this Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`},
+					{env: nil, status: http.StatusBadRequest, refuses: true},
 					{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
 				} {
 					database := storetest.Open(t)
 					process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
 					process.waitHealthy(t)
 					process.createProject(t, "ACME", "Acme")
-					key, _ := process.createIssueIn(t, "ACME", "A check CI proves in a repository it names", "Ship it.")
-					answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(gate), asUser(dispatchTestLogin))
-					var refused struct {
-						Error string `json:"error"`
+					key, _ := process.createIssueIn(t, "ACME", "A decision in a document of its own", "Ship it.")
+					for _, document := range staged {
+						body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
+						if err != nil {
+							t.Fatal(err)
+						}
+						answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
+						var refused struct {
+							Error string `json:"error"`
+						}
+						refusal := ""
+						if run.refuses {
+							refusal = "this Dispatch build reads " + document.element + " but cannot write it yet"
+						}
+						if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
+							t.Errorf("%v: the post of a document holding %s answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
+						}
 					}
-					if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, run.refusal) {
-						t.Errorf("%v: the post of a document holding a check carrying ci_repo answered %s, want %d %q", run.env, answer, run.status, run.refusal)
-					}
-					decided := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(document), asUser(dispatchTestLogin))
-					if decided.status != http.StatusCreated {
-						t.Errorf("%v: the post of a document that puts a decision into a document that holds none answered %s, want %d: this build creates decision", run.env, decided, http.StatusCreated)
+					planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(merges), asUser(dispatchTestLogin))
+					if planned.status != http.StatusCreated {
+						t.Errorf("%v: the post of a plan that puts merges into a document that holds none answered %s, want %d: this build creates merges", run.env, planned, http.StatusCreated)
 					}
 				}
 			})
