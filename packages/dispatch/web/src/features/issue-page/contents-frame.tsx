@@ -15,7 +15,7 @@ import {
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { useDialog, useMediaQuery } from "../shell/useDialog";
 import { ContentsChosen } from "./contents-chosen";
-import { briefCounts, IssueThreeThings } from "./IssueThreeThings";
+import { IssueThreeThings, useDeferredBriefCounts } from "./IssueThreeThings";
 import { issueAddress, presetOf } from "./issue-address";
 import { useIssueNames } from "./one-line";
 import { useOutlineReads } from "./outline-reads";
@@ -23,7 +23,7 @@ import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS, type Preset } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { ContentsSentences, ContentsSlot } from "./slots/contents";
-import { specSummary } from "./spec-summary";
+import { inShortSummary, specSummary } from "./spec-summary";
 import { outlineOf, useStartOutlineRead } from "./tree-read/tree-read";
 
 /** The width the Contents pane stands beside the outline from (R8, R14): 1024 px, in `rem` so
@@ -185,20 +185,20 @@ export function ThreeThingsAbove({
 }
 
 /** The three sentences and the two rows under them as the Contents slot reads them
- *  (`slots/contents.tsx`): the spec's summary node of the tree the page holds, each reference it
- *  cites by the page's name for it, and the rows' counts over that tree and the words filter the
- *  view row counts its signals over (`briefCounts`). Its reads are the page's own, so it sends
- *  none. */
+ *  (`slots/contents.tsx`): the spec's summary node of the tree the page holds, and until a tree
+ *  read answers the issue read's (`inShortSummary`), each reference it cites by
+ *  the page's name for it, and the rows' counts over that tree and the words filter the view row
+ *  counts its signals over (`briefCounts`). Its reads are the page's own, so it sends none. */
 function ThreeThingsOf({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
   const specSlug = primarySpec(issue)?.slug ?? "";
   const { filter, preset } = issueAddress(route, search, hash, specSlug);
-  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
-  const summary = useMemo(() => specSummary(root, specSlug), [root, specSlug]);
-  const counts = useMemo(
-    () => briefCounts({ namesHeld, readsHeld, root }, { filter, preset }),
-    [filter, namesHeld, preset, readsHeld, root]
+  const { namesHeld, readsHeld, root, treeHeld, treePending, warm } = useOutlineReads(issue);
+  const summary = useMemo(
+    () => inShortSummary(specSummary(root, specSlug), { root, treeHeld, treePending }, issue),
+    [issue, root, specSlug, treeHeld, treePending]
   );
+  const counts = useDeferredBriefCounts({ namesHeld, readsHeld, root, warm }, filter, preset);
   const lineNames = useIssueNames(issue.key);
   return (
     <IssueThreeThings

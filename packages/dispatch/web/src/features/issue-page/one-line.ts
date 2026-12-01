@@ -44,9 +44,10 @@ export interface OneLineBox {
  * no canvas to measure words on, which is no browser this page runs in; an entry given none
  * draws its first line uncut.
  *
- * The fonts are read because `styles.css` loads Inter with `font-display: swap`: the list's
- * first frames are drawn in the fallback while Inter's file is on its way, and drawn again in
- * Inter once it arrives, and neither the family the list names nor its width changes then. An
+ * The fonts are read because `styles.css` loads Inter with `font-display: optional`: a list
+ * laid out while Inter's file is on its way is laid out in the fallback, and again in Inter
+ * where the file arrives within the face's short block period, and neither the family the list
+ * names nor its width changes then. An
  * entry cut in the first face would keep that cut: where that face is wider it leaves out a
  * word its box has room for, and where it is narrower its line runs past its box. So each
  * `loadingdone` - a face the document was loading has arrived, or failed - makes a new reading

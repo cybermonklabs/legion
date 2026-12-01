@@ -35,13 +35,13 @@ import { type IssueAddress, issueAddress, presetPath } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
+import { outlineView } from "../outline-derived";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { KEY_REPORTS } from "../page-structure";
 import { EMPTY_STATE_LINES, type Preset } from "../page-words";
-import { answerHolds, filterHolding, filterOfUndrawn, presetView } from "../presets";
+import { answerHolds, filterHolding, filterOfUndrawn } from "../presets";
 import type { SlotProps } from "../slot-props";
-import { specSummary } from "../spec-summary";
 import { focusIsLoose } from "../tree-focus";
 import { pathTo } from "../tree-fold";
 import {
@@ -76,8 +76,42 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // held. With no filter on the line reads no words, and does not wait on the names. What the
   // page publishes of its batched names read the tree hands its rows and crumbs in the render
   // that draws them (`published`), so none of them reads a reference the page asks for.
-  const { coverageOut, failed, namesHeld, published, reads, readsHeld, readsSettled, root } =
-    useOutlineReads(issue);
+  //
+  // The outline draws its first rows once every read that can place a row, or the row the page's
+  // first focus goes to, has answered, with its data or its failure (`placesSettled`), so no row
+  // is drawn where a later read would push it down: the first commit of rows draws them where
+  // they stay. The reads that only mark rows those reads placed - the coverage, the results, the
+  // messages - are not waited on, and a statement's row holds the place of the coverage's counts
+  // until they answer (`coverageOut`). The page's first focus waits for every read the rows come
+  // from (`readsSettled`), and for a row to land on.
+  //
+  // While the outline's first screen's prefix stands and the rest of the tree is still built
+  // (`firstScreen`, `outline-first-screen.ts`), the outline draws its rows from the prefix: they
+  // are the whole tree's first rows, so the rest comes in below them and moves none. The page's
+  // first focus lands on them, with them: the prefix holds the row it lands on, so the focus
+  // reads the first screen's settle in place of `readsSettled` (`IssueTree`'s
+  // `firstScreenSettled`, `OutlineReads.firstScreenSettled`): the prefix's rows placed, the
+  // decisions, the asks and the messages holding their answers, and no read standing failed; the
+  // coverage and the results only fill places the rows hold, so the focus does not wait on them.
+  // Everything else here reads the whole tree (`root`), which holds no prefix and is pending
+  // meanwhile, so no absence, fallback or landing is decided on the prefix, and a key, an address
+  // or a Contents entry that needs a row past it waits for the whole tree (`rowsToCome`).
+  const {
+    coverageOut,
+    failed,
+    firstScreen,
+    firstScreenSettled,
+    namesHeld,
+    placesSettled,
+    published,
+    reads,
+    readsHeld,
+    readsSettled,
+    root,
+    treePending,
+  } = useOutlineReads(issue);
+  const rowsToCome = treePending && firstScreen !== undefined;
+  const drawnRoot = rowsToCome ? firstScreen : root;
   const key = issue.key;
   // The address's own node is resolved against the whole tree and then kept by the view, so an
   // address that names a node the words filter would not have matched still draws it. An item
@@ -96,6 +130,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // outline's last row reads it again - the landing waits on it still, so the address keeps its
   // node and its zoom, while the outline takes its first focus as the reads settle.
   const unloaded =
+    !treePending &&
     address.document === undefined &&
     ((address.target !== undefined && addressed.reveal === undefined) ||
       (address.zoom !== undefined && zoomed === undefined));
@@ -132,13 +167,17 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     [ancestor]
   );
   const named = ancestorNamed ?? addressed.named;
-  const memo = useMemo(() => specSummary(root, specSlug ?? "")?.id, [root, specSlug]);
+  // The memo the outline leaves out is the one its own tree holds: the view prunes only a node of
+  // that tree (`presets.ts`' `conversationView`), so a memo only the Spec view's tree holds would
+  // prune nothing, and the render builds no Spec view's tree to look for one (`summaryIn`).
   // Graph draws the outline from Graph's read whole (`slots/view-graph.tsx`); every other
-  // address draws Conversation, the page with no filter on.
+  // address draws Conversation, the page with no filter on. The view is worked out once for each
+  // tree (`outlineView`): the whole tree's in the last slice of its first screen's build, before
+  // its publication draws it.
   const outline = address.preset === "graph" ? "graph" : "conversation";
   const view = useMemo(
-    () => presetView(root, outline, address.filter, named, memo),
-    [address.filter, memo, named, outline, root]
+    () => outlineView(drawnRoot, outline, address.filter, named, specSlug ?? ""),
+    [address.filter, drawnRoot, named, outline, specSlug]
   );
   // The older comments of the outline read, whose control stands above the outline's first row
   // under the issue while they remain, and its next page, whose control follows the outline's last
@@ -291,6 +330,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
                   : undefined
             }
             failedReads={failed}
+            firstScreenSettled={firstScreenSettled}
             focusReveal
             // The words filter's Escape comes before the outline is left.
             holdsEscape={address.filter !== ""}
@@ -299,6 +339,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
             more={more}
             older={older}
             onEditing={onEditing}
+            placesSettled={placesSettled}
             published={published}
             readsHeld={readsHeld}
             readsSettled={
@@ -315,7 +356,14 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
               ancestor ?? (address.target?.kind === "children" ? undefined : addressed.reveal)
             }
             root={view.root}
-            rootRow={view.rootRow && opens}
+            rowsToCome={rowsToCome}
+            // Graph's first focus is the stage's, on its tree's tab-stop row, as every view's is
+            // (`slots/stage.tsx`'s `ViewStage`), and the stage takes it before the opening's
+            // frame: the outline drawn for Graph opens on no question that waits on the reader,
+            // and so draws its first screen around its first row (`IssueTree`'s anchor), where
+            // the stage puts the focus. An address the outline does not open (`opens`) opens on
+            // no row either.
+            rootRow={view.rootRow && opens && outline === "conversation"}
             {...(address.zoom === undefined ? {} : { zoomAt: address.zoom })}
           />
         )}

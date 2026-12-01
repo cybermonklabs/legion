@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1046,6 +1047,17 @@ type issueDetail struct {
 	// pays for it here, with the detail it already reads, instead of a graph request of
 	// its own; the edges themselves are read only when the reader opens the panel.
 	ReferencedByCount int `json:"referenced_by_count"`
+	// Memo is the issue's memo, the callout that opens its spec, by its id and its words, each
+	// member as the tree read's memo node (GET /api/v1/issues/{key}/tree) carries it, taken by the
+	// rule that marks the memo there (docs.QueueIssueMemo, docs' memoAt, which treeWalk.memoFirst
+	// follows) from one statement of the first batch, so the words have one source and the read
+	// costs no round trip more. The new issue page's In short draws the issue's three sentences
+	// from it in its first drawing, before any tree read has answered, and from the tree's memo
+	// node once one has, so nothing below In short moves when that read answers. An issue with no
+	// memo, and a reader the tree read leaves it out for, read none; omitempty makes it optional in
+	// the generated types, so a client typed before the field still type-checks, and a client
+	// already deployed ignores it.
+	Memo *model.IssueMemo `json:"memo,omitempty"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), which its writer typed in a box that carries
 	// the reference picker and the header's Components line draws through the renderer. It
@@ -1117,6 +1129,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	first.Queue(issueCommentCountStatement, key).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&read.CommentCount)
 	})
+	docs.QueueIssueMemo(first, who, key, &read.Memo)
 	if err := refs.QueueBacklinkCounts(first, who, "issue", []string{key}, nil, issueCounts); err != nil {
 		return issueDetail{}, err
 	}
@@ -1141,6 +1154,9 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	read.OpenAsks = issueOpenAsksOf(asks, replies, reader)
 	if read.Issue.Components.Mode == "none" {
 		reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason)
+	}
+	if read.Memo != nil {
+		reader.text(&read.Memo.TextTree, read.Memo.Text)
 	}
 	reader.resolve()
 	return read, nil

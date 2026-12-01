@@ -40,8 +40,10 @@ import {
   useRegistryPolling,
 } from "./agent-registry";
 import { itemOfBlock } from "./block-reference";
+import { HeldIssueTitles } from "./held-issue-titles";
 import { knownSessionQuery } from "./known-sessions";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
+import { useOwnerAgentText } from "./owner-agent-text";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
 import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
 import {
@@ -959,6 +961,9 @@ export function useReferenceTarget(
     sessionKnown,
     sessionTitle,
   } = useReferenceData(route, options);
+  // The titles of the issues the page already holds (`HeldIssueTitles`), which the new issue page
+  // alone gives.
+  const heldTitles = useContext(HeldIssueTitles);
   const kind = route === undefined ? undefined : referenceTargetKind(route);
   let authored: string | undefined;
   let authoredTree: DisplayTree | undefined;
@@ -1058,6 +1063,12 @@ export function useReferenceTarget(
       picture: named === undefined ? undefined : picturePath(named, artifact),
     };
   }
+  // An issue the page holds the title of reads as that title until its summary answers, so the
+  // reference is drawn as its summary will draw it from the first drawing (`HeldIssueTitles`).
+  if (route?.kind === "issue" && issue === undefined && shown.title === undefined) {
+    const held = heldTitles?.get(route.key);
+    if (held !== undefined) shown = { ...shown, title: held };
+  }
   // Only a session can exist with no title of its own: every other target's title says it does.
   return {
     ...shown,
@@ -1081,6 +1092,11 @@ export interface ReferenceLabel {
   readonly deleted: boolean;
 }
 
+/** The agent text a reference's words name an agent by: the owner's where one stands above, on
+ *  the new issue page's views (`owner-agent-text.ts`), else the reader's own read, as everywhere
+ *  else. */
+const useLabelAgentText = () => useOwnerAgentText(useAgentText);
+
 /**
  * The one rule for a reference link's words, which every link to a `dispatch://` reference reads
  * its text through (`RefLink`, the document editor's titles, the Plan tab's pointers), so a link
@@ -1101,6 +1117,9 @@ export function useReferenceLabel(
   route: DispatchReferenceRoute | undefined,
   target: Pick<ReferenceTarget, "deleted" | "edited" | "title">
 ): ReferenceLabel {
+  // The agent text of the owner above, where one stands (`useLabelAgentText`), read under the name
+  // the line below calls.
+  const useAgentText = useLabelAgentText;
   const agentText = useAgentText();
   const kind = route === undefined ? undefined : referenceTargetKind(route);
   if (target.deleted !== null) {

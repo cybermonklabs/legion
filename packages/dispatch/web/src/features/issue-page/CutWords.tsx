@@ -2,6 +2,7 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 
 import { MoreWords, useClamp } from "./NodeRow";
 import { FOCUSABLE, useOutOfTabOrder } from "./RowText";
+import { tabOrderObserver } from "./tree-tab-order";
 
 /**
  * A node's words as a filter's own body draws them, cut as the rulings cut an agent's words
@@ -101,7 +102,10 @@ function useCutOutOfTabOrder(box: RefObject<HTMLElement | null>, cut: number | u
       }
     };
     sync();
-    const watching = new MutationObserver(sync);
+    // Under a tree, the tree's one observer watches the words (`tree-tab-order.ts`), with the tab
+    // order of the controls in them; words no tree holds keep an observer of their own.
+    const Watching = tabOrderObserver(element);
+    const watching = new Watching(sync);
     watching.observe(element, {
       attributeFilter: ["tabindex"],
       attributes: true,

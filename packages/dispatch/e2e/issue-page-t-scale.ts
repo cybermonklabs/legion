@@ -546,7 +546,7 @@ export async function seedLargestShape(): Promise<LargestShapeSeed> {
   // questions, answered below, 24 are answered and 10 resolved in all.
   const ownAsks = LARGEST_SHAPE.asks - LARGEST_SHAPE.questions;
   const toAnswer = LARGEST_SHAPE.answeredAsks - LARGEST_SHAPE.questions;
-  const asks = await inBursts(counted(ownAsks), async (n) => {
+  const writeAsk = async (n: number) => {
     const asker = ASKERS[n % ASKERS.length] ?? asPlanner;
     const options = n % 2 === 0 ? [{ label: "Yes" }, { label: "No" }] : undefined;
     const ask = await createAsk(
@@ -568,7 +568,8 @@ export async function seedLargestShape(): Promise<LargestShapeSeed> {
       await resolveAsk(ask.id, { kind: "resolved", reason: `${sentence(n + 1)}.` }, asker);
     }
     return ask.id;
-  });
+  };
+  const asks = [await writeAsk(1), ...(await inBursts(counted(ownAsks).slice(1), writeAsk))];
 
   // The posts with their replies, and a message after every sixth post.
   const replies: string[] = [];

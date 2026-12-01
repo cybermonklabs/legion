@@ -428,6 +428,27 @@ export function loadedEngine(): MarkdownEngine | undefined {
   return readyEngine;
 }
 
+/** Whether the page has stopped waiting for a load still out (`drawWithoutTheEngine`). */
+let drawsWithoutTheEngine = false;
+
+/**
+ * Treats a load still out as failed for what is drawn from now on, until it lands: each surface
+ * that asks for the engine while it loads draws as it draws where the load failed, in its literal
+ * text, and again with the engine once it lands. The new page's outline calls it where the load
+ * it started has neither answered nor failed a second after its reads placed its rows
+ * (`IssueTree`'s `placed`), so a hung download leaves the reader readable rows, not none.
+ */
+export function drawWithoutTheEngine(): void {
+  drawsWithoutTheEngine = true;
+}
+
+/** Whether the page has stopped waiting for a load still out (`drawWithoutTheEngine`), which a
+ *  component that reads the engine through its load reads as a failed load until it lands
+ *  (`parsed-references.ts`'s `useLoadedEngine`). */
+export function drawsWithoutTheEngineNow(): boolean {
+  return drawsWithoutTheEngine;
+}
+
 /**
  * Hands `use` the shared engine: in this task where a load has already resolved, and once the
  * schema and Proof's headless chunk arrive otherwise. `undefined` where neither could load,
@@ -440,6 +461,9 @@ function withEngine(use: (engine: MarkdownEngine | undefined) => void): () => vo
     return () => undefined;
   }
   let cancelled = false;
+  // Where the page has stopped waiting for the load (`drawWithoutTheEngine`), `use` draws without
+  // the engine now, as where the load failed, and again with it below once it lands.
+  if (drawsWithoutTheEngine) use(undefined);
   void (async () => {
     let engine: MarkdownEngine | undefined;
     try {
@@ -1027,6 +1051,20 @@ export function useMarkdownHeadline(
     );
   }, [firstLine, markdown, max, naming, tree]);
   return headline;
+}
+
+/** The headline `useMarkdownHeadline` lands for `tree` in its layout effect, read now: undefined
+ *  while the engine loads, and for a tree the schema refuses. It is for a line that must hold its
+ *  place in the commit that first draws it, before a layout effect of that commit reads its box
+ *  (`plain-text.tsx`'s `usePlainHeadline` under `headline-now.tsx`'s `HeadlineNow`). */
+export function headlineNow(
+  tree: DisplayTree,
+  max: number,
+  naming: ReferenceNaming,
+  firstLine = false
+): MarkdownHeadline | undefined {
+  const document = readyEngine?.draw(tree);
+  return document === undefined ? undefined : headlineOf(document, max, naming, firstLine);
 }
 
 /** Whether two lists of references are the same, in the same order. */

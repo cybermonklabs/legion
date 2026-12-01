@@ -2040,18 +2040,25 @@ test("the labels' count names every label the line leaves out, at every width of
   });
 });
 
-// The labels are read in script, and the typeface (`font-display: swap`, `web/src/styles.css`)
-// can arrive after that reading and draw the chips wider while the labels' box keeps its width,
-// which the box's resize observer never sees: a chip then wraps onto the line the box clips away,
-// and the count, which is a count of the rest, does not name it. At this seed the swap widens the
-// line's other items as well - on a 1440 px line the status, the approval control and the labels'
-// count each by 5 to 7 px - so the box narrows, and that resize alone has the labels read again.
-// The row therefore holds the box at one width across the swap, as a line whose other items keep
-// their whole-pixel widths holds it, so the chips are all the swap changes; and that width is the
-// one the chips drawn in the fallback fill, so a chip any wider no longer fits.
-// SLOW(>=2s): 3,146 ms (one worker, Job e2e-rows-rdf2g at 43949bc0): a second context signed in
-// whose requests for the typeface's file a route holds, a load in each context, the font set
-// polled until the face waits and again until it loads, and the labels read after each.
+// The labels are read in script, and the typeface can lay the chips out wider after that reading
+// while the labels' box keeps its width, which the box's resize observer never sees: a chip then
+// wraps onto the line the box clips away, and the count, which is a count of the rest, does not
+// name it, unless the line is read again on `loadingdone`. `web/src/styles.css` declares the face
+// `font-display: optional`, which applies no file that lands after the first text; a file that
+// lands within the face's short block period still lands after a first layout in the fallback's
+// metrics. The row's own route serves the face as `swap`, which lays out that late layout at the
+// moment the row lets the file go. At this seed the swap widens the line's other items as well -
+// on a 1440 px line the status, the approval control and the labels' count each by 5 to 7 px - so
+// the box narrows, and that resize alone has the labels read again. The row therefore holds the
+// box at one width across the swap, as a line whose other items keep their whole-pixel widths
+// holds it, so the chips are all the swap changes; and that width is the one the chips drawn in
+// the fallback fill, so a chip any wider no longer fits. The face as shipped, its file let go
+// after the line is drawn in the fallback and the box held the same way, changes nothing drawn:
+// the chips and the count stay the fallback's.
+// SLOW(>=2s): three contexts signed in, the second with the face served as `swap` and the third
+// with it as shipped, each with its requests for the typeface's file held by a route; a load in
+// each context, the font set polled until the face waits and again until it loads, and the labels
+// read after each.
 test("the labels' count names every label the line does not draw whole after the typeface loads", async ({
   browser,
 }) => {
@@ -2072,6 +2079,24 @@ test("the labels' count names every label the line does not draw whole after the
         await file.promise;
         await route.fallback();
       });
+      // The face served as `swap`. The build names the page's one stylesheet `index-<hash>.css`
+      // under `/assets/`, and its minifier writes the family unquoted, so the face is found by
+      // its family's name inside its own `@font-face` rule.
+      let swapped = 0;
+      await held.route("**/assets/index-*.css", async (route) => {
+        const sheet = await (await route.fetch()).text();
+        await route.fulfill({
+          body: sheet.replace(/@font-face\s*\{[^}]*\}/g, (face) =>
+            face.includes(TYPEFACE)
+              ? face.replace(/font-display\s*:\s*\w+/, () => {
+                  swapped += 1;
+                  return "font-display:swap";
+                })
+              : face
+          ),
+          contentType: "text/css",
+        });
+      });
       const swapping = await held.newPage();
       await swapping.setViewportSize(DESKTOP);
       await gotoIssue(swapping, `/issues/${seeded.key}`);
@@ -2082,6 +2107,7 @@ test("the labels' count names every label the line does not draw whole after the
           message: `the ${TYPEFACE} face is not waiting for its file`,
         })
         .toEqual(["loading"]);
+      expect(swapped, `the route served no ${TYPEFACE} face as swap`).toBeGreaterThan(0);
 
       // In the fallback, the box held at the width its chips fill, and the line read again there.
       await holdLabelsAtTheirChips(swapping);
@@ -2116,6 +2142,47 @@ test("the labels' count names every label the line does not draw whole after the
       ).toBeGreaterThan(inTheFallback.left);
     } finally {
       await held.close();
+    }
+
+    // The face as shipped: a third context's stylesheet served as it declares itself, with the
+    // file held until the line is drawn in the fallback and let go after.
+    const shipped = await asUser(browser, "alice");
+    try {
+      await withIssuePage(shipped, "alice");
+      const file = Promise.withResolvers<void>();
+      await shipped.route(address, async (route) => {
+        await file.promise;
+        await route.fallback();
+      });
+      const keeping = await shipped.newPage();
+      await keeping.setViewportSize(DESKTOP);
+      await gotoIssue(keeping, `/issues/${seeded.key}`);
+      await expectHeaderDrawn(keeping);
+      await expect(labelsLeft(keeping)).toBeVisible();
+      await expect
+        .poll(() => typefaceStatuses(keeping), {
+          message: `the ${TYPEFACE} face is not waiting for its file`,
+        })
+        .toEqual(["loading"]);
+      await holdLabelsAtTheirChips(keeping);
+      await framesDrawn(keeping, 4);
+      const inTheFallback = await labelsAgainstTheCount(keeping);
+
+      file.resolve();
+      await expect
+        .poll(() => typefaceStatuses(keeping), {
+          message: `the ${TYPEFACE} file was not taken once it was let go`,
+        })
+        .toEqual(["loaded"]);
+      // `ready` settles once `loadingdone` has fired, on which the line is read again.
+      await keeping.evaluate(() => document.fonts.ready.then(() => undefined));
+      await framesDrawn(keeping, 4);
+      expect(
+        await labelsAgainstTheCount(keeping),
+        `the ${TYPEFACE} file let go after the fallback was drawn changed the chips or the count: ${inTheFallback.whole} labels were drawn whole and the count named ${inTheFallback.left} in the fallback`
+      ).toEqual(inTheFallback);
+    } finally {
+      await shipped.close();
     }
   });
 });

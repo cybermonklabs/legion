@@ -1,25 +1,22 @@
 import { type QueryObserverResult, useQueries, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 
 import {
   issueAskThreadsQuery,
   issueCoverageQuery,
   issueResultsQuery,
   TREE_FILTERS,
+  whoAmIQuery,
 } from "../../api/queries";
 import type { IssueAskThreadRow, IssueDetails, MessageRead } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import type { PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import type { TreeNode } from "./issue-tree";
+import { useOwnedIssueTree } from "./issue-tree-owner";
 import { type Preset, STATE_LINES } from "./page-words";
 import { useTreeRead, viewQuery } from "./tree-read/tree-read";
-import {
-  type IssueTreeView,
-  issueMessagesQuery,
-  type NamesFailure,
-  useIssueTree,
-} from "./useIssueTree";
+import { type IssueTreeView, issueMessagesQuery, type NamesFailure } from "./useIssueTree";
 
 /** One line the outline draws over the tree (`FailedReadLine`), with a Retry. A read the rows
  *  come from has one while it stands failed (`standsFailed`), and its Retry asks that read alone
@@ -72,7 +69,7 @@ export interface OutlineReads {
    *  answered holds no place again while it runs again (a Retry, an event's refresh): its row
    *  draws no counts until a read of it answers. */
   readonly coverageOut: boolean;
-  /** The tree the Decisions view draws, before the names (`IssueTreeView.decisionsRoot`), which
+  /** The tree the Decisions view draws (`IssueTreeView.decisionsRoot`), which
    *  the view row's Decisions control counts, so its count is that view's list on every route. */
   readonly decisionsRoot: TreeNode;
   /** The line of each read the tree's rows come from that stands failed (`standsFailed`), and
@@ -81,6 +78,18 @@ export interface OutlineReads {
    *  them last (`useIssueTree`). A tree read refused before it first answered draws a line of
    *  its own (`tree-read/view-read.tsx`'s `TreeReadFailed`). Empty while no line stands. */
   readonly failed: readonly FailedRead[];
+  /** The first screen's prefix of the outline's tree while the rest of it is still being built
+   *  (`IssueTreeView.firstScreen`, `outline-first-screen.ts`), which the outline's body draws
+   *  while the tree is pending (`slots/body.tsx`); every other reader reads `root`. */
+  readonly firstScreen?: TreeNode;
+  /** Whether the page's first focus can land on the first screen's prefix (`firstScreen`, which
+   *  `IssueTree`'s `firstScreenSettled` reads while the rows are that prefix): its rows placed
+   *  (`placesSettled`), the decisions, the asks and the messages holding their answers, and no read
+   *  beside the tree read standing failed, since the focus then opens on a failed line's Retry,
+   *  which the whole tree's commit draws. The coverage and the results are not waited on: they
+   *  only fill places the rows hold for them from their first drawing, so neither moves the row
+   *  the focus lands on, nor says which row that is. */
+  readonly firstScreenSettled: boolean;
   /** The names' line alone while it stands (`IssueTreeView.namesFailure`), the last of `failed`:
    *  one line in the outline's words with its Retry, which a view the stage draws in the
    *  outline's place draws over its own lines, and the one empty list (`NO_FAILED_READS`) while
@@ -90,6 +99,24 @@ export interface OutlineReads {
    *  line that nothing holds a words filter's words waits on (`slots/body.tsx`), as it waits on
    *  the reads the tree is built from (`readsHeld`). */
   readonly namesHeld: boolean;
+  /** The opening filter's answer still needs to be built before the filter can draw. */
+  readonly openingViewPending: boolean;
+  /** Whether every read that can place a row of the tree, or say which row the page's first
+   *  focus goes to, has answered, with its data or with its failure: the tree read
+   *  (`TreeRead.pending`), which answers the comments too, the decisions and the asks, each of
+   *  which can draw a node or move one - a decision no node holds, an ask's answer, a Change under
+   *  its decision - and the reader's login, which says which open question waits on the reader
+   *  (`IssueTreeReads.viewer`) and so where the page opens. The outline first draws its rows once
+   *  it holds (`slots/body.tsx`), so that first drawing holds every row where it stays. The other
+   *  three of the five only mark rows those reads placed, so the rows do not wait on them: the
+   *  coverage a statement's counts, in a place the row holds for them from its first drawing
+   *  (`coverageOut`); the results a check's state, which a check of the Verification document
+   *  draws as `no-result` until they answer; and the messages what an author did to a message,
+   *  since the tree read answers every message as a node (`useIssueTree`). A failed read
+   *  answers too, where `readsHeld` would wait for ever. It holds for a first screen's prefix
+   *  (`firstScreen`) while the rest of the tree is still built: the prefix is built from the same
+   *  reads, and its rows stand where the whole tree's first rows stand. */
+  readonly placesSettled: boolean;
   /** What the page publishes of its batched names read (`IssueTreeView.published`), which the
    *  outline hands its rows in the render that draws them (`IssueTree`'s `published`). */
   readonly published: PublishedReferences;
@@ -108,7 +135,8 @@ export interface OutlineReads {
   readonly readsHeld: boolean;
   /** Whether every read the tree's rows come from has answered, with its data or with its
    *  failure: the five reads here and the tree read (`TreeRead.pending`). It is what the page's
-   *  first focus waits on, since until then a read still out can draw rows above the row it would
+   *  first focus waits on where no first screen's prefix stands (`IssueTree`'s
+   *  `firstScreenSettled`), since until then a read still out can draw rows above the row it would
    *  land on, and a failed read answers too, where `readsHeld` would wait for ever. */
   readonly readsSettled: boolean;
   /** The lines a view tells the stage by (`slots/refused-reads.ts`'s `useTellsAddressDrawn`), by
@@ -117,8 +145,18 @@ export interface OutlineReads {
    *  tells its blocks' line by (`blocksKey`). The outline draws that line itself
    *  (`TreeReadFailed`) and never among `failed`, so it is here alone. */
   readonly refused: readonly RefusedLine[];
-  /** The whole tree (`useIssueTree`). */
+  /** The whole tree (`useIssueTree`); the Decisions view's (`decisionsRoot`) where the caller
+   *  draws that one (`draftsUnreadDecisions`). */
   readonly root: TreeNode;
+  /** Whether the outline read holds its answer and the tree is built from it
+   *  (`IssueTreeView.blocksHeld`): false before its first answer, and while a read nothing has
+   *  sent yet stays unsent (Conversation's on Spec until a reader sends it). */
+  readonly treeHeld: boolean;
+  /** The outline is still being read or built. Its current root cannot yet decide absence. */
+  readonly treePending: boolean;
+  /** Whether this reader is a standalone slot that builds its tree in the commit that receives a
+   *  read (`IssueTreeView.warm`). */
+  readonly warm: boolean;
 }
 
 /** A line as a view tells the stage by it (`OutlineReads.refused`): its key, and whether rows come
@@ -264,24 +302,29 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
  * read again, and no other read, and the line is busy while it runs (`retrying`). Whether the
  * names are held is the tree's own answer
  * (`IssueTreeView.namesHeld`). The conversation's reads are kept too, which tell a turn the
- * outline leaves out (`useAddressFallback`). `draftsUnreadDecisions` is `useIssueTree`'s: the
- * Decisions view's tree drafts each decision on a page not read yet at once.
+ * outline leaves out (`useAddressFallback`). `draftsUnreadDecisions` hands `root` as the
+ * Decisions view's tree, which drafts each decision on a page not read yet at once.
  */
 export function useOutlineReads(issue: IssueDetails, draftsUnreadDecisions = false): OutlineReads {
-  // The tree read's `pending` and `failed` are `useIssueTree`'s, under its key, so they cost no
+  // The tree is the page's one, its owner's where one stands above (`useOwnedIssueTree`). The
+  // tree read's `pending` and `failed` are `useIssueTree`'s, under its key, so they cost no
   // request of their own: until it settles a node still out can draw rows above the row the page
   // would land on.
   const {
     blocksHeld,
     blocksOf,
+    building,
     decisionsRoot,
     failed: treeFailed,
+    firstScreen,
     namesFailure,
     namesHeld,
+    openingViewPending,
     pending,
     published,
     root,
-  } = useIssueTree(issue, draftsUnreadDecisions);
+    warm,
+  } = useOwnedIssueTree(issue);
   const key = issue.key;
   const beside = besideReads(key);
   const own = useQueries({
@@ -290,17 +333,24 @@ export function useOutlineReads(issue: IssueDetails, draftsUnreadDecisions = fal
     ): {
       coverageOut: boolean;
       failed: readonly FailedRead[];
+      opens: boolean;
+      placed: boolean;
       reads: OutlineReads["reads"];
       settled: boolean;
     } => {
-      const [coverage, , , asks, messages] = answers;
+      const [coverage, decisions, , asks, messages] = answers;
+      const lines = failedLines(answers, (index) => ({
+        bringsQuestions: beside[index].bringsQuestions,
+        key: beside[index].line,
+        message: beside[index].message,
+      }));
       return {
         coverageOut: coverage.isPending && coverage.errorUpdateCount === 0,
-        failed: failedLines(answers, (index) => ({
-          bringsQuestions: beside[index].bringsQuestions,
-          key: beside[index].line,
-          message: beside[index].message,
-        })),
+        failed: lines,
+        opens:
+          lines.length === 0 &&
+          [decisions, asks, messages].every((answer) => answer.data !== undefined),
+        placed: [decisions, asks].every((answer) => !answer.isPending),
         reads: {
           asks: asks.data,
           held: answers.every((answer) => answer.data !== undefined),
@@ -311,10 +361,18 @@ export function useOutlineReads(issue: IssueDetails, draftsUnreadDecisions = fal
     },
     queries: queriesOf(beside),
   });
+  // The reader's login, under the key and with the freshness the tree reads it by
+  // (`useIssueTree`), so it costs no request of its own: it says which open question waits on the
+  // reader, so the first drawing of the rows waits on it (`placesSettled`).
+  const viewerOut = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).isPending;
   const names = useNamesLine(namesFailure);
+  // Keep a failed line or empty coverage slot until the model built from its answer draws.
+  const rowReads = useRef(own);
+  if (!building) rowReads.current = own;
+  const rowFailures = rowReads.current.failed;
   const failed = useMemo(
-    () => (own.failed.length + names.length === 0 ? NO_FAILED_READS : [...own.failed, ...names]),
-    [names, own.failed]
+    () => (rowFailures.length + names.length === 0 ? NO_FAILED_READS : [...rowFailures, ...names]),
+    [names, rowFailures]
   );
   // The tree read's line while the read stands refused, which `TreeReadFailed` draws over the
   // outline: rows come from it (`OutlineReads.refused`).
@@ -323,19 +381,27 @@ export function useOutlineReads(issue: IssueDetails, draftsUnreadDecisions = fal
       treeFailed ? [...failed, { key: TREE_READ_LINE, placesRows: true }] : failed,
     [failed, treeFailed]
   );
+  const placesSettled = own.placed && (!pending || firstScreen !== undefined) && !viewerOut;
   return {
     blocksOf,
-    coverageOut: own.coverageOut,
+    coverageOut: rowReads.current.coverageOut,
     decisionsRoot,
     failed,
+    ...(firstScreen === undefined ? {} : { firstScreen }),
+    firstScreenSettled: own.opens && placesSettled,
     names,
     namesHeld,
+    openingViewPending,
+    placesSettled,
     published,
     reads: own.reads,
-    readsHeld: own.reads.held && blocksHeld,
-    readsSettled: own.settled && !pending,
+    readsHeld: own.reads.held && blocksHeld && !openingViewPending,
+    readsSettled: own.settled && !pending && !openingViewPending,
     refused,
-    root,
+    root: draftsUnreadDecisions ? decisionsRoot : root,
+    treeHeld: blocksHeld,
+    treePending: pending,
+    warm,
   };
 }
 

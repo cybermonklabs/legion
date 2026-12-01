@@ -14,24 +14,31 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { isViewer } from "../refs/actor";
+import { drawWithoutTheEngine, loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { focusOnDocument } from "../shell/roving";
 import { ChangeDraftsProvider } from "./DecisionActions";
-import { EditedRowContext } from "./edited-row";
+import type { RowSlices } from "./drawn-in-slices";
+import { EditAtPressContext, EditedRowContext } from "./edited-row";
 import { type FocusedNode, useSetFocusedNode } from "./focused-node";
+import { useFoldHeightHold } from "./fold-height-hold";
 import { createHeld, type Held } from "./held-value";
 import { bringOnScreen, FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import type { CaretAt } from "./node-caret";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { threadMarksOf, waitingQuestionOf } from "./outline-derived";
 import { type FailedRead, NO_FAILED_READS } from "./outline-reads";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
-import { type ThreadMark, threadMarks } from "./outline-thread-read";
+import type { ThreadMark } from "./outline-thread-read";
 import { conversationItem, useOutlineWriter } from "./outline-writer";
+import { pageRequestedEngine } from "./page-engine-load";
+import { abortOnForeignScroll, notePageScroll, scrollPageBy } from "./page-scroll";
 import { authorText, KEY_REPORTS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
@@ -52,7 +59,7 @@ import {
   withUnfolded,
   zoomBreadcrumb,
 } from "./tree-fold";
-import { decisionBehind, nextQuestion, nodesInOrder, rowKeyOf } from "./tree-keys";
+import { decisionBehind, nextQuestion, rowKeyOf } from "./tree-keys";
 import type { NextTreePage, OlderComments } from "./tree-read/tree-read";
 import { abortOnReaderAct, type EditedRow, type OnEditing, useNodeEditing } from "./useNodeEditing";
 import { moveToRow, type TreeSearch, useTreeKeymap } from "./useTreeKeymap";
@@ -113,13 +120,15 @@ export function IssueTree({
   coverageOut = false,
   emptyLine,
   failedReads = NO_FAILED_READS,
+  firstScreenSettled = false,
   focusReveal,
   holdsEscape,
   isClosed,
   landingReport,
-  more,
+  more: givenMore,
   older,
   onEditing,
+  placesSettled = true,
   published,
   readsHeld = true,
   readsSettled = true,
@@ -127,6 +136,7 @@ export function IssueTree({
   reveal,
   root,
   rootRow,
+  rowsToCome = false,
   zoomAt,
 }: {
   /** The reader's acts since they followed the address (`addressKey`): a controller the page
@@ -163,6 +173,15 @@ export function IssueTree({
    *  page opens on a line's Retry: the asks' line's where it is one of them (`bringsQuestions`),
    *  else the first such line's. None unless the page gives them. */
   failedReads?: readonly FailedRead[];
+  /** Whether the reads that place a row of the first screen's prefix, or say which row the focus
+   *  goes to, hold their answers (`OutlineReads.firstScreenSettled`, `slots/body.tsx`), which the
+   *  page's first focus reads in place of `readsSettled` while the rows are that prefix
+   *  (`rowsToCome`): the prefix is the whole tree's first rows, and holds the question that waits
+   *  on the reader where one does, so the focus lands on its row in the frame of the commit that
+   *  draws the first screen, and a key the reader presses after it moves it once. While a read
+   *  stands failed the opening waits for the whole tree, whose commit draws that read's line
+   *  (`failedReads`). Unsettled unless the page says otherwise. */
+  firstScreenSettled?: boolean;
   /** Whether the tree puts the focus on the node the address names, which the outline always
    *  does (`slots/body.tsx`). */
   focusReveal: boolean;
@@ -190,6 +209,16 @@ export function IssueTree({
    *  editor rather than leaving the row with nothing to put a caret in, and hands that editor to
    *  the row; `undefined` whenever the reader is editing nothing. */
   onEditing: OnEditing;
+  /** Whether every read that can place a row of the tree, or say which row the page's first
+   *  focus goes to, has answered, with its data or its failure (`outline-reads.ts`'s
+   *  `placesSettled`): until it first does, and the Markdown engine's load the page started has
+   *  answered or failed (`useEngineSettled`), the tree draws no row, nor the controls above its
+   *  first row and after its last that read more of the outline read (R15), so its first drawing
+   *  holds every row where the reads place it, with its words and its held chips' names, and no
+   *  row is pushed down by one a later read draws above it, nor grows as its words land. From
+   *  then on the rows are drawn whatever it says. The failed reads' lines are drawn meanwhile:
+   *  each stands over the tree, above its first row. Settled unless the page says otherwise. */
+  placesSettled?: boolean;
   /** What the page publishes of its one batched read (`useIssueTree.ts`'s `published`), which
    *  the tree hands every row and crumb it draws in the render that draws it
    *  (`PublishedReferenceNames`): a reference the page is asking for waits on the page's answer
@@ -224,11 +253,21 @@ export function IssueTree({
    *  page draws no row and no line of - an id it dropped, or a message Conversation draws no row
    *  of - where the page opens with the focus on no row (`slots/body.tsx`, decision 553 (1)). */
   rootRow: boolean;
+  /** Whether the rows are the first screen's prefix of the tree, the rest of it still to come
+   *  (`slots/body.tsx`, `outline-first-screen.ts`): a key that moves past the last of them - `j`
+   *  or Down on it, End, `q` or `w` with nothing ahead in them - waits for the whole tree's commit,
+   *  and moves then, as a key waits for the rows drawn in slices (`RowSlices.whenDrawnUpTo`); and
+   *  the control after the last row, which reads the read's next page, waits for that commit
+   *  too, since the last row is not the tree's. None unless the page says so. */
+  rowsToCome?: boolean;
   /** The node an address roots the tree at, as a zoom the reader made, by its id: Graph's
    *  address `/graph/<node id>` (R10). The tree is zoomed to it as it is drawn and as the address
    *  names another; the reader's zooms after that are theirs. Absent on every other address. */
   zoomAt?: string;
 }): ReactNode {
+  // The read's next page is read after the tree's last row, which a first screen's prefix does
+  // not hold (`rowsToCome`).
+  const more = rowsToCome ? undefined : givenMore;
   // What the reader folded, and the pages of children they drew, each by the row's place
   // (`tree-fold.ts`).
   const [opened, setOpened] = useState<OpenedBranches>(NOTHING_OPENED);
@@ -270,12 +309,19 @@ export function IssueTree({
   // it, so the reader reads it where they are, and the next key, move or leaving the tree lets
   // it go. `row` is undefined where the key was pressed with no row focused.
   const [report, setReport] = useState<{ readonly line: string; readonly row?: string }>();
+  // The report as this render holds it, for a read that drops its row (below).
+  const reportNow = useRef(report);
+  reportNow.current = report;
   const setFocusedNode = useSetFocusedNode();
   const writer = useOutlineWriter();
   const takeRequest = useTakeOutlineRequest();
   // The reader, whose own new words a write from the line takes them to.
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const body = useRef<HTMLDivElement | null>(null);
+  // The outline, rows and all, which a fold made while rows below are still to come holds as tall
+  // as it stood (`fold-height-hold.ts`).
+  const outlineBox = useRef<HTMLDivElement | null>(null);
+  const holdHeight = useFoldHeightHold(outlineBox, body);
   const crumbLine = useRef<HTMLParagraphElement | null>(null);
   // The failed reads' lines over the tree, and the one whose Retry the page opens on where no
   // question that waits on the reader is drawn (`opening`): the asks', which bring the questions
@@ -308,7 +354,10 @@ export function IssueTree({
     releaseFocus: () => {},
     stopEditing: () => {},
   });
-  const edit = useCallback((row: string, node: TreeNode) => edits.current.edit(row, node), []);
+  const edit = useCallback(
+    (row: string, node: TreeNode, at?: CaretAt) => edits.current.edit(row, node, at),
+    []
+  );
   const stopEditing = useCallback(() => edits.current.stopEditing(), []);
 
   const target = reveal?.at(-1);
@@ -383,7 +432,23 @@ export function IssueTree({
   // parent's page where it stands there (R15).
   const rootedAbove = rootedPath.slice(0, -1).map((one) => one.id);
   const named = [target?.id, wanted].filter((id): id is string => id !== undefined);
-  const drawn = treeRows(rooted, shown, rootedAbove, named, stop === undefined ? [] : [stop]);
+  // Until every read that can place a row has answered (`placesSettled`) the tree draws none, and
+  // walks none: a row drawn before then would be pushed down by the rows a later read draws
+  // above it. Nor does it until the Markdown engine's load the page started has answered or
+  // failed (`useEngineSettled`): a row drawn before the engine has loaded draws neither its words
+  // nor its held chips' names, which land after a painted frame and move the row. Once it has
+  // loaded, the commit that draws a row draws both; where its load failed, or still hangs a
+  // second after the reads answered, the rows are drawn then, each in its literal text (`RowText`,
+  // `markdown-engine.ts`). Once drawn the rows stay drawn, whatever it says after: a read that
+  // holds no answer is pending again while it runs again - a failed read's Retry, an event's
+  // refresh of it - and taking the rows away meanwhile would move every one of them.
+  const engineSettled = useEngineSettled(placesSettled);
+  const settled = placesSettled && engineSettled;
+  const [placed, setPlaced] = useState(settled);
+  if (settled && !placed) setPlaced(true);
+  const drawn = placed
+    ? treeRows(rooted, shown, rootedAbove, named, stop === undefined ? [] : [stop])
+    : NO_DRAWN_ROWS;
   // The issue is no row: the header is the issue, so the nodes under it are the tree's top
   // level, with no filter on as under one. A zoom into a node keeps that node's own row, which
   // is the node the reader reads from there.
@@ -392,14 +457,30 @@ export function IssueTree({
     head?.kind === "node" && head.node.id === root.id
       ? drawn.slice(1).map((row) => ({ ...row, level: row.level - 1 }))
       : drawn;
+  // The rows are drawn a screen around the anchor first, and the others in slices after it
+  // (`TreeRows.tsx`, `drawn-in-slices.ts`). The anchor is the node the address names, else the
+  // open question the page opens on, by the opening's own rule (below), else none: the first
+  // row. A key asks the rows of `slices` before it moves the focus to a row not drawn yet, and a
+  // render names the rows it is taking the reader to (`needed`, below).
+  const slices = useRef<RowSlices | null>(null);
+  const opensOnQuestion =
+    rootRow && target === undefined && branchAtMount.current === undefined && zoomAt === undefined;
+  // The question is worked out once for each tree (`waitingQuestionOf`): the whole tree's in the
+  // last slice of its first screen's build, before its publication draws it.
+  const waitingId = useMemo(
+    () => (opensOnQuestion ? waitingQuestionOf(root) : undefined),
+    [opensOnQuestion, root]
+  );
+  const anchor = keyOfNodeRow(rows, target?.id ?? waitingId);
   const breadcrumb: readonly TreeNode[] = zoom === undefined ? [] : zoomBreadcrumb(root, zoom);
   // Where each thread of the issue is marked read in the reader's Inbox: its newest write's row,
   // each mark the one made before for that row where it marks the same write, so a read that
-  // builds the tree again hands a row the mark it held.
+  // builds the tree again hands a row the mark it held. The marks are worked out once for each
+  // tree (`threadMarksOf`), as the waiting question is.
   const heldMarks = useRef<ReadonlyMap<string, ThreadMark>>(NO_MARKS);
   const threads = useMemo(() => {
     const marks = new Map<string, ThreadMark>();
-    for (const [node, mark] of threadMarks(root)) {
+    for (const [node, mark] of threadMarksOf(root)) {
       const held = heldMarks.current.get(node);
       marks.set(node, held !== undefined && replaceEqualDeep(held, mark) === held ? held : mark);
     }
@@ -478,19 +559,25 @@ export function IssueTree({
   // What the twisty, the arrow keys and `o` do to one row, by its key: the reader's fold, which
   // lasts for the load and leaves every other row of the node as it was (`tree-fold.ts`'s
   // `withFold`).
-  const unfold = useCallback((row: string, open: boolean) => {
-    setOpened((held) => withFold(held, row, open));
-    // A fold of a row the address's path holds open lets that row, and the path below it, go of
-    // the hold for this following, so the fold is drawn.
-    const { landing, places } = pathHold.current;
-    const at = open ? -1 : places.indexOf(row);
-    if (at !== -1) {
-      setReleased((held) => ({
-        landing,
-        places: new Set([...(held.landing === landing ? held.places : []), ...places.slice(at)]),
-      }));
-    }
-  }, []);
+  const unfold = useCallback(
+    (row: string, open: boolean) => {
+      // Before the fold's commit: while rows below are still to come, the outline keeps its
+      // height through the fold, so the window is not pulled up and the next slice moves nothing.
+      if (!open) holdHeight();
+      setOpened((held) => withFold(held, row, open));
+      // A fold of a row the address's path holds open lets that row, and the path below it, go
+      // of the hold for this following, so the fold is drawn.
+      const { landing, places } = pathHold.current;
+      const at = open ? -1 : places.indexOf(row);
+      if (at !== -1) {
+        setReleased((held) => ({
+          landing,
+          places: new Set([...(held.landing === landing ? held.places : []), ...places.slice(at)]),
+        }));
+      }
+    },
+    [holdHeight]
+  );
   // What every row calls as the focus comes into it, and as its fold control is pressed, each
   // with the row's key: one function of each for every row, so a render of the tree hands no
   // row a new one (`NodeRow`'s `memo`).
@@ -650,8 +737,9 @@ export function IssueTree({
   // on the first row it drew (`drawnFrom`). A page of children names that row at once. A read
   // claims the focus for the first row of the page it reads, and for no other row: while it is
   // out no row is the page's, and once it answers the ids of the nodes it merged, the first row
-  // drawn of one of them takes the focus, until the reader's next act (`olderActs`).
-  const olderAbove = older?.remain === true && zoomRoot === undefined ? older : undefined;
+  // drawn of one of them takes the focus, until the reader's next act (`olderActs`). Neither the
+  // control above the first row nor the one after the last is drawn before the rows are (`placed`).
+  const olderAbove = older?.remain === true && zoomRoot === undefined && placed ? older : undefined;
   const [drawnFrom, setDrawnFrom] = useState<
     { readonly key: string } | { readonly page: ReadonlySet<string> | undefined }
   >();
@@ -767,10 +855,14 @@ export function IssueTree({
   useTreeKeymap({
     container: body,
     cycleLabel: "Unfold every row you folded",
+    // A row the rows are still to draw is drawn, with every row between the anchor and it, before
+    // a key moves the focus there (`TreeRows.tsx`).
+    drawUpTo: (row) => slices.current?.drawUpTo(rowKeyOf(row)),
     get editing() {
       return edited.get() !== undefined;
     },
     holdsEscape,
+    isDrawn: (row) => slices.current?.isDrawn(rowKeyOf(row)) ?? true,
     onCycle: unfoldAll,
     onEdit: edit,
     onEditEnd: stopEditing,
@@ -785,6 +877,7 @@ export function IssueTree({
     readsHeld,
     rows,
     root,
+    rowsToCome,
     writer,
     // The node the rows are drawn from, not the zoom asked for (undefined for the issue where the
     // whole tree is drawn): a filter that leaves the zoomed node out, or a read that drops it,
@@ -805,32 +898,37 @@ export function IssueTree({
         ? undefined
         : rowKeyOf(first);
 
-  // An address that names a node puts the focus on it, in the frame after the commit that draws
-  // its row (`landOnRow`). The row is not on the page until the read that holds it has answered,
-  // and the document the preset draws beside the tree mounts later still and can leave the focus
-  // nowhere as it does, so this looks again on every tree the page draws and takes the focus
-  // back whenever nothing holds it (`focusIsLoose`: the page itself, or the element the app
-  // focuses at a page change, which holds the tree), until the reader's first act since they
-  // followed the address (`addressActs`; `READER_ACTS`, which end `acts`). A reader who acted
-  // before the row drew - the reads still out, a press on another control, a key, a turn of the
-  // wheel - keeps the focus where they put it and the page where they had it: the landing does
-  // nothing to the page - no focus, no scroll, no row's hold ended, no report - and the row is
-  // drawn where it stands, the branches the address opens opened. Watched only from the row's
-  // drawing, a row that drew late took the focus from the control they had moved to; brought on
-  // screen alone, it took the page away from the place they had scrolled to or the row they had
-  // moved to, and ended that row's hold. Whatever else holds the focus keeps it, and from the
-  // reader's first act the focus is theirs wherever they put it, nowhere included - a second
-  // Escape, a press on blank space: the effect takes it no more until the address is followed
-  // again (`landingKey`: the following and the node), to this node or another. Keyed on the node
-  // alone, a link to the node the reader had moved away from, followed again, landed nowhere; a
-  // tree drawn again at the same following lands nowhere again. A tree drawn before the landing's
-  // frame comes - a read answering - leaves that landing waiting (`landingAsked`): asked again, it
-  // was put off by a frame at each render. The issue itself is no row: an address lands on it for
-  // a turn of a thread only agents wrote in whose nearest drawn ancestor is the issue
-  // (`slots/body.tsx`), and the row it lands on is then the tree's tab stop, where the tree says
-  // what has no row of its own. What the landing says (`landingReport`) is said at the row once it
-  // holds the focus: the focus moving there lets go of what was said before. The page's own
-  // opening on its first row or its question (below) keeps its own rule.
+  // An address that names a node brings its row on screen in the layout effect of the commit that
+  // draws it, before that commit is painted, and puts the focus on it in the frame after the
+  // commit that has every row up to it drawn (`landOnRow`, `RowSlices.whenDrawnUpTo`): the commit
+  // draws every row between the anchor and it (`needed`), and the rows around it are drawn in
+  // slices after it, those above it among them, which the focus waits for, so a reader who reads
+  // the page from the focus finds every row above it drawn. The row is not on the page until the
+  // read that holds it has answered, and the document the preset draws beside the tree mounts
+  // later still and can leave the focus nowhere as it does, so this looks again on every tree the
+  // page draws and takes the focus back whenever nothing holds it (`focusIsLoose`: the page
+  // itself, or the element the app focuses at a page change, which holds the tree), until the
+  // reader's first act since they followed the address (`addressActs`; `READER_ACTS`, which end
+  // `acts`). A reader who acted before the row drew - the reads still out, a press on another
+  // control, a key, a turn of the wheel - keeps the focus where they put it and the page where
+  // they had it: the landing does nothing to the page - no focus, no scroll, no row's hold ended,
+  // no report - and the row is drawn where it stands, the branches the address opens opened.
+  // Watched only from the row's drawing, a row that drew late took the focus from the control
+  // they had moved to; brought on screen alone, it took the page away from the place they had
+  // scrolled to or the row they had moved to, and ended that row's hold. Whatever else holds the
+  // focus keeps it, and from the reader's first act the focus is theirs wherever they put it,
+  // nowhere included - a second Escape, a press on blank space: the effect takes it no more until
+  // the address is followed again (`landingKey`: the following and the node), to this node or
+  // another. Keyed on the node alone, a link to the node the reader had moved away from, followed
+  // again, landed nowhere; a tree drawn again at the same following lands nowhere again. A tree
+  // drawn before the landing's frame comes, or while it waits for the rows above its row - a read
+  // answering - leaves that landing waiting (`landingAsked`): asked again, it was put off by a
+  // frame at each render. The issue itself is no row: an address lands on it for a turn of a
+  // thread only agents wrote in whose nearest drawn ancestor is the issue (`slots/body.tsx`), and
+  // the row it lands on is then the tree's tab stop, where the tree says what has no row of its
+  // own. What the landing says (`landingReport`) is said at the row once it holds the focus: the
+  // focus moving there lets go of what was said before. The page's own opening on its first row
+  // or its question (below) keeps its own rule.
   const taken = useRef<{ readonly acts: AbortController; readonly key: string } | undefined>(
     undefined
   );
@@ -839,7 +937,7 @@ export function IssueTree({
     { readonly row: HTMLElement; readonly signal: AbortSignal } | undefined
   >(undefined);
   const targetId = target?.id;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
     const loose = focusIsLoose(body.current);
@@ -865,11 +963,17 @@ export function IssueTree({
       }
       taken.current = { acts: abortOnReaderAct(), key: landingKey };
     }
-    // The landing on this row still waits for its frame.
+    // The landing on this row still waits for the rows above it, or for its frame.
     const asked = landingAsked.current;
     if (asked?.row === row && !asked.signal.aborted) return;
     const landed = landingReport === undefined ? undefined : () => reportHere(landingReport);
-    landingAsked.current = { row, signal: landOnRow(row, onScreenHold, landed).signal };
+    const key = row.dataset.rowKey;
+    const rowSlices = slices.current;
+    const drawnUpTo =
+      key === undefined || rowSlices === null
+        ? undefined
+        : (then: () => void) => rowSlices.whenDrawnUpTo(key, then);
+    landingAsked.current = { row, signal: landOnRow(row, onScreenHold, landed, drawnUpTo).signal };
   }, [
     addressActs,
     focusReveal,
@@ -890,8 +994,10 @@ export function IssueTree({
   // before a later read could take the focus and then lose it to the row that read drew above
   // it a second later, with no act of the reader's: a second announcement to a screen reader,
   // and a key pressed in that second acted on the wrong row. So the opening waits until every
-  // read the rows come from has answered (`readsSettled`), and places the focus once: on the
-  // question, or on the first row, which it never moves from after. Each focus waits for the
+  // read the rows come from has answered (`readsSettled`) - while the rows are the first screen's
+  // prefix (`rowsToCome`), until the reads that prefix is built from have (`firstScreenSettled`),
+  // since the rest of the tree comes below it - and places the focus once: on the question, or
+  // on the first row, which it never moves from after. Each focus waits for the
   // frame after its row is drawn for the reason an address's node does (`landOnRow`): given in
   // the commit that draws the row, it laid the whole new page out inside the reader's press.
   // The question is where it stays until the reader acts, waiting on them or answered since, and
@@ -930,6 +1036,21 @@ export function IssueTree({
     });
     return () => settle.abort();
   }, []);
+  // The first drawing of the rows is painted with the question the page opens on in place (R3):
+  // the commit that first draws the rows brings the question's row on screen by the page's one
+  // rule, in its layout effect and before the frame is painted, where nothing else holds the
+  // focus and the opening is not done. That commit draws the question's screen first
+  // (`TreeRows.tsx`), and the rows drawn above it later leave it where it stands
+  // (`drawn-in-slices.ts`). The focus itself comes as the opening gives it (below), once the reads
+  // the rows come from have answered, in the frame after its row is drawn, and moves nothing then.
+  const firstDrawn = useRef(false);
+  useLayoutEffect(() => {
+    if (firstDrawn.current || !placed) return;
+    firstDrawn.current = true;
+    if (waitingId === undefined || opening.current.done || !focusIsLoose(body.current)) return;
+    const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(waitingId));
+    if (row !== null && row !== undefined) bringOnScreen(row);
+  }, [placed, waitingId]);
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;
@@ -937,7 +1058,7 @@ export function IssueTree({
       held.done = true;
       return;
     }
-    if (!readsSettled) return;
+    if (!(rowsToCome ? firstScreenSettled : readsSettled)) return;
     // The question that waits on the reader, which the page opens on wherever the tree holds it,
     // whatever reads failed: the one it opened on, or the first in the outline's order where it
     // has opened on none and has placed no first row. A tree drawn zoomed - again on Focus
@@ -952,7 +1073,7 @@ export function IssueTree({
         id:
           held.question ??
           (branchAtMount.current === undefined && zoomAt === undefined && held.placed === undefined
-            ? nodesInOrder(root).find((node) => node.type === "ask" && node.waiting)?.id
+            ? waitingQuestionOf(root)
             : undefined),
       };
       return waiting.id;
@@ -1081,7 +1202,19 @@ export function IssueTree({
       openingRow.current = undefined;
     });
     held.next = { frame, row };
-  }, [goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo, zoomAt]);
+  }, [
+    firstScreenSettled,
+    goToNode,
+    readsSettled,
+    retryLine,
+    root,
+    rootRow,
+    rows,
+    rowsToCome,
+    targetId,
+    unfoldTo,
+    zoomAt,
+  ]);
 
   // A read can answer without the node whose row holds the focus - a comment deleted - and the
   // row then leaves the tree with the focus, which the browser drops to the page's body: the
@@ -1125,7 +1258,15 @@ export function IssueTree({
         const key = order[Math.min(held.index, order.length - 1)];
         const nearest =
           key === undefined ? null : tree?.querySelector<HTMLElement>(rowSelectorOf(key));
-        if (nearest !== null && nearest !== undefined) moveToRow(nearest);
+        // What was reported at the dropped row is not yet read: the block a row's editor held
+        // removed by another writer (`block-editor.tsx`) takes the row with it as the read
+        // answers, after the row said so. The move here is the page's, not the reader's going on,
+        // so the report goes with the focus to the row that takes it.
+        const carried = reportNow.current?.row === held.key ? reportNow.current.line : undefined;
+        if (nearest !== null && nearest !== undefined && key !== undefined) {
+          moveToRow(nearest);
+          if (carried !== undefined) setReport({ line: carried, row: key });
+        }
       }
     }
     const focusedKey = focusedRowIn(tree)?.dataset.rowKey;
@@ -1203,8 +1344,21 @@ export function IssueTree({
     };
   }, [landing]);
 
+  // The rows the reader is being taken to in this render, each drawn in it with every row between
+  // the anchor and it (`TreeRows.tsx`): the node the address names and the node a key, the
+  // Contents list or a write is taking them to (`named`), and the first row a page of children or
+  // a read they asked for draws, which takes the focus (`drawnFrom`).
+  const needed = [
+    ...named.map((id) => keyOfNodeRow(rows, id)),
+    drawnFrom === undefined
+      ? undefined
+      : "key" in drawnFrom
+        ? drawnFrom.key
+        : firstRowOf(rows, drawnFrom.page),
+  ].filter((key): key is string => key !== undefined);
+
   const outline = (
-    <div className="mb-3 flex min-w-0 flex-col">
+    <div className="mb-3 flex min-w-0 flex-col" ref={outlineBox}>
       {/* Over the tree and never in it: an alert inside the tree would break its structure of
           rows (`FailedReadLine`). */}
       {failedReads.length === 0 ? null : (
@@ -1291,6 +1445,11 @@ export function IssueTree({
         </p>
       )}
       <div
+        // Busy until the reads that place the rows have answered, the Markdown engine has loaded
+        // or failed, and the rows are drawn (`placed`): a press on Conversation or Graph whose
+        // read is out shows the view loading in the press's commit, and the commit that draws the
+        // first screen takes the mark off (R2).
+        aria-busy={!placed || undefined}
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
         onBlur={releaseFocus}
@@ -1303,13 +1462,18 @@ export function IssueTree({
             again under a new key: the drafts are the tree's. */}
         <ChangeDraftsProvider>
           <TreeRows
+            anchor={anchor}
             artifacts={artifacts}
+            container={body}
             context={context}
             coverageOut={coverageOut}
             focused={focused}
             foldedMore={root.moreToRead === true}
             isClosed={isClosed}
-            {...(more === undefined ? {} : { more: { left: more.left, onPress: readMore } })}
+            {...(more === undefined || !placed
+              ? {}
+              : { more: { left: more.left, onPress: readMore } })}
+            needed={needed}
             onFocus={focusRow}
             {...(olderAbove === undefined ? {} : { onOlder: () => readOlder(false) })}
             onPage={(page) => drawPage(page, false)}
@@ -1318,6 +1482,7 @@ export function IssueTree({
               ? {}
               : { report: { line: report.line, row: report.row ?? tabStop } })}
             rows={rows}
+            slices={slices}
             tabStop={tabStop}
             threads={threads}
             unplaced={unplaced}
@@ -1344,7 +1509,9 @@ export function IssueTree({
   );
   return (
     <EditedRowContext.Provider value={edited}>
-      <PublishedReferenceNames published={published}>{outline}</PublishedReferenceNames>
+      <EditAtPressContext.Provider value={edit}>
+        <PublishedReferenceNames published={published}>{outline}</PublishedReferenceNames>
+      </EditAtPressContext.Provider>
     </EditedRowContext.Provider>
   );
 }
@@ -1359,6 +1526,54 @@ const NO_FOLDS: ReadonlySet<string> = new Set();
 
 /** No thread marked yet: what the tree holds before its first render. */
 const NO_MARKS: ReadonlyMap<string, ThreadMark> = new Map();
+
+/** No row, while the reads that place the rows are out or the Markdown engine's load the page
+ *  started is (`IssueTree`'s `placed`): the same empty list on every render, so what reads the
+ *  rows sees one value meanwhile. */
+const NO_DRAWN_ROWS: readonly DrawnRow[] = [];
+
+/** How long after the reads that place the rows have answered the outline waits on a Markdown
+ *  engine's load that has neither answered nor failed before it draws its rows without it
+ *  (`useEngineSettled`). */
+export const ENGINE_WAIT_MS = 1_000;
+
+/**
+ * Whether the outline's first drawing waits no more on the Markdown engine (`IssueTree`'s
+ * `placed`). It waits only on the load the page itself started as it chose the new page
+ * (`page-engine-load.ts`), which every reader's page starts: a tree drawn with no `IssuePage`
+ * above it - a slot, a stage, a view's own case - started none, and waiting on a load nothing
+ * started would hold its rows for the whole load after its reads have answered, so it draws as
+ * it did before the gate. The page's load holds the rows until it answers or fails, and at most
+ * `ENGINE_WAIT_MS` after the reads that place them have answered (`placesSettled`): a load still
+ * out then is treated as failed (`drawWithoutTheEngine`), so the rows are drawn in their literal
+ * text, and their words land, and may move them, once the engine does.
+ */
+function useEngineSettled(placesSettled: boolean): boolean {
+  const [settled, setSettled] = useState(
+    () => !pageRequestedEngine() || loadedEngine() !== undefined
+  );
+  useEffect(() => {
+    if (settled) return;
+    let live = true;
+    const settle = () => {
+      if (live) setSettled(true);
+    };
+    // The page's own load, joined: it starts none of its own.
+    warmMarkdownRenderer().then(settle, settle);
+    return () => {
+      live = false;
+    };
+  }, [settled]);
+  useEffect(() => {
+    if (settled || !placesSettled) return;
+    const bound = window.setTimeout(() => {
+      drawWithoutTheEngine();
+      setSettled(true);
+    }, ENGINE_WAIT_MS);
+    return () => window.clearTimeout(bound);
+  }, [placesSettled, settled]);
+  return settled;
+}
 
 /**
  * `now`, sharing with `was`, the tree as last built, each node that holds the same values, as
@@ -1389,6 +1604,14 @@ function sharedTree(was: TreeNode | undefined, now: TreeNode): TreeNode {
 /** The keys of the node rows, in drawing order. */
 function nodeRowKeys(rows: readonly DrawnRow[]): string[] {
   return rows.flatMap((row) => (row.kind === "node" ? [rowKeyOf(row)] : []));
+}
+
+/** The key of the first row of `rows` that draws node `id`, or undefined where none does or no
+ *  node is named. */
+function keyOfNodeRow(rows: readonly DrawnRow[], id: string | undefined): string | undefined {
+  if (id === undefined) return undefined;
+  const row = rows.find((one) => one.kind === "node" && one.node.id === id);
+  return row === undefined ? undefined : rowKeyOf(row);
 }
 
 /** The key of the first node row, in drawing order, of a node of `ids`; none where no row of one
@@ -1434,6 +1657,15 @@ function CrumbName({ node }: { node: TreeNode }): ReactNode {
  * header and not the row. Measured with the comments' read answering after the question's, the
  * question opened on at 496 px down a 900 px screen ended 2854 px down, at the page's top. A
  * reader's own act (`READER_ACTS`) ends the hold, and so does the focus having left the row.
+ * So does a scroll of the window the page did not make (`page-scroll.ts`) - a script's, find in
+ * page's, an assistive tool's - as a reader's act does: the page then grows without moving the
+ * window from where that scroll put it. At 390 px a row scrolled the window to the top after the
+ * opening had landed on the question, and the rest of the outline, drawn after the question's
+ * screen, grew the page in the frame after: the hold scrolled the header out of sight again. The
+ * page's own scrolls - the landing's, its guard's, the hold's own and the slices' anchoring - do
+ * not end it, so a landing still holds while the outline arrives. Where the page grows, the
+ * window as that growth left it, the browser's own anchoring for it included, is the page's; a
+ * scroll the page did not make is read first, in the frame's scroll steps, before the growth is.
  * Answers the hold, which aborting ends sooner.
  *
  * It is exported for the page's views, which are to draw trees of their own and hold the row
@@ -1441,10 +1673,15 @@ function CrumbName({ node }: { node: TreeNode }): ReactNode {
  */
 export function holdOnScreen(row: HTMLElement): AbortController {
   const hold = abortOnReaderAct();
+  abortOnForeignScroll(hold);
   if (typeof ResizeObserver === "undefined") return hold;
   const grown = new ResizeObserver(() => {
-    if (row.contains(document.activeElement)) bringOnScreen(row);
-    else hold.abort();
+    if (!row.contains(document.activeElement)) {
+      hold.abort();
+      return;
+    }
+    notePageScroll();
+    bringOnScreen(row);
   });
   grown.observe(document.body);
   hold.signal.addEventListener("abort", () => grown.disconnect());
@@ -1452,13 +1689,29 @@ export function holdOnScreen(row: HTMLElement): AbortController {
 }
 
 /**
- * Lands the reader on `row`, a row the page takes them to of its own accord, in the next frame:
- * focuses it without scrolling, brings it on screen by the page's one rule (`bringOnScreen`), and
- * holds it there while the rest of the page arrives (`holdOnScreen`), in place of the row `held`
- * held. The focus waits for the frame because a focus given in the commit that draws the row
- * makes the browser lay the whole new page out there and then, inside the reader's press: on a
- * large issue, 831 ms of a 3.9 s press that changed the view. In the frame, the one read of the
- * row's box meets the layout the browser makes for that frame anyway.
+ * Lands the reader on `row`, a row the page takes them to of its own accord: brings it on screen
+ * by the page's one rule (`bringOnScreen`) at once, which its caller does in the layout effect of
+ * the commit that draws the row, and again once that task's commits are done where one made
+ * after it moved the row, so the page is painted with the row in place (R3); then, in
+ * the next frame, focuses it without scrolling, brings it on screen again where what arrived in
+ * the meantime moved it, and holds it there while the rest of the page arrives
+ * (`holdOnScreen`), in place of the row `held` held. The focus waits for the frame because a
+ * focus given in the commit that draws the row makes the browser lay the whole new page out
+ * there and then, inside the reader's press: on a large issue, 831 ms of a 3.9 s press that
+ * changed the view. In the frame, the one read of the row's box meets the layout the browser
+ * makes for that frame anyway. Where `drawnUpTo` is given, the frame is asked for only once it
+ * calls back: the outline's address waits so for every row up to its row to be drawn
+ * (`RowSlices.whenDrawnUpTo`), which answers how to stop waiting.
+ *
+ * The second look is a guard for a commit made after the row's own in the same task, before the
+ * browser paints, that grows a row above it after the landing has read it. A held chip's line was
+ * one: its projection drew it in its own layout effect, so in such a commit, and at 390 px the
+ * chips of a check above the row an address named took two more lines there, the page was
+ * painted with the row 48 px lower than the landing had put it, and the frame that focused it
+ * scrolled it back. That line is drawn in the render now (`NodeRow.tsx`'s `HeldChipName`). The
+ * look comes as a microtask, which runs once React's synchronous commits of the task are done and
+ * before any frame, and it moves the page only where the row's top changed since the landing
+ * placed it.
  *
  * Until the frame the landing is what `held` holds, so a later landing, the hold of another row
  * or the tree leaving the page ends it, and so does the reader's own act (`READER_ACTS`): the
@@ -1471,26 +1724,43 @@ export function holdOnScreen(row: HTMLElement): AbortController {
 export function landOnRow(
   row: HTMLElement,
   held: RefObject<AbortController | undefined>,
-  landed?: () => void
+  landed?: () => void,
+  drawnUpTo?: (then: () => void) => () => void
 ): AbortController {
+  bringOnScreen(row);
+  // Where the landing left the row, for the look once the task's commits are done: the scroll
+  // changed no layout, so this read lays nothing out again.
+  const placed = row.getBoundingClientRect().top;
   held.current?.abort();
   const landing = abortOnReaderAct();
   held.current = landing;
+  queueMicrotask(() => {
+    if (landing.signal.aborted || !row.isConnected) return;
+    if (row.getBoundingClientRect().top !== placed) bringOnScreen(row);
+  });
   // The focus as the landing finds it. Moved before the frame to a control that does not hold
   // the row - a script's focus, which is no act of the reader's - it stays there, as it would
   // have had it moved just after the landing.
   const from = document.activeElement;
-  const frame = requestAnimationFrame(() => {
-    landing.abort();
-    if (!row.isConnected) return;
-    const now = document.activeElement;
-    if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
-    row.focus({ preventScroll: true });
-    if (row.contains(document.activeElement)) landed?.();
-    bringOnScreen(row);
-    holdInPlaceOf(row, held);
+  let frame: number | undefined;
+  const focusInFrame = (): void => {
+    frame = requestAnimationFrame(() => {
+      landing.abort();
+      if (!row.isConnected) return;
+      const now = document.activeElement;
+      if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
+      row.focus({ preventScroll: true });
+      if (row.contains(document.activeElement)) landed?.();
+      bringOnScreen(row);
+      holdInPlaceOf(row, held);
+    });
+  };
+  const stopWaiting = drawnUpTo?.(focusInFrame);
+  if (drawnUpTo === undefined) focusInFrame();
+  landing.signal.addEventListener("abort", () => {
+    stopWaiting?.();
+    if (frame !== undefined) cancelAnimationFrame(frame);
   });
-  landing.signal.addEventListener("abort", () => cancelAnimationFrame(frame));
   return landing;
 }
 
@@ -1533,7 +1803,7 @@ function keepPlacedAsLineGrows(row: HTMLElement, line: HTMLElement, signal: Abor
   const placed = row.getBoundingClientRect().top;
   const grown = new ResizeObserver(() => {
     const moved = row.getBoundingClientRect().top - placed;
-    if (row.isConnected && moved !== 0) window.scrollBy({ top: moved });
+    if (row.isConnected && moved !== 0) scrollPageBy({ top: moved });
   });
   grown.observe(line);
   signal.addEventListener("abort", () => grown.disconnect());
@@ -1697,7 +1967,7 @@ export function useReleaseFocus({
 
 /** What `RowEditing` hands back to `IssueTree` without putting editing state on the tree. */
 interface RowEditingBridge {
-  edit: (row: string, node: TreeNode) => void;
+  edit: (row: string, node: TreeNode, at?: CaretAt) => void;
   releaseFocus: (event: { currentTarget: HTMLElement; relatedTarget: EventTarget | null }) => void;
   stopEditing: () => void;
 }

@@ -536,9 +536,20 @@ export function addDocumentChips(
   reads: IssueTreeReads,
   context: TreeContext
 ): void {
+  const add = documentChipsOf(reads, context);
+  for (const draft of drafts.values()) add(draft);
+}
+
+/** What `addDocumentChips` does to one draft, the issue's documents read once: a draft is given
+ *  its chips as it is filled, so a draft the first screen's prefix holds is given them without
+ *  reading any other draft's words (`tree-read/tree-nodes.ts`' `treePlacementsFrom`). */
+export function documentChipsOf(
+  reads: IssueTreeReads,
+  context: TreeContext
+): (draft: Draft) => void {
   const bySlug = artifactsBySlug(reads.issue);
-  if (bySlug.size === 0) return;
-  for (const draft of drafts.values()) {
+  if (bySlug.size === 0) return () => undefined;
+  return (draft) => {
     for (const span of referenceSpans(draft.text, "dispatch://")) {
       const route = parseNodeReference(span.value);
       if (route === undefined || !("key" in route) || route.key !== context.key) continue;
@@ -564,7 +575,7 @@ export function addDocumentChips(
         },
       ];
     }
-  }
+  };
 }
 
 /** A draft with nothing on it but its id and its type, for a builder to fill in. */
@@ -611,6 +622,13 @@ export function askState(ask: Ask): AskState | undefined {
   const token =
     ask.state === "resolved" && ask.resolution !== undefined ? ask.resolution.kind : ask.state;
   return words[token] === undefined ? undefined : (token as AskState);
+}
+
+/** The asks of `asks` a person declined (`askState`): the server stores a decline as a `resolved`
+ *  ask whose resolution is of kind `declined`. What each one's note cites is named with the tree's
+ *  own addresses (`useIssueTree.ts`' `treeReferences`, `outline-first-screen.ts`' walk). */
+export function declinedAsks(asks: readonly TreeAsk[] = []): readonly TreeAsk[] {
+  return asks.filter((ask) => askState(ask) === "declined");
 }
 
 /** Each text source (`textSourceOf`) a row was handed, by its kind, since one object can stand
@@ -749,6 +767,12 @@ function onPageNotRead(reads: IssueTreeReads): (decision: DecisionEntry) => bool
  *
  * `asksOf` answers the node each ask of the issue is drawn by, by the ask's id (`askNodeIds`),
  * asked only where a decision is drawn here.
+ *
+ * It adds to `drafts` each decision's place alone - its id, its order, the questions it stands
+ * under and its address - and moves each Change under its decision there, which is all a
+ * placement reads (`issue-tree.ts`' `outlinePlan`); the rest of a decision's draft, its words,
+ * its chips and its state, is made by the answer, the first time the draft of that id is asked
+ * for, and the same draft after. Undefined for an id no decision here is drafted by.
  */
 export function addDecisions(
   drafts: Map<string, Draft>,
@@ -756,7 +780,7 @@ export function addDecisions(
   context: TreeContext,
   asksOf: () => ReadonlyMap<string, string>,
   draftsUnreadDecisions: boolean
-): void {
+): (id: string) => Draft | undefined {
   const all = (reads.decisions?.entries ?? []).filter(
     (decision) => isDecisionEntry(decision) && decision.kind !== "person"
   );
@@ -765,7 +789,7 @@ export function addDecisions(
   const rows = all.filter(
     (decision) => !held.has(decision.ref) && (draftsUnreadDecisions || !unread(decision))
   );
-  if (rows.length === 0) return;
+  if (rows.length === 0) return NO_DECISIONS;
   const asks = asksOf();
   const comments = treeComments(reads.tree);
   const placed = decisionChangeComments(
@@ -789,13 +813,44 @@ export function addDecisions(
   // (`Draft.statement`): a spec's `requirement` block that read does not hold - each one, before
   // it answers - is a statement on its row, and a tie to it puts no decision on the list.
   const isCoverageStatement = coverageStatements(reads.issue, reads.coverage);
-  const made = new Map<string, Draft>();
+  const made = new Map<string, { readonly decision: DecisionEntry; readonly draft: Draft }>();
   rows.forEach((decision, index) => {
     const id = context.nodeIdOf(decision.ref);
     if (id === undefined) return;
     // Each a fraction of one past the memo's order, so they stand together before every
     // sibling the read orders after it.
     const draft = blank(id, "decision", first + (index + 1) / (rows.length + 1));
+    draft.parents = (decision.from_ask ?? []).flatMap((ask) => {
+      const parent = asks.get(ask);
+      return parent === undefined ? [] : [parent];
+    });
+    draft.reference = decision.ref;
+    made.set(id, { decision, draft });
+  });
+  for (const [id, { draft }] of made) drafts.set(id, draft);
+  // Each Change of these decisions stands under the decision it changes, where the read hangs it
+  // under the issue: a comment the read places under another node is a reply, in its thread.
+  for (const [comment, ref] of placed) {
+    const draft = drafts.get(comment);
+    const decision = context.nodeIdOf(ref);
+    if (
+      draft?.type === "comment" &&
+      draft.parents.length === 0 &&
+      decision !== undefined &&
+      made.has(decision)
+    ) {
+      draft.parents = [decision];
+    }
+  }
+  const chipsOf = documentChipsOf(reads, context);
+  const filled = new Map<string, Draft>();
+  return (id) => {
+    const row = made.get(id);
+    if (row === undefined) return undefined;
+    const held = filled.get(id);
+    if (held !== undefined) return held;
+    const { decision } = row;
+    const draft = blank(id, "decision", row.draft.order);
     const answers = decision.from_ask ?? [];
     // A target with no address of its own is named by nothing, so there is no chip to draw for
     // it (`GraphNode.ref` is optional). Each target is one chip, stale where any of its links is,
@@ -815,10 +870,7 @@ export function addDecisions(
           context.chipOf(buildDispatchReference({ id: ask, key: context.key, kind: "ask" }))
         ),
     ];
-    draft.parents = answers.flatMap((ask) => {
-      const parent = asks.get(ask);
-      return parent === undefined ? [] : [parent];
-    });
+    draft.parents = row.draft.parents;
     if (decision.changed_at !== null) draft.at = decision.changed_at;
     const decider = deciderOf(decision.decided_by);
     if (decider !== undefined) draft.author = decider;
@@ -853,25 +905,15 @@ export function addDecisions(
     draft.waiting =
       context.viewer !== undefined &&
       waitsOnReader(decision, isCoverageStatement, changed, draft.changeUnread === true);
-    made.set(id, draft);
-  });
-  addDocumentChips(made, reads, context);
-  for (const [id, draft] of made) drafts.set(id, draft);
-  // Each Change of these decisions stands under the decision it changes, where the read hangs it
-  // under the issue: a comment the read places under another node is a reply, in its thread.
-  for (const [comment, ref] of placed) {
-    const draft = drafts.get(comment);
-    const decision = context.nodeIdOf(ref);
-    if (
-      draft?.type === "comment" &&
-      draft.parents.length === 0 &&
-      decision !== undefined &&
-      made.has(decision)
-    ) {
-      draft.parents = [decision];
-    }
-  }
+    chipsOf(draft);
+    filled.set(id, draft);
+    return draft;
+  };
 }
+
+/** No decision drafted by `addDecisions`: what it answers where the decisions read holds none
+ *  that no node of the tree read holds. */
+const NO_DECISIONS = (_id: string): Draft | undefined => undefined;
 
 /**
  * Who decided, as the page names an author: the far end of an entry's `decided_by` tuple, a

@@ -3,6 +3,7 @@ import {
   type MouseEvent,
   type ReactNode,
   type RefObject,
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -30,6 +31,7 @@ import {
   pageWordsText,
 } from "../../../theme/classes";
 import { useAgentText } from "../../refs/AgentName";
+import { useOwnerAgentText } from "../../refs/owner-agent-text";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
 import {
@@ -41,6 +43,7 @@ import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
 import { CutWords } from "../CutWords";
+import { useDrawnInSlices } from "../drawn-in-slices";
 import { chipName } from "../first-line";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { NodeFacts } from "../NodeFacts";
@@ -64,7 +67,8 @@ import {
   sentenceCase,
   VERIFICATION_WORDS,
 } from "../page-words";
-import { RowText } from "../RowText";
+import { ROW_TIMING, RowText, rowTiming, ViewFollower } from "../RowText";
+import { RowReadsOwner } from "../row-reads";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { useAddressActed, useAddressLanding } from "../spec-filter/address-landing";
 import { moveToRow } from "../useTreeKeymap";
@@ -384,10 +388,58 @@ export function VerificationFilterBody({
     if (keyMovedIn !== following && !acted) setRovingId(addressRow);
   }
   const tabIndexFor = (id: string): 0 | -1 => (id === rovingId ? 0 : -1);
-  // An address that names a row puts the focus on it once every read the page's tree is built
-  // from has settled, as the Spec view's does (`useAddressLanding`).
+  // The rows are drawn a screen around the anchor first, and the others in slices after it
+  // (`drawn-in-slices.ts`), a unit at a time: a statement with the checks under it, a check that
+  // serves no statement, and each other row. The issue's row, which holds the summary and the
+  // chips, is drawn at once. The anchor is the unit of the row the address names, else the first;
+  // the unit of the row the address lands on is drawn in the render that names it, with every
+  // unit between the anchor and it, and the keys draw the unit of the row they move to first
+  // (`keyDown`).
   const tree = useRef<HTMLDivElement>(null);
-  useAddressLanding({ acts: addressActs, drawn: rows.join(" "), id: addressRow, tree });
+  const { units, unitOf } = useMemo(() => {
+    const unitOf = new Map<string, string>();
+    if (answered && holds) {
+      for (const statement of shown) {
+        unitOf.set(statement.node.id, statement.node.id);
+        for (const check of statement.checks) {
+          unitOf.set(checkRowId(statement.node.id, check.node.id), statement.node.id);
+        }
+      }
+      for (const check of loose) unitOf.set(check.node.id, check.node.id);
+      for (const one of others) unitOf.set(one.id, one.id);
+    }
+    return { unitOf, units: [...new Set(unitOf.values())] };
+  }, [answered, holds, loose, others, shown]);
+  const slicesMeasure = useCallback(
+    (unit: string) =>
+      tree.current
+        ?.querySelector<HTMLElement>(`[data-verification-row="${CSS.escape(unit)}"]`)
+        ?.getBoundingClientRect().top,
+    []
+  );
+  const addressUnit = addressRow === undefined ? undefined : unitOf.get(addressRow);
+  const drawing = useDrawnInSlices({
+    anchor: reveal === undefined ? undefined : unitOf.get(reveal),
+    focused: unitOf.get(rovingId),
+    keyOf: (unit: string) => unit,
+    measure: slicesMeasure,
+    needed: addressUnit === undefined ? NO_ROWS : [addressUnit],
+    rows: units,
+  });
+  const drawnUnits = new Set(drawing.drawn);
+  const allDrawn = drawing.drawn === units;
+  const drawnShown = allDrawn ? shown : shown.filter(({ node }) => drawnUnits.has(node.id));
+  const drawnLoose = allDrawn ? loose : loose.filter(({ node }) => drawnUnits.has(node.id));
+  const drawnOthers = allDrawn ? others : others.filter(({ id }) => drawnUnits.has(id));
+  // An address that names a row puts the focus on it once every read the page's tree is built
+  // from has settled, as the Spec view's does (`useAddressLanding`), looking again each time the
+  // units drawn change.
+  useAddressLanding({
+    acts: addressActs,
+    drawn: drawing.drawn.join(" "),
+    id: addressRow,
+    tree,
+  });
   // Each drawn check's press, by its row's id in `rows`: true where the reader pressed its facts
   // open, false where they pressed them shut while the focus held them open, and no entry where
   // the focus alone decides. It is held here rather than in each check so the tree's keys and a
@@ -466,7 +518,20 @@ export function VerificationFilterBody({
     const row = target.closest<HTMLElement>(TREE_ROW);
     const at = row === null ? -1 : elements.indexOf(row);
     if (row === null || at === -1) return;
-    const to = moveTarget(key, row, elements, at);
+    // The next row or the one before, the first or the last, are the tree's rows, drawn or still
+    // to be drawn (`rows`): the unit that holds the one a key moves to is drawn first.
+    const along = rows.indexOf(row.dataset.verificationRow ?? "");
+    const toId = along === -1 ? undefined : stepTarget(key, rows, along);
+    const toUnit = toId === undefined ? undefined : unitOf.get(toId);
+    if (toUnit !== undefined) drawing.slices.drawUpTo(toUnit);
+    // The row is found by its dataset and not by a selector built from its id, so no tree text
+    // stands in a template literal (`surface-lists.test.ts`).
+    const to =
+      toId === undefined
+        ? moveTarget(key, row)
+        : [...event.currentTarget.querySelectorAll<HTMLElement>("[data-verification-row]")].find(
+            (element) => element.dataset.verificationRow === toId
+          );
     if (to != null) {
       event.preventDefault();
       // The row the focus moves to takes the tree's one tab stop, so Tab back into the tree
@@ -509,8 +574,11 @@ export function VerificationFilterBody({
           issue's row and the table, or in their place the one line that says the issue holds
           nothing to draw. While a read is out or has failed it holds nothing, and is still the
           tree `t k` and the stage focus; the stage hands a focus on it to a refused read's Retry,
-          or to the tree's tab stop once the rows come (`ViewStage`). */}
+          or to the tree's tab stop once the rows come (`ViewStage`). It reads busy while the
+          reads are out and none has failed, so a press on Verification shows the view loading in
+          the press's commit, and the commit that draws its rows takes the mark off (R2). */}
       <div
+        aria-busy={reads.state === "waiting" || undefined}
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
         onKeyDown={keyDown}
@@ -535,67 +603,80 @@ export function VerificationFilterBody({
               tabIndex={tabIndexFor(view.id)}
             >
               <Summary counts={counts} covered={covered} more={more} reading={issue} />
-              <Chips
-                counts={counts}
-                more={more}
-                onlyState={only}
-                onPress={setOnly}
-                total={issue.statements.length}
-              />
+              {Chips({
+                counts,
+                more,
+                onlyState: only,
+                onPress: setOnly,
+                total: issue.statements.length,
+              })}
             </div>
             <div className={TABLE} data-verification-table="">
-              <Headings />
-              {shown.map((statement) => (
-                <Statement
-                  context={context.has(statement.node.id)}
-                  key={statement.node.id}
-                  onPress={press}
-                  onPressChecks={pressChecks}
-                  presses={presses}
-                  statement={statement}
-                  statementNames={statementNames}
-                  tabIndexFor={tabIndexFor}
-                />
-              ))}
-              {/* What the table says where it draws no row under its headings, rather than
-                  headings over nothing: the page's line for no match where the query matched
+              {/* The headings, the statements, what the table says where it draws none, its own
+                  checks and the other rows, as one keyed list, so no list of them is a fragment
+                  of its own. What the table says where it draws no row under its headings, rather
+                  than headings over nothing: the page's line for no match where the query matched
                   nothing of the issue, whose row still says how the issue stands, and the page's
                   line for a state where the one the reader narrowed to holds no statement: a chip
                   whose count is 0 is a press too, as is a chip whose statements the query left
                   out. */}
-              {!matched || (only !== undefined && shown.length === 0) ? (
-                <p
-                  className={`${CELL} text-sm leading-5 ${pageQuietText}`}
-                  data-verification-none=""
-                  role="none"
-                  {...pageChrome}
-                >
-                  {matched ? EMPTY_STATE_LINES.verification_none : EMPTY_STATE_LINES.no_match}
-                </p>
-              ) : null}
-              {loose.map((check) => (
-                <Check
-                  check={check}
-                  kept={table.kept.get(check.node.id) ?? NO_KEPT_RESULTS}
-                  key={check.node.id}
-                  loose={true}
-                  onPress={press}
-                  pressed={presses.get(check.node.id)}
-                  row={check.node.id}
-                  statementNames={statementNames}
-                  tabIndex={tabIndexFor(check.node.id)}
-                />
-              ))}
-              {others.map((node) => (
-                <OtherRow key={node.id} node={node} tabIndex={tabIndexFor(node.id)} />
-              ))}
+              {[
+                Headings(),
+                ...drawnShown.map((statement) => (
+                  <Statement
+                    context={context.has(statement.node.id)}
+                    key={`statement:${statement.node.id}`}
+                    onPress={press}
+                    onPressChecks={pressChecks}
+                    presses={presses}
+                    statement={statement}
+                    statementNames={statementNames}
+                    tabIndexFor={tabIndexFor}
+                  />
+                )),
+                !matched || (only !== undefined && shown.length === 0) ? (
+                  <p
+                    className={`${CELL} text-sm leading-5 ${pageQuietText}`}
+                    data-verification-none=""
+                    key="none"
+                    role="none"
+                    {...pageChrome}
+                  >
+                    {matched ? EMPTY_STATE_LINES.verification_none : EMPTY_STATE_LINES.no_match}
+                  </p>
+                ) : null,
+                ...drawnLoose.map((check) => (
+                  <Check
+                    check={check}
+                    kept={table.kept.get(check.node.id) ?? NO_KEPT_RESULTS}
+                    key={`loose:${check.node.id}`}
+                    loose={true}
+                    onPress={press}
+                    pressed={presses.get(check.node.id)}
+                    row={check.node.id}
+                    statementNames={statementNames}
+                    tabIndex={tabIndexFor(check.node.id)}
+                  />
+                )),
+                ...drawnOthers.map((node) => (
+                  <OtherRow key={`other:${node.id}`} node={node} tabIndex={tabIndexFor(node.id)} />
+                )),
+              ]}
             </div>
           </>
         )}
       </div>
     </div>
   );
-  return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
+  // The owner of the reads every row of the view shares (`row-reads.tsx`), where the view draws
+  // its rows, and the one follower of their links (`ViewFollower`).
+  return (
+    <RowReadsOwner>
+      <ViewFollower>
+        <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>
+      </ViewFollower>
+    </RowReadsOwner>
+  );
 }
 
 /** What one part of the body draws of its checks, a statement's or the table's own after its
@@ -880,26 +961,29 @@ const TREE_KEYS: ReadonlySet<string> = new Set([
   "o",
 ]);
 
-/** Where a key moves the focus from `row`, the `at`th of the tree's rows (`elements`): the next
- *  row or the one before, the first or the last, a statement's first check, or the statement a
- *  check is drawn under. Right and Left go nowhere from any other row, and no other key moves. */
-function moveTarget(
-  key: string,
-  row: HTMLElement,
-  elements: readonly HTMLElement[],
-  at: number
-): HTMLElement | null | undefined {
+/** Where a key moves the focus along the tree's rows, by their ids in `rows`, from the `at`th:
+ *  the next row or the one before, the first or the last. Undefined for every other key. */
+function stepTarget(key: string, rows: readonly string[], at: number): string | undefined {
   switch (key) {
     case "j":
     case "ArrowDown":
-      return elements[Math.min(at + 1, elements.length - 1)];
+      return rows[Math.min(at + 1, rows.length - 1)];
     case "k":
     case "ArrowUp":
-      return elements[Math.max(at - 1, 0)];
+      return rows[Math.max(at - 1, 0)];
     case "Home":
-      return elements[0];
+      return rows[0];
     case "End":
-      return elements.at(-1);
+      return rows.at(-1);
+    default:
+      return undefined;
+  }
+}
+
+/** Where Right and Left move the focus from `row`: a statement's first check, or the statement a
+ *  check is drawn under. They go nowhere from any other row, and no other key moves here. */
+function moveTarget(key: string, row: HTMLElement): HTMLElement | null | undefined {
+  switch (key) {
     case "ArrowRight":
       return row.matches(STATEMENT_ROW) ? row.querySelector<HTMLElement>(CHECK_ROW) : undefined;
     case "ArrowLeft":
@@ -993,8 +1077,8 @@ function Summary({
           className={`flex min-w-0 flex-col gap-0.5 text-sm leading-5 ${pageQuietText}`}
           data-verification-covered=""
         >
-          {covered.notes.map((words) => (
-            <p key={words} {...authorText}>
+          {covered.notes.map((words, index) => (
+            <p key={words} {...authorText} {...(index === 0 ? rowTiming : {})}>
               {words}
             </p>
           ))}
@@ -1003,6 +1087,7 @@ function Summary({
         <p
           className={`text-sm leading-5 font-semibold ${pageInkText}`}
           data-verification-covered=""
+          {...rowTiming}
         >
           <span {...authorText}>{covered.covered}</span>{" "}
           <span {...pageChrome}>{VERIFICATION_WORDS.of}</span>{" "}
@@ -1029,10 +1114,10 @@ function Summary({
       >
         {STATEMENT_STATES.map((state) => (
           <span className="inline-flex items-center gap-[5px]" key={state}>
-            <NodeGlyph
-              className={`size-3 shrink-0 ${STATEMENT_TONES[state]}`}
-              token={GLYPH_TOKENS.statements[state]}
-            />
+            {NodeGlyph({
+              className: `size-3 shrink-0 ${STATEMENT_TONES[state]}`,
+              token: GLYPH_TOKENS.statements[state],
+            })}
             <span className={pageInkText} {...authorText}>
               {counts[state]}
               {plus}
@@ -1051,10 +1136,10 @@ function Summary({
             data-check-legend-state={state}
             key={state}
           >
-            <NodeGlyph
-              className={`size-3 shrink-0 ${checkTone(state)}`}
-              token={GLYPH_TOKENS.states.check[state]}
-            />
+            {NodeGlyph({
+              className: `size-3 shrink-0 ${checkTone(state)}`,
+              token: GLYPH_TOKENS.states.check[state],
+            })}
             <span className={pageInkText} {...authorText}>
               {inState.get(state) ?? 0}
               {plus}
@@ -1080,7 +1165,8 @@ function Summary({
  *  view read holds nodes no page read yet holds (R15). Pressing one draws those statements alone,
  *  pressing it again or pressing All draws them all, as the filter row's own controls work.
  *  Every chip is a press the keyboard reaches, one whose state holds no statement too, which
- *  draws the page's line for it. */
+ *  draws the page's line for it. The chips are one keyed list, so the states' list is no
+ *  fragment of its own, and the issue's row calls it, since it reads nothing of its own. */
 function Chips({
   counts,
   more,
@@ -1101,49 +1187,53 @@ function Chips({
     }`;
   return (
     <div className="my-[14px] flex min-w-0 flex-wrap gap-1.5" data-verification-chips="">
-      <button
-        aria-pressed={onlyState === undefined}
-        className={chip(onlyState === undefined)}
-        data-verification-chip="all"
-        onClick={() => onPress(undefined)}
-        type="button"
-        {...pageChrome}
-      >
-        {VERIFICATION_WORDS.all}{" "}
-        <span className="text-xs font-medium" {...authorText}>
-          {total}
-          {plus}
-        </span>
-      </button>
-      {STATEMENT_STATES.map((state) => (
+      {[
         <button
-          aria-pressed={onlyState === state}
-          className={chip(onlyState === state)}
-          data-verification-chip={state}
-          key={state}
-          onClick={() => onPress(onlyState === state ? undefined : state)}
+          aria-pressed={onlyState === undefined}
+          className={chip(onlyState === undefined)}
+          data-verification-chip="all"
+          key="all"
+          onClick={() => onPress(undefined)}
           type="button"
           {...pageChrome}
         >
-          {VERIFICATION_WORDS.states[state]}{" "}
+          {VERIFICATION_WORDS.all}{" "}
           <span className="text-xs font-medium" {...authorText}>
-            {counts[state]}
+            {total}
             {plus}
           </span>
-        </button>
-      ))}
+        </button>,
+        ...STATEMENT_STATES.map((state) => (
+          <button
+            aria-pressed={onlyState === state}
+            className={chip(onlyState === state)}
+            data-verification-chip={state}
+            key={state}
+            onClick={() => onPress(onlyState === state ? undefined : state)}
+            type="button"
+            {...pageChrome}
+          >
+            {VERIFICATION_WORDS.states[state]}{" "}
+            <span className="text-xs font-medium" {...authorText}>
+              {counts[state]}
+              {plus}
+            </span>
+          </button>
+        )),
+      ]}
     </div>
   );
 }
 
 /** The three column headings, in the prototype's `.vt th`, drawn from 761 px up only: at 760 px
  *  and below the columns stack and each statement's card carries its own words. They name the
- *  columns and are no row of the tree. */
+ *  columns and are no row of the tree. The table calls it, as the first of its list. */
 function Headings(): ReactNode {
   return (
     <div
       className={`hidden border-b ${STATEMENT_COLUMNS} ${pageLineBorder} ${pagePaneBg} min-[761px]:grid`}
       data-verification-head=""
+      key="headings"
       role="none"
     >
       <span className={`${CELL} ${CAP}`} {...pageChrome}>
@@ -1233,28 +1323,39 @@ function Statement({
           if (row !== null) onPressChecks(row);
         }}
       >
-        <p
-          className={`mb-0.5 flex items-center gap-1.5 text-xs leading-5 font-semibold ${STATEMENT_TONES[statement.state]}`}
-        >
-          <NodeGlyph
-            className="size-3.5 shrink-0"
-            token={GLYPH_TOKENS.statements[statement.state]}
-          />
-          <span data-statement-state={statement.state} {...pageChrome}>
-            {VERIFICATION_WORDS.states[statement.state]}
-          </span>
-        </p>
-        <CutWords
-          className={`min-w-0 text-[15px] leading-6 ${pageWordsText}`}
-          tabStops
-          whole={false}
-        >
-          <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
-        </CutWords>
-        {node.parentLine === undefined ? null : (
-          <NodeParentLine line={node.parentLine} spaced tabStops />
-        )}
-        <Gaps node={node} />
+        {/* How it stands, its words, its parent's line and its gaps, as one keyed list, so the
+            gaps' lists are no fragment of their own. */}
+        {[
+          <p
+            className={`mb-0.5 flex items-center gap-1.5 text-xs leading-5 font-semibold ${STATEMENT_TONES[statement.state]}`}
+            key="state"
+          >
+            {NodeGlyph({
+              className: "size-3.5 shrink-0",
+              token: GLYPH_TOKENS.statements[statement.state],
+            })}
+            <span data-statement-state={statement.state} {...pageChrome} {...rowTiming}>
+              {VERIFICATION_WORDS.states[statement.state]}
+            </span>
+          </p>,
+          <CutWords
+            className={`min-w-0 text-[15px] leading-6 ${pageWordsText}`}
+            key="words"
+            tabStops
+            whole={false}
+          >
+            <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
+          </CutWords>,
+          node.parentLine === undefined
+            ? null
+            : NodeParentLine({
+                line: node.parentLine,
+                listKey: "parent",
+                spaced: true,
+                tabStops: true,
+              }),
+          ...gapLines(node),
+        ]}
       </div>
       <div className="flex min-w-0 flex-col">
         {statement.checks.length === 0 ? null : (
@@ -1392,103 +1493,114 @@ function Check({
   const cells = (
     <>
       <div className={CELL}>
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: the words hold links that are tab
-            stops of their own, so no role may make them a control that holds controls; the row's
-            `aria-expanded` says what a press does. */}
-        <div
-          className={`flex min-w-0 items-baseline gap-2 text-sm leading-5 ${pageWordsText} ${focusVisibleRing}`}
-          data-verification-check-words=""
-          onClick={pointerPress}
-          onKeyDown={(event: KeyboardEvent<HTMLElement>) => {
-            // A key on a link in the words is the link's own.
-            if (event.target !== event.currentTarget) return;
-            if (event.key !== "Enter" && event.key !== " ") return;
-            if (event.altKey || event.ctrlKey || event.metaKey) return;
-            // Space presses the words and does not scroll the page.
-            event.preventDefault();
-            onPress(row, !opened);
-          }}
-          onMouseDown={markPress}
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: a check's words are a tab stop of the view.
-          tabIndex={0}
-        >
-          <span
-            aria-hidden="true"
-            className={`mt-1.5 block size-[7px] shrink-0 rounded-full ${pageKindBullet.check}`}
-          />
-          <div className="min-w-0 break-words" data-node-words="">
-            <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
-          </div>
-        </div>
-        {surface === "" ? null : (
-          <p
-            className={`mt-0.5 text-xs leading-[18px] font-semibold ${pageKindTag.check}`}
-            data-check-surface=""
-            {...authorText}
+        {/* Its words, its surface, the statements it is also under, its gaps and its facts, as
+            one keyed list, so no list of them is a fragment of its own. */}
+        {[
+          // biome-ignore lint/a11y/noStaticElementInteractions: the words hold links that are tab stops of their own, so no role may make them a control that holds controls; the row's `aria-expanded` says what a press does.
+          <div
+            className={`flex min-w-0 items-baseline gap-2 text-sm leading-5 ${pageWordsText} ${focusVisibleRing}`}
+            data-verification-check-words=""
+            key="words"
+            onClick={pointerPress}
+            onKeyDown={(event: KeyboardEvent<HTMLElement>) => {
+              // A key on a link in the words is the link's own.
+              if (event.target !== event.currentTarget) return;
+              if (event.key !== "Enter" && event.key !== " ") return;
+              if (event.altKey || event.ctrlKey || event.metaKey) return;
+              // Space presses the words and does not scroll the page.
+              event.preventDefault();
+              onPress(row, !opened);
+            }}
+            onMouseDown={markPress}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: a check's words are a tab stop of the view.
+            tabIndex={0}
           >
-            {surface}
-          </p>
-        )}
-        <AlsoUnder chips={node.alsoUnder} names={statementNames} />
-        <Gaps node={node} />
-        {opened ? (
-          <div className="mt-1 min-w-0" data-node-body="">
-            <NodeFacts facts={node.facts} tabStops />
-          </div>
-        ) : null}
+            <span
+              aria-hidden="true"
+              className={`mt-1.5 block size-[7px] shrink-0 rounded-full ${pageKindBullet.check}`}
+            />
+            <div className="min-w-0 break-words" data-node-words="">
+              <RowText
+                elementTiming={ROW_TIMING}
+                markdown={node.text}
+                source={node.source}
+                tabStops
+                tree={node.tree}
+              />
+            </div>
+          </div>,
+          surface === "" ? null : (
+            <p
+              className={`mt-0.5 text-xs leading-[18px] font-semibold ${pageKindTag.check}`}
+              data-check-surface=""
+              key="surface"
+              {...authorText}
+            >
+              {surface}
+            </p>
+          ),
+          AlsoUnder({ chips: node.alsoUnder, names: statementNames }),
+          ...gapLines(node),
+          opened ? (
+            <div className="mt-1 min-w-0" data-node-body="" key="body">
+              <NodeFacts facts={node.facts} tabStops />
+            </div>
+          ) : null,
+        ]}
       </div>
       {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a
           pointer's way to the press the check's words take by Enter or Space; the cell is no
           control of its own. */}
       <div className={CELL} onClick={pointerPress} onMouseDown={markPress}>
-        {check.state === undefined ? null : (
-          <p
-            className={`flex items-center gap-1.5 text-xs leading-5 font-semibold ${checkTone(check.state)}`}
-          >
-            <NodeGlyph
-              className="size-3.5 shrink-0"
-              token={GLYPH_TOKENS.states.check[check.state]}
-            />
-            <span data-node-state={check.state} {...pageChrome}>
-              {NODE_STATE_WORDS.check[check.state]}
-            </span>
-          </p>
-        )}
-        {check.latest === undefined ? null : (
-          <LatestResult
-            opened={opened}
-            result={check.latest}
-            stands={check.standsOn === check.latest.id}
-          />
-        )}
-        {check.earlier.length === 0 ? null : (
-          // The press leaves the focus where it is, as the "more" control's does (`CutWords`):
-          // the focus a pointer's press puts in the row draws the latest result's facts above
-          // this line, which moves it from under the pointer before the press ends, and the
-          // click then opens the facts and not the earlier results this line opens in place.
-          <button
-            aria-expanded={earlierShown}
-            className={`dispatch-inline-link mt-1 text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageQuietText}`}
-            data-verification-earlier=""
-            onClick={() => setEarlierShown(!earlierShown)}
-            onMouseDown={(event) => event.preventDefault()}
-            type="button"
-            {...pageChrome}
-          >
-            <span {...authorText}>{check.earlier.length.toLocaleString()}</span>{" "}
-            {check.earlier.length === 1
-              ? VERIFICATION_WORDS.earlier_one
-              : VERIFICATION_WORDS.earlier_many}
-          </button>
-        )}
-        {earlierDrawn?.map((result) => (
-          <LatestResult
-            key={result.id}
-            opened={opened}
-            result={result}
-            stands={check.standsOn === result.id}
-          />
-        ))}
+        {/* How it stands, its latest result, the line of earlier ones and those it draws, as one
+            keyed list, so the earlier results' list is no fragment of its own. */}
+        {[
+          check.state === undefined ? null : (
+            <p
+              className={`flex items-center gap-1.5 text-xs leading-5 font-semibold ${checkTone(check.state)}`}
+              key="state"
+            >
+              {NodeGlyph({
+                className: "size-3.5 shrink-0",
+                token: GLYPH_TOKENS.states.check[check.state],
+              })}
+              <span data-node-state={check.state} {...pageChrome}>
+                {NODE_STATE_WORDS.check[check.state]}
+              </span>
+            </p>
+          ),
+          check.latest === undefined
+            ? null
+            : LatestResult({
+                opened,
+                result: check.latest,
+                stands: check.standsOn === check.latest.id,
+              }),
+          check.earlier.length === 0 ? null : (
+            // The press leaves the focus where it is, as the "more" control's does (`CutWords`):
+            // the focus a pointer's press puts in the row draws the latest result's facts above
+            // this line, which moves it from under the pointer before the press ends, and the
+            // click then opens the facts and not the earlier results this line opens in place.
+            <button
+              aria-expanded={earlierShown}
+              className={`dispatch-inline-link mt-1 text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageQuietText}`}
+              data-verification-earlier=""
+              key="earlier"
+              onClick={() => setEarlierShown(!earlierShown)}
+              onMouseDown={(event) => event.preventDefault()}
+              type="button"
+              {...pageChrome}
+            >
+              <span {...authorText}>{check.earlier.length.toLocaleString()}</span>{" "}
+              {check.earlier.length === 1
+                ? VERIFICATION_WORDS.earlier_one
+                : VERIFICATION_WORDS.earlier_many}
+            </button>
+          ),
+          ...(earlierDrawn ?? []).map((result) =>
+            LatestResult({ opened, result, stands: check.standsOn === result.id })
+          ),
+        ]}
       </div>
     </>
   );
@@ -1537,7 +1649,8 @@ function Check({
  *  drawn as raw characters or parsed by the page. No commit is drawn for it, on its line or in
  *  its facts: the page names one commit for the issue's results, once, in the summary, and a
  *  result recorded against another says so in its check's word, "Out of date". So the facts it
- *  opens leave out the `commit` fact `check-facts.ts`'s `resultFacts` gives every result. */
+ *  opens leave out the `commit` fact `check-facts.ts`'s `resultFacts` gives every result. Its
+ *  check calls it, keyed by the result, since it reads nothing of its own. */
 function LatestResult({
   opened,
   result,
@@ -1554,24 +1667,21 @@ function LatestResult({
       data-node-type={result.type}
       data-result-stands={stands ? "" : undefined}
       data-verification-result=""
+      key={`result:${result.id}`}
     >
       <p className={`min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}>
         {stands ? (
-          <>
-            <span className={`font-semibold ${pageInkText}`} {...pageChrome}>
-              {VERIFICATION_WORDS.stands}
-            </span>
-            <span {...pageChrome}> · </span>
-          </>
+          <span className={`font-semibold ${pageInkText}`} {...pageChrome}>
+            {VERIFICATION_WORDS.stands}
+          </span>
         ) : null}
+        {stands ? <span {...pageChrome}> · </span> : null}
         <Author actor={result.author} />
+        {result.at === undefined ? null : <span {...pageChrome}> · </span>}
         {result.at === undefined ? null : (
-          <>
-            <span {...pageChrome}> · </span>
-            <span className="whitespace-nowrap" data-node-time="" {...authorText}>
-              {shortDay(result.at)}
-            </span>
-          </>
+          <span className="whitespace-nowrap" data-node-time="" {...authorText}>
+            {shortDay(result.at)}
+          </span>
         )}
       </p>
       {result.text === "" ? null : (
@@ -1596,12 +1706,12 @@ function LatestResult({
  *  (`agent-role.ts`), never an identifier, and the page's own words where the model holds none.
  *  An agent's whole title is drawn nowhere in the view, which opens no body that would give it. */
 function Author({ actor }: { actor: Actor | undefined }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useOwnerAgentText(useAgentText);
   const kind = authorKind(actor);
   const name = agentText.author(actor);
   return (
     <span className="inline-flex min-w-0 items-center gap-1" data-node-author="">
-      <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[kind]} />
+      {NodeGlyph({ className: "size-3 shrink-0", token: GLYPH_TOKENS.authors[kind] })}
       <span className="min-w-0 break-words" {...(actor === undefined ? pageChrome : authorText)}>
         {actor === undefined
           ? CONTROL_LABELS.unknown_author
@@ -1622,7 +1732,9 @@ function Author({ actor }: { actor: Actor | undefined }): ReactNode {
  *  and a statement whose words open on "1." keeps it. A target the view holds no statement for
  *  and one the store holds no line for draw nothing, a comma stands only between targets that
  *  are drawn, and the line is drawn only where one is. The reading list's `node-row-chip`
- *  (`DISPATCH_READING_SURFACES`) says why a chip's words are drawn so. */
+ *  (`DISPATCH_READING_SURFACES`) says why a chip's words are drawn so. Its words and its chips
+ *  are one keyed list, so the chips' list is no fragment of its own; its check calls it, as one
+ *  of its cell's list, since it reads nothing of its own. */
 function AlsoUnder({
   chips,
   names,
@@ -1640,14 +1752,19 @@ function AlsoUnder({
     <p
       className={`mt-0.5 min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}
       data-node-trail=""
+      key="also-under"
     >
-      <span {...pageChrome}>{CONTROL_LABELS.also_under} </span>
-      {named.map((chip, place) => (
-        <span data-node-chip="" key={chip.ref}>
-          {place === 0 ? null : <span {...pageChrome}>, </span>}
-          <span {...authorText}>{chip.words}</span>
-        </span>
-      ))}
+      {[
+        <span key="label" {...pageChrome}>
+          {CONTROL_LABELS.also_under}{" "}
+        </span>,
+        ...named.map((chip, place) => (
+          <span data-node-chip="" key={`chip:${chip.ref}`}>
+            {place === 0 ? null : <span {...pageChrome}>, </span>}
+            <span {...authorText}>{chip.words}</span>
+          </span>
+        )),
+      ]}
     </p>
   );
 }
@@ -1655,35 +1772,32 @@ function AlsoUnder({
 /** Each gap the node carries, said in full where the picture draws "No check proves this": a
  *  statement no check serves, and a check whose `serves` names no statement; then each line of
  *  the coverage read a statement draws in their place while a document of the issue is still
- *  being indexed (`TreeNode.coverageNotes`), in the server's words, which name the document. */
-function Gaps({ node }: { node: TreeNode }): ReactNode {
-  const notes = node.coverageNotes ?? [];
-  if (node.gaps.length === 0 && notes.length === 0) return null;
-  return (
-    <>
-      {node.gaps.map((gap) => (
-        <p
-          className={`mt-1 min-w-0 text-xs leading-[18px] font-semibold ${pageFailedText}`}
-          data-gap=""
-          data-gap-kind={gap}
-          key={gap}
-          {...pageChrome}
-        >
-          {GAP_LINES[gap]}
-        </p>
-      ))}
-      {notes.map((words) => (
-        <p
-          className={`mt-1 min-w-0 text-xs leading-[18px] ${pageQuietText}`}
-          data-coverage-note=""
-          key={words}
-          {...authorText}
-        >
-          {words}
-        </p>
-      ))}
-    </>
-  );
+ *  being indexed (`TreeNode.coverageNotes`), in the server's words, which name the document.
+ *  Each line keyed, for the list of the cell that draws them. */
+function gapLines(node: TreeNode): ReactNode[] {
+  return [
+    ...node.gaps.map((gap) => (
+      <p
+        className={`mt-1 min-w-0 text-xs leading-[18px] font-semibold ${pageFailedText}`}
+        data-gap=""
+        data-gap-kind={gap}
+        key={`gap:${gap}`}
+        {...pageChrome}
+      >
+        {GAP_LINES[gap]}
+      </p>
+    )),
+    ...(node.coverageNotes ?? []).map((words) => (
+      <p
+        className={`mt-1 min-w-0 text-xs leading-[18px] ${pageQuietText}`}
+        data-coverage-note=""
+        key={`note:${words}`}
+        {...authorText}
+      >
+        {words}
+      </p>
+    )),
+  ];
 }
 
 /** A row the filter kept that is neither a statement nor a check: a node an address named,
@@ -1710,9 +1824,11 @@ function OtherRow({ node, tabIndex }: { node: TreeNode; tabIndex: 0 | -1 }): Rea
       role="treeitem"
       tabIndex={tabIndex}
     >
-      <p className={`text-xs leading-5 ${pageQuietText}`}>
+      <p className={`text-xs leading-5 ${pageQuietText}`} {...rowTiming}>
         <span {...pageChrome}>{NODE_TYPE_NAMES[node.type]}</span>
-        <EditedMark at={node.editedAt} marks={NODE_EDITED_MARKS} />
+        {node.editedAt === undefined ? null : (
+          <EditedMark at={node.editedAt} marks={NODE_EDITED_MARKS} />
+        )}
       </p>
       <div className={`min-w-0 text-[15px] leading-6 ${pageWordsText}`} data-node-words="">
         {deleted === null ? (
@@ -1723,9 +1839,9 @@ function OtherRow({ node, tabIndex }: { node: TreeNode; tabIndex: 0 | -1 }): Rea
           </p>
         )}
       </div>
-      {node.parentLine === undefined ? null : (
-        <NodeParentLine line={node.parentLine} spaced tabStops />
-      )}
+      {node.parentLine === undefined
+        ? null
+        : NodeParentLine({ line: node.parentLine, spaced: true, tabStops: true })}
     </div>
   );
 }

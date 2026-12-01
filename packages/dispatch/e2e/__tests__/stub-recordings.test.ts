@@ -696,6 +696,7 @@ describe("every committed recording answers the display tree of every stored tex
       "GraphNodeRead.text",
       "InboxRow.question",
       "IssueAskRow.question",
+      "IssueMemo.text",
       "IssueOpenAsk.question",
       "IssueTreeAsk.answer",
       "IssueTreeDecision.text",

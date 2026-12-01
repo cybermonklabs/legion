@@ -2,8 +2,10 @@ import { type DispatchReadingSurface, mentionDrawn } from "@legion/contracts";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { useHeadlineNow } from "./headline-now";
 import {
   citedReferences,
+  headlineNow,
   type MarkdownHeadline,
   type ReferenceName,
   type ReferenceNameLookup,
@@ -237,6 +239,63 @@ export function useReferenceNames(
   return { names: lookup.names, reads };
 }
 
+/** The addresses among those `addressKey` joins by line breaks that the page answers nothing for
+ *  (`publishedAnswer`), each once, joined the same way: the ones a line reads on its own. */
+function unreadOf(addressKey: string, known: KnownReferences): string {
+  const own = new Set<string>();
+  for (const address of addressKey === "" ? [] : addressKey.split("\n")) {
+    const route = parseNodeReference(address);
+    if (route !== undefined && publishedAnswer(address, route, known) === undefined) {
+      own.add(address);
+    }
+  }
+  return [...own].join("\n");
+}
+
+/**
+ * `useOwnNameReads`, with no host at all where no address is unread: the same reads in the same
+ * host where one is (`ReferenceHostIs` and `RecordIssue`), and `null` where every address is one
+ * the page answers, which a row of the new issue page draws in place of an empty host. The host
+ * holds no element and no text, so a line draws the same either way; it mounts with the first
+ * read a line owes, in that commit, and goes with the last.
+ */
+export function useOwnNameReadsWhereUnread(
+  addresses: readonly string[],
+  issue: string | undefined,
+  { known, onName }: NameLookup
+): ReactNode {
+  const addressKey = addresses.join("\n");
+  const unread = useMemo(() => unreadOf(addressKey, known), [addressKey, known]);
+  return useMemo(
+    () =>
+      unread === "" ? null : (
+        <ReferenceHostIs host="plain">
+          <RecordIssue.Provider value={issue}>
+            {unread.split("\n").map((address) => {
+              const route = parseNodeReference(address);
+              return route === undefined ? null : (
+                <OwnNameRead address={address} key={address} onName={onName} route={route} />
+              );
+            })}
+          </RecordIssue.Provider>
+        </ReferenceHostIs>
+      ),
+    [issue, onName, unread]
+  );
+}
+
+/** `useReferenceNames`, whose reads are drawn only where an address is unread
+ *  (`useOwnNameReadsWhereUnread`): what a row of the new issue page names its words' references
+ *  by. */
+export function useReferenceNamesWhereUnread(
+  addresses: readonly string[],
+  issue: string | undefined
+): { names: ReferenceNameLookup; reads: ReactNode } {
+  const lookup = useNameLookup();
+  const reads = useOwnNameReadsWhereUnread(addresses, issue, lookup);
+  return { names: lookup.names, reads };
+}
+
 /** How a caller of `usePlainHeadline` asks for its line. */
 export interface PlainHeadlineOptions {
   /** Reads the text's first line alone rather than the whole of it (`useMarkdownHeadline`). */
@@ -288,6 +347,12 @@ export interface PlainHeadlineOptions {
  * whose engine is loaded; it says which of its references it wrote a name for
  * (`MarkdownHeadline.named`). `reads` draws nothing and the caller mounts it wherever it draws
  * the line.
+ *
+ * Under `HeadlineNow`, for a line that must hold its place in the commit that first draws it,
+ * `tree`'s line is read in the render too where the engine has loaded, by the naming the first
+ * pass reads it by (`headlineNow`): the commit that draws it holds its words already, and the
+ * line the engine lands one pre-paint commit later stands over it from then on. While the engine
+ * loads it is `undefined` there too. Outside `HeadlineNow` nothing of this runs.
  */
 export function usePlainHeadline(
   tree: DisplayTree | undefined,
@@ -319,6 +384,16 @@ export function usePlainHeadline(
     if (holdsQuestions) setAsksQuestions(true);
   }, [holdsQuestions]);
   const reads = useOwnNameReads(text?.addresses ?? NO_ADDRESSES, source?.issue ?? issue, lookup);
+  // Read in the render only under `HeadlineNow`, and only until the engine's own line has landed.
+  const drawsNow = useHeadlineNow();
+  const now = useMemo(
+    () =>
+      drawsNow && text === undefined && tree !== undefined
+        ? headlineNow(tree, max, naming, firstLine)
+        : undefined,
+    [drawsNow, firstLine, max, naming, text, tree]
+  );
+  if (now !== undefined) return { reads, text: now };
   return { reads, text };
 }
 
@@ -356,3 +431,4 @@ export function PlainText({
     </>
   );
 }
+export { useNameLookup, useOwnNameReads };

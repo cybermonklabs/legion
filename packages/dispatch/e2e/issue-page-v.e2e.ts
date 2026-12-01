@@ -182,6 +182,11 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         })
         .toBeGreaterThan(0);
       await expectIssuePageDrawn(page);
+      await expect
+        .poll(async () => (await verificationCards(page)).map((card) => card.id).sort(), {
+          message: `the Verification view draws not every statement of the issue at ${width} px`,
+        })
+        .toEqual(statements.map((statement) => blockNodeId(specSlug, statement.block_id)).sort());
       const cards = await verificationCards(page);
 
       // Each statement of the issue is drawn, with the checks that serve it under it.
@@ -1051,6 +1056,11 @@ test("the Verification view keeps its rows when its document's blocks read fails
     // The view once every read has answered: each of the six statements draws the one check
     // that serves it.
     const { ids, truth } = await openSettledView(page, seeded);
+    await expect
+      .poll(() => verificationCardBoxes(page).count(), {
+        message: "the settled view does not draw a card for every statement the seed wrote",
+      })
+      .toEqual([...seeded.requirements, seeded.documents.citingBlock].length);
     const cards = await verificationCardBoxes(page).count();
     const { slug: verificationSlug } = await getArtifact(seeded.verificationArtifactId);
 

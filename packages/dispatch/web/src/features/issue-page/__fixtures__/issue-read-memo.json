@@ -1,0 +1,657 @@
+{
+  "captured": "GET /api/v1/issues/<key> with Dispatch-Trees: 1, as the server answered it on the load rows' seed with its summary callout (e2e/issue-page-load.ts), at 52a489c2 with the issue read's memo field (the commits that add it) and this part's page change, in a builds Job",
+  "answer": {
+    "key": "LAY-1",
+    "project": "LAY",
+    "number": 1,
+    "title": "The issue page holds its load and its layout at the largest issue's size",
+    "status": "in_progress",
+    "priority": null,
+    "rank": "U",
+    "labels": [],
+    "parent": null,
+    "blocked_by": [],
+    "needs": [],
+    "duplicate_of": null,
+    "filed_from": null,
+    "advances": [],
+    "advances_revision": 0,
+    "assignee": "alice",
+    "claim": null,
+    "components": {
+      "mode": "inherit",
+      "ids": [],
+      "unknown": [],
+      "reason": null,
+      "inherited_from": null
+    },
+    "external_links": [],
+    "route": "session:issue-layout-planner",
+    "repo": null,
+    "resolved_repo": null,
+    "created_by": {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    },
+    "created_at": "2026-11-30T00:18:38.336797Z",
+    "updated_at": "2026-11-30T00:19:26.123531Z",
+    "closed_at": null,
+    "primary_artifact_id": "00325427-0623-4813-8ac3-d858a0735e03",
+    "verification_artifact_id": "717d3053-15b2-4b84-a310-e0797ab12d02",
+    "plan_artifact_id": "7d8f16e6-bebf-4aac-bf90-e41aba603407",
+    "decisions_artifact_id": "",
+    "last_seq": 342,
+    "blocks": [],
+    "route_status": "live",
+    "route_holder": "issue-layout-planner",
+    "route_status_reason": null,
+    "holder_state": null,
+    "last_seen": null,
+    "takeable_at": null,
+    "progress": {
+      "tasks": null,
+      "children": {
+        "done": 16,
+        "total": 37
+      }
+    },
+    "comment_count": 188,
+    "queries": [
+      {
+        "query": "spec",
+        "artifact_id": "00325427-0623-4813-8ac3-d858a0735e03",
+        "takes": ["callout", "criterion", "requirement"],
+        "subtree": "issue:LAY-1"
+      },
+      {
+        "query": "verification",
+        "artifact_id": "717d3053-15b2-4b84-a310-e0797ab12d02",
+        "takes": ["check", "result"],
+        "subtree": "issue:LAY-1"
+      },
+      {
+        "query": "plan",
+        "artifact_id": "7d8f16e6-bebf-4aac-bf90-e41aba603407",
+        "takes": ["plan_task", "plan_role"],
+        "subtree": "issue:LAY-1"
+      },
+      {
+        "query": "decisions",
+        "artifact_id": "3b75caef-0ed5-4492-b644-b037442e1af5",
+        "takes": ["ask", "decision", "reading"],
+        "subtree": "issue:LAY-1"
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "00325427-0623-4813-8ac3-d858a0735e03",
+        "issue_key": "LAY-1",
+        "project": "LAY",
+        "session_id": null,
+        "ref_key": "LAY-1/spec",
+        "slug": "spec",
+        "name": "spec.md",
+        "kind": "doc",
+        "primary": true,
+        "created_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "created_at": "2026-11-30T00:18:38.339452Z",
+        "room": "a7c021c2-09d8-40f7-bd8e-57fac3ccfd48",
+        "fragment": "00325427-0623-4813-8ac3-d858a0735e03",
+        "versions": [
+          {
+            "number": 1,
+            "named": false,
+            "summary": null,
+            "authors": [
+              {
+                "kind": "user",
+                "id": "alice",
+                "proven": true
+              }
+            ],
+            "created_at": "2026-11-30T00:18:38.336797Z",
+            "size": 47088
+          },
+          {
+            "number": 2,
+            "named": false,
+            "summary": null,
+            "authors": [
+              {
+                "kind": "user",
+                "id": "alice",
+                "proven": true
+              }
+            ],
+            "created_at": "2026-11-30T00:18:51.386839Z",
+            "size": 56515
+          },
+          {
+            "number": 3,
+            "named": false,
+            "summary": null,
+            "authors": [
+              {
+                "kind": "session",
+                "id": "issue-layout-planner",
+                "origin": {
+                  "session_title": "Planner (issue layout)"
+                }
+              }
+            ],
+            "created_at": "2026-11-30T00:18:51.982819Z",
+            "size": 59415
+          },
+          {
+            "number": 4,
+            "named": false,
+            "summary": null,
+            "authors": [
+              {
+                "kind": "session",
+                "id": "issue-layout-planner",
+                "origin": {
+                  "session_title": "Planner (issue layout)"
+                }
+              }
+            ],
+            "created_at": "2026-11-30T00:18:52.56521Z",
+            "size": 69802
+          },
+          {
+            "number": 5,
+            "named": false,
+            "summary": null,
+            "authors": [
+              {
+                "kind": "user",
+                "id": "alice",
+                "proven": true
+              }
+            ],
+            "created_at": "2026-11-30T00:18:55.309344Z",
+            "size": 70669
+          },
+          {
+            "number": 6,
+            "named": false,
+            "summary": null,
+            "authors": [
+              {
+                "kind": "user",
+                "id": "alice",
+                "proven": true
+              }
+            ],
+            "created_at": "2026-11-30T00:18:55.843803Z",
+            "size": 70988
+          }
+        ],
+        "approval": {
+          "state": "draft",
+          "latest_version": 6,
+          "carried_from_version": null
+        }
+      },
+      {
+        "id": "717d3053-15b2-4b84-a310-e0797ab12d02",
+        "issue_key": "LAY-1",
+        "project": "LAY",
+        "session_id": null,
+        "ref_key": "LAY-1/verification-md",
+        "slug": "verification-md",
+        "name": "verification.md",
+        "kind": "doc",
+        "primary": false,
+        "role": "verification",
+        "created_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "created_at": "2026-11-30T00:18:53.38404Z",
+        "room": "a7c021c2-09d8-40f7-bd8e-57fac3ccfd48",
+        "fragment": "717d3053-15b2-4b84-a310-e0797ab12d02",
+        "versions": [
+          {
+            "number": 1,
+            "named": false,
+            "summary": null,
+            "authors": [
+              {
+                "kind": "user",
+                "id": "alice",
+                "proven": true
+              }
+            ],
+            "created_at": "2026-11-30T00:18:53.3822Z",
+            "size": 18205
+          }
+        ],
+        "approval": {
+          "state": "draft",
+          "latest_version": 1,
+          "carried_from_version": null
+        }
+      },
+      {
+        "id": "7d8f16e6-bebf-4aac-bf90-e41aba603407",
+        "issue_key": "LAY-1",
+        "project": "LAY",
+        "session_id": null,
+        "ref_key": "LAY-1/plan-md",
+        "slug": "plan-md",
+        "name": "plan.md",
+        "kind": "doc",
+        "primary": false,
+        "role": "plan",
+        "created_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "created_at": "2026-11-30T00:18:53.854641Z",
+        "room": "a7c021c2-09d8-40f7-bd8e-57fac3ccfd48",
+        "fragment": "7d8f16e6-bebf-4aac-bf90-e41aba603407",
+        "versions": [
+          {
+            "number": 1,
+            "named": false,
+            "summary": null,
+            "authors": [
+              {
+                "kind": "user",
+                "id": "alice",
+                "proven": true
+              }
+            ],
+            "created_at": "2026-11-30T00:18:53.852912Z",
+            "size": 5473
+          }
+        ],
+        "approval": {
+          "state": "draft",
+          "latest_version": 1,
+          "carried_from_version": null
+        }
+      }
+    ],
+    "open_asks": [],
+    "children": [
+      {
+        "key": "LAY-10",
+        "title": "Child 7: the reply line names the next page only when the reader presses for it",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:40.162204Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-11",
+        "title": "Child 11: the tree read holds one row for each statement, with its checks under it",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:40.243748Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-12",
+        "title": "Child 12: each page of comments keeps every node the answer holds, in the order the read gives",
+        "status": "triage",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:40.221561Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-13",
+        "title": "Child 9: the contents pane pages every node the answer holds, in the order the read gives",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:40.439329Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-14",
+        "title": "Child 13: a folded branch orders the next page only when the reader presses for it",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:40.685726Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-15",
+        "title": "Child 15: the children's section names every node the answer holds, in the order the read gives",
+        "status": "needs_review",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:43.034336Z",
+        "external_links": [],
+        "needs": ["LAY-19"]
+      },
+      {
+        "key": "LAY-16",
+        "title": "Child 14: the first load counts one row for each statement, with its checks under it",
+        "status": "backlog",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:40.832562Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-17",
+        "title": "Child 18: the reply line reads every node the answer holds, in the order the read gives",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:41.009543Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-18",
+        "title": "Child 16: the view row draws the next page only when the reader presses for it",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:41.052785Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-19",
+        "title": "Child 17: the verification filter pages one row for each statement, with its checks under it",
+        "status": "testing",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:41.161246Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-2",
+        "title": "Child 1: each page of comments pages the next page only when the reader presses for it",
+        "status": "in_progress",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:39.065472Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-20",
+        "title": "Child 24: a folded branch draws every node the answer holds, in the order the read gives",
+        "status": "needs_review",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:41.367051Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-21",
+        "title": "Child 21: the plan's chart orders every node the answer holds, in the order the read gives",
+        "status": "triage",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:43.070351Z",
+        "external_links": [],
+        "needs": ["LAY-23"]
+      },
+      {
+        "key": "LAY-22",
+        "title": "Child 23: each page of comments names one row for each statement, with its checks under it",
+        "status": "backlog",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:41.517797Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-23",
+        "title": "Child 19: the outline holds the next page only when the reader presses for it",
+        "status": "in_progress",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:41.553987Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-24",
+        "title": "Child 20: the contents pane keeps one row for each statement, with its checks under it",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:41.634242Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-25",
+        "title": "Child 22: the tree read counts the next page only when the reader presses for it",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:41.69958Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-26",
+        "title": "Child 25: the first load pages the next page only when the reader presses for it",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:41.873958Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-27",
+        "title": "Child 27: the view row holds every node the answer holds, in the order the read gives",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:41.953836Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-28",
+        "title": "Child 29: the reply line orders one row for each statement, with its checks under it",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:42.080224Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-29",
+        "title": "Child 26: the children's section reads one row for each statement, with its checks under it",
+        "status": "testing",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:42.170704Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-3",
+        "title": "Child 4: the children's section keeps the next page only when the reader presses for it",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:39.242725Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-30",
+        "title": "Child 30: the outline counts every node the answer holds, in the order the read gives",
+        "status": "triage",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:42.1244Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-31",
+        "title": "Child 28: the verification filter keeps the next page only when the reader presses for it",
+        "status": "in_progress",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:43.09569Z",
+        "external_links": [],
+        "needs": ["LAY-20"]
+      },
+      {
+        "key": "LAY-32",
+        "title": "Child 33: the tree read pages every node the answer holds, in the order the read gives",
+        "status": "needs_review",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:42.415016Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-33",
+        "title": "Child 34: each page of comments reads the next page only when the reader presses for it",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:42.493722Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-34",
+        "title": "Child 32: the plan's chart draws one row for each statement, with its checks under it",
+        "status": "backlog",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:42.576816Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-35",
+        "title": "Child 31: the contents pane names the next page only when the reader presses for it",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:42.67958Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-36",
+        "title": "Child 36: the first load keeps every node the answer holds, in the order the read gives",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:42.828679Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-37",
+        "title": "Child 35: a folded branch holds one row for each statement, with its checks under it",
+        "status": "testing",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:42.842336Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-38",
+        "title": "Child 37: the children's section orders the next page only when the reader presses for it",
+        "status": "in_progress",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:42.996154Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-4",
+        "title": "Child 6: the verification filter counts every node the answer holds, in the order the read gives",
+        "status": "needs_review",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:39.348702Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-5",
+        "title": "Child 5: the view row orders one row for each statement, with its checks under it",
+        "status": "backlog",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:43.009818Z",
+        "external_links": [],
+        "needs": ["LAY-4"]
+      },
+      {
+        "key": "LAY-6",
+        "title": "Child 3: the first load holds every node the answer holds, in the order the read gives",
+        "status": "triage",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:39.470249Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-7",
+        "title": "Child 2: a folded branch reads one row for each statement, with its checks under it",
+        "status": "done",
+        "subtree_done": 1,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:39.679827Z",
+        "external_links": []
+      },
+      {
+        "key": "LAY-8",
+        "title": "Child 10: the plan's chart reads the next page only when the reader presses for it",
+        "status": "in_progress",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:43.052444Z",
+        "external_links": [],
+        "needs": ["LAY-12"]
+      },
+      {
+        "key": "LAY-9",
+        "title": "Child 8: the outline draws one row for each statement, with its checks under it",
+        "status": "testing",
+        "subtree_done": 0,
+        "subtree_total": 1,
+        "active_at": "2026-11-30T00:18:40.037329Z",
+        "external_links": []
+      }
+    ],
+    "design_gates": [],
+    "referenced_by_count": 40,
+    "memo": {
+      "id": "LAY-1/tree#summary",
+      "supertag": "callout",
+      "text": ":::callout{#summary kind=\"note\" title=\"\"}\nThe issue page draws its first screen within two and a half seconds at the largest issue's size. Each act the reader makes shows its result within two hundred milliseconds, so no reader waits on the page. It is done when nothing the page has drawn moves once it is drawn.\n:::",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "callout",
+            "attrs": {
+              "blockId": "summary",
+              "kind": "note",
+              "title": ""
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The issue page draws its first screen within two and a half seconds at the largest issue's size. Each act the reader makes shows its result within two hundred milliseconds, so no reader waits on the page. It is done when nothing the page has drawn moves once it is drawn."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

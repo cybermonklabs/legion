@@ -1,0 +1,5 @@
+kind: Added
+body: 'The issue read (`GET /api/v1/issues/{key}`) answers the issue''s memo in `memo`: its id, its type and its words, as the tree read''s memo node carries them. The memo is taken by the rule that marks it in the tree read''s walk, from one more statement of the read''s first batch, so the read costs no round trip more. The new issue page draws In short''s three sentences from it before the tree read answers.'
+time: 2026-11-29T23:43:05.627933133Z
+custom:
+    Issue: pr5676

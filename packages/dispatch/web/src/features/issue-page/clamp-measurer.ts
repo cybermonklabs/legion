@@ -1,5 +1,7 @@
 import { flushSync } from "react-dom";
 
+import { scrollPageBy } from "./page-scroll";
+
 /** The prototype's `CUT_LINES`: how many lines of an agent's words or an answered question a row
  *  draws before it cuts them. */
 const CUT_LINES = 6;
@@ -81,8 +83,9 @@ interface Watched {
  * `ResizeObserver`). Words that come near are measured in the next batch; words that go away
  * keep the cut they last had.
  *
- * The page's typeface arrives after the first frame (`font-display: swap`, one `loadingdone`
- * listener), and words laid out again in it can cross the sixth line where the fallback's did
+ * The page's typeface can arrive after the first frame, within the short block period of its
+ * `font-display: optional` (`styles.css`; one `loadingdone` listener), and words laid out
+ * again in it can cross the sixth line where the fallback's did
  * not, or hold back another count of words. So its arrival marks stale every row whose cut was
  * measured before it, near or far, and no row keeps a cut measured on the fallback face: a
  * stale row outside the view is measured in the next batch, wherever it is laid out, and a
@@ -310,11 +313,11 @@ class ClampMeasurer {
     if (anchor === undefined) this.#write(read);
     else {
       // The rows draw their cuts now, in this frame, so the anchor's new top can be read and the
-      // page scrolled before the frame is painted.
+      // page scrolled before the frame is painted, by the page's own scroll (`page-scroll.ts`).
       flushSync(() => this.#write(read));
       if (anchor.element.isConnected) {
         const moved = anchor.element.getBoundingClientRect().top - anchor.top;
-        if (moved !== 0) window.scrollBy({ behavior: "instant", top: moved });
+        if (moved !== 0) scrollPageBy({ behavior: "instant", top: moved });
       }
     }
     if (this.#due.size > 0) this.#frame = window.requestAnimationFrame(this.#measure);

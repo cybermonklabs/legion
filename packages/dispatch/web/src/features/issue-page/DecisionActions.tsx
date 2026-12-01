@@ -29,8 +29,7 @@ import {
 } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { issueDecisionsQuery } from "../doc/spec-marks";
-import { useDecisionHeadingWords } from "../issue/decision-heading";
-import { usePlainHeadline } from "../refs/plain-text";
+import { decisionHeading, decisionHeadingTree } from "../issue/decision-heading";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -43,6 +42,9 @@ import {
 } from "./decision-review";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+// The heading's plain words and the Change's quote are drawn by today's projection, under its
+// name, with the projects list of the view's owner (`row-headline.tsx`).
+import { useRowHeadline as usePlainHeadline } from "./row-headline";
 
 /** One control a row of the tree draws of its own: Keep and Change on a decision. */
 export type RowAction = "change" | "keep";
@@ -232,8 +234,16 @@ function DecisionControls({
     [documentId, issueKey]
   );
   // The heading as plain words, which Keep and Change are named after: a write's label and a
-  // form's name hold no markup (the reading list's `decision-heading-words`).
-  const { reads, words: name } = useDecisionHeadingWords(decision, source);
+  // form's name hold no markup (the reading list's `decision-heading-words`). Read as every view
+  // reads it (`decision-heading.ts`'s `useDecisionHeadingWords`): the projection of the heading's
+  // reading, and the heading as written until the engine has answered.
+  const headingTree = useMemo(() => decisionHeadingTree(decision), [decision]);
+  const heading = useMemo(() => decisionHeading(decision), [decision]);
+  const { reads, text: headingWords } = usePlainHeadline(headingTree, heading, {
+    source,
+    surface: "decision-heading-words",
+  });
+  const name = headingWords?.text ?? heading;
   const keep = useKeyedWrite({
     inline: true,
     issue: issueKey,

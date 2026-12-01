@@ -22,7 +22,7 @@ import { titleReading } from "./statement-rules";
 import { storedReading } from "./stored-reading";
 import { addDecisions, type Draft, treeContext } from "./tree-drafts";
 import { nextTreeCursor } from "./tree-read/comment-positions";
-import { askNodeIds, type TreeWords, treeDraftsFrom } from "./tree-read/tree-nodes";
+import { askNodeIds, type TreeWords, treePlacementsFrom } from "./tree-read/tree-nodes";
 import type { TreeAnswer } from "./tree-read/tree-read";
 
 /**
@@ -637,19 +637,113 @@ export function treeWordsOf(reads: IssueTreeReads): TreeWords {
  * then; the view row's Decisions control counts that tree too (`useIssueTree`'s
  * `decisionsRoot`), so its count is the list's. The outline, which draws in the tree's order,
  * leaves each to its page.
+ *
+ * It is built from `plan`, the plan of the same reads (`outlinePlan`), where one is given: one the
+ * outline's first-screen build made and found no prefix in, whose subtrees built so far are not
+ * built again (`useIssueTree.ts`).
  */
-export function buildIssueTree(reads: IssueTreeReads, draftsUnreadDecisions = false): TreeNode {
-  const words = treeWordsOf(reads);
+export function buildIssueTree(
+  reads: IssueTreeReads,
+  draftsUnreadDecisions = false,
+  plan?: OutlinePlan
+): TreeNode {
   const tree = reads.tree;
-  if (tree === undefined) return assemble(reads.issue, [], words.chipOf);
-  const drafts = treeDraftsFrom(tree, reads, words);
-  addDecisions(drafts, reads, words, () => askNodeIds(drafts, tree, reads), draftsUnreadDecisions);
-  const root = assemble(reads.issue, [...drafts.values()], words.chipOf);
-  if (nextTreeCursor(tree) === undefined) return root;
+  if (tree === undefined) return issueRoot(reads.issue, []);
+  const made = plan ?? outlinePlan(reads, tree, draftsUnreadDecisions);
+  return made.rootOf(Array.from({ length: made.size }, (_unused, at) => made.subtree(at)));
+}
+
+/**
+ * The issue's tree of `reads` (`buildIssueTree`), built one subtree under the issue at a time,
+ * for the outline's first-screen build (`outline-first-screen.ts`): where each draft stands is
+ * read over the whole answer first, with
+ * no draft's words read (`treePlacementsFrom`, `addDecisions`), and a subtree's drafts are
+ * filled as the subtree is built, so the subtrees the first screen draws are built before any
+ * other is, and each is the subtree `buildIssueTree` builds, since `buildIssueTree` is these
+ * subtrees under the issue.
+ */
+export interface OutlinePlan {
+  /** How many nodes the whole tree holds under the issue (`TreeNode.held`), counted from the
+   *  placements alone, with no subtree built. */
+  readonly held: () => number;
+  /** The reading of the words of the node `reference` addresses (`TreeNode.tree`), the first the
+   *  answer drafts at that address: what the line a chip naming it holds its place with is read
+   *  from (`held-chip-lines.tsx`), for a node no subtree built so far holds. Only that node's
+   *  draft is filled. */
+  readonly readingOf: (reference: string) => DisplayTree | undefined;
+  /** The issue's node over `children`, marked as holding more to read where the answer names a
+   *  next page (`TreeNode.moreToRead`), and every ask and decision where it holds them
+   *  (`TreeNode.decisionsHeld`), as `buildIssueTree` makes it. */
+  readonly rootOf: (children: readonly TreeNode[]) => TreeNode;
+  /** How many subtrees stand under the issue. */
+  readonly size: number;
+  /** The `at`th subtree under the issue, in the order the tree draws them (`drawOrder`): built
+   *  the first time it is asked for, and the same object after. */
+  readonly subtree: (at: number) => TreeNode;
+  /** Whether an open question that waits on the reader is drafted anywhere in the tree
+   *  (`TreeNode.waiting` on an ask), read with no words: the outline opens on the first such
+   *  question (`IssueTree`'s `waitingId`). */
+  readonly waits: boolean;
+}
+
+/** The plan of the issue's tree of `reads`, whose tree read's answer is `tree` (`OutlinePlan`),
+ *  drafting the decisions as `draftsUnreadDecisions` says (`buildIssueTree`). */
+export function outlinePlan(
+  reads: IssueTreeReads,
+  tree: TreeAnswer,
+  draftsUnreadDecisions = false
+): OutlinePlan {
+  const words = treeWordsOf(reads);
+  const placements = treePlacementsFrom(tree, reads, words);
+  const { drafts } = placements;
+  const decided = addDecisions(
+    drafts,
+    reads,
+    words,
+    () => askNodeIds(drafts, tree, reads),
+    draftsUnreadDecisions
+  );
+  const placed = [...drafts.values()];
+  const filled = (draft: Draft): Draft => decided(draft.id) ?? placements.fill(draft.id);
+  const referenceOf = (draft: Draft): string | undefined =>
+    draft.reference ?? placements.referenceOf(draft.id);
+  const assembly = assemblyOf(reads.issue, placed, filled, referenceOf, words.chipOf);
+  const built = new Map<number, TreeNode>();
+  let addressed: Map<string, Draft> | undefined;
+  let marks: Pick<TreeNode, "decisionsHeld" | "moreToRead"> | undefined;
   return {
-    ...root,
-    ...(holdsEveryDecision(reads, drafts.values()) ? { decisionsHeld: true } : {}),
-    moreToRead: true,
+    held: assembly.held,
+    readingOf: (reference) => {
+      if (addressed === undefined) {
+        addressed = new Map();
+        for (const draft of placed) {
+          const address = referenceOf(draft);
+          if (address !== undefined && !addressed.has(address)) addressed.set(address, draft);
+        }
+      }
+      const draft = addressed.get(reference);
+      return draft === undefined ? undefined : filled(draft).tree;
+    },
+    rootOf: (children) => {
+      const root = issueRoot(reads.issue, children);
+      if (nextTreeCursor(tree) === undefined) return root;
+      marks ??= {
+        ...(holdsEveryDecision(reads, placed, referenceOf) ? { decisionsHeld: true } : {}),
+        moreToRead: true,
+      };
+      return { ...root, ...marks };
+    },
+    size: assembly.top.length,
+    subtree: (at) => {
+      const known = built.get(at);
+      if (known !== undefined) return known;
+      const draft = assembly.top[at];
+      if (draft === undefined) throw new Error(`the tree holds no subtree ${at} under the issue`);
+      const subtree = assembly.build(draft);
+      built.set(at, subtree);
+      return subtree;
+    },
+    waits: placed.some((draft) => draft.type === "ask" && draft.waiting),
   };
 }
 
@@ -672,15 +766,22 @@ export function buildIssueTree(reads: IssueTreeReads, draftsUnreadDecisions = fa
  *   decisions read lists none of it, since its query takes the nodes of this issue's walk alone,
  *   and the read brings one in only where the issue has an issue under it, which it has only where
  *   it has a child.
+ *
+ * A draft the placement pass made holds no words, so its `reference` is read by `referenceOf`
+ * (`outlinePlan`).
  */
-function holdsEveryDecision(reads: IssueTreeReads, drafts: Iterable<Draft>): boolean {
+function holdsEveryDecision(
+  reads: IssueTreeReads,
+  drafts: Iterable<Draft>,
+  referenceOf: (draft: Draft) => string | undefined
+): boolean {
   const decisions = reads.decisions;
   if (decisions === undefined || (reads.issue.children ?? []).length > 0) return false;
   const held = new Set<string>();
   for (const draft of drafts) {
-    if ((draft.type === "ask" || draft.type === "decision") && draft.reference !== undefined) {
-      held.add(draft.reference);
-    }
+    if (draft.type !== "ask" && draft.type !== "decision") continue;
+    const reference = referenceOf(draft);
+    if (reference !== undefined) held.add(reference);
   }
   return (decisions.entries ?? []).every((entry) => held.has(entry.ref));
 }
@@ -776,20 +877,47 @@ export function assemble(
   drafts: readonly Draft[],
   chipOf: (reference: string) => NodeChip
 ): TreeNode {
+  const assembly = assemblyOf(
+    issue,
+    drafts,
+    (draft) => draft,
+    (draft) => draft.reference,
+    chipOf
+  );
+  return issueRoot(issue, assembly.top.map(assembly.build));
+}
+
+/**
+ * The tree `assemble` builds from `drafts`, a subtree at a time: `top`, the drafts that stand
+ * under the issue, in the order the tree draws them, and `build`, which builds the subtree of one
+ * of them. Each draft is placed by its own `parents` and ordered by its `order` and its id, and
+ * built from the draft `filled` answers for it, whose address `referenceOf` reads, so the drafts
+ * placed may hold no words (`outlinePlan`). `held` counts the nodes the whole tree holds under
+ * the issue as building it would, with no node built.
+ */
+function assemblyOf(
+  issue: IssueDetails,
+  drafts: readonly Draft[],
+  filled: (placed: Draft) => Draft,
+  referenceOf: (placed: Draft) => string | undefined,
+  chipOf: (reference: string) => NodeChip
+): {
+  readonly build: (placed: Draft) => TreeNode;
+  readonly held: () => number;
+  readonly top: readonly Draft[];
+} {
   const key = issue.key;
   const byParent = new Map<string, Draft[]>();
-  const references = new Map<string, string>();
-  const known = new Set(drafts.map((draft) => draft.id));
+  const byId = new Map(drafts.map((draft) => [draft.id, draft]));
   /** Where each draft is actually drawn: the parents a draft of its own answers for, and the
    *  issue itself for a draft whose every named parent is absent. */
   const placements = new Map<string, readonly string[]>();
   for (const draft of drafts) {
-    references.set(draft.id, draft.reference ?? draft.id);
     // A parent named twice is one placement: a decision may name the same question twice - the
     // read of the release before named it once for each paragraph of a section that cited it -
     // and drawing it twice there would count it twice in `held` and give both rows one key
     // (`tree-keys.ts`).
-    const named = [...new Set(draft.parents)].filter((parent) => known.has(parent));
+    const named = [...new Set(draft.parents)].filter((parent) => byId.has(parent));
     placements.set(draft.id, named.length === 0 ? [key] : named);
   }
   for (const draft of drafts) {
@@ -799,17 +927,22 @@ export function assemble(
       else siblings.push(draft);
     }
   }
-  const childrenOf = (id: string, above: readonly string[]): readonly TreeNode[] =>
+  const childrenOf = (id: string, above: readonly string[]): Draft[] =>
     (byParent.get(id) ?? [])
       .filter((child) => child.id !== id && !above.includes(child.id))
-      .sort(drawOrder)
-      .map((child) => build(child, id, [...above, id]));
-  const build = (draft: Draft, parent: string, above: readonly string[]): TreeNode => {
-    const children = childrenOf(draft.id, above);
-    const parents = placements.get(draft.id) ?? [];
+      .sort(drawOrder);
+  const build = (placed: Draft, parent: string, above: readonly string[]): TreeNode => {
+    const draft = filled(placed);
+    const children = childrenOf(placed.id, above).map((child) =>
+      build(child, placed.id, [...above, placed.id])
+    );
+    const parents = placements.get(placed.id) ?? [];
     const others = parents.filter((one) => one !== parent);
     return {
-      alsoUnder: others.map((one) => chipOf(references.get(one) ?? one)),
+      alsoUnder: others.map((one) => {
+        const other = byId.get(one);
+        return chipOf((other === undefined ? undefined : referenceOf(other)) ?? one);
+      }),
       ...(draft.answer === undefined ? {} : { answer: draft.answer }),
       ...(draft.at === undefined ? {} : { at: draft.at }),
       ...(draft.author === undefined ? {} : { author: draft.author }),
@@ -846,7 +979,17 @@ export function assemble(
       waiting: draft.waiting,
     };
   };
-  const children = childrenOf(key, [key]);
+  const count = (id: string, above: readonly string[]): number =>
+    childrenOf(id, above).reduce((held, child) => held + 1 + count(child.id, [...above, id]), 0);
+  return {
+    build: (placed) => build(placed, key, [key, key]),
+    held: () => count(key, [key]),
+    top: childrenOf(key, [key]),
+  };
+}
+
+/** The issue's node before any rows arrive, or with the built list of its children. */
+export function issueRoot(issue: IssueDetails, children: readonly TreeNode[]): TreeNode {
   return {
     alsoUnder: [],
     at: issue.created_at,
@@ -856,7 +999,7 @@ export function assemble(
     facts: [],
     gaps: [],
     held: heldBy(children),
-    id: key,
+    id: issue.key,
     question: false,
     replaced: false,
     // How Dispatch names an issue everywhere: its key and then its title, which the node holds

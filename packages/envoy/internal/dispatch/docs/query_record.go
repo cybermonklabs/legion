@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -912,13 +914,51 @@ func (w *treeWalk) sibling(node refs.Target) refs.TreeChild {
 // the top of the spec (R8 of the issue-tree spec), so the memo stays the issue's first child,
 // which the spec query takes as its memo (R14).
 func (w *treeWalk) memoFirst(siblings []refs.Target) {
-	at := slices.IndexFunc(siblings, func(child refs.Target) bool { return !refs.OrderedAsConversation(child.Kind) })
-	if at <= 0 || w.nodes[siblings[at]].Type != memoType {
+	at := memoAt(siblings, func(at int) string { return w.nodes[siblings[at]].Type })
+	if at <= 0 {
 		return
 	}
 	memo := siblings[at]
 	copy(siblings[1:at+1], siblings[:at])
 	siblings[0] = memo
+}
+
+// memoAt is where the issue's memo stands in siblings, the issue's children in the tree's order of
+// siblings (refs.CompareSiblings): the first of them that is no conversation node, where that child
+// is a callout, typeOf answering the type of the child at an index; -1 where that child is none or
+// no callout. memoFirst stands the walk's memo first by it, and QueueIssueMemo takes the issue
+// read's by it, so the two take one memo.
+func memoAt(siblings []refs.Target, typeOf func(int) string) int {
+	at := slices.IndexFunc(siblings, func(child refs.Target) bool { return !refs.OrderedAsConversation(child.Kind) })
+	if at < 0 || typeOf(at) != memoType {
+		return -1
+	}
+	return at
+}
+
+// QueueIssueMemo queues on batch the one statement that reads the issue issueKey's memo for who, so
+// a reader that sends statements of its own in one round trip reads the memo beside them (api's
+// readIssue): once the batch is sent and closed without an error, *memo holds the memo where the
+// issue holds one who may see, its id, its type and its words as the tree read's memo node carries
+// them, and is left as it is otherwise. The statement reads, off the issue's head rows, the
+// children of the issue's node its walk may take first (refs.QueueHeadIssueChildren); the memo is
+// taken from them as the walk takes it, in the tree's order of siblings (refs.CompareSiblings), by
+// memoAt; and a memo the tree read leaves out (its keep), one who may not see or one no
+// document_blocks row stands for, is none. An issue no mark names whole reads none, since its head
+// rows are no tree of it.
+func QueueIssueMemo(batch *pgx.Batch, who model.Actor, issueKey string, memo **model.IssueMemo) {
+	refs.QueueHeadIssueChildren(batch, who, issueKey, func(children []refs.HeadChild) {
+		slices.SortFunc(children, func(left, right refs.HeadChild) int { return refs.CompareSiblings(left.TreeChild, right.TreeChild) })
+		siblings := make([]refs.Target, len(children))
+		for index, child := range children {
+			siblings[index] = child.Node
+		}
+		at := memoAt(siblings, func(at int) string { return children[at].Type })
+		if at < 0 || !children[at].Seen || !children[at].Documented {
+			return
+		}
+		*memo = &model.IssueMemo{ID: children[at].Node.ID, Supertag: children[at].Type, Text: children[at].Text}
+	})
 }
 
 // take appends node and its subtree to tree in the walk's order, each node once.

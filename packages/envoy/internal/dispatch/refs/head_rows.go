@@ -411,15 +411,12 @@ type HeadView struct {
 // block's document has a room (artifacts' ref_key is unique, and document_rooms' key is the
 // document) and none where it has not, which the function answers null and the read left out.
 var headRowsView = func() string {
-	gone := `blocks.value_texts[array_position(blocks.value_kinds, '` + graphstore.AttributeState + `')] is distinct from '` + graphstore.StateGone + `'`
 	selected := `(blocks.supertag = any($5::text[]) or blocks.block_type = any($5::text[]) or ` + typedTextSQL("blocks.text", "$6") + `
 			       or blocks.document_id = (select fragment.id from fragment))
-			  and (blocks.document_id is not null or ` + gone + `)`
+			  and (blocks.document_id is not null or ` + headNotGone("blocks") + `)`
 	arm := `select blocks.node_kind, blocks.node_address, blocks.parent_kind, blocks.parent_address, blocks
 			from issue_head_nodes blocks
 			where blocks.issue_key = $1 and blocks.node_kind = '` + BlockNodeKind + `'`
-	child := `blocks.issue_key = $1 and blocks.node_kind = '` + BlockNodeKind + `' and blocks.node_address >= $3 and blocks.node_address < (select $4::text)
-			   and blocks.parent_kind = '` + graphstore.KindIssue + `' and blocks.parent_address = $1 and ` + gone
 	return `
 	with recursive fragment (id) as (
 		select tree.artifact_id from issue_trees tree
@@ -455,19 +452,7 @@ var headRowsView = func() string {
 		) arms (kind, address, parent_kind, parent_address, whole)
 		order by arms.address
 	), first_child (kind, address) as (
-		select firsts.kind, firsts.address from (
-			(select 1, blocks.node_kind, blocks.node_address from issue_head_nodes blocks
-			 where ` + child + ` and blocks.rank is not null
-			 order by blocks.rank collate "C", blocks.node_address
-			 limit 1)
-			union all
-			(select 2, blocks.node_kind, blocks.node_address from issue_head_nodes blocks
-			 where ` + child + ` and blocks.rank is null
-			 order by blocks.made_at nulls first, blocks.node_address
-			 limit 1)
-		) firsts (class, kind, address)
-		order by firsts.class
-		limit 1
+		` + headFirstChildSQL("$1", "$3", "(select $4::text)") + `
 	), moves (address, hop) as (
 		select distinct named.address, 0 from unnest($8::text[], $9::text[]) named (kind, address) where named.kind = '` + BlockNodeKind + `'
 		union all
@@ -532,6 +517,115 @@ var headRowsView = func() string {
 	where not exists (
 		select from own_blocks held where held.kind = read.kind and held.address = read.address)`
 }()
+
+// headNotGone is the test of the head row alias names that its state value is not gone.
+func headNotGone(alias string) string {
+	return alias + `.value_texts[array_position(` + alias + `.value_kinds, '` + graphstore.AttributeState + `')] is distinct from '` + graphstore.StateGone + `'`
+}
+
+// headFirstChildSQL is first_child of headRowsView: the kind and the address of the first of the
+// issue's own blocks that stand under the issue's node and are not gone, in the order of the
+// issue's children (treeChildOrder), one row at most. issue is the SQL of the issue's key, and low
+// and high that of the bounds of the addresses of its own blocks, `<key>/` up to `<key>0`.
+func headFirstChildSQL(issue, low, high string) string {
+	child := `blocks.issue_key = ` + issue + ` and blocks.node_kind = '` + BlockNodeKind + `' and blocks.node_address >= ` + low + ` and blocks.node_address < ` + high + `
+			   and blocks.parent_kind = '` + graphstore.KindIssue + `' and blocks.parent_address = ` + issue + ` and ` + headNotGone("blocks")
+	return `select firsts.kind, firsts.address from (
+			(select 1, blocks.node_kind, blocks.node_address from issue_head_nodes blocks
+			 where ` + child + ` and blocks.rank is not null
+			 order by blocks.rank collate "C", blocks.node_address
+			 limit 1)
+			union all
+			(select 2, blocks.node_kind, blocks.node_address from issue_head_nodes blocks
+			 where ` + child + ` and blocks.rank is null
+			 order by blocks.made_at nulls first, blocks.node_address
+			 limit 1)
+		) firsts (class, kind, address)
+		order by firsts.class
+		limit 1`
+}
+
+// headIssueChildrenStatement is the children of the issue $1's node that a walk of its tree may
+// take first, as its head rows hold them while a mark names the issue whole (issue_head_marks), as
+// a view reads them (HeadView): the first of the issue's own blocks under its node
+// (headFirstChildSQL), which stands before every other of them, $2 and $3 bounding their addresses;
+// every block under its node that is no block of its own documents (headForeignSQL); and every row
+// under its node of a kind other than a block, a comment and a comment's block, each kind a range
+// of issue_head_nodes' primary key. None of them is gone. Each answers its kind, its address, its
+// rank, its text, its supertag and when it was made, whether the reader whose credential $4 binds
+// may see it, as headRowsStatement reads that, and whether a document_blocks row stands for it. It
+// is built at each read, as headRowsStatement is: the registry the predicate reads is filled by the
+// package's init.
+func headIssueChildrenStatement() string {
+	under := func(alias string) string {
+		return alias + `.parent_kind = '` + graphstore.KindIssue + `' and ` + alias + `.parent_address = $1 and ` + headNotGone(alias)
+	}
+	kinds := `select * from issue_head_nodes kinds where kinds.issue_key = $1 and ` + under("kinds") + ` and kinds.node_kind `
+	return `
+	select heads.node_kind, heads.node_address, heads.rank, heads.text, coalesce(heads.supertag, ''), heads.made_at,
+	       heads.made_at is null or ` + VisibleKindRow(BlockNodeKind, "heads", "$4") + `, heads.document_id is not null
+	from (
+		select held.* from (` + headFirstChildSQL("$1", "$2", "(select $3::text)") + `) child (kind, address)
+		join issue_head_nodes held on held.issue_key = $1 and held.node_kind = child.kind and held.node_address = child.address
+		union all
+		select * from issue_head_nodes blocks
+		where blocks.issue_key = $1 and blocks.node_kind = '` + BlockNodeKind + `' and ` + headForeignSQL + ` and ` + under("blocks") + `
+		union all
+		` + kinds + `< '` + BlockNodeKind + `'
+		union all
+		` + kinds + `> '` + BlockNodeKind + `' and kinds.node_kind < '` + string(ItemComment) + `'
+		union all
+		` + kinds + `> '` + ItemComment.BlockKind() + `'
+	) heads
+	where exists (select 1 from issue_head_marks mark where mark.issue_key = $1)`
+}
+
+// HeadChild is a child of an issue's node as QueueHeadIssueChildren reads it from the issue's head
+// rows: its place among the issue's children as a children read answers it (HeadRow's Child), its
+// text, whether the reader may see it (HeadRow's Seen), and whether a document_blocks row stands
+// for it (HeadRow's Block), which a block loader answers a block by.
+type HeadChild struct {
+	TreeChild
+	Text       string
+	Seen       bool
+	Documented bool
+}
+
+// QueueHeadIssueChildren queues on batch the read of the children of the issue issueKey's node that
+// a walk of its tree may take first (headIssueChildrenStatement), for who, and hands found, once
+// the batch has read them, each of them the walk takes - none of workflowKinds, as newHeadTree
+// keeps them out, and none that is an issue's node or a node of another issue (TreeOwns), as the
+// walk passes them over - in no order. An issue no mark names whole answers none, as one with no
+// child does.
+func QueueHeadIssueChildren(batch *pgx.Batch, who model.Actor, issueKey string, found func([]HeadChild)) {
+	batch.Queue(headIssueChildrenStatement(), issueKey, issueKey+"/", issueKey+"0", VisibilityArg(who)).Query(func(rows pgx.Rows) error {
+		var children []HeadChild
+		for rows.Next() {
+			head := HeadRow{Parent: Target{Kind: graphstore.KindIssue, ID: issueKey}}
+			var madeAt *time.Time
+			var child HeadChild
+			if err := rows.Scan(&head.Node.Kind, &head.Node.ID, &head.Rank, &head.Text, &head.Supertag, &madeAt, &child.Seen, &child.Documented); err != nil {
+				return fmt.Errorf("read a child of the head rows of %s: %w", issueKey, err)
+			}
+			if slices.Contains(workflowKinds, head.Node.Kind) || !TreeOwns(issueKey, head.Node) {
+				continue
+			}
+			if madeAt != nil {
+				head.MadeAt = *madeAt
+			}
+			if head.Text != nil {
+				child.Text = *head.Text
+			}
+			child.TreeChild = head.Child()
+			children = append(children, child)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the children of the head rows of %s: %w", issueKey, err)
+		}
+		found(children)
+		return nil
+	})
+}
 
 // headOpenedSQL is the test of a head row of a block whose text holds `:::` other than as the
 // opening of a typed block of its own supertag at its start, `:::<supertag>{`, and as fences before
