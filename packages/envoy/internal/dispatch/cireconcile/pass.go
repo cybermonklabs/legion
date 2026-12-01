@@ -200,7 +200,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		return nil
 	}
 	number := strconv.Itoa(head.number)
-	carried, err := writer.CarriesHead(owner, name, number, head.sha)
+	carried, _, err := writer.CarriesHead(owner, name, number, head.sha)
 	if err != nil {
 		c.failed++
 		r.headFailed(head, r.clock())
@@ -276,7 +276,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	// the record decides and keeps across a restart. A head whose record no webhook has marked, or
 	// that holds no check run at all, is left unread for a read after a wait: nothing else reads
 	// it again.
-	carried, err = writer.CarriesHead(pull.owner, pull.repo, number, head.sha)
+	carried, _, err = writer.CarriesHead(pull.owner, pull.repo, number, head.sha)
 	if err != nil {
 		c.failed++
 		r.headFailed(head, r.clock())

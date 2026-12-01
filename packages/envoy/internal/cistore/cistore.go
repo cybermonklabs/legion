@@ -121,10 +121,15 @@ func (check *Check) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Suite is the last-known state of one GitHub check suite for a commit. A record written before
-// the listener stopped taking a suite before it completes (contracts.GithubCIObservations) may
-// hold a run_count field of its suites, which this release no longer reads and the next write of
-// the record drops.
+// Suite is the last-known state of one GitHub check suite for a commit. Its status is the one
+// GitHub reports, but for a workflow run waiting for a person to approve it (awaitsApproval),
+// which GitHub reports completed with the conclusion action_required and which is written with the
+// status waiting (approvalWaitStatus), its conclusion and NoPullRequest kept. A listener of the
+// release before #6376 keeps a suite's status and holds GitHub Actions' suite that has not
+// completed, so it holds such a head too; NoPullRequest alone it drops at its next write, and it
+// would settle the head green. A record written before the listener stopped taking a suite before
+// it completes (contracts.GithubCIObservations) may hold a run_count field of its suites, which
+// this release no longer reads and the next write of the record drops.
 type Suite struct {
 	ID         string `json:"id"`
 	AppID      string `json:"app_id"`
@@ -133,8 +138,9 @@ type Suite struct {
 	ObservedAt string `json:"observed_at"`
 	// NoPullRequest says GitHub listed no pull request on the suite
 	// (contracts.CIObservation.SuiteListsNoPullRequest), as it lists none on a fork's suite. It is
-	// false where GitHub listed one, and on every suite written before this field, so a record of an
-	// earlier writer holds no head on it (suiteHolds). The snapshot (Hash) leaves it out.
+	// false where GitHub listed one, and on every suite written before this field, so a suite an
+	// earlier writer wrote completed holds no head on it (suiteHolds); one written waiting holds by
+	// its status, with the field or without it. The snapshot (Hash) leaves it out.
 	NoPullRequest bool `json:"no_pull_request,omitempty"`
 }
 
@@ -716,23 +722,28 @@ func marked(source writeSource, mutate func(*State) bool) func(*State) bool {
 // the listener asks no read of it. Neither does a record without the webhook mark, which may be
 // one only Dispatch's reads change.
 //
+// It answers too whether the record holds the webhook mark (marked), false where the bucket holds
+// no record of the head. Only a listener of #6376's release or later ever writes the mark, so the
+// pass tells by it a listener that marks records from one of the release before, which neither
+// writes nor keeps it.
+//
 // It reads the bucket with one KV Get and never a cache, so it answers from what the bucket holds
 // rather than from this process's own writes: the bucket's TTL expires a key under an unchanged
 // head, and a record may be deleted, after which the head must be read in full again.
-func (w *Writer) CarriesHead(owner, repo, number, sha string) (bool, error) {
+func (w *Writer) CarriesHead(owner, repo, number, sha string) (carried, marked bool, err error) {
 	key := Key(owner, repo, number, sha)
 	entry, err := w.store.kv().Get(key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	var st State
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
-		return false, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
+		return false, false, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
 	}
-	return carries(st), nil
+	return carries(st), st.Webhook, nil
 }
 
 // carries reports whether st carries its head on by itself (Writer.CarriesHead): it overflowed,
@@ -1170,6 +1181,18 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 // commit status in the same state does (recordStatus): the snapshot (Hash) leaves that fact out,
 // and a listener of the release before writes the record without it, so a Dispatch writing it
 // back after each such write must not re-arm a head that listener has claimed or settled.
+//
+// A workflow run waiting for a person to approve it (awaitsApproval), from either source, is
+// written with the status waiting (approvalWaitStatus), its conclusion action_required and
+// NoPullRequest kept. A listener of the release before keeps a suite's status and holds GitHub
+// Actions' suite that has not completed, so it holds such a head, where NoPullRequest alone it
+// drops at its next write and settles the head green. An observation is ordered against the stored
+// suite by the status GitHub reported for it (reportedStatus), so the same observation of the
+// suite, written completed at the same updated_at by a writer of the release before or of #6376's
+// release, is replaced by this form, which re-arms the record as any new state of a suite does;
+// and GitHub's approved suite, at a newer updated_at, replaces this form. A record the listener of
+// the release before wrote again holds the form without NoPullRequest, and the next read writes
+// it back as a change of the listing alone.
 func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
 	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", marked(source, func(st *State) bool {
 		if st.Suites == nil {
@@ -1183,8 +1206,11 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 			ObservedAt:    observation.ObservedAt,
 			NoPullRequest: observation.SuiteListsNoPullRequest,
 		}
+		if awaitsApproval(next) {
+			next.Status = approvalWaitStatus
+		}
 		if current, ok := st.Suites[observation.SuiteID]; ok {
-			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status) || current == next {
+			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) || current == next {
 				return false
 			}
 			relisted := current
@@ -1539,13 +1565,43 @@ func (s *Store) markOverflowed(key string) error {
 }
 
 // githubActionsAppID is the id of the GitHub App GitHub Actions runs as (15368), the same on every
-// repository. An Actions suite that is not completed holds the head, run or none (suiteHolds). No
-// path records such a suite, before or after this change: a repository or organization webhook
-// receives only completed check suites, a check_run delivery records its run and not its suite,
-// and Dispatch's CI reconcile skips every suite that is not completed. So the rule guards only a
+// repository. An Actions suite that is not completed holds the head, run or none (suiteHolds). The
+// one such suite a path records is a workflow run waiting for approval, written waiting
+// (approvalWaitStatus); else a repository or organization webhook receives only completed check
+// suites, a check_run delivery records its run and not its suite, and Dispatch's CI reconcile
+// skips every suite GitHub reports not completed. So beyond that form the rule guards only a
 // record written before this change, should one hold such a suite. Keeping a head from settling
 // before its workflow's first run is a separate change.
 const githubActionsAppID = "15368"
+
+// approvalWaitStatus is the status a workflow run waiting for a person to approve it
+// (awaitsApproval) is written with (recordSuite): GitHub's own status word for a check that waits
+// on a person or a rule before it runs. GitHub reports that suite completed, with the conclusion
+// action_required; the record keeps that conclusion and NoPullRequest beside this status. A
+// listener of the release before #6376 keeps a suite's status and holds GitHub Actions' suite that
+// has not completed (suiteHolds as it was then), so it holds such a head too; with NoPullRequest
+// alone, which it drops at its next write, it settles the head green on CI GitHub has not run.
+const approvalWaitStatus = "waiting"
+
+// awaitsApproval reports whether suite, as GitHub reports it, is a workflow run waiting for a
+// person to approve it: GitHub Actions' (githubActionsAppID, or no App named, as suiteHolds reads
+// it), completed, concluded action_required, and with no pull request listed on it
+// (NoPullRequest). recordSuite writes such a suite with the status approvalWaitStatus.
+func awaitsApproval(suite Suite) bool {
+	actions := suite.AppID == "" || suite.AppID == githubActionsAppID
+	return actions && suite.Status == "completed" && suite.Conclusion == "action_required" && suite.NoPullRequest
+}
+
+// reportedStatus is the status GitHub reported for the stored suite s, which recordSuite orders
+// an observation against: completed for a suite in the form of a workflow run waiting for
+// approval (approvalWaitStatus with the conclusion action_required, since a suite GitHub reports
+// not completed has no conclusion), and s's own status otherwise.
+func reportedStatus(s Suite) string {
+	if s.Status == approvalWaitStatus && s.Conclusion == "action_required" {
+		return "completed"
+	}
+	return s.Status
+}
 
 // settlementReady reports whether st can settle: every check it holds is terminal, one check has
 // a run id, no suite holds it (suiteHolds), and the record holds every check of its commit, which
@@ -1568,27 +1624,33 @@ func settlementReady(st State) bool {
 // suiteHolds reports whether suite holds its head from settling, in either of two cases.
 //
 // It is not completed, and it is GitHub Actions' (githubActionsAppID) or the record names no App
-// for it, which fails safe, since such a suite may be Actions'; no writer records one today. Every
-// recorded run holds the head until it finishes, whatever its suite (terminal). Another App's suite
-// that is not completed holds nothing: GitHub creates a suite for each App that may write checks,
-// on every push, whether or not the App ever adds a run, and a suite completes only through its
-// runs, so the suite of an App that adds none stays queued for ever. No new suite that is not
-// completed enters a record: the webhook route takes no requested or rerequested check_suite
-// delivery (contracts.GithubCIObservations), which is the only delivery that carries one, and
-// Dispatch's CI reconcile records only completed suites. So this case governs the records written
-// before that, for their seven-day life (WithTTL). A head such a suite held settles at the first
-// summary pass that finds its record in the store's copy (attachSummary, StartSummaryLoop), with
-// no new webhook.
+// for it, which fails safe, since such a suite may be Actions'. Every recorded run holds the head
+// until it finishes, whatever its suite (terminal). Another App's suite that is not completed
+// holds nothing: GitHub creates a suite for each App that may write checks, on every push, whether
+// or not the App ever adds a run, and a suite completes only through its runs, so the suite of an
+// App that adds none stays queued for ever. The one suite that is not completed a writer records
+// is a workflow run waiting for approval, written waiting (approvalWaitStatus, below). No other
+// enters a record: the webhook route takes no requested or rerequested check_suite delivery
+// (contracts.GithubCIObservations), which is the only delivery that carries one, and Dispatch's CI
+// reconcile records only suites GitHub reports completed. So for any other suite this case
+// governs the records written before that, for their seven-day life (WithTTL). A head such a
+// suite held settles at the first summary pass that finds its record in the store's copy
+// (attachSummary, StartSummaryLoop), with no new webhook.
 //
 // Or it is GitHub Actions' (or names no App), completed, concluded action_required, and GitHub
 // listed no pull request on it (NoPullRequest): a workflow run waiting for a person to approve it,
 // as GitHub holds the runs of a fork's pull request from a first-time contributor and lists no pull
 // request on a fork's suite. Such a suite has no check run yet, and the workflows that need no
 // approval run beside it, so a record of their finished runs would settle green on CI GitHub has
-// not run. Held, the record waits on that end (waitsOnAnEnd), so the listener asks Dispatch to read
-// the head on its doubling wait (read requests) until the person approves the run -- GitHub then
-// runs the suite, whose runs hold the head until they finish and whose new conclusion replaces this
-// one -- or the pull request moves on.
+// not run. This release writes such a suite with the status waiting (approvalWaitStatus,
+// recordSuite), its conclusion and NoPullRequest kept, so it holds by the first case: a listener of
+// the release before #6376 keeps the status and holds GitHub Actions' suite that has not
+// completed, so it holds such a head too, where NoPullRequest alone it drops at its next write and
+// settles the head green. This case governs a suite a writer of #6376's release wrote completed
+// with NoPullRequest. Held either way, the record waits on that end (waitsOnAnEnd), so the
+// listener asks Dispatch to read the head on its doubling wait (read requests) until the person
+// approves the run -- GitHub then runs the suite, whose runs hold the head until they finish and
+// whose new status and conclusion replace these -- or the pull request moves on.
 //
 // A suite of the same kind that lists its pull request holds nothing: on a head in the pull
 // request's own repository GitHub waits for approval of a run a bot started, such as a workflow
