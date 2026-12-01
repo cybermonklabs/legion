@@ -565,7 +565,7 @@ func main() {
 	renames := refs.NewRenames(renamePairs)
 	// The repositories the merge window runs for: DISPATCH_MERGE_WINDOW_REPOS, and none where the
 	// App's key is missing, since the window then does not run (githubapp.New answers no client, and
-	// the switch that starts the window below turns it off). Both Attributors take this one list,
+	// the same list starts the window below). Both Attributors take this one list,
 	// this process's and the API's (built.MergeWindowRepos), so every writer that marks a link owes
 	// the window the same reads, and a window that does not run is owed none.
 	mergeWindow := boot.MergeWindowRepos
@@ -1152,8 +1152,12 @@ func main() {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
 	}
 	var windowRefreshWake <-chan struct{}
-	if len(boot.MergeWindowRepos) != 0 && appCtx.GitHub() != nil {
+	var mergeWindowWakes []<-chan struct{}
+	if len(mergeWindow) > 0 {
 		windowRefreshWake = listenerHub.Wake(delivery.MergeWindowRefreshChannel)
+		// The evaluator wakes on writes of window facts and on events, which carry priority,
+		// board rank or issue link changes.
+		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(delivery.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
@@ -1161,13 +1165,6 @@ func main() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
-	// The merge window's evaluator wakes on every write of the window's facts and on every event
-	// commit, which carries a priority, board rank or issue link change; registered only where it
-	// runs, since an unread Wake would hold a signal for no one.
-	var mergeWindowWakes []<-chan struct{}
-	if len(boot.MergeWindowRepos) > 0 && appCtx.GitHub() != nil {
-		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(delivery.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
-	}
 
 	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
 	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
@@ -1391,11 +1388,8 @@ func main() {
 		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
 	}
 	switch {
-	case len(boot.MergeWindowRepos) == 0:
-	case appCtx.GitHub() == nil:
-		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
-	default:
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, boot.MergeWindowRepos, slog.Default()).
+	case len(mergeWindow) > 0:
+		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker)
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
@@ -1407,14 +1401,16 @@ func main() {
 			Pool:   database.Pool,
 			GitHub: appCtx.GitHub(),
 			Worker: conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
-			Repos:  boot.MergeWindowRepos,
+			Repos:  mergeWindow,
 			Log:    slog.Default(),
 			Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 				return delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 			},
 		}
-		slog.Info("dispatch: merge window on", "repositories", boot.MergeWindowRepos, "worker", redact.URL(boot.MergeWindowWorkerURL))
+		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "worker", redact.URL(boot.MergeWindowWorkerURL))
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
+	case len(boot.MergeWindowRepos) > 0:
+		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
 	}
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
@@ -2123,14 +2119,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if envoyURL == "" {
 		envoyURL = defaultEnvoyURL
 	}
-	if err := credentialURLRefusal("ENVOY_URL", "the Envoy listener's URL", envoyURL); err != nil {
+	if boot.EnvoyURL, err = httpURLSetting("ENVOY_URL", "the Envoy listener's URL", envoyURL); err != nil {
 		return bootConfig{}, err
 	}
-	parsed, err := url.Parse(envoyURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return bootConfig{}, fmt.Errorf("ENVOY_URL=%q (expected an absolute http(s) URL)", redact.URL(envoyURL))
-	}
-	boot.EnvoyURL = strings.TrimSuffix(envoyURL, "/")
 
 	// The pair's both-or-neither rule lives in internal/oidc so the listener
 	// applies the same one; oidc.New stays out of this function, which reads

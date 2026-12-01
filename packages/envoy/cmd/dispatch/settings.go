@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -112,7 +113,7 @@ var settings = []setting{
 	{Name: "DISPATCH_MERGE_WINDOW_REPOS", Required: "no",
 		Description: "Comma-separated owner/name repositories whose merge-window facts Dispatch records and reconciles; empty turns the window off. Requires NATS; an invalid repository or DISPATCH_NATS_DISABLED=1 refuses startup."},
 	{Name: "DISPATCH_MERGE_WINDOW_WORKER_URL", Required: "when DISPATCH_MERGE_WINDOW_REPOS is set",
-		Description: "Base URL of the merge window's conflict worker (`cmd/merge-window`), an absolute http(s) URL, which the window asks whether a merge adds a conflict. Required when DISPATCH_MERGE_WINDOW_REPOS names a repository; a user name, a password or another scheme refuses startup."},
+		Description: "Base URL of the merge window's conflict worker (`cmd/merge-window`), an absolute http(s) URL. Required when DISPATCH_MERGE_WINDOW_REPOS names a repository. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 	{Name: "ENVOY_URL", Default: "`" + defaultEnvoyURL + "`", Required: "no",
 		Description: "Base URL of the Envoy listener Dispatch delivers mentions and messages through and reads live sessions from: an absolute http(s) URL. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 	{Name: "ENVOY_TOKEN", Required: "no",
@@ -409,7 +410,7 @@ func writeSettings(w io.Writer) error {
 
 // mergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS as the boot takes it: each `owner/name`
 // lowercased, once, in the order given, and none when the value is empty. A name
-// refs.SplitGitHubRepo refuses, or a list beside DISPATCH_NATS_DISABLED=1, refuses the start:
+// the conflict worker refuses, or a list beside DISPATCH_NATS_DISABLED=1, refuses the start:
 // the window's facts come through NATS.
 func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
@@ -422,9 +423,13 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 	var repos []string
 	seen := map[string]bool{}
 	for _, value := range strings.Split(raw, ",") {
-		value = strings.ToLower(strings.TrimSpace(value))
+		entry := strings.TrimSpace(value)
+		value = strings.ToLower(entry)
 		if _, _, err := refs.SplitGitHubRepo(value); err != nil {
 			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS: %w", err)
+		}
+		if err := conflicts.CheckRepo(value); err != nil {
+			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS: repository %q: %w", entry, err)
 		}
 		if !seen[value] {
 			repos = append(repos, value)
@@ -445,12 +450,17 @@ func mergeWindowWorkerURL(env settingValues, repos []string) (string, error) {
 		}
 		return "", nil
 	}
-	if err := credentialURLRefusal("DISPATCH_MERGE_WINDOW_WORKER_URL", "the merge window's conflict worker", raw); err != nil {
+	return httpURLSetting("DISPATCH_MERGE_WINDOW_WORKER_URL", "the merge window's conflict worker", raw)
+}
+
+// httpURLSetting checks the shape of an absolute HTTP(S) URL with no credential.
+func httpURLSetting(setting, what, raw string) (string, error) {
+	if err := credentialURLRefusal(setting, what, raw); err != nil {
 		return "", err
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", fmt.Errorf("DISPATCH_MERGE_WINDOW_WORKER_URL=%q (expected an absolute http(s) URL)", redact.URL(raw))
+		return "", fmt.Errorf("%s=%q (expected an absolute http(s) URL)", setting, redact.URL(raw))
 	}
 	return strings.TrimSuffix(raw, "/"), nil
 }

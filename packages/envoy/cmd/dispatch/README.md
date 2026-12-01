@@ -704,7 +704,9 @@ a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.
 ## Merge window
 
 `DISPATCH_MERGE_WINDOW_REPOS` is a comma-separated list of `owner/name` repositories whose merge window facts Dispatch records and reads again, and whose pull requests the window judges.
-Empty turns the window off; a name that is not `owner/name`, or a list beside `DISPATCH_NATS_DISABLED=1`, refuses the start, since the facts come through NATS.
+An empty list turns the window off.
+The worker refuses repository names that start with `.` or `-`.
+Dispatch refuses to start if the list has an invalid entry or `DISPATCH_NATS_DISABLED=1` is set with a nonempty list.
 `DISPATCH_MERGE_WINDOW_WORKER_URL` is the conflict worker's address (`cmd/merge-window`, `packages/envoy/README.md`, "Merge window conflict worker"), required beside a repository: an absolute http(s) URL with no credential, which the deployment's Dispatch component renders where it runs the worker (`mergeWindowImage`).
 No project setting adds a repository.
 
@@ -713,13 +715,15 @@ The listener's pull request payload carries `draft`, `stack_read` and the pull r
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
 With the window off, or for a repository outside it, the delivery intake does not decode a review, a checks settlement or a merge group (`intakeKey`), so none of them holds one of its in-flight slots.
 
-Two prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_REPOS`:
+Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_REPOS`:
 
 - GitHub sends `merge_group` only to an App that holds Merge queues read and subscribes to the event.
   Until the deployed App has that grant and subscription, merge groups come only from the reconcile's queue read.
 
 - The measurement below used a person's `gh` token.
   Whether the App's installation token can read `mergeQueue`, `stack` and the writers' reviews is not yet measured: measure a complete pass with the App's token first, since a read the token refuses fails every pass at that read.
+
+- Grant the App Checks write for that repository, so the evaluator can post the `merge-window` check run.
 
 Five tables hold the facts, beside `pull_request_heads`, which stays the record of a pull request's current head and branches.
 `pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID, and whether a writers-only read of GitHub returned it (`write_access`).

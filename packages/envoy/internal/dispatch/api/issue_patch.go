@@ -1097,14 +1097,16 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			}
 		}
 	}
+	var changedLinks []string
 	if input.ExternalLinks != nil {
 		// The merge window's reads that the change of links owes commit with it
 		// (delivery.Attributor.QueueLinkedReads), so a process that dies after the commit leaves
 		// them owed. Last in the batch: the statement reads the head rows without a lock and locks
 		// only its own rows, so the write takes no head row and no owner for it.
-		if changed := changedLinkURLs(before.ExternalLinks, after.ExternalLinks); len(changed) > 0 {
+		changedLinks = changedLinkURLs(before.ExternalLinks, after.ExternalLinks)
+		if len(changedLinks) > 0 {
 			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				s.deps.Attributor.QueueLinkedReads(b, changed)
+				s.deps.Attributor.QueueLinkedReads(b, changedLinks)
 				return nil
 			}); err != nil {
 				return issueWriteResult{}, err
@@ -1123,7 +1125,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.ExternalLinks != nil {
 		// After the commit, never inside it (delivery.Attributor.LeaveLinkedHeadsUnread), and on
 		// the context that outlives the client, so a client that goes away does not cost the mark.
-		s.leaveRelinkedHeadsUnread(call.outliving, before.ExternalLinks, after.ExternalLinks)
+		s.leaveRelinkedHeadsUnread(call.outliving, changedLinks)
 	}
 	if call.comment != nil {
 		s.storeDisplayTrees(ctx, key, commentBody)
@@ -1422,8 +1424,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 // request does not hang on this: the write's transaction owed it
 // (delivery.Attributor.QueueLinkedReads). A failure is logged rather than answered, since the write
 // has committed; the link then reaches the row at the pull request's next event.
-func (s *server) leaveRelinkedHeadsUnread(ctx context.Context, before, after []model.ExternalLink) {
-	changed := changedLinkURLs(before, after)
+func (s *server) leaveRelinkedHeadsUnread(ctx context.Context, changed []string) {
 	if len(changed) == 0 {
 		return
 	}

@@ -1,7 +1,6 @@
 package gcp
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -9,6 +8,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // dispatchMergeWindowPort is the port the merge window's conflict worker serves its API on
@@ -35,40 +36,20 @@ func dispatchMergeWindowURL(s dispatchSettings) string {
 	return "http://" + clusterLocal(dispatchMergeWindowName(s), s.namespace) + ":" + strconv.Itoa(dispatchMergeWindowPort)
 }
 
-// The owner and name grammar the app holds each DISPATCH_MERGE_WINDOW_REPOS entry to at startup
-// (cmd/dispatch's mergeWindowRepos, through refs.SplitGitHubRepo and its GitHubOwnerPattern and
-// GitHubNamePattern). The component keeps its own copy, because importing refs would build
-// Dispatch's store into the provider.
-var (
-	dispatchRepoOwnerRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$`)
-	dispatchRepoNameRule  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-)
-
-// dispatchMergeWindowRepo answers whether repo is one `owner/name` the app takes, as
-// refs.SplitGitHubRepo reads it: the owner by its grammar, and the name by its grammar, at most
-// 100 characters and neither `.` nor `..`, both as written and once a trailing `.git` is trimmed.
-// A comma or whitespace fits neither grammar, so each entry renders as one repository.
-func dispatchMergeWindowRepo(repo string) bool {
-	owner, name, found := strings.Cut(repo, "/")
-	if !found || !dispatchRepoOwnerRule.MatchString(owner) {
-		return false
-	}
-	return dispatchRepoName(name) && dispatchRepoName(strings.TrimSuffix(strings.ToLower(name), ".git"))
-}
-
-func dispatchRepoName(name string) bool {
-	return name != "." && name != ".." && len(name) <= 100 && dispatchRepoNameRule.MatchString(name)
-}
-
 // refuseDispatchMergeWindowRepos refuses a mergeWindowRepos the app would refuse at startup: a
 // repository without the conflict worker, whose address only mergeWindowImage renders, or an
-// entry that is not one `owner/name`.
+// entry that is not one `owner/name` the conflict worker accepts.
 func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 	if len(repos) > 0 && image == "" {
 		return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos requires mergeWindowImage to run the merge window's conflict worker")
 	}
 	for i, repo := range repos {
-		if !dispatchMergeWindowRepo(repo) {
+		owner, name, ok := githubname.SplitEntry(repo)
+		// Keep the same name bounds and .git check as Dispatch's GitHub paths.
+		// CheckRepo adds the conflict worker's refusal of a leading dot or hyphen.
+		if !ok || !githubname.ValidLogin(owner) || !githubname.ValidRepositoryName(name) ||
+			!githubname.ValidRepositoryName(strings.TrimSuffix(strings.ToLower(name), ".git")) ||
+			conflicts.CheckRepo(repo) != nil {
 			return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos[%d] %q must be a GitHub owner/name without commas or whitespace", i, repo)
 		}
 	}

@@ -16,37 +16,50 @@ const verdictApp = 5341240
 // Pin the fixture identity independently of the production filter.
 const actionsApp = 15368
 
+// The pass leaves out the configured verdict App's completed suite, even when the App
+// is GitHub Actions and its suites could otherwise hold the head. The check run still settles it.
 func TestAReadLeavesTheVerdictAppsCompletedSuiteOutOfTheRecord(t *testing.T) {
 	t.Parallel()
-	h := newHarnessBeforeTheListener(t, reviewerAppID)
-	h.verdict = strconv.Itoa(verdictApp)
-	h.reconciler.VerdictAppID = h.verdict
-	h.startListener()
-	h.listHead()
-	run := checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-05T03:01:00Z")
-	suite := checkSuite(900, "completed", "success", actionsApp, "2026-11-05T03:01:05Z")
-	verdictCompleted := checkSuite(901, "completed", "success", verdictApp, "2026-11-05T03:05:00Z")
-	h.github.setCheckRuns(gitHubRepository, headSHA, run)
-	h.github.setCheckSuites(gitHubRepository, headSHA, suite, verdictCompleted)
-	settlements := h.subscribe()
+	for _, row := range []struct {
+		name        string
+		verdictID   int
+		keepActions bool
+	}{
+		{name: "Legion verdict App", verdictID: verdictApp, keepActions: true},
+		{name: "GitHub Actions configured as verdict App", verdictID: actionsApp, keepActions: false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := newHarnessBeforeTheListener(t, reviewerAppID)
+			h.verdict = strconv.Itoa(row.verdictID)
+			h.reconciler.VerdictAppID = h.verdict
+			h.startListener()
+			h.listHead()
+			run := checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-05T03:01:00Z")
+			suite := checkSuite(900, "completed", "success", actionsApp, "2026-11-05T03:01:05Z")
+			verdictCompleted := checkSuite(901, "completed", "success", verdictApp, "2026-11-05T03:05:00Z")
+			h.github.setCheckRuns(gitHubRepository, headSHA, run)
+			h.github.setCheckSuites(gitHubRepository, headSHA, suite, verdictCompleted)
+			settlements := h.subscribe()
 
-	h.pass()
+			h.pass()
 
-	settled := h.settlement(settlements, "after the pass read the head")
-	if settled.SHA != headSHA || settled.Passed.Count != 1 {
-		t.Fatalf("settlement = %+v, want the head settled on its one passing check", settled)
+			settled := h.settlement(settlements, "after the pass read the head")
+			if settled.SHA != headSHA || settled.Passed.Count != 1 {
+				t.Fatalf("settlement = %+v, want the head settled on its one passing check", settled)
+			}
+			state, _, ok := h.record()
+			if !ok {
+				t.Fatal("the head has no record after the pass")
+			}
+			if _, held := state.Suites["901"]; held {
+				t.Fatalf("the record holds the Legion verdict App's suite: %+v", state.Suites)
+			}
+			if _, held := state.Suites["900"]; held != row.keepActions {
+				t.Fatalf("Actions suite recorded = %t with VerdictAppID = %q, want %t: %+v", held, h.verdict, row.keepActions, state.Suites)
+			}
+			h.noSettlement(settlements, "after the one settlement")
+		})
 	}
-	state, _, ok := h.record()
-	if !ok {
-		t.Fatal("the head has no record after the pass")
-	}
-	if _, held := state.Suites["901"]; held {
-		t.Fatalf("the record holds the verdict App's suite: %+v", state.Suites)
-	}
-	if _, held := state.Suites["900"]; !held {
-		t.Fatalf("the record lacks the head's own CI suite, so the read recorded no suite at all: %+v", state.Suites)
-	}
-	h.noSettlement(settlements, "after the one settlement")
 }
 
 // With no verdict App set, a pass records only the check suites whose App can hold a head

@@ -6,8 +6,6 @@ import (
 
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
-
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const dispatchMergeWindowImage = "example.invalid/envoy-merge-window@sha256:89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
@@ -85,14 +83,12 @@ func TestConstructMergeWindow(t *testing.T) {
 
 func TestMergeWindowRepositoriesRender(t *testing.T) {
 	const variable = "DISPATCH_MERGE_WINDOW_REPOS"
-	seed, _ := testnats.User(t)
 	for _, row := range []struct {
-		name        string
-		repos       []string
-		withImage   bool
-		clusterOnly bool
-		wantValue   string
-		wantError   string
+		name      string
+		repos     []string
+		withImage bool
+		wantValue string
+		wantError string
 	}{
 		{name: "unset"},
 		{name: "empty", repos: []string{}, withImage: true},
@@ -125,23 +121,20 @@ func TestMergeWindowRepositoriesRender(t *testing.T) {
 			wantError: `mergeWindowRepos[0] "owner-a/repo-a " must be a GitHub owner/name`,
 		},
 		{
-			name: "cluster only", repos: []string{"owner-a/repo-a"}, clusterOnly: true,
-			wantError: "mergeWindowRepos configures Dispatch, which clusterOnly does not build",
+			name: "managed user", repos: []string{"mona-cat_octo/widgets"}, withImage: true,
+			wantValue: "mona-cat_octo/widgets",
 		},
 		{
-			name: "nkey seed", repos: []string{"owner-a/" + seed}, withImage: true,
-			wantError: "mergeWindowRepos[0] holds an nkey seed (not echoed)",
+			name: "leading dot", repos: []string{"acme/.github"}, withImage: true,
+			wantError: `mergeWindowRepos[0] "acme/.github" must be a GitHub owner/name`,
+		},
+		{
+			name: "leading hyphen", repos: []string{"acme/-widgets"}, withImage: true,
+			wantError: `mergeWindowRepos[0] "acme/-widgets" must be a GitHub owner/name`,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()
-			if row.clusterOnly {
-				inputs = map[string]property.Value{
-					"clusterOnly": property.New(true),
-					"region":      inputs["region"],
-					"hostname":    inputs["hostname"],
-				}
-			}
 			if row.repos != nil {
 				inputs["mergeWindowRepos"] = stringArray(row.repos...)
 			}
@@ -151,7 +144,6 @@ func TestMergeWindowRepositoriesRender(t *testing.T) {
 			m, _, err := constructDispatch(t, inputs, false)
 			if row.wantError != "" {
 				require.ErrorContains(t, err, row.wantError)
-				require.NotContains(t, err.Error(), seed)
 				return
 			}
 			require.NoError(t, err)

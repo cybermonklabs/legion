@@ -7,9 +7,8 @@ import (
 )
 
 // DISPATCH_MERGE_WINDOW_REPOS as the boot reads it: empty turns the window off; each name is
-// trimmed, lowercased and taken once, in the order given; a name that is not owner/name refuses
-// the start, and so does any list beside DISPATCH_NATS_DISABLED=1, since the facts come through
-// NATS.
+// trimmed, lowercased and taken once, in the order given. A name the worker would refuse stops
+// startup, as does any list beside DISPATCH_NATS_DISABLED=1, since the facts come through NATS.
 func TestMergeWindowRepositoriesSetting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -17,10 +16,14 @@ func TestMergeWindowRepositoriesSetting(t *testing.T) {
 		natsOff     bool
 		want        []string
 		wantError   bool
+		badEntry    string
 	}{
 		{name: "off"},
 		{name: "repositories", value: " acme/widgets, Acme/Other ,acme/widgets", want: []string{"acme/widgets", "acme/other"}},
 		{name: "not owner/name", value: "acme/widgets,not a repository", wantError: true},
+		{name: "managed user", value: "Mona-cat_octo/Widgets", want: []string{"mona-cat_octo/widgets"}},
+		{name: "leading dot", value: "acme/widgets, Acme/.github", wantError: true, badEntry: `repository "Acme/.github"`},
+		{name: "leading hyphen", value: "acme/-widgets", wantError: true, badEntry: `repository "acme/-widgets"`},
 		{name: "NATS off", value: "acme/widgets", natsOff: true, wantError: true},
 		{name: "NATS off and the window off", natsOff: true},
 	} {
@@ -32,6 +35,9 @@ func TestMergeWindowRepositoriesSetting(t *testing.T) {
 			boot, err := resolveBootConfig(bootEnvironment(values))
 			if (err != nil) != row.wantError {
 				t.Fatalf("resolveBootConfig(%q) error = %v, want an error: %t", row.value, err, row.wantError)
+			}
+			if row.badEntry != "" && !strings.Contains(err.Error(), "DISPATCH_MERGE_WINDOW_REPOS: "+row.badEntry) {
+				t.Fatalf("refusal %q does not name the setting and entry %s", err, row.badEntry)
 			}
 			if err == nil && !slices.Equal(boot.MergeWindowRepos, row.want) {
 				t.Fatalf("MergeWindowRepos of %q = %v, want %v", row.value, boot.MergeWindowRepos, row.want)
@@ -52,7 +58,7 @@ func TestMergeWindowWorkerURLSetting(t *testing.T) {
 		{name: "the window off and no worker"},
 		{name: "a worker beside a repository", repos: "acme/widgets", value: " http://merge-window.example:8780/ ", want: "http://merge-window.example:8780"},
 		{name: "no worker beside a repository", repos: "acme/widgets", wantError: true},
-		{name: "not a URL", repos: "acme/widgets", value: "merge-window:8780", wantError: true},
+		{name: "no host", repos: "acme/widgets", value: "http:merge-window:8780", wantError: true},
 		{name: "another scheme", repos: "acme/widgets", value: "ftp://merge-window.example", wantError: true},
 		{name: "a credential", repos: "acme/widgets", value: "http://user:secret@merge-window.example:8780", wantError: true},
 	} {

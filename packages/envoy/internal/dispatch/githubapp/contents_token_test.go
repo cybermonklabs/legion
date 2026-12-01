@@ -58,12 +58,21 @@ func TestWorkerTokenIsRepositoryContentsReadOnly(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_read_only","expires_at":%q,"permissions":{"contents":"read","metadata":"read"}}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 	})
-	token, expires, err := client.RepositoryContentsToken(t.Context(), "acme", "web")
+	var verification RequestAnswer
+	ctx := WithRequestObserver(t.Context(), func(answer RequestAnswer) {
+		if answer.PathTemplate == "/installation/repositories" {
+			verification = answer
+		}
+	})
+	token, expires, err := client.RepositoryContentsToken(ctx, "acme", "web")
 	if err != nil || token != "ghs_read_only" || expires.IsZero() {
 		t.Fatalf("worker token = %q, %v, %v", token, expires, err)
 	}
 	if sent := fake.last(t); sent.path != "/installation/repositories" {
 		t.Fatalf("the listed repository scope was not read: %+v", sent)
+	}
+	if want := (RequestAnswer{Method: http.MethodGet, PathTemplate: "/installation/repositories", Installation: 7, Answer: http.StatusOK}); verification != want {
+		t.Fatalf("scoped token's first request = %+v, want %+v", verification, want)
 	}
 	if scope := client.TokenScope(token); scope != InstallationScope(7) {
 		t.Fatalf("worker token scope = %q", scope)
@@ -94,7 +103,7 @@ func TestRepositoryChecksTokenDoesNotReturnAnUnusableGrant(t *testing.T) {
 					fmt.Fprintf(w, `{"token":"ghs_refused","expires_at":%q,"permissions":%s}`,
 						time.Now().Add(time.Hour).Format(time.RFC3339), row.answer)
 				default:
-					t.Errorf("unexpected GitHub method: %s", r.Method)
+					t.Errorf("unexpected GitHub path: %s", r.URL.Path)
 				}
 			})
 			token, expires, err := client.RepositoryChecksToken(t.Context(), "acme", "web")

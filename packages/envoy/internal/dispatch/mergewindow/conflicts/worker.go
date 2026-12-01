@@ -157,23 +157,31 @@ func NewHandler(gitDir, origin string, parallel int) http.Handler {
 	return mux
 }
 
-// A GitHub owner is letters, digits and hyphens; a repository name is letters, digits, '.', '-'
-// and '_'. Neither may start with '.' or '-', so neither is "." or "..", neither reads as an
-// option, and a clone's directory never meets the worker's own .home and .comparisons.
-var ownerRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+// An owner starts with a letter or digit and can include an underscore for a managed user.
+// Neither part starts with '.' or '-', so a clone cannot meet the worker's own directories
+// and neither part reads as a Git option.
+var ownerRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 var nameRule = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 
 // A commit is its full SHA-1 in lowercase hex: no ref name, no abbreviation, nothing an option.
 var shaRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// CheckRepo checks an owner/name as the conflict worker reads it.
+func CheckRepo(repo string) error {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || !ownerRule.MatchString(owner) || !nameRule.MatchString(name) {
+		return errors.New("repo is not <owner>/<name> in GitHub's characters, with neither part starting with '.' or '-'")
+	}
+	return nil
+}
+
 // parseRepo answers repo when it is exactly <owner>/<name>, and an error naming what it is not.
 // Every path and git argument the worker builds from a repository comes from its answer.
 func parseRepo(repo string) (string, error) {
-	owner, name, ok := strings.Cut(repo, "/")
-	if !ok || !ownerRule.MatchString(owner) || !nameRule.MatchString(name) {
-		return "", errors.New("repo is not <owner>/<name> in GitHub's characters, with neither part starting with '.' or '-'")
+	if err := CheckRepo(repo); err != nil {
+		return "", err
 	}
-	return owner + "/" + name, nil
+	return repo, nil
 }
 
 // parseCommit answers sha when it is a full commit SHA, and an error naming field when it is not.

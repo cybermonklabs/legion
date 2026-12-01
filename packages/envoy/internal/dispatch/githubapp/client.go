@@ -1193,21 +1193,26 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 		return cachedToken{}, fmt.Errorf("POST %s: GitHub answered a token wider than the reads asked for: it holds %s", ShownBody(target), past)
 	}
 	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt, permissions: permissions}
-	// Registered before any caller holds the token, so its first call is counted too.
-	if c.rate != nil {
-		c.rate.Register(payload.Token, strconv.FormatInt(installationID, 10))
-	}
 	c.mu.Lock()
-	now := c.now()
-	for token, minted := range c.installationOf {
-		if !now.Before(minted.expires) {
-			delete(c.installationOf, token)
-		}
-	}
+	c.rememberTokenLocked(payload.Token, installationID, payload.ExpiresAt)
 	c.tokens[installationID] = fresh
-	c.installationOf[payload.Token] = mintedToken{installation: installationID, expires: payload.ExpiresAt}
 	c.mu.Unlock()
 	return fresh, nil
+}
+
+// rememberTokenLocked registers a token before its first use so observers and the rate
+// counter can attribute that call. The caller holds c.mu.
+func (c *Client) rememberTokenLocked(token string, installationID int64, expires time.Time) {
+	if c.rate != nil {
+		c.rate.Register(token, strconv.FormatInt(installationID, 10))
+	}
+	now := c.now()
+	for remembered, minted := range c.installationOf {
+		if !now.Before(minted.expires) {
+			delete(c.installationOf, remembered)
+		}
+	}
+	c.installationOf[token] = mintedToken{installation: installationID, expires: expires}
 }
 
 // githubPermissionName bounds the permission names that can appear in a refusal.

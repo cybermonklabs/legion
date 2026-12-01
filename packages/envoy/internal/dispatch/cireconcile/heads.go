@@ -233,9 +233,9 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 	return changed, true
 }
 
-// recordSuites writes completed suites whose App can hold a head. Other App
-// suites add no CI result: recording one on completion would re-arm a settled
-// head. Check runs themselves still come from every App.
+// recordSuites writes completed suites whose App can hold a head. An unfinished suite already
+// holds the head (suiteHolds). Suites of other Apps add no CI result, and recording one on
+// completion would re-arm a settled head. Check runs themselves still come from every App.
 func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
 	ok = true
 	for _, raw := range items {

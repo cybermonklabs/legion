@@ -111,7 +111,14 @@ func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permiss
 	// The mint's repository list is optional. When it omits the list, read the
 	// effective set under that token, bounded to two rows, before exposing it.
 	repositories := answer.Repositories
+	remember := func() {
+		c.mu.Lock()
+		c.rememberTokenLocked(answer.Token, id, answer.Expires)
+		c.mu.Unlock()
+	}
 	if repositories == nil {
+		// The repository check itself must count under the token's installation.
+		remember()
 		body, status, header, err := c.request(ctx, InstallationScope(id), http.MethodGet,
 			c.base+"/installation/repositories?per_page=2", "Bearer "+answer.Token, mediaTypeJSON, "", nil, responseLimit)
 		if err != nil {
@@ -132,17 +139,8 @@ func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permiss
 	if len(repositories) != 1 || repositories[0].ID != intended.ID || !strings.EqualFold(repositories[0].FullName, intended.FullName) {
 		return "", time.Time{}, errors.New("GitHub did not confirm that the token covers only the configured repository")
 	}
-	c.mu.Lock()
-	now := c.now()
-	for token, minted := range c.installationOf {
-		if !now.Before(minted.expires) {
-			delete(c.installationOf, token)
-		}
-	}
-	c.installationOf[answer.Token] = mintedToken{installation: id, expires: answer.Expires}
-	c.mu.Unlock()
-	if c.rate != nil {
-		c.rate.Register(answer.Token, strconv.FormatInt(id, 10))
+	if answer.Repositories != nil {
+		remember()
 	}
 	return answer.Token, answer.Expires, nil
 }
