@@ -8,7 +8,8 @@ import type {
   DeliverySessionGroup,
 } from "../../api/types";
 import { CHART_AXIS_COLORS } from "../../theme/chart-colors";
-import { borderDefault, brushBand, surfaceBg, textMutedOnCanvas } from "../../theme/classes";
+import { brushBand, textMutedOnCanvas } from "../../theme/classes";
+import { borderDefault, surfaceBg } from "../../theme/shell-classes";
 import { useMediaQuery } from "../shell/useDialog";
 import { type ColorFacet, colorKeyFor, PLACEHOLDER_COLOR } from "./lib/colorScale";
 import type { Filters } from "./lib/facets";

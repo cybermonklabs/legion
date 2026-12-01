@@ -5,7 +5,7 @@ import {
   KNOWN_SESSIONS_MAX,
   MAX_BROADCAST_RECIPIENTS,
   REFERENCE_TARGETS_MAX,
-} from "./dispatch-api-limits";
+} from "./dispatch-api-constants";
 import type { DispatchToolRoute, DispatchToolSpec } from "./dispatch-tools";
 import type { SchemaApi, SchemaNode } from "./tool-schema";
 

@@ -12,7 +12,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerRoute } from "../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../api/client";
 import type { GoingPlanAnswer, GoingPlanRow, GoingRun, GoingUndoAnswer } from "../../api/types";
-import { dangerText, linkText, textMutedOnSurface } from "../../theme/classes";
+import { dangerText, linkText, textMutedOnSurface } from "../../theme/shell-classes";
 import { clockWords } from "../search/blocks/block-cells";
 import { ConversationView } from "./ConversationView";
 import {

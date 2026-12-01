@@ -1,11 +1,7 @@
 import type { ReactNode } from "react";
 
-import {
-  badgeLow,
-  borderDefault,
-  textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../../theme/classes";
+import { badgeLow, textPrimaryOnSurface } from "../../../theme/classes";
+import { borderDefault, textMutedOnSurface } from "../../../theme/shell-classes";
 import { type BlockOf, cellText } from "./block-cells";
 
 /** A timeline: each dated event of the read in its lane, oldest first, as the read ordered them. */

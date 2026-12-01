@@ -4,12 +4,12 @@ import type { GoingContextInput } from "../../api/types";
 import { usePageAddress } from "../../lib/page-address";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
+import { documentRouteOf } from "../refs/page-routes";
 import {
   type BarScopeLevel,
   type BarTargets,
   barTargets,
   blockAtCursor,
-  documentRouteOf,
   issueOfPage,
   projectOfPage,
   readSelectedIssues,

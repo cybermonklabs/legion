@@ -6,10 +6,11 @@ import {
   GOING_ERROR_NO_MODEL_CONFIGURED,
   GOING_ERROR_SERVER_BUSY,
   GOING_ERROR_SERVER_RESTARTED,
-} from "@legion/contracts";
+} from "@legion/contracts/going";
 import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
@@ -18,8 +19,7 @@ import {
   linkText,
   secondaryButtonCompact,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { endWords } from "../going/run-states";
 import { ItemChip } from "../refs/ItemChip";
 import { MarkdownBody } from "../refs/MarkdownBody";

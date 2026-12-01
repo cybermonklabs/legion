@@ -6,14 +6,13 @@ import type { GoingConversation } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
   surfaceMutedBg,
-  surfaceMutedHoverBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
 import {
   openConversation,

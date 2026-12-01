@@ -1,13 +1,12 @@
+import type {
+  AskThreadPage,
+  AskThreadRow,
+  CommentThreadPage,
+  IdempotencyLandedCode,
+  InboxThreadKind,
+  MessageThreadPage,
+} from "@legion/contracts";
 import {
-  type AskThreadPage,
-  type AskThreadRow,
-  AUTH_NO_IDENTITY,
-  answerNotKept,
-  type CommentThreadPage,
-  DISPATCH_ASKS_HEADER,
-  DISPATCH_LOGIN_HEADER,
-  DISPATCH_WEB_BUILD_HEADER,
-  everyBuildReadsSearch,
   GOING_EVENT_BLOCK,
   GOING_EVENT_CHANGED,
   GOING_EVENT_CUT,
@@ -20,22 +19,29 @@ import {
   GOING_EVENT_ROSTER,
   GOING_EVENT_TEXT,
   type GoingEvent,
+} from "@legion/contracts/going";
+import {
+  AUTH_NO_IDENTITY,
+  answerNotKept,
+  DISPATCH_LOGIN_HEADER,
+  everyBuildReadsSearch,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
-  type IdempotencyLandedCode,
-  type InboxThreadKind,
-  type MessageThreadPage,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
   retryNoRoute,
   type Sleep,
   sleep,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_ASKS_HEADER,
+  DISPATCH_WEB_BUILD_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 
 import { runningBuild } from "./build";
 import { readEventStream } from "./event-stream";

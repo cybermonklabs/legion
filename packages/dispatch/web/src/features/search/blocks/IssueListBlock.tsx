@@ -1,11 +1,7 @@
 import type { ReactNode } from "react";
 
-import {
-  badgeLow,
-  borderDefault,
-  textPrimaryOnSurface,
-  textSecondaryOnSurface,
-} from "../../../theme/classes";
+import { badgeLow, textPrimaryOnSurface } from "../../../theme/classes";
+import { borderDefault, textSecondaryOnSurface } from "../../../theme/shell-classes";
 import { statusText } from "../../project/board-model";
 import { type BlockOf, cellText } from "./block-cells";
 

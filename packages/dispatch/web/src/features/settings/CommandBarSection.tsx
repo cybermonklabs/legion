@@ -5,17 +5,15 @@ import { apiErrorMessage, goingSettingsRequest } from "../../api/client";
 import { goingSettingsQuery } from "../../api/queries";
 import type { GoingSettings } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { successText, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   card,
   focusVisibleRing,
   radioRing,
-  successText,
-  textMutedOnCanvas,
   textMutedOnSurface,
   textPrimaryOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
 type Mode = GoingSettings["mode"];

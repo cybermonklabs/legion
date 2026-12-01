@@ -14,7 +14,7 @@ import {
   type RunState,
   reasonCode,
 } from "../going/run-states";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 
 /**
  * Enter on the line "File as a new issue" (spec R9, design v3, state 13): a new-issue run of the

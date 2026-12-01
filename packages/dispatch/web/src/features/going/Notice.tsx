@@ -5,15 +5,14 @@ import { Link } from "react-router-dom";
 import { apiErrorMessage, goingRunUndoRequest } from "../../api/client";
 import { goingConversationsQuery, goingPlanQuery } from "../../api/queries";
 import type { GoingUndoAnswer } from "../../api/types";
+import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   card,
   focusVisibleRing,
   linkHoverText,
   linkText,
-  surfaceMutedHoverBg,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { issueSummaryQuery } from "../refs/reference-target";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { planTarget } from "./usePlan";

@@ -2,15 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { goingPlanQuery } from "../../api/queries";
-import {
-  badgeHigh,
-  borderDefault,
-  calloutWarningBorder,
-  card,
-  spinnerRing,
-  textPrimaryOnSurface,
-  unreadDotBg,
-} from "../../theme/classes";
+import { badgeHigh, textPrimaryOnSurface, unreadDotBg } from "../../theme/classes";
+import { borderDefault, calloutWarningBorder, card, spinnerRing } from "../../theme/shell-classes";
 import {
   type GoingState,
   goingState,

@@ -17,7 +17,7 @@ import {
 } from "../issue/issue-priority";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "../issue-page/property-labels";
 import { laneLabel, statusText } from "../project/board-model";
-import { sessionOfAddress } from "../refs/routes";
+import { sessionOfAddress } from "../refs/party-mention";
 import { clockWords } from "../search/blocks/block-cells";
 import { objectOf, textOf } from "./fields";
 import type { PlanDraft } from "./going-store";

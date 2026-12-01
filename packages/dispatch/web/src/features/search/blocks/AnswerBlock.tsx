@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { GoingBlockData } from "../../../api/types";
-import { textSecondaryOnSurface } from "../../../theme/classes";
+import { textSecondaryOnSurface } from "../../../theme/shell-classes";
 import { AgentStatusBlock } from "./AgentStatusBlock";
 import { clockWords } from "./block-cells";
 import { ChartBlock } from "./ChartBlock";

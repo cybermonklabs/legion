@@ -5,16 +5,15 @@ import { api, apiErrorCodeIn, apiErrorMessage, goingPlanApproveRequest } from ".
 import { goingConversationsQuery, goingPlanQuery, goingWaitingPlansQuery } from "../../api/queries";
 import type { GoingConversation, GoingPlanAnswer, GoingWaitingPlan } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
-  primaryButton,
   secondaryButtonCompact,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { TimedWords } from "../refs/dispatch-time";
 import { Timestamp } from "../refs/Timestamp";
 import { useKeyedWrite } from "../writes/useKeyedWrite";

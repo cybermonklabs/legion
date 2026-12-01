@@ -10,7 +10,7 @@ import {
   TableShell,
 } from "../../../components/TableShell";
 import { CHART_AXIS_COLORS } from "../../../theme/chart-colors";
-import { borderDefault } from "../../../theme/classes";
+import { borderDefault } from "../../../theme/shell-classes";
 import { issueStatuses } from "../../project/board-model";
 import { useMediaQuery } from "../../shell/useDialog";
 import { type BlockOf, cellNumber, columnText, columnWords } from "./block-cells";

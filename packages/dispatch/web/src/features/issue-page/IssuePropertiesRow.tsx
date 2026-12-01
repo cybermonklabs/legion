@@ -6,18 +6,20 @@ import { projectsQuery } from "../../api/queries";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import {
-  focusVisibleRing,
-  pageInkText,
   pageLabelChip,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
   pageSegmentBg,
-  pageSegmentDoneBg,
   pageSegmentProgressBg,
   pageWaitingBg,
   pageWaitingChip,
 } from "../../theme/classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+  pageSegmentDoneBg,
+} from "../../theme/shell-classes";
 import { requestedDocument, useWaitingItems } from "../dashboard/useWaitingItems";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";

@@ -43,7 +43,7 @@ import {
   linkText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import { TimedWords, timeWords } from "../../refs/dispatch-time";
 import { buildReferencePath } from "../../refs/routes";
 import type { RunStep } from "../run-frames";

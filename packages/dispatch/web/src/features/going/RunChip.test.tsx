@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import type { GoingPlanAnswer, GoingRun } from "../../api/types";
-import { borderDefault, card } from "../../theme/classes";
+import { borderDefault, card } from "../../theme/shell-classes";
 import {
   goingState,
   newConversation,

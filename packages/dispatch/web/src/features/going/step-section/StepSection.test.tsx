@@ -3,7 +3,11 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { onFakeClock, tick } from "../../../__tests__/fake-clock";
-import { dangerText, textMutedOnSurface, textSecondaryOnSurface } from "../../../theme/classes";
+import {
+  dangerText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "../../../theme/shell-classes";
 import type { RunStep } from "../run-frames";
 import { elapsedTimeWords, foldWords, pastHeader, StepSection } from "./StepSection";
 

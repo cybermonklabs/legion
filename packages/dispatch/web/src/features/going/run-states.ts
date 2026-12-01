@@ -8,7 +8,7 @@
 import {
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN,
-} from "@legion/contracts";
+} from "@legion/contracts/going";
 
 /** Where a run stands: none started yet (idle), working, waiting for the person's approval of its
  *  plan, done, stopped at a pause the server offers Continue on (`stopped_bound`: at a bound of

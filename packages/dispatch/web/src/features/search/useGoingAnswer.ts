@@ -12,7 +12,7 @@ import {
   GOING_EVENT_ROSTER,
   GOING_EVENT_TEXT,
   GOING_REQUEST_TTL_MS,
-} from "@legion/contracts";
+} from "@legion/contracts/going";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, api, type WriteBounds } from "../../api/client";

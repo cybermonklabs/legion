@@ -8,7 +8,7 @@ import {
   TableRow,
   TableShell,
 } from "../../../components/TableShell";
-import { borderDefault, linkHoverText, linkText } from "../../../theme/classes";
+import { borderDefault, linkHoverText, linkText } from "../../../theme/shell-classes";
 import { PriorityValue } from "../../going/PriorityValue";
 import { issuePriorityOf } from "../../issue/issue-priority";
 import { ItemChip } from "../../refs/ItemChip";

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
-import { bgTransparent, focusVisibleRing } from "../../theme/classes";
+import { bgTransparent } from "../../theme/classes";
+import { focusVisibleRing } from "../../theme/shell-classes";
 import { type IssueStatus, statusLabel } from "../project/board-model";
 import { statusGlyph, statusTone } from "./issue-status";
 import { StatusGlyph } from "./StatusGlyph";

@@ -44,20 +44,22 @@ import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { withoutEllipsis } from "../../components/tooltips";
 import {
-  borderDefault,
-  focusVisibleRing,
-  inputClasses,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
+  pagePaperBg,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  borderDefault,
+  focusVisibleRing,
+  inputClasses,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { AskCard } from "../inbox/AskCard";
@@ -2261,7 +2263,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard asker":
       "flex min-w-0 items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300",
     // `main`'s features/inbox/AskCard.tsx: the asker's `AgentName`, its class after `main`'s
-    // `AGENT_SPAN_CLASS` (features/refs/AgentName.tsx).
+    // `AGENT_SPAN_CLASS` (features/refs/SessionName.tsx).
     "AskCard asker's name":
       "min-w-0 [overflow-wrap:anywhere] flex min-w-0 items-center whitespace-pre",
     "AskCard hand-on line":

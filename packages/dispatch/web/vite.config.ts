@@ -136,11 +136,89 @@ export default defineConfig({
     dedupe: ["prosemirror-model"],
     alias: {
       "decode-named-character-reference": characterReferenceDecoder,
+      // Every subpath of `@legion/contracts` this tree reads, named before the package itself:
+      // Vite's alias matches a prefix, so `@legion/contracts` alone would resolve every subpath
+      // to a path inside `index.ts`. The subpaths are what keeps the barrel out of this bundle
+      // - one import of it reaches every module of the package, and rollup may drop none whose
+      // top level builds anything, so one constant read through it would bring the whole
+      // `DISPATCH_TEXT_REFERENCES` table and zod's schema modules with it. Each is published by
+      // that package's own `exports`, which
+      // is what Bun, tsc and every other consumer read. Three keys are read by no shipped module
+      // of this bundle today - `dispatch-api` by nothing in the repository,
+      // `dispatch-text-references` by two Bun tests, and `dispatch-tools` by a type import
+      // (`features/issue/parent-status/useParentStatusMove.ts`, which the build erases), Bun
+      // tests and browser rows, all of which Bun and Playwright resolve through `exports` - and
+      // those keys are kept so that a value import of one resolves to its module rather than
+      // being rewritten into `index.ts` by the bare key below it. `legion-api` has no key: the
+      // dashboard imports it as types alone, which the build erases.
+      "@legion/contracts/actor-label": fileURLToPath(
+        new URL("../../contracts/src/actor-label.ts", import.meta.url)
+      ),
+      "@legion/contracts/agent-stream": fileURLToPath(
+        new URL("../../contracts/src/agent-stream.ts", import.meta.url)
+      ),
+      "@legion/contracts/claim-holds": fileURLToPath(
+        new URL("../../contracts/src/claim-holds.ts", import.meta.url)
+      ),
+      "@legion/contracts/dispatch-api": fileURLToPath(
+        new URL("../../contracts/src/dispatch-api.ts", import.meta.url)
+      ),
+      "@legion/contracts/dispatch-api-constants": fileURLToPath(
+        new URL("../../contracts/src/dispatch-api-constants.ts", import.meta.url)
+      ),
+      "@legion/contracts/dispatch-api-graph": fileURLToPath(
+        new URL("../../contracts/src/dispatch-api-graph.ts", import.meta.url)
+      ),
+      "@legion/contracts/dispatch-api-limits": fileURLToPath(
+        new URL("../../contracts/src/dispatch-api-limits.ts", import.meta.url)
+      ),
+      "@legion/contracts/dispatch-block-ref": fileURLToPath(
+        new URL("../../contracts/src/dispatch-block-ref.ts", import.meta.url)
+      ),
+      "@legion/contracts/dispatch-href": fileURLToPath(
+        new URL("../../contracts/src/dispatch-href.ts", import.meta.url)
+      ),
+      "@legion/contracts/dispatch-issue-tabs": fileURLToPath(
+        new URL("../../contracts/src/dispatch-issue-tabs.ts", import.meta.url)
+      ),
+      "@legion/contracts/dispatch-mention-sign": fileURLToPath(
+        new URL("../../contracts/src/dispatch-mention-sign.ts", import.meta.url)
+      ),
+      "@legion/contracts/dispatch-mentions": fileURLToPath(
+        new URL("../../contracts/src/dispatch-mentions.ts", import.meta.url)
+      ),
+      "@legion/contracts/dispatch-text-references": fileURLToPath(
+        new URL("../../contracts/src/dispatch-text-references.ts", import.meta.url)
+      ),
+      "@legion/contracts/dispatch-text-rules": fileURLToPath(
+        new URL("../../contracts/src/dispatch-text-rules.ts", import.meta.url)
+      ),
+      "@legion/contracts/dispatch-writing-boxes": fileURLToPath(
+        new URL("../../contracts/src/dispatch-writing-boxes.ts", import.meta.url)
+      ),
+      "@legion/contracts/legion-roles": fileURLToPath(
+        new URL("../../contracts/src/legion-roles.ts", import.meta.url)
+      ),
+      "@legion/contracts/related-forms": fileURLToPath(
+        new URL("../../contracts/src/related-forms.ts", import.meta.url)
+      ),
+      "@legion/contracts/reference-spans": fileURLToPath(
+        new URL("../../contracts/src/reference-spans.ts", import.meta.url)
+      ),
+      "@legion/contracts/step-answers": fileURLToPath(
+        new URL("../../contracts/src/step-answers.ts", import.meta.url)
+      ),
       "@legion/contracts/dispatch-snippet": fileURLToPath(
         new URL("../../contracts/src/dispatch-snippet.ts", import.meta.url)
       ),
       "@legion/contracts/dispatch-tools": fileURLToPath(
         new URL("../../contracts/src/dispatch-tools.ts", import.meta.url)
+      ),
+      "@legion/contracts/dispatch-tools-constants": fileURLToPath(
+        new URL("../../contracts/src/dispatch-tools-constants.ts", import.meta.url)
+      ),
+      "@legion/contracts/going": fileURLToPath(
+        new URL("../../contracts/src/going.ts", import.meta.url)
       ),
       "@legion/contracts/http-status": fileURLToPath(
         new URL("../../contracts/src/http-status.ts", import.meta.url)

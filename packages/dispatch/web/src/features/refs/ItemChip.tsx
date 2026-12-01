@@ -1,12 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import {
-  borderDefault,
-  surfaceMutedBg,
-  textPrimaryOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { borderDefault, surfaceMutedBg, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { statusTone } from "../issue-page/issue-status";
 import { statusText } from "../project/board-model";
 import { issueSummaryQuery } from "./reference-target";

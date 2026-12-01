@@ -6,7 +6,8 @@ import shownValues from "../../../../../contracts/fixtures/shown-values.json";
 import { PriorityValue } from "../going/PriorityValue";
 import { issuePriorityOf } from "../issue/issue-priority";
 import { columnText } from "../search/blocks/block-cells";
-import { relativeTimeLabel, Timestamp } from "./Timestamp";
+import { relativeTimeLabel } from "./relative-time";
+import { Timestamp } from "./Timestamp";
 
 test("Timestamp renders the current relative label for a frozen clock", () => {
   const now = Date.parse("2026-09-10T12:00:00.000Z");

@@ -1,7 +1,7 @@
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import type { CSSProperties, KeyboardEvent, ReactNode, Ref } from "react";
 
-import { focusVisibleRing, inputClasses } from "../theme/classes";
+import { focusVisibleRing, inputClasses } from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding } from "./control-names";
 
 export interface SearchBoxProps {

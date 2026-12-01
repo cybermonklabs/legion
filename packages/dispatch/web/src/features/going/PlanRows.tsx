@@ -20,33 +20,35 @@ import { Pill, pillShapeClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
 import {
+  diffAddedBg,
+  diffAddedText,
+  diffRemovedBg,
+  diffRemovedText,
+  inlineWarningText,
+  primaryButton,
+  quoteAccentBorder,
+  quoteBodyText,
+  successText,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   borderDefault,
   borderStrong,
   borderTransparent,
   calloutDangerBorder,
   calloutWarningBorder,
   dangerText,
-  diffAddedBg,
-  diffAddedText,
-  diffRemovedBg,
-  diffRemovedText,
   focusVisibleRing,
-  inlineWarningText,
   inputClasses,
   linkHoverText,
   linkText,
-  primaryButton,
-  quoteAccentBorder,
-  quoteBodyText,
   secondaryButtonCompact,
   secondaryButtonPaired,
   spinnerRing,
-  successText,
   surfaceBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { changedWords, type WordPart } from "../doc/change-set";
 import { AssigneeEditor } from "../issue/AssigneeControl";
 import { IssueLabels } from "../issue/IssueLabels";

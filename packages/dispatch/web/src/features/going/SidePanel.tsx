@@ -6,7 +6,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { GoingContextInput } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { issueProject } from "../../lib/issue-key";
-import { borderDefault, card, dangerText } from "../../theme/classes";
+import { borderDefault, card, dangerText } from "../../theme/shell-classes";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { nodeRouteFromHref } from "../refs/routes";
 import { useFollowInPlace } from "../refs/useFollowInPlace";

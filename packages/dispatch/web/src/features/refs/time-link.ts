@@ -1,4 +1,5 @@
-import { type IssueRoute, parseDispatchReference } from "./routes";
+import type { IssueRoute } from "./page-routes";
+import { parseDispatchReference } from "./routes";
 
 /**
  * The address and the words of a time the command bar's agent writes in its words

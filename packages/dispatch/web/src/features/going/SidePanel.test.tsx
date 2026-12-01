@@ -9,7 +9,7 @@ import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/in
 import { answerRoute } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { GoingPlanAnswer, GoingRun } from "../../api/types";
-import type { IssuePageChoice } from "../issue-page/choice";
+import type { IssuePageChoice } from "../issue-page/stored-choice";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import {
   goingState,

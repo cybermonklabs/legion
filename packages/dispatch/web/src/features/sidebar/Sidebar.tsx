@@ -25,7 +25,7 @@ import {
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
   railSecondaryText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useLiveViewState } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "../agents/unread";
@@ -42,7 +42,7 @@ import {
   parseProjectPath,
   routeIsInbox,
   unknownToShell,
-} from "../refs/routes";
+} from "../refs/page-routes";
 
 /** The rows the Agents heading folds, named so the heading's chevron can say what it controls. */
 const PINNED_AGENTS_ID = "rail-pinned-agents";

@@ -11,21 +11,20 @@ import { createPortal } from "react-dom";
 
 import type { GoingRun } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
+import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
   dangerText,
   linkHoverText,
   linkText,
-  primaryButton,
   secondaryButtonCompact,
   secondaryButtonPaired,
   surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { timeWords } from "../refs/dispatch-time";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { AnswerBlock } from "../search/blocks/AnswerBlock";

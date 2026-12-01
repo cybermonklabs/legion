@@ -13,10 +13,15 @@ import { pillClassName } from "../../components/Pill";
 import { PinIcon } from "../../components/PinButton";
 import {
   bgTransparent,
+  focusWithinBorder,
+  surfaceMutedFocusBg,
+  surfaceMutedHoverBg,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   borderDefault,
   card,
   focusVisibleRing,
-  focusWithinBorder,
   inputClasses,
   pressedButtonAccent,
   primaryButtonBg,
@@ -25,12 +30,9 @@ import {
   secondaryButtonCompact,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  surfaceMutedFocusBg,
-  surfaceMutedHoverBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { conversationTitle, conversationWorking, setLevel, useGoingValue } from "./going-store";
 import type { Asking } from "./useAsk";
 import type { PlanAnswering } from "./usePlan";

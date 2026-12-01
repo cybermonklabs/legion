@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
-import { textMutedOnSurface, textPrimaryOnSurface } from "../../../theme/classes";
+import { textPrimaryOnSurface } from "../../../theme/classes";
+import { textMutedOnSurface } from "../../../theme/shell-classes";
 import { type BlockOf, cellText } from "./block-cells";
 
 /** A metric: the one number of the read's one row, named by its label, and the one comparison

@@ -4,12 +4,8 @@ import { type ReactNode, useState } from "react";
 import { apiErrorMessage, goingRunUndoRequest } from "../../api/client";
 import { goingConversationsQuery, goingPlanQuery } from "../../api/queries";
 import type { GoingUndoAnswer, GoingUndoLine } from "../../api/types";
-import {
-  dangerText,
-  secondaryButtonCompact,
-  textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { dangerText, secondaryButtonCompact, textMutedOnSurface } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { setUndone, useGoingValue } from "./going-store";

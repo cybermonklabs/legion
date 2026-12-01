@@ -1,6 +1,6 @@
-import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts";
+import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
@@ -31,28 +31,30 @@ import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  backdrop50,
   badgeLow,
+  searchHitBg,
+  searchHitText,
+  selectedCardBg,
+  selectedCardBorder,
+  textMutedOnSelectedCard,
+  textPrimaryOnSurface,
+  textSecondaryOnSurfaceMuted,
+} from "../../theme/classes";
+import {
+  backdrop50,
   borderDefault,
   card,
   dangerText,
   expandedButtonAccent,
   inputClasses,
   kbdHint,
-  searchHitBg,
-  searchHitText,
   secondaryButtonCompact,
-  selectedCardBg,
-  selectedCardBorder,
   spinnerRing,
   surfaceMutedBg,
-  textMutedOnSelectedCard,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-  textSecondaryOnSurfaceMuted,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ConversationView } from "../going/ConversationView";
 import {
   asksPerson,
@@ -83,17 +85,17 @@ import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { postDeletion } from "../refs/post-marks";
-import { referenceTriggerProps } from "../refs/RefPreview";
-import { ReferenceHostIs } from "../refs/reference-host";
-import { issueSummaryQuery } from "../refs/reference-target";
 import {
   buildIssuePath,
   buildProjectPath,
-  type DispatchReferenceRoute,
-  nodeRouteFromHref,
+  documentRouteOf,
   parseIssuePath,
-} from "../refs/routes";
+} from "../refs/page-routes";
+import { postDeletion } from "../refs/post-marks";
+import { ReferenceHostIs } from "../refs/reference-host";
+import { issueSummaryQuery } from "../refs/reference-target";
+import { referenceTriggerProps } from "../refs/reference-trigger";
+import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useFollowInPlace } from "../refs/useFollowInPlace";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
@@ -101,7 +103,6 @@ import { KeyHints } from "../shell/ShortcutHelp";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { AnswerPanel } from "./AnswerPanel";
 import { AskHitStatus } from "./AskHitStatus";
-import { documentRouteOf } from "./bar-scope";
 import { dropFiling, fileLineWords, filingParent, useBarOpen, useFiling } from "./filing";
 import { NEW_ISSUE_GROUP_ID, useNewIssueOffer } from "./NewIssueOffer";
 import { barNoteClassName, type OfferRow } from "./offer";

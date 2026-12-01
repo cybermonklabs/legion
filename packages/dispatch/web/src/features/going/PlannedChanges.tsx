@@ -1,10 +1,7 @@
 import { type ReactNode, useEffect, useId } from "react";
 
-import {
-  selectedCardBorder,
-  textPrimaryOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/classes";
+import { selectedCardBorder, textPrimaryOnSurface } from "../../theme/classes";
+import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { TimedWords } from "../refs/dispatch-time";
 import { drawOnPage } from "./going-store";
 import { PlanControls, PlanRowView, usePlanDraft } from "./PlanRows";
