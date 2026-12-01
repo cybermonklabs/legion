@@ -12,10 +12,14 @@
 // bytes one dash. The skeleton is the file with each entry replaced by one line, "@entry <path>",
 // so splitting a skeleton again gives the skeleton alone. A NUL byte, a start line with no slug
 // and two entries with one slug are refused, every such line named, and the splitter exits 1.
+//
+// Where SPLITTEST_RUNS names a file, each run appends one line to it, so a test can see that the
+// carry ran the splitter rather than reusing an earlier run's output.
 package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,6 +42,17 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "split:", err)
 		os.Exit(2)
+	}
+	if runs := os.Getenv("SPLITTEST_RUNS"); runs != "" {
+		f, err := os.OpenFile(runs, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err == nil {
+			_, err = fmt.Fprintln(f, "run")
+			err = errors.Join(err, f.Close())
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "split:", err)
+			os.Exit(2)
+		}
 	}
 	lines := strings.SplitAfter(string(input), "\n")
 	if lines[len(lines)-1] == "" {

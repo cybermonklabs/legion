@@ -70,6 +70,27 @@ func TestSplitTransform(t *testing.T) {
 		}
 	})
 
+	// The splitter runs with the Go settings that keep a Go splitter from downloading anything,
+	// whatever the caller's own: a splitter that checks them and writes the file back as its
+	// skeleton leaves the tree as it was, and exits 9 where one is missing.
+	t.Run("the splitter's environment", func(t *testing.T) {
+		t.Setenv("GOTOOLCHAIN", "auto")
+		t.Setenv("GOPROXY", "https://proxy.example.invalid")
+		t.Setenv("GOSUMDB", "sum.example.invalid")
+		t.Setenv("GOWORK", "")
+		t.Setenv("GOFLAGS", "-mod=mod")
+		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
+		m := splitMap()
+		m.Splitter = []string{"sh", "-c", `[ "$GOTOOLCHAIN" = local ] && [ "$GOPROXY" = off ] && [ "$GOSUMDB" = off ] && [ "$GOWORK" = off ] &&
+			[ "$GOFLAGS" = "-mod=mod -trimpath" ] || exit 9
+			printf 'docs/guide.md\0' && cat && printf '\0'`}
+		tree, m = splittest.WithRegistry(t, r, tree, m)
+		got, err := transform.Apply(ctx, r, tree, m)
+		if err != nil || got != tree {
+			t.Fatalf("Apply = %s, %v; want the tree %s as it was", got, err, tree)
+		}
+	})
+
 	t.Run("occupied destination", func(t *testing.T) {
 		r, _, tree := repo(t, map[string]string{
 			"docs/guide.md":               splitGuide,
@@ -89,6 +110,18 @@ func TestSplitTransform(t *testing.T) {
 		}
 	})
 
+	// A destination holds the split's entries alone, so the settle rules, which act on what the
+	// destinations hold, never meet a file that is no entry.
+	t.Run("a destination holding a file the split does not write", func(t *testing.T) {
+		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide, "docs/guide/notes.yaml": "# notes\nkey: value\n"})
+		tree, m := splittest.WithRegistry(t, r, tree, splitMap())
+		_, err := transform.Apply(ctx, r, tree, m)
+		var refusal *refuse.Refusal
+		if !errors.As(err, &refusal) || refusal.Kind != "occupied-destination" || !strings.Contains(refusal.Reason, "docs/guide/notes.yaml") {
+			t.Fatalf("Apply = %v, want an occupied-destination refusal naming docs/guide/notes.yaml", err)
+		}
+	})
+
 	t.Run("bad map", func(t *testing.T) {
 		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
 		tree, good := splittest.WithRegistry(t, r, tree, splitMap())
@@ -100,7 +133,6 @@ func TestSplitTransform(t *testing.T) {
 			{"no splitter", "splitter", func(m *manifest.Manifest) { m.Splitter = nil }},
 			{"an unknown settle rule", "squash", func(m *manifest.Manifest) { m.Settle = []string{"removed", "squash"} }},
 			{"a settle rule twice", "removed", func(m *manifest.Manifest) { m.Settle = []string{"removed", "removed"} }},
-			{"no registry tree", "registry", func(m *manifest.Manifest) { m.Registry = "" }},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				m := good
@@ -112,6 +144,18 @@ func TestSplitTransform(t *testing.T) {
 					t.Fatalf("Apply = %v, want a bad-move-map refusal saying %q with a Next line", err, tc.says)
 				}
 			})
+		}
+	})
+
+	// A map with no registry tree was never read by manifest.Read: that is the caller's defect,
+	// not something the branch's author can fix, so it is an error, not a refusal.
+	t.Run("no registry tree", func(t *testing.T) {
+		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
+		m := splitMap()
+		_, err := transform.Apply(ctx, r, tree, m)
+		var refusal *refuse.Refusal
+		if err == nil || errors.As(err, &refusal) || !strings.Contains(err.Error(), "registry") {
+			t.Fatalf("Apply = %v, want an error, not a refusal, naming the missing registry tree", err)
 		}
 	})
 }

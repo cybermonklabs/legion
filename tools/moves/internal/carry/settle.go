@@ -154,13 +154,18 @@ func settleLines(content []byte) []string {
 
 func settleComment(line string) bool { return strings.HasPrefix(line, "#") }
 
-// body is c's lines that are not comments, without their newlines.
+// body is c's lines that are not comments, without their newlines and without the empty lines it
+// ends with: an entry in the middle of the shared file ends with the blank line before the next
+// one, which is no part of what the entry says.
 func (c *settleCopy) body() []string {
 	var body []string
 	for _, l := range c.lines {
 		if !settleComment(l) {
 			body = append(body, strings.TrimSuffix(l, "\n"))
 		}
+	}
+	for len(body) > 0 && body[len(body)-1] == "" {
+		body = body[:len(body)-1]
 	}
 	return body
 }
@@ -222,8 +227,10 @@ func settleRule(declared []string, base, main, branch *settleCopy) (string, *set
 					!base.leading() || !s.this.leading() || !s.other.leading() {
 					continue
 				}
+				// Only comment lines added: a trailing blank line the body comparison ignores is no
+				// comment, and an empty addition settles nothing.
 				extra, ok := s.this.added(base)
-				if !ok {
+				if !ok || len(extra) == 0 || slices.ContainsFunc(extra, func(l string) bool { return !settleComment(l) }) {
 					continue
 				}
 				at := slices.IndexFunc(s.other.lines, func(l string) bool { return !settleComment(l) })

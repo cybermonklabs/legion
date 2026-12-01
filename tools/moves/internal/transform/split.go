@@ -124,6 +124,20 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 		}
 		edits = append(edits, gitx.Edit{Path: rec.path, Mode: mode, OID: oid})
 	}
+	// The destinations hold the split's entries alone, so the settle rules, which act on the
+	// conflicted files under them, only ever meet an entry. A tree the splitter writes entries
+	// for holds nothing else there; a skeleton split again writes none, and is left alone.
+	if len(records) > 1 {
+		written := make(map[string]bool, len(records))
+		for _, rec := range records {
+			written[rec.path] = true
+		}
+		for _, e := range entries {
+			if !written[e.Path] && e.Path != shared && manifest.MatchAny(m.Destinations, e.Path) {
+				clash(e.Path, "the tree holds a file there that is no entry of the split, and the map's destinations hold its entries alone")
+			}
+		}
+	}
 	if len(clashes) > 0 {
 		return "", &refuse.Refusal{
 			Kind:    "occupied-destination",
@@ -137,8 +151,8 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 }
 
 // checkSplitMap refuses a file_split map the transform cannot run: one that names other than one
-// shared file, no splitter, or a settle rule that is none of SettleRules or is named twice, and
-// one read with no registry tree.
+// shared file, no splitter, or a settle rule that is none of SettleRules or is named twice. A map
+// with no registry tree was never read by manifest.Read, a defect of the caller's: an error.
 func checkSplitMap(m manifest.Manifest) error {
 	var problems []string
 	if len(m.Sources) != 1 {
@@ -159,9 +173,7 @@ func checkSplitMap(m manifest.Manifest) error {
 		return &refuse.Refusal{Kind: "bad-move-map", Subject: file, Reason: strings.Join(problems, "; "), Next: "fix " + file + " and run the command again"}
 	}
 	if m.Registry == "" {
-		return &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID,
-			Reason: "the map has no registry tree to run its splitter from: it was not read from a revision's registry directory",
-			Next:   "read the map with manifest.Read from the revision that holds its registry directory"}
+		return fmt.Errorf("map %s has no registry tree to run its splitter from: read it with manifest.Read, which sets Manifest.Registry", m.ID)
 	}
 	return nil
 }
@@ -170,8 +182,12 @@ func checkSplitMap(m manifest.Manifest) error {
 // against the protocol and the map.
 func splitRecords(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid string) ([]splitRecord, error) {
 	shared := m.Sources[0]
-	next := fmt.Sprintf("fix each line above in your branch's %s, commit, and run legion-carry again; where your copy is right, the splitter of map %s (%s/%s) is at fault, and its move's author fixes it with a new move",
-		shared, m.ID, manifest.RegistryDir, m.ID)
+	dir := manifest.RegistryDir + "/" + m.ID
+	next := fmt.Sprintf("where blob %s is your branch's copy (`git rev-parse HEAD:%s` prints it), fix each line above in it, commit, and run legion-carry again; "+
+		"where it is the merge base's, first merge the target's last commit before the move with an ordinary merge "+
+		"(`git merge \"$(git log -1 --format=%%H --diff-filter=A origin/main -- %s)^\"`), then run legion-carry; "+
+		"where the copy is right, the splitter of map %s (%s) is at fault, and its move's author fixes it with a new move",
+		splitShort(oid), shared, dir, m.ID, dir)
 	out, err := runSplitter(ctx, r, m, oid)
 	if err != nil {
 		var failed *splitterFailure
@@ -208,9 +224,11 @@ func (f *splitterFailure) Error() string { return f.err.Error() }
 
 // runSplitter runs m's splitter on the blob oid, from a scratch directory holding m's registry
 // tree, and returns what it wrote on standard output. A splitter is deterministic, so a second
-// run on one blob with one registry tree and command is served from splitRuns.
+// run on one blob with one registry tree and command in one store is served from splitRuns. A
+// splitter that ran and exited non-zero is a *splitterFailure; one that could not start is an
+// error naming its command.
 func runSplitter(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid string) ([]byte, error) {
-	key := m.Registry + "\x00" + strings.Join(m.Splitter, "\x00") + "\x00" + oid
+	key := r.GitDir + "\x00" + m.Registry + "\x00" + strings.Join(m.Splitter, "\x00") + "\x00" + oid
 	if out, ok := splitRuns.Load(key); ok {
 		return out.([]byte), nil
 	}
@@ -234,6 +252,10 @@ func runSplitter(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid str
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			return nil, fmt.Errorf("start the splitter of map %s (%s) from its registry directory: %w", m.ID, strings.Join(m.Splitter, " "), err)
+		}
 		lines := strings.FieldsFunc(stderr.String(), func(c rune) bool { return c == '\n' })
 		if len(lines) == 0 {
 			lines = []string{"(the splitter wrote nothing on standard error)"}

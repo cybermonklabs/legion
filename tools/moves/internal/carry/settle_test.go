@@ -88,6 +88,18 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 			rule:     "reason", path: entryPath("delta"), want: "# Delta's reason.\nentry delta\n  value 4\n",
 		},
 		{
+			// A mid-file entry ends with the blank line before the next one, which main's copy,
+			// written by hand, does not have: a trailing blank line is no part of the body.
+			name:   "reason: both added the entry mid-file, and only the branch wrote a comment",
+			settle: all,
+			onMain: map[string]string{
+				entryPath("delta"): "entry delta\n  value 4\n",
+				splitShared:        strings.Replace(splitSkeleton, "@entry docs/guide/entry-gamma\n", "@entry docs/guide/entry-delta\n@entry docs/guide/entry-gamma\n", 1),
+			},
+			onBranch: map[string]string{splitShared: strings.Replace(splitGuide, "# Gamma's reason.", "# Delta's reason.\nentry delta\n  value 4\n\n# Gamma's reason.", 1)},
+			rule:     "reason", path: entryPath("delta"), want: "# Delta's reason.\nentry delta\n  value 4\n\n",
+		},
+		{
 			name:     "appended: the branch only added a comment line, main changed the entry's start line",
 			settle:   all,
 			onMain:   map[string]string{entryPath("alpha"): strings.Replace(alphaEntry, "entry alpha\n", "entry alpha on main\n", 1)},
@@ -109,6 +121,15 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 			onMain:   map[string]string{entryPath("beta"): "entry beta\n  value 2 on main\n\n"},
 			onBranch: map[string]string{splitShared: strings.Replace(splitGuide, "  value 2\n", "  value 2 by the branch\n", 1)},
 			path:     entryPath("beta"),
+		},
+		{
+			// The branch added no line at all, so appended, which keeps the other side's copy with
+			// the lines a side added, does not apply.
+			name:     "no rule: the branch only dropped the final newline, main changed the entry's value",
+			settle:   all,
+			onMain:   map[string]string{entryPath("gamma"): "# Gamma's reason.\nentry gamma\n  value 3 on main\n"},
+			onBranch: map[string]string{splitShared: strings.TrimSuffix(splitGuide, "\n")},
+			path:     entryPath("gamma"),
 		},
 		{
 			name:   "an undeclared rule: reason's overlap, with reason not declared",

@@ -2,6 +2,7 @@ package carry_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -130,9 +131,16 @@ func TestTransformedBaseCarrySplit(t *testing.T) {
 				ws := filepath.Join(t.TempDir(), "ws")
 				testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, s.dir, ws)
 				testrepo.JJ(t, ws, "new", s.head)
+				// The carry runs the splitter in the workspace's own store, on B's copy and on H's,
+				// rather than reusing the git carry's runs.
+				runs := filepath.Join(t.TempDir(), "runs")
+				t.Setenv("SPLITTEST_RUNS", runs)
 				o := runCarry(t, carry.Options{Dir: ws})
 				if o.err != nil || o.code != 0 {
 					t.Fatalf("the jj carry did not carry clean:\n%s", o)
+				}
+				if ran, _ := os.ReadFile(runs); string(ran) != "run\nrun\n" {
+					t.Fatalf("the jj carry ran the splitter %d times, want 2 (B's copy and H's)", strings.Count(string(ran), "run\n"))
 				}
 				if parents := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", `parents.map(|c| c.commit_id()).join(" ")`); parents != s.head+" "+s.upstream {
 					t.Fatalf("the jj merge has parents %s, want %s %s", parents, s.head, s.upstream)
@@ -197,6 +205,21 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 		}
 	})
 
+	// shipping is a history whose move ships the splitter command splitter, and a branch that
+	// does not touch the shared file.
+	shipping := func(t *testing.T, splitter []string) (dir, head string) {
+		t.Helper()
+		dir = testrepo.Init(t, map[string]string{splitShared: splitGuide, "README.md": "readme\n"})
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		shipped := splitGuideMap()
+		shipped.Splitter = splitter
+		upstream := malformedMove(t, dir, base, splitGuideMap(), shipped)
+		testrepo.Git(t, dir, "checkout", "-q", "--detach")
+		testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
+		testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+		return dir, testrepo.Commit(t, dir, map[string]string{"README.md": "the branch's readme\n"}, nil, "branch work")
+	}
+
 	for _, tc := range []struct {
 		name, script string
 		says         []string
@@ -214,15 +237,7 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 		{name: "no final NUL", script: `printf 'docs/guide.md\0skeleton'`, says: []string{"NUL"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := testrepo.Init(t, map[string]string{splitShared: splitGuide, "README.md": "readme\n"})
-			base := testrepo.Git(t, dir, "rev-parse", "HEAD")
-			shipped := splitGuideMap()
-			shipped.Splitter = []string{"sh", "-c", tc.script}
-			upstream := malformedMove(t, dir, base, splitGuideMap(), shipped)
-			testrepo.Git(t, dir, "checkout", "-q", "--detach")
-			testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
-			testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
-			head := testrepo.Commit(t, dir, map[string]string{"README.md": "the branch's readme\n"}, nil, "branch work")
+			dir, head := shipping(t, []string{"sh", "-c", tc.script})
 			o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
 			refused(t, o, "malformed-split", dir, head, "")
 			for _, want := range tc.says {
@@ -232,4 +247,21 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 			}
 		})
 	}
+
+	// A splitter that cannot start said nothing about the shared file: the carry fails before
+	// writing, naming the command, rather than blaming a copy of the file.
+	t.Run("a splitter that cannot start", func(t *testing.T) {
+		dir, head := shipping(t, []string{"legion-carry-test-no-such-splitter"})
+		o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+		if o.code != 1 || !strings.Contains(o.printed, "legion-carry: FAILED: ") || strings.Contains(o.printed, "REFUSED") ||
+			!strings.Contains(o.printed, "legion-carry-test-no-such-splitter") {
+			t.Fatalf("want exit 1 with a FAILED line naming the splitter command, and no refusal:\n%s", o)
+		}
+		if got := testrepo.Git(t, dir, "rev-parse", "HEAD"); got != head {
+			t.Fatalf("HEAD moved from %s to %s", head, got)
+		}
+		if status := testrepo.Git(t, dir, "status", "--porcelain", "--untracked-files=all"); status != "" {
+			t.Fatalf("the failure changed the tree: %q", status)
+		}
+	})
 }
