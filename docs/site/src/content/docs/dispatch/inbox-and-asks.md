@@ -479,7 +479,7 @@ The strip's approval state depends on how many documents the request lists:
 
 The strip's controls always fit on the screen, down to 320 px. Where the line has no room for
 everything, the item's issue is cut first: its title, then its key, each ending in an ellipsis.
-Only then is the approval state cut: its document name ends in an ellipsis and its version stays
-whole, as in "Verifi… v12". A screen reader still reads every word in full.
+Only then is the approval state cut: its words end in an ellipsis, and a version it names stays
+whole, as in "Verifi… v12" or "Appro… v3". A screen reader still reads every word in full.
 
 The [keyboard shortcuts](/legion/dispatch/keyboard/#inbox) page lists the Inbox's keys.
