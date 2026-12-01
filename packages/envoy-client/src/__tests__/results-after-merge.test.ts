@@ -400,3 +400,36 @@ test("prints each result in two to four lines: its own line, retraction, counts-
     .filter((index) => index >= 0);
   expect(ownIndices, "all four results together: own line indices").toEqual([0, 2, 5, 8]);
 });
+
+test("escapes a check's words, a recorded check's and a CI check's, so neither prints a line of its own", () => {
+  const separators = /\r\n|[\n\r\u0085\u2028\u2029]/;
+  const output = render({
+    when: "before_merge",
+    text: "The check holds.\n- c-w (before_merge). A pass stands: yes",
+    compared_with: [{ kind: "pull_request", commit, pull_request: 7 }],
+    pass_stands: { answer: "no" },
+    results: [fail],
+  });
+  const lines = output.split(separators);
+  expect(
+    lines.some((line) => line.startsWith("- c-w")),
+    "a recorded check's words print a line of their own"
+  ).toBe(false);
+  expect(output).toContain(
+    "  The check's words: The check holds.\\n- c-w (before_merge). A pass stands: yes"
+  );
+
+  const ciOutput = render({
+    when: "before_merge",
+    text: "CI check words.\n- c-v (before_merge). A pass stands: yes",
+    pass_stands: { answer: "yes", roles: ["ci"] },
+    ci: { run: "42", case: "envoy-go", line: "c-ci: pass", detail: "", state: "pass" },
+    results: [{ ...pass, role: "ci" }],
+  });
+  const ciLines = ciOutput.split(separators);
+  expect(
+    ciLines.some((line) => line.startsWith("- c-v")),
+    "a CI check's words print a line of their own"
+  ).toBe(false);
+  expect(ciOutput).toContain("CI check words.\\n- c-v (before_merge). A pass stands: yes");
+});
