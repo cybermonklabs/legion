@@ -999,10 +999,10 @@ held to, under a deadline of its own: `-test.timeout` from `AIRLOCK_MUTANT_RUN_T
 seconds or minutes above `30s` (`90s` by default; a wait of `internal/testwait` gives up 30 s
 before the deadline, so a row caught by a give-up fails 60 s into its run), with a kill a minute
 past it. For the proxy runs it sets `AIRLOCK_PROXY_TEST_PROTOCOL` to `http/1.1` or `h2`, which
-makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMain` runs both. In
-one `go test` of all the named tests, a row whose wait gave up in the HTTP/1.1 run spent the
-deadline of every later named test, and `go test` killed the binary in the h2 run before that run
-gave a verdict, so such a mutant was counted from the HTTP/1.1 run of its first named test alone.
+makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMain` runs both. One
+`go test` of all the named tests would not do: a row whose wait gives up in the HTTP/1.1 run spends
+the deadline of every later named test, and `go test` kills the binary in the h2 run before that
+run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first named test alone.
 
 ```bash
 BROKER_TEST_DATABASE_URL=<a Postgres server> \
@@ -1015,10 +1015,10 @@ The `go-*` mutants compare against the model this checkout built, at
 With no name it runs every mutant; a name is a patch's file name with or without
 `.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It
 exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when a
-tool it needs is missing (`go`, coreutils `timeout`, GNU `patch` or `git`, and `lake` for the model
-mutants) or `AIRLOCK_MUTANT_RUN_TIMEOUT` is not a deadline it takes. `airlock-check.sh k15` passes it
-`BROKER_TEST_DATABASE_URL`, else `DEV_BROKER_POSTGRES_URL`. No patch ever touches this
-repository.
+tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for the `proxy-*`,
+`policy-*` and `requests-*` mutants, and `lake` for the model mutants) or
+`AIRLOCK_MUTANT_RUN_TIMEOUT` is not a deadline it takes. `airlock-check.sh k15` runs it on its ten
+`go-*` and `lean-*` mutants, which need no database. No patch ever touches this repository.
 
 `bash packages/envoy/scripts/airlock-mutants-apply.test.sh` checks that every mutant patch of
 those four directories still applies to the tree (`git apply --check -p1`, which writes

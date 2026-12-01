@@ -5,7 +5,11 @@ body: |-
   separate process for each protocol with its own deadline (`AIRLOCK_MUTANT_RUN_TIMEOUT`, default
   `90s`). Before, one `go test` ran all the named tests together and could count a mutant as caught
   from the HTTP/1.1 run of its first named test alone. On the unpatched baseline, every named test
-  must pass in both runs. `AIRLOCK_PROXY_TEST_PROTOCOL` selects one protocol in `TestMain`.
+  must pass in both runs. `AIRLOCK_PROXY_TEST_PROTOCOL` selects one protocol in `TestMain`. Each
+  named test of a `policy-*` or `requests-*` mutant also runs alone under that deadline, so one
+  slower than it ends with no verdict and fails the run. The script now needs coreutils `timeout`
+  for those mutants and the proxy ones, and exits 2 for an `AIRLOCK_MUTANT_RUN_TIMEOUT` that is not
+  whole seconds or minutes above `30s`.
 time: 2026-12-01T08:11:17Z
 custom:
     Issue: INFRA-3912

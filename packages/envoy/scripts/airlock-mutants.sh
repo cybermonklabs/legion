@@ -47,11 +47,11 @@
 #   - each named test of a proxy, policy or requests mutant runs in a test binary run of its own,
 #     in each run it is held to, under a deadline of its own (-test.timeout, from
 #     AIRLOCK_MUTANT_RUN_TIMEOUT, 90s by default) and a kill a minute past it. A proxy run sets
-#     AIRLOCK_PROXY_TEST_PROTOCOL, so TestMain runs that one protocol alone. In one go test of all
-#     the named tests, a row whose wait gives up in the HTTP/1.1 run spends the deadline of every
-#     later named test, which then fails at once whatever the mutant does, and go test kills the
-#     binary in the h2 run before that run gives a verdict; such a mutant was counted from the
-#     HTTP/1.1 run of its first named test alone (dispatch://INFRA-3912).
+#     AIRLOCK_PROXY_TEST_PROTOCOL, so TestMain runs that one protocol alone. One go test of all the
+#     named tests would not do: a row whose wait gives up in the HTTP/1.1 run spends the deadline
+#     of every later named test, which then fails at once whatever the mutant does, and go test
+#     kills the binary in the h2 run before that run gives a verdict, so the catch would rest on
+#     the HTTP/1.1 run of the first named test alone (dispatch://INFRA-3912).
 #
 # A mutant nothing catches is a hole in the tests or in the proofs, and this script fails on
 # it. The patches are never applied to this repository: every one is applied inside the copy,
@@ -61,12 +61,13 @@
 #        with no name, every mutant of the four testdata/mutants directories; a name is a patch's
 #        file name, with or without the .patch suffix (for example go-carries-value).
 #
-# Needs go, coreutils timeout, GNU patch or git (the patches are plain unified diffs, and
-# `git apply -p1` applies them where patch is not installed), and, for the model mutants, lake
-# from the Lean toolchain this environment names (ELAN_HOME and PATH are taken as they are); a
-# missing tool exits 2. The Go mutants need the built model, and the proxy, policy and requests
-# mutants need neither. One PASS:, FAIL:, UNKNOWN: or SKIPPED: line per mutant; the exit is 1 when
-# any mutant was not caught, else 3 when any was not run (UNKNOWN), else 0.
+# Needs go, GNU patch or git (the patches are plain unified diffs, and `git apply -p1` applies
+# them where patch is not installed), coreutils timeout for the proxy, policy and requests
+# mutants, and, for the model mutants, lake from the Lean toolchain this environment names
+# (ELAN_HOME and PATH are taken as they are); a missing tool exits 2. The Go mutants need the
+# built model, and the proxy, policy and requests mutants need none. One PASS:, FAIL:, UNKNOWN: or
+# SKIPPED: line per mutant; the exit is 1 when any mutant was not caught, else 3 when any was not
+# run (UNKNOWN), else 0.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -110,7 +111,8 @@ BROKER_TEST_DATABASE_URL names; without one it is not run, reported UNKNOWN, and
 No patch is ever applied to this repository. It prints one PASS:, FAIL:, UNKNOWN: or SKIPPED:
 line per mutant and a summary naming each mutant that was not run. It exits 1 when a mutant
 was not caught, else 3 when a mutant was not run or when no mutant ran at all, else 0. It exits
-2 for invalid input or missing tools (go, timeout, lake when needed, or both patch and git).
+2 for an AIRLOCK_MUTANT_RUN_TIMEOUT it does not take or a missing tool (go, both patch and git,
+timeout for the proxy, policy and requests mutants, lake for the model mutants).
 EOF
 }
 
@@ -134,10 +136,6 @@ done
 
 if ! command -v go >/dev/null 2>&1; then
 	echo "airlock-mutants: go is not on PATH" >&2
-	exit 2
-fi
-if ! command -v timeout >/dev/null 2>&1; then
-	echo "airlock-mutants: coreutils timeout is not on PATH" >&2
 	exit 2
 fi
 if ! command -v patch >/dev/null 2>&1 && ! command -v git >/dev/null 2>&1; then
@@ -210,10 +208,11 @@ database_mutant_unrun() {
 
 needs_lake=false
 needs_model=false
+needs_timeout=false
 for name in "${mutants[@]}"; do
 	case "$name" in
 	lean-*) needs_lake=true ;;
-	proxy-* | policy-* | requests-*) ;;
+	proxy-* | policy-* | requests-*) needs_timeout=true ;;
 	*) needs_model=true ;;
 	esac
 done
@@ -226,6 +225,10 @@ fi
 if [[ "$needs_model" == true && ! -x "$MODEL" ]]; then
 	echo "airlock-mutants: no built model at $MODEL" >&2
 	echo "  Build it: (cd $AIRLOCK_PKG_DIR/lean && lake build)" >&2
+	exit 2
+fi
+if [[ "$needs_timeout" == true ]] && ! command -v timeout >/dev/null 2>&1; then
+	echo "airlock-mutants: coreutils timeout is not on PATH, so no named test's run can be ended at its deadline" >&2
 	exit 2
 fi
 
@@ -311,8 +314,14 @@ build_tests() {
 	[[ -x "$bin" ]]
 }
 
-# run_named_test sets RESULT to what the test actually reported. An exit code alone
-# cannot tell a test failure from a binary that timed out, crashed or never ran the test.
+# run_named_test runs <test> alone in <bin>, from its package's own directory as go test runs a
+# test binary, under the run's deadline and a kill a minute past it, with
+# AIRLOCK_PROXY_TEST_PROTOCOL set to <protocol>, or unset for none. It sets RESULT to what the
+# test reported - failed, passed, no verdict (it began, and its deadline or a kill ended it) or
+# did not run - and REASON to words that say why, where there are any. The exit code alone
+# cannot tell a test that failed from a binary that timed out, crashed or never ran the test. A
+# proxy run whose one banner does not name <protocol> did not run as asked, so a TestMain that
+# ignores the variable cannot pass for a catch.
 run_named_test() {
 	local copy="$1" package="$2" bin="$3" log="$4" test="$5" protocol="$6"
 	(
@@ -322,16 +331,14 @@ run_named_test() {
 			unset AIRLOCK_PROXY_TEST_PROTOCOL
 		fi
 		cd "$copy/packages/envoy/${package#./}" &&
-			timeout -k 10s "$KILL_TIMEOUT" "$bin" -test.count=1 -test.v -test.run "^$test\$" -test.timeout "$RUN_TIMEOUT"
+			timeout -k 10s "$KILL_TIMEOUT" "$bin" -test.v -test.run "^$test\$" -test.timeout "$RUN_TIMEOUT" </dev/null
 	) >"$log" 2>&1 || true
 	REASON=""
-	if [[ -n "$protocol" ]]; then
-		if [[ "$(grep -c "^proxy: every rig's client speaks .* to a bound host in the run below$" "$log" || true)" != 1 ]] ||
-			! grep -Fxq "proxy: every rig's client speaks $protocol to a bound host in the run below" "$log"; then
-			RESULT="did not run"
-			REASON=": the binary did not run $protocol alone"
-			return
-		fi
+	if [[ -n "$protocol" ]] &&
+		[[ "$(grep -a "^proxy: every rig's client speaks .* to a bound host in the run below$" "$log" || true)" != "proxy: every rig's client speaks $protocol to a bound host in the run below" ]]; then
+		RESULT="did not run"
+		REASON=": the binary did not run $protocol alone"
+		return
 	fi
 	if grep -q "^--- FAIL: $test " "$log"; then
 		RESULT=failed
@@ -345,21 +352,19 @@ run_named_test() {
 	fi
 }
 
-# check_named_tests holds each test and protocol to the expected verdict and sets MISSED
-# to the runs that did not give it, and MISSED_LOG to the log of the first of them, whose lines
-# say why. Return 2 for missing verdicts, or 1 for a test that finished with the wrong verdict.
+# check_named_tests runs each of <tests> in each run of RUNS (a protocol, or "" for a package
+# with one run) with run_named_test, and answers 0 when every run gave <expected>, 1 when one
+# gave the other verdict, and 2 when one did not run or gave no verdict. MISSED is set to each run
+# that did not give <expected>, and MISSED_LOG to the log that says why: the first run that did
+# not run or gave no verdict, else the first that missed.
 check_named_tests() {
 	local copy="$1" package="$2" tests="$3" bin="$4" logs="$5" expected="$6"
 	local test protocol log run verdict=0
-	local protocols=("")
-	if [[ "$package" == ./internal/cipher/proxy/ ]]; then
-		protocols=(http/1.1 h2)
-	fi
 	mkdir -p "$logs"
 	MISSED=""
 	MISSED_LOG=""
 	while read -r test; do
-		for protocol in "${protocols[@]}"; do
+		for protocol in "${RUNS[@]}"; do
 			log="$logs/$test${protocol:+.${protocol//\//-}}.log"
 			run_named_test "$copy" "$package" "$bin" "$log" "$test" "$protocol"
 			if [[ "$RESULT" == "$expected" ]]; then
@@ -370,10 +375,15 @@ check_named_tests() {
 				run=" in the $protocol run"
 			fi
 			MISSED="$MISSED $test ($RESULT$run$REASON)"
-			MISSED_LOG="${MISSED_LOG:-$log}"
 			case "$RESULT" in
-			"did not run" | "no verdict") verdict=2 ;;
-			*) [[ "$verdict" == 2 ]] || verdict=1 ;;
+			"did not run" | "no verdict")
+				[[ "$verdict" == 2 ]] || MISSED_LOG="$log"
+				verdict=2
+				;;
+			*)
+				MISSED_LOG="${MISSED_LOG:-$log}"
+				[[ "$verdict" == 2 ]] || verdict=1
+				;;
 			esac
 		done
 	done <<<"$tests"
@@ -399,10 +409,16 @@ for name in "${mutants[@]}"; do
 	copy="$WORK_DIR/$name"
 	log="$WORK_DIR/$name.log"
 	if [[ "$name" == proxy-* || "$name" == policy-* || "$name" == requests-* ]]; then
+		# RUNS is each run a named test is held to: the two protocols of the proxy package's
+		# TestMain, or the one run of a package whose TestMain runs its suite once.
+		RUNS=("")
 		case "$name" in
 		policy-*) package=./internal/cipher/policy/ ;;
 		requests-*) package=./internal/cipher/requests/ ;;
-		*) package=./internal/cipher/proxy/ ;;
+		*)
+			package=./internal/cipher/proxy/
+			RUNS=(http/1.1 h2)
+			;;
 		esac
 		tests="$(must_fail "$(mutant_file "$name")")"
 		if [ -z "$tests" ]; then
@@ -451,8 +467,8 @@ for name in "${mutants[@]}"; do
 		case "$verdict" in
 		0)
 			runs=""
-			if [[ "$package" == ./internal/cipher/proxy/ ]]; then
-				runs=", in the http/1.1 run and in the h2 run"
+			if [[ ${#RUNS[@]} -gt 1 ]]; then
+				runs=", in the ${RUNS[0]} run and in the ${RUNS[1]} run"
 			fi
 			echo "PASS: $name — caught by each test it names$runs: $(tr '\n' ' ' <<<"$tests")($((SECONDS - started))s)"
 			;;
@@ -465,6 +481,8 @@ for name in "${mutants[@]}"; do
 			failures=$((failures + 1))
 			;;
 		esac
+		# Only the unpatched binaries are run again; each mutant's own one is tens of MB.
+		rm -f -- "$bin"
 		continue
 	fi
 
