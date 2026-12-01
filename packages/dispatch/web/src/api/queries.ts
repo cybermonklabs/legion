@@ -13,7 +13,12 @@ import { projectIssuesQueryKey } from "../features/project/issue-filters";
 import type { AdvancesListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
-import { api, REFERENCE_TARGETS_MAX, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
+import {
+  api,
+  isGitHubTokenUnavailable,
+  REFERENCE_TARGETS_MAX,
+  REFERENCE_TARGETS_MAX_QUERY_CHARS,
+} from "./client";
 import { liveSocketFor } from "./live-socket";
 import type {
   DeliveryLiveView,
@@ -22,7 +27,9 @@ import type {
   DeliveryTimelineWithMeasures,
   InboxRow,
   IssueDetails,
+  LegionIssueResponse,
   MyRepliesResponse,
+  ReferenceTarget,
 } from "./types";
 
 /** The signed-in principal (`/auth/whoami`). One key shared by every surface that reads it; it
@@ -145,6 +152,16 @@ export const issueStepsQuery = (key: string) =>
     queryFn: () => api.listSteps(key),
   });
 
+/** Each version of each phase handoff of one issue, without its body
+ *  (`GET /api/v1/issues/{key}/handoffs`): the Conversation's handoff cards and Dashboard's phase
+ *  track read the one key, which a handoff's event refreshes (`api/event-refresh.ts`). A card
+ *  reads a handoff's body when expanded. */
+export const handoffsQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["handoffs", key],
+    queryFn: () => api.listHandoffs(key),
+  });
+
 /** The live blocks of one document (`GET /api/v1/artifacts/{id}/blocks`): the document's own
  *  reference panel and the Plan tab's task list read the same key, so a tab opened after the
  *  document finds it answered. */
@@ -185,6 +202,11 @@ function referenceTargetBatches(named: readonly string[]): string[][] {
   return batches;
 }
 
+/** What a names read (`referenceTargetsQuery`) holds: one member per address it names. */
+export interface ReferenceTargetsAnswer {
+  readonly targets: readonly ReferenceTarget[];
+}
+
 /** What the `dispatch://` references a page names point at (`GET /api/v1/reference-targets`): a
  *  page that names many references reads their names with this query, in as few requests as
  *  both bounds of one request allow. The key holds the references themselves, sorted, so two
@@ -205,7 +227,7 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
   return queryOptions({
     enabled: named.length > 0,
     queryKey: ["reference-targets", named],
-    queryFn: async () => {
+    queryFn: async (): Promise<ReferenceTargetsAnswer> => {
       const answers = await Promise.all(
         referenceTargetBatches(named).map((batch) => api.getReferenceTargets(batch))
       );
@@ -359,8 +381,8 @@ export const boardMoveMutationKey = (project: string): readonly unknown[] => [
 ];
 
 /**
- * A project's issue list - plain, or server-filtered by labels - shared by the Board, the List,
- * the filter strip and the issue header's label picker. Every observer sets the query's function,
+ * A project's issue list - plain, or server-filtered by labels - shared by the Board, the List
+ * and the issue header's label picker. Every observer sets the query's function,
  * so each one takes it from here. A fetch that starts while a board move on the project is
  * unanswered waits for the answer: until then the server may not have applied the move, and its
  * list would put the card back where it came from.
@@ -407,11 +429,13 @@ function boardMovesSettled(context: QueryFunctionContext, project: string): Prom
   return settled.promise;
 }
 
-/** What `GET /api/v1/issues` is asked for one advances listing: the issues advancing it, in the
- *  statuses it names, with their move into backlog or icebox where it asks for that. `open`
- *  leaves the closed issues out, as the project listing's own flag does. */
+/** What `GET /api/v1/issues` is asked for one advances listing: the issues advancing it, only
+ *  those whose own row names it where it asks for that (`own`), in the statuses it names, with
+ *  their move into backlog or icebox where it asks for that. `open` leaves the closed issues
+ *  out, as the project listing's own flag does. */
 export const advancesIssuesParams = (listing: AdvancesListing, open = false) => ({
   advances: [listing.advances],
+  ...(listing.own ? { own: true } : {}),
   ...(listing.statuses === undefined ? {} : { status: [...listing.statuses] }),
   ...(listing.moved ? { moved: true } : {}),
   ...(open ? { open: true } : {}),
@@ -432,6 +456,7 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
       "issues",
       "advances",
       listing.advances,
+      ...(listing.own ? ["own"] : []),
       ...(listing.statuses === undefined ? [] : ["status", ...listing.statuses]),
       ...(listing.moved ? ["moved"] : []),
       ...(open ? ["open"] : []),
@@ -484,11 +509,30 @@ const LIVE = {
   staleTime: Number.POSITIVE_INFINITY,
 } as const;
 
+/** What every GitHub read shares: the issue header's pull request links and their checks
+ *  (`features/issue/GitHubLink.tsx`) and a reference's GitHub card (`features/refs/Unfurl.tsx`).
+ *  No Dispatch event changes GitHub's answer, so `meta.github` keeps the event feed's whole-cache
+ *  refresh away from it (`api/query-refresh.ts`), and a shown read asks again on its own
+ *  interval instead, which TanStack runs only while the page is visible. The page's `staleTime`
+ *  (`APP_QUERY_DEFAULTS`), 30 s like the interval, keeps a remount inside it from asking again. A
+ *  repository Dispatch holds no App installation for (`isGitHubTokenUnavailable`) is not asked
+ *  again on the interval, and the shared retry rule does not retry it (`isRetryableQueryError`):
+ *  no read changes it until a person installs the App, and each read costs an installation
+ *  lookup on the App's own rate limit. */
+const GITHUB = {
+  meta: { github: true },
+  refetchInterval: (query: { readonly state: { readonly error: unknown } }) =>
+    isGitHubTokenUnavailable(query.state.error) ? false : 30_000,
+} as const;
+
 /** The body each delivery view's kind is answered with: the GET route's it mirrors. */
 interface DeliveryLiveBodies {
   readonly timeline: DeliveryTimelineWithMeasures;
   readonly measures: DeliveryMeasuresResponse;
   readonly pipeline: DeliveryPipelineResponse;
+  /** One issue's Legion state, `GET /api/v1/issues/{key}/legion`'s body: not a delivery view,
+   *  but served by the same hub, so `api/legion-issue.ts` subscribes it through `subscribeLive`. */
+  readonly legion_issue: LegionIssueResponse;
 }
 
 /** The live view's answer, which is the body of the GET route its kind mirrors. Only the views
@@ -504,6 +548,10 @@ function subscribeLive<K extends keyof DeliveryLiveBodies>(
     DeliveryLiveBodies[K]
   >;
 }
+
+/** `api/legion-issue.ts` builds its live query of an issue's Legion state from these two; the
+ *  GitHub reads take `GITHUB`. */
+export { GITHUB, LIVE, subscribeLive };
 
 /** The delivery timeline, live: the window, the search and every facet, applied by Dispatch
  *  (LEGION-567's plan, "API"), keyed by the view so a filter change subscribes its own entry. */

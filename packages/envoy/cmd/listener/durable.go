@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -38,10 +39,14 @@ const (
 // config. Shared by the create and drift-correction paths so the policy has
 // exactly one definition: the drift correction applies it to a copy of the
 // durable's config and updates the durable when the copy differs. The policy
-// has no idle heartbeat: the create path starts from a zero config, so a
-// durable the listener creates has none. listenerDurableRefusal refuses an
-// existing durable whose heartbeat or ack policy differs, since NATS cannot
-// change either in place.
+// has no idle heartbeat: the create path sets none, so a durable the listener
+// creates has none. listenerDurableRefusal refuses an existing durable whose
+// heartbeat or ack policy differs, since NATS cannot change either in place.
+// The policy sets no deliver policy, start sequence or start time: the fixed
+// mode's create sets deliver-new itself (ensureFixedDurable), the fresh mode's
+// create the start its selection record names (ensureFreshDurable), and NATS
+// refuses a change of deliver policy in place, so the drift correction leaves
+// an existing durable's start as it is and the durable keeps its cursor.
 func applyListenerConsumerPolicy(config *nats.ConsumerConfig, subjects []string) {
 	config.FilterSubject = ""
 	config.FilterSubjects = subjects
@@ -80,8 +85,8 @@ const durableRefusedLine = "subscribe refused, shutting down"
 //     one still waiting for its retry.
 //
 // Recreating the durable would drop its cursor, so the listener leaves it to an operator, and the
-// refusal names every such setting the durable carries and says how to recreate it without
-// replaying the stream.
+// refusal names every such setting the durable carries. It says what a delete costs, since the
+// listener recreates a deleted durable at deliver policy new, and how to recreate it at its cursor.
 func listenerDurableRefusal(consumer string, config nats.ConsumerConfig) error {
 	var settings []string
 	if config.Heartbeat != 0 {
@@ -98,15 +103,18 @@ func listenerDurableRefusal(consumer string, config nats.ConsumerConfig) error {
 		without = "those settings"
 	}
 	return fmt.Errorf("%w: durable consumer %s has %s, which the listener's consumer policy forbids and NATS cannot change in place; "+
-		"deleting it lets the listener recreate it at deliver policy all, which replays every retained message, "+
-		"so to keep its cursor recreate it from its own config without %s, at deliver policy by_start_sequence "+
-		"with opt_start_seq one past its ack_floor.stream_seq (packages/envoy/deploy/README.md, Recreating a listener's durable)",
+		"deleting it lets the listener recreate it at deliver policy new, which skips every message stored before the create, "+
+		"including any the old durable had not acked, so to keep its cursor recreate it from its own config without %s, "+
+		"at deliver policy by_start_sequence with opt_start_seq one past its ack_floor.stream_seq (packages/envoy/deploy/README.md, Recreating a listener's durable)",
 		errListenerDurableRefused, consumer, strings.Join(settings, " and "), without)
 }
 
 // listenerDurable reads the machine's durable (durableInfo: the current of its record in the fresh
 // naming mode). It returns a nil info when there is none, listenerDurableRefusal's error when the
-// listener's policy cannot use the one there is, and the lookup's error when NATS cannot say.
+// listener's policy cannot use the one there is, and the lookup's error when NATS cannot say: in
+// the fixed mode bus.ErrReconnecting while nats.go reconnects the connection, since the read goes
+// through the client's JetStream context, which waits for nothing and names that refusal itself
+// (bus.Client.JS).
 func listenerDurable(client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
 	info, err := durableInfo(context.Background(), client, consumer)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
@@ -136,6 +144,10 @@ func listenerDurable(client *bus.Client, consumer string) (*nats.ConsumerInfo, e
 // whose marker gate is shut (bus.Client.GateOnMarker) creates, corrects and binds nothing:
 // bus.ErrMarkerUnread until a read of the cutover marker on its connection says the store is not
 // converted.
+//
+// Its requests through the client's JetStream context wait for no connection, so one made while
+// nats.go reconnects fails at once as bus.ErrReconnecting (bus.Client.JS), and the bind or the
+// rebuild that called it tries again.
 func startListenerSubscription(client *bus.Client, consumer string, handler nats.MsgHandler) (*nats.Subscription, error) {
 	subjects := bus.StreamSubjects()
 	if client.ConsumerNames() == consumernames.ModeFresh {
@@ -167,7 +179,19 @@ func ensureFixedDurable(client *bus.Client, consumer string, subjects []string) 
 	case err != nil:
 		return err
 	case info == nil:
+		// The durable starts at deliver policy new. A create happens only for a machine id with
+		// no durable, or for one whose durable was deleted, so every message stored before it is
+		// one this listener never held. Deliver-new needs no clock, where a start time would
+		// compare this listener's clock with the server's, and a create during a rebuild replays
+		// nothing either. What it gives up: a message stored between this process's start and the
+		// create is not seen by this new durable; the session's own consumer still delivers the
+		// message, and the other listeners' durables still decide its wake. On a self-health
+		// rebuild that recreates a deleted durable, a message stored between the deletion and the
+		// create is missed too, and where this listener holds the session's interest row the other
+		// listeners acknowledge it with no wake, so that wake is not reported; this is accepted,
+		// since the gap is one probe interval and the event is rare.
 		config := listenerDurableConfig(client, consumer, subjects)
+		config.DeliverPolicy = nats.DeliverNewPolicy
 		if err := client.MarkerUnread(); err != nil {
 			return err
 		}
@@ -228,7 +252,7 @@ const (
 	durableBindLogEvery = 30 * time.Second
 )
 
-// durableBind is how many attempts a bind took and how long it waited.
+// durableBind is how many attempts a bind took and how long it waited, read on its clock.
 type durableBind struct {
 	attempts int
 	waited   time.Duration
@@ -243,9 +267,11 @@ type durableBind struct {
 // the first failure and then one every durableBindLogEvery, and the bind itself. A failure the
 // selection bucket's sentinel causes in the fresh mode (sentinelRefusal: absent, another family,
 // malformed) is logged once more each time its reason changes, naming the bucket, the key and
-// the reason, and its end once the sentinel stops refusing.
-func bindListenerDurable(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration) (durableBind, error) {
-	start := time.Now()
+// the reason, and its end once the sentinel stops refusing. Its retry waits, its deadline and its
+// record of how long it waited (durableBind.waited) run on clk: the real clock in main.go, and a
+// clocktest.Fake a test moves past each wait rather than waiting it out.
+func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration) (durableBind, error) {
+	start := clk.Now()
 	var bind durableBind
 	var sentinel string
 	sentinelChanged := func(err error) {
@@ -275,12 +301,12 @@ func bindListenerDurable(ctx context.Context, client *bus.Client, consumer strin
 	var logged time.Time
 	for {
 		if err := ctx.Err(); err != nil {
-			bind.waited = time.Since(start)
+			bind.waited = clk.Now().Sub(start)
 			return bind, err
 		}
 		bind.attempts++
 		_, err := startListenerSubscription(client, consumer, handler)
-		bind.waited = time.Since(start)
+		bind.waited = clk.Now().Sub(start)
 		if err == nil {
 			return bound(false)
 		}
@@ -292,8 +318,8 @@ func bindListenerDurable(ctx context.Context, client *bus.Client, consumer strin
 			return bind, fmt.Errorf("%w after %d attempts in %s: %w", errListenerDurableBindExhausted, bind.attempts, bind.waited.Round(time.Millisecond), err)
 		}
 		wait := min(interval, deadline-bind.waited)
-		if logged.IsZero() || time.Since(logged) >= durableBindLogEvery {
-			logged = time.Now()
+		if logged.IsZero() || clk.Now().Sub(logged) >= durableBindLogEvery {
+			logged = clk.Now()
 			logger.Warn("subscribe failed, retrying",
 				slog.String("error", err.Error()),
 				slog.Int("attempt", bind.attempts),
@@ -301,8 +327,8 @@ func bindListenerDurable(ctx context.Context, client *bus.Client, consumer strin
 				slog.String("deadline", deadline.String()),
 			)
 		}
-		if err := waitUnlessDone(ctx, wait); err != nil {
-			bind.waited = time.Since(start)
+		if err := clk.Sleep(ctx, wait); err != nil {
+			bind.waited = clk.Now().Sub(start)
 			return bind, err
 		}
 		// A reconnect during the wait re-subscribes the subscription the failed attempt registered
@@ -311,7 +337,7 @@ func bindListenerDurable(ctx context.Context, client *bus.Client, consumer strin
 		// handle with a bind racing the server's release of it, which can be refused with "consumer
 		// is already bound to a subscription".
 		if client.SubOK() {
-			bind.waited = time.Since(start)
+			bind.waited = clk.Now().Sub(start)
 			return bound(true)
 		}
 	}
@@ -358,7 +384,7 @@ const durableProbeConfirm = 250 * time.Millisecond
 // probe failure than an unclassified error is.
 func durableProbe(ctx context.Context, client *bus.Client, consumer string) error {
 	for read := range 2 {
-		if read > 0 && waitUnlessDone(ctx, durableProbeConfirm) != nil {
+		if read > 0 && clock.Real().Sleep(ctx, durableProbeConfirm) != nil {
 			return nil
 		}
 		info, err := durableInfo(ctx, client, consumer)
@@ -394,18 +420,21 @@ const (
 // errDurableUnbound, naming how long it waited, once deadline passes, and a read the connection's
 // grant refuses (bus.ErrPublishDenied) at once, since no later read gets past it. Each read runs
 // under ctx and ends no later than deadline, so neither a cancellation nor the deadline waits on
-// a read the server has not answered.
-func awaitDurableBound(ctx context.Context, client *bus.Client, consumer string, interval, deadline time.Duration) error {
-	start := time.Now()
+// a read the server has not answered. Its waits, its deadline and the bound on each read run on
+// clk, the real clock in main.go and a clocktest.Fake a test moves.
+func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, interval, deadline time.Duration) error {
+	start := clk.Now()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		waited := time.Since(start)
+		waited := clk.Now().Sub(start)
 		if waited >= deadline {
 			return fmt.Errorf("durable %s %w after %s", consumer, errDurableUnbound, waited.Round(time.Millisecond))
 		}
-		readCtx, cancel := context.WithTimeout(ctx, deadline-waited)
+		// The read's bound is on clk and shown to nats.go as a deadline it can read: on the real
+		// clock it is the read context's own deadline (clock.WithShownTimeout).
+		readCtx, cancel := clock.WithShownTimeout(clk, ctx, deadline-waited)
 		info, err := durableInfo(readCtx, client, consumer)
 		cancel()
 		if errors.Is(err, bus.ErrPublishDenied) {
@@ -414,45 +443,36 @@ func awaitDurableBound(ctx context.Context, client *bus.Client, consumer string,
 		if err == nil && !durableUnbound(info, client) {
 			return nil
 		}
-		if err := waitUnlessDone(ctx, min(interval, deadline-time.Since(start))); err != nil {
+		if err := clk.Sleep(ctx, min(interval, deadline-clk.Now().Sub(start))); err != nil {
 			return err
 		}
 	}
 }
 
-// waitUnlessDone waits d out and reports nil, or returns ctx.Err() when ctx ended first. Both the
-// bind retry and the bound wait sleep this way, so neither holds a shutdown waiting for a timer
-// the cancellation cannot cut.
-func waitUnlessDone(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
 // durableNeedsDelivery reports whether the stored message on subject, stored at stream sequence
-// storedSeq, may need this listener's durable path, read from the subject alone, and when it does
-// not, how many sessions of this machine hold it in a consumer of their own
-// (session.SessionEntry.ConsumerHoldsStored; a message stored below a consumer's start is in no
-// consumer, and the durable path does not deliver it; which message it NAKs, defers or skips, and
-// what it logs, is decided by agentSubjectDelivery and fanoutDelivery in cmd/listener/delivery.go).
-// A role lane's subject always needs it. A session's agent subject does unless the session's
-// consumer holds it or the session is another listener's (agentSubjectNeedsDelivery). Any other
-// subject does when it matches a topic of an interest of this machine (the registry's subject
-// index) whose session's consumer does not hold it; with none, the fan-out would deliver it to
-// nobody and report nothing.
+// storedSeq, may need this listener's delivery handler, read from the subject alone, and when it
+// does not, how many sessions of this machine take it another way. A role lane's subject always
+// needs it. A session's agent subject does unless the session has a record or is another
+// listener's (agentSubjectNeedsDelivery). Any other subject does when it matches a topic of an
+// interest of this machine (the registry's subject index) whose session's consumer does not hold
+// it (session.SessionEntry.ConsumerHoldsStored; a message stored below a consumer's start is in
+// no consumer, and fanoutDelivery in cmd/listener/delivery.go decides it); with none, the fan-out
+// would deliver it to nobody and report nothing. An interest that matches subject only through a
+// topic its session's consumer filter leaves out is no recipient at all, an earlier build's row,
+// and is skipped with its WARN line (skipLeftOutInterest): were it read as a consumer that holds
+// the message, the message would be acknowledged here, before the fan-out could see it, with no
+// word.
 func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64) (needed bool, skipped int) {
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
 		return true, 0
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject), storedSeq)
+		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject))
 	}
 	for _, interest := range cfg.registry.Match(cfg.machineID, subject) {
+		if skipLeftOutInterest(cfg.logger, interest, subject) {
+			continue
+		}
 		entry, err := cfg.sessions.Get(interest.SessionID)
 		if err != nil || !entry.ConsumerHoldsStored(storedSeq) {
 			return true, 0
@@ -462,15 +482,17 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	return false, skipped
 }
 
-// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject: not needed when
-// the session's live entry holds it in its own consumer (one skipped delivery), nor when its
-// cached interest names another listener, which delivers it (session.HandleAgentMessage's
-// OwnedElsewhere). Everything else is decoded and delivered: a session of this machine whose
-// entry records no consumer of its own holding it - an entry the previous build wrote for a
-// session on the core path, or one whose read did not answer - for which the path raises its
-// unreachable exception, and a session nobody has, for which it raises no_holder.
-func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string, storedSeq uint64) (needed bool, skipped int) {
-	if entry, err := cfg.sessions.Get(sessionID); err == nil && entry.ConsumerHoldsStored(storedSeq) {
+// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject. The session's
+// own consumer delivers every message on it, so this listener has nothing to deliver. It
+// acknowledges the message, counting one skipped delivery, when its cached record of the session
+// reads live or unresponsive, whatever that consumer holds: the consumer delivers the message, or
+// the consumer that the session's next registration starts does. A record past the gone horizon
+// counts as none. It acknowledges the message with no count when its cached interest row names
+// another listener, which decides the message itself (session.AgentOwnedElsewhere). Every other
+// message goes to agentSubjectDelivery, which reads the session bucket itself, since this cache
+// trails it, and waits once before it reports a wake.
+func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string) (needed bool, skipped int) {
+	if _, state := cfg.sessions.Lookup(sessionID); notGone(state) {
 		return false, 1
 	}
 	interest, cached := cfg.registry.CachedInterest(sessionID)

@@ -47,7 +47,7 @@ func TestEndToEndCheckRunToChecks(t *testing.T) {
 		secret = "s"
 		sha    = "abcdef1234567890abcdef1234567890abcdef12"
 	)
-	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(secret, "@legion", "", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	loopCtx, loopCancel := context.WithCancel(ctx)
 	defer loopCancel()
 	cistore.StartSummaryLoop(loopCtx, store, client, 100*time.Millisecond, 20*time.Millisecond, metrics.New().NewGauge("held", ""), logging.New("e2e"))
@@ -137,7 +137,7 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 		secret = "s"
 		sha    = "abcdef1234567890abcdef1234567890abcdef12"
 	)
-	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(secret, "@legion", "", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	loopCtx, loopCancel := context.WithCancel(ctx)
 	defer loopCancel()
 	cistore.StartSummaryLoop(loopCtx, store, client, 100*time.Millisecond, 20*time.Millisecond, metrics.New().NewGauge("held", ""), logging.New("e2e"))
@@ -193,13 +193,18 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 		t.Fatalf("settlement = %+v, want pull request 42 at %s failing ci-ok", sum, sha)
 	}
 
-	// The settlement is published from the record, so by now the record of 42 at that head holds
-	// the check the webhook named no pull request for.
+	// Publishing the settlement follows the durable write, not delivery to the local cache.
+	bucket, err := client.JS().KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("open the CI bucket: %v", err)
+	}
+	entry, err := bucket.Get(cistore.Key("example-org", "example-repo", "42", sha))
+	if err != nil {
+		t.Fatalf("read the durable CI record: %v", err)
+	}
 	var state cistore.State
-	for _, held := range store.List() {
-		if held.Number == "42" && held.SHA == sha {
-			state = held
-		}
+	if err := json.Unmarshal(entry.Value(), &state); err != nil {
+		t.Fatalf("decode the durable CI record: %v", err)
 	}
 	if check, ok := state.Checks["ci-ok"]; !ok || check.Conclusion != "failure" || check.Status != "completed" {
 		t.Fatalf("the record of 42 at %s holds checks %+v, want ci-ok failed", sha, state.Checks)
@@ -231,7 +236,7 @@ func TestEndToEndACodeHeadSettlesAfterASkippedHandoffHead(t *testing.T) {
 		code    = "c0de000000000000000000000000000000000000"
 		handoff = "4a4d0ff000000000000000000000000000000000"
 	)
-	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(secret, "@legion", "", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	loopCtx, loopCancel := context.WithCancel(ctx)
 	defer loopCancel()
 	cistore.StartSummaryLoop(loopCtx, store, client, 100*time.Millisecond, 20*time.Millisecond, metrics.New().NewGauge("held", ""), logging.New("e2e"))

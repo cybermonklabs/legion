@@ -5,7 +5,7 @@
 # The whole local stack a session is driven against, on one machine, with no cluster, no AWS and,
 # but for the one container --project-access runs (below), no container runtime:
 # cmd/dev-oidc-issuer (the local stand-in for a cluster's ServiceAccount token issuer and for the
-# identity provider a person signs in at), cmd/cipherd on a fake secrets file,
+# identity provider a person signs in at), cmd/cipherd on a memory secrets file,
 # internal/testnats/cmd/natsd (one throwaway NATS with JetStream), cmd/listener on that NATS, and
 # cmd/dispatch, the real Dispatch server, pointed at that broker and that listener. It is
 # dev-broker.sh's broker with the two things that script has no room for -- a real Dispatch and a
@@ -81,7 +81,7 @@
 #   DISPATCH_URL, DISPATCH_TOKEN          Dispatch and its shared agent token
 #   ENVOY_URL                             the listener
 #   NATS_URLS                             this run's NATS
-#   DEV_STACK_DIR                         the work directory (logs, tokens, fake secrets)
+#   DEV_STACK_DIR                         the work directory (logs, tokens, memory secrets)
 #   DEV_STACK_PID                         this script, which SIGUSR1 and SIGUSR2 restart natsd and
 #                                         the listener through (below)
 #   DEV_STACK_ISSUER_URL                  dev-oidc-issuer, for a sign-in or a minted token
@@ -138,7 +138,7 @@
 #
 # With --callout the hub runs behind the NATS auth service, in two brokers, which
 # scripts/callout-check.sh drives; scripts/lib/callout-stack.sh's header says what that adds. It
-# is refused beside --project-access, since both brokers would take the airlock proxy's one port.
+# is refused beside --project-access, since the airlock proxy's front points at one broker's proxy.
 #
 #   LEGION_TEST_PG_DSN=... bash scripts/dev-stack.sh    # a Legion pod: the variable is already set
 #   LEGION_TEST_PG_DSN=... bash scripts/dev-stack.sh \  # a Legion pod, with the binaries
@@ -186,7 +186,8 @@ DEFAULT_READINESS_REQUEST_SECONDS=5
 usage() {
   cat <<'EOF'
 Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callout]
-                    [--project-access] [--help]
+                    [--project-access] [--approve [--approve-allow-all]]
+                    [--broker-bin <file>] [--dispatch-bin <file>] [--help]
 
 Boot dev-oidc-issuer, the secrets broker, a throwaway NATS, the Envoy listener and the Dispatch
 server on one machine, each on a port the kernel chooses, and print the exports a second shell
@@ -209,9 +210,19 @@ and Dispatch admits that account to its access routes. The run also starts the a
 broker's proxy, and dev-airlock-stands in a docker container, so it needs docker. Without the
 option none of this runs, as before.
 
---callout and --project-access cannot run together: both of --callout's brokers would take the
-airlock proxy's one port. The pair is refused with exit 2 before anything is created or started.
+--callout and --project-access cannot run together: the airlock proxy's front points at the
+first broker's proxy alone, and --callout starts two. The pair is refused with exit 2 before
+anything is created or started.
 
+With --approve, a person's approvals go through Cipher's proxy (scripts/lib/approve-stack.sh):
+the broker gets its proxy port and the dpop block DISPATCH_APPROVE_TOKEN, bound to
+dispatch.approve.test and sent to this run's Dispatch on loopback, and Dispatch serves under
+https://dispatch.approve.test, the origin the proxy signs its proofs for. --approve-allow-all opens
+that block's allow list to every method on /api/. --approve runs alone of --callout and
+--project-access, each of which takes the proxy's port.
+
+--broker-bin and --dispatch-bin run the given file as the broker or Dispatch in place of the one
+built or copied, for a check's control build.
 EOF
   cat <<EOF
 DEV_STACK_STOP_GRACE_SECONDS ($DEFAULT_STOP_GRACE_SECONDS unless set) is how long the stop gives
@@ -227,6 +238,10 @@ CALLOUT=false
 DATABASE_URL_OPTION=""
 BINARIES_OPTION=""
 PROJECT_ACCESS=false
+APPROVE=false
+APPROVE_ALLOW_ALL=false
+BROKER_BIN_OPTION=""
+DISPATCH_BIN_OPTION=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --database-url)
@@ -265,6 +280,22 @@ while [ "$#" -gt 0 ]; do
       PROJECT_ACCESS=true
       shift
       ;;
+    --approve)
+      APPROVE=true
+      shift
+      ;;
+    --approve-allow-all)
+      APPROVE_ALLOW_ALL=true
+      shift
+      ;;
+    --broker-bin | --dispatch-bin)
+      if [ "$#" -lt 2 ] || [ ! -f "$2" ] || [ ! -x "$2" ]; then
+        echo "dev-stack: $1 needs an executable file" >&2
+        exit 2
+      fi
+      if [ "$1" = --broker-bin ]; then BROKER_BIN_OPTION="$2"; else DISPATCH_BIN_OPTION="$2"; fi
+      shift 2
+      ;;
     --help | -h)
       usage
       exit 0
@@ -277,12 +308,20 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-# --- --callout starts two brokers with one set of settings, and --project-access gives every
-# broker the one airlock proxy port this run picks (BROKER_AIRLOCK_LISTEN_ADDR), so the second
-# broker could not bind it and its start would stop the run. The pair is refused here, before
-# anything is created or started. ---
+# --- --callout starts two brokers with one set of settings, and --project-access names the airlock
+# proxy by one front, which it points at the first broker's proxy alone (project_access_proxy_check),
+# so nothing would reach the second broker's proxy. The pair is refused here, before anything is
+# created or started. ---
 if [ "$CALLOUT" = true ] && [ "$PROJECT_ACCESS" = true ]; then
-  echo "dev-stack: --callout and --project-access cannot run together: both of --callout's brokers would take the airlock proxy's one port" >&2
+  echo "dev-stack: --callout and --project-access cannot run together: the airlock proxy's front points at the first broker's proxy alone, and --callout starts two" >&2
+  exit 2
+fi
+if [ "$APPROVE" = true ] && { [ "$CALLOUT" = true ] || [ "$PROJECT_ACCESS" = true ]; }; then
+  echo "dev-stack: --approve runs alone of --callout and --project-access: each takes the broker's proxy port" >&2
+  exit 2
+fi
+if [ "$APPROVE_ALLOW_ALL" = true ] && [ "$APPROVE" != true ]; then
+  echo "dev-stack: --approve-allow-all opens the allow list of --approve's block, so it needs --approve" >&2
   exit 2
 fi
 
@@ -368,6 +407,9 @@ fi
 if [ "$PROJECT_ACCESS" = true ]; then
   required_tools+=(docker)
 fi
+if [ "$APPROVE" = true ]; then
+  required_tools+=(openssl)
+fi
 for tool in "${required_tools[@]}"; do
   command -v "$tool" >/dev/null || {
     echo "dev-stack: $tool is required on PATH" >&2
@@ -421,17 +463,20 @@ LISTENER_AUDIENCE="legion-envoy-listener"
 DISPATCH_LISTENER_TOKEN_FILE="$WORK_DIR/dispatch-listener-token"
 APPROVER_LOGIN="ada@example.com"
 OPERATOR_FILE="$WORK_DIR/operator"
-FAKE_SECRETS_FILE="$WORK_DIR/fake-secrets.json"
+MEMORY_SECRETS_FILE="$WORK_DIR/memory-secrets.json"
 # PRIV's pod and the broker's own access account, which every run mints tokens for, and the
 # airlock --project-access starts: their names, and what the option does with them, are
 # scripts/lib/project-access-stack.sh's. It names paths in the work directory, so it is sourced
 # here, once that is made, on every run.
 # shellcheck source=lib/project-access-stack.sh
 . "$SCRIPT_DIR/lib/project-access-stack.sh"
-# The namespace the fake secrets sit under and an example KMS key in AWS's documentation account;
-# nothing here calls AWS.
+# What --approve adds: the broker's proxy with the approve capability's dpop block, and the origin
+# Dispatch serves under. Its functions do nothing without the option.
+# shellcheck source=lib/approve-stack.sh
+. "$SCRIPT_DIR/lib/approve-stack.sh"
+# The namespace the memory store's secrets sit under; the broker reads them from the file below
+# (BROKER_SECRETS_STORE=memory), and nothing here calls a cloud.
 SECRETS_PREFIX="example/agent-secrets/"
-SECRETS_KMS_KEY_ARN="arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 # The broker's own sign-in client at that issuer, through which a person signs in to its approval
 # page, and the device-grant client a shell signs in through; each secret is generated below.
 SIGNIN_CLIENT_ID="dev-stack-broker"
@@ -557,14 +602,18 @@ running_child() {
 # the log names with the time from the SIGTERM to the kill, so a process that ignores or outlives
 # its SIGTERM holds the stop that long at most and the drops below still run. Cleanup ignores every
 # further INT and TERM, so a `wait` on such a process would have held the stop, and both
-# databases, for good. The look is running_child every 0.1 s, so a process that exits during the
-# grace is never signalled again, whatever holds its pid by then. The grace is counted in
-# microseconds of the wall clock (EPOCHREALTIME, its decimal mark dropped, which a locale may make
-# a comma), so it is the whole grace: SECONDS counts whole seconds, and a deadline of SECONDS plus
-# 10 came up to a second short.
+# databases, for good. The look is running_child at once and again after naps of 0.02, 0.03 and
+# 0.05 s, and every 0.1 s from then on, so a process that exits during the grace is never signalled
+# again, whatever holds its pid by then. A process that exits quickly, as dev-stack.test.sh's stubs
+# do within milliseconds of their SIGTERM, is looked at again after 0.02 s rather than 0.1 s; one
+# that takes longer is looked at every 0.1 s until its grace ends, as before. The grace is counted
+# in microseconds of the wall clock (EPOCHREALTIME, its decimal mark dropped, which a locale may
+# make a comma), so it is the whole grace: SECONDS counts whole seconds, and a deadline of SECONDS
+# plus 10 came up to a second short.
 stop_bounded() {
   local name="$1" pid="$2" grace="${DEV_STACK_STOP_GRACE_SECONDS:-$DEFAULT_STOP_GRACE_SECONDS}"
   local termed deadline waited
+  local naps=(0.02 0.03 0.05) nap=0
   if [ -z "$pid" ] || ! running_child "$pid"; then
     return 0
   fi
@@ -572,7 +621,8 @@ stop_bounded() {
   termed=${EPOCHREALTIME//[!0-9]/}
   deadline=$((termed + grace * 1000000))
   while running_child "$pid" && ((${EPOCHREALTIME//[!0-9]/} < deadline)); do
-    sleep 0.1
+    sleep "${naps[nap]:-0.1}"
+    nap=$((nap + 1))
   done
   if running_child "$pid"; then
     waited=$((${EPOCHREALTIME//[!0-9]/} - termed))
@@ -624,6 +674,7 @@ cleanup() {
   stop_bounded 'the listener port keeper' "$LISTENER_KEEPER_PID"
   stop_bounded 'the second broker' "$BROKER2_PID"
   stop_bounded broker "$BROKER_PID"
+  stop_bounded "the airlock proxy's front" "${AIRLOCK_FRONT_PID:-}"
   stop_bounded natsd "$NATS_PID"
   stop_bounded dev-oidc-issuer "$ISSUER_PID"
   stop_bounded 'the Dispatch port keeper' "$KEEPER_PID"
@@ -705,17 +756,31 @@ else
     [ "$built" = "${stack_entry%%=*}" ] || mv "$BIN_DIR/$built" "$BIN_DIR/${stack_entry%%=*}"
   done
 fi
+# A check's control build, in place of the broker or Dispatch built or copied above.
+if [ -n "$BROKER_BIN_OPTION" ]; then
+  echo "dev-stack: running $BROKER_BIN_OPTION as the broker" >&2
+  cp "$BROKER_BIN_OPTION" "$BIN_DIR/broker"
+fi
+if [ -n "$DISPATCH_BIN_OPTION" ]; then
+  echo "dev-stack: running $DISPATCH_BIN_OPTION as Dispatch" >&2
+  cp "$DISPATCH_BIN_OPTION" "$BIN_DIR/dispatch"
+fi
 
 # --- Each process's readiness is read from its own log, or from its answer at the port it reported
 # there, never from a port this script chose: await runs one reader until it prints a value, and
-# fails once a read comes back empty and the process it watches is gone. The readers each end in
-# `|| true` territory: under this script's pipefail a grep that has not matched yet is the normal
-# case on every pass before the line is written, not a failure. ---
+# fails once a read comes back empty and the process it watches is gone, or 60 s after it began.
+# Between reads it naps 0.05 s, then 0.1 s, then 0.2 s, and from then on 0.25 s: the short first
+# naps are for a process that reports quickly, as the stubs of dev-stack.test.sh do within
+# milliseconds of their start, where a first nap of 0.25 s cost a quarter second per wait; a
+# process that is still starting after those first three naps is read every 0.25 s, as before.
+# The readers each end in `|| true` territory: under this script's pipefail a grep that has not
+# matched yet is the normal case on every pass before the line is written, not a failure. ---
 awaited=""
 await() {
   local name="$1" pid="$2" log="$3" source="$4" what="$5"
   shift 5
   local deadline=$((SECONDS + 60))
+  local naps=(0.05 0.1 0.2) nap=0
   awaited=""
   while ((SECONDS < deadline)); do
     awaited="$("$@" "$source" 2>/dev/null || true)"
@@ -727,7 +792,8 @@ await() {
       cat "$log" >&2 || true
       return 1
     fi
-    sleep 0.25
+    sleep "${naps[nap]:-0.25}"
+    nap=$((nap + 1))
   done
   echo "dev-stack: $name did not report $what within 60s" >&2
   cat "$log" >&2 || true
@@ -737,12 +803,12 @@ await() {
 # answered_at URL is await's reader for a server's answer: it prints "answered" once URL answers
 # with no HTTP error (curl -f), so a server is watched by its process as well as by its port. Each
 # request gives up after READINESS_REQUEST_SECONDS, 5 s unless DEV_STACK_READINESS_REQUEST_SECONDS
-# sets another, over the listener's own 3 s health budget, and that bound is what lets await's
-# deadline and its look at the process hold: the listener and Dispatch serve on a socket their
-# keeper holds for the whole run, so once either has exited the kernel still queues a request on
-# its port and no process ever answers it. A request with no bound waited there for good, and a
-# stop signal to this script with it, since bash runs a trap only once the command in the
-# foreground has returned.
+# sets another, over the 3 s budget of the bus check behind the listener's /readyz (healthzBudget),
+# and that bound is what lets await's deadline and its look at the process hold: the listener and
+# Dispatch serve on a socket their keeper holds for the whole run, so once either has exited the
+# kernel still queues a request on its port and no process ever answers it. A request with no
+# bound waited there for good, and a stop signal to this script with it, since bash runs a trap
+# only once the command in the foreground has returned.
 answered_at() { curl -sf --max-time "$READINESS_REQUEST_SECONDS" "$1" >/dev/null && echo answered; }
 
 issuer_url_in() { grep -o 'issuer listening url=[^ ]*' "$1" | head -n1 | cut -d= -f2-; }
@@ -768,6 +834,7 @@ KEEPER_PID=$!
 await 'the Dispatch port keeper' "$KEEPER_PID" "$KEEPER_LOG" "$KEEPER_PORT_FILE" 'the port it holds' kept_port_in
 DISPATCH_PORT="$awaited"
 DISPATCH_URL="http://127.0.0.1:${DISPATCH_PORT}"
+approve_dispatch_setup
 
 # --- The local issuer. It writes every token file before it logs its URL, so once that line is
 # there the files are there to be read. Every sign-in it serves, through the code flow or the
@@ -831,7 +898,7 @@ NATS_URL="nats://127.0.0.1:$NATS_PORT"
 echo "dev-stack: natsd $NATS_URL" >&2
 callout_after_natsd
 
-# --- The broker, on a fake Secrets Manager holding one agent-tier secret its owner's sessions get
+# --- The broker, on a memory store holding one agent-tier secret its owner's sessions get
 # without asking, one human-tier secret its owner approves — both owned by the person the issuer
 # signs in — and one the fleet's service owns, which this stack's machine reads and no person's
 # session does. BROKER_LISTEN_ADDR and BROKER_PUBLIC_URL are port 0: cmd/cipherd reads a public URL
@@ -844,21 +911,23 @@ callout_after_natsd
 # renew an access token sets it to a few seconds rather than waiting out the quarter hour (the
 # broker's floor is 1, and at 1 an answer's expires_in truncates to 0, which every client
 # refuses, so the usable minimum is 2). ---
-cat >"$FAKE_SECRETS_FILE" <<EOF
+cat >"$MEMORY_SECRETS_FILE" <<EOF
 {"secrets": [
-  {"name": "${SECRETS_PREFIX}demo-read-token", "kms_key_id": "${SECRETS_KMS_KEY_ARN}",
+  {"name": "${SECRETS_PREFIX}demo-read-token",
    "tags": {"owner": "${APPROVER_LOGIN}", "tier": "agent"}, "value": "demo-read-token-value"},
-  {"name": "${SECRETS_PREFIX}demo-api-key", "kms_key_id": "${SECRETS_KMS_KEY_ARN}",
+  {"name": "${SECRETS_PREFIX}demo-api-key",
    "tags": {"owner": "${APPROVER_LOGIN}", "tier": "human"}, "value": "demo-api-key-value"},
-  {"name": "${SECRETS_PREFIX}fleet-token", "kms_key_id": "${SECRETS_KMS_KEY_ARN}",
+  {"name": "${SECRETS_PREFIX}fleet-token",
    "tags": {"owner": "${FLEET_SERVICE}", "tier": "agent"}, "value": "fleet-token-value"}
 ]}
 EOF
-chmod 600 "$FAKE_SECRETS_FILE"
+chmod 600 "$MEMORY_SECRETS_FILE"
 echo "$APPROVER_LOGIN" >"$OPERATOR_FILE"
 # The broker's --project-access settings (PROJECT_ACCESS_ENV and AIRLOCK_ENV), and the airlock's
 # stands they name, started; without the option both are empty and nothing is started.
 project_access_broker_setup
+# The broker's --approve settings (APPROVE_ENV); empty without the option.
+approve_broker_setup
 # start_with_only LOG SETTING... -- COMMAND [ARG...] starts COMMAND in the background, its standard
 # output and error to LOG, with exactly the SETTINGs (NAME=value) as its environment, which env -i
 # gave the processes this script starts, and sets started_pid. The settings reach it through the
@@ -884,9 +953,10 @@ start_broker() {
     BROKER_PUBLIC_URL="http://127.0.0.1:0" \
     BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0" \
     BROKER_MACHINE_LOGIN_URL="$DISPATCH_URL/credentials/machine" \
+    BROKER_DISPATCH_SIGNIN=on \
     BROKER_SECRETS_PREFIX="$SECRETS_PREFIX" \
-    BROKER_SECRETS_KMS_KEY_ARN="$SECRETS_KMS_KEY_ARN" \
-    BROKER_FAKE_SECRETS_FILE="$FAKE_SECRETS_FILE" \
+    BROKER_SECRETS_STORE="memory" \
+    BROKER_MEMORY_SECRETS_FILE="$MEMORY_SECRETS_FILE" \
     BROKER_DRAIN_SECONDS=0 \
     BROKER_K8S_OIDC_ISSUER="$ISSUER_URL" \
     BROKER_K8S_OIDC_AUDIENCE="$BROKER_AUDIENCE" \
@@ -906,6 +976,7 @@ start_broker() {
     BROKER_POD_REGISTRARS="$REGISTRAR_ACCOUNT=$EXCHANGE_ACCOUNT" \
     "${PROJECT_ACCESS_ENV[@]}" \
     "${AIRLOCK_ENV[@]}" \
+    "${APPROVE_ENV[@]}" \
     "${callout_broker_env[@]}" \
     -- "$BIN_DIR/broker"
 }
@@ -918,6 +989,9 @@ await broker "$BROKER_PID" "$BROKER_LOG" "$BROKER_URL/healthz" 'its health check
 echo "dev-stack: broker $BROKER_URL" >&2
 # Under --project-access, the broker's proxy must be on the port this run picked, or the run stops.
 project_access_proxy_check
+# Under --approve, the broker's proxy must be on the port this run picked and serve the approve
+# capability, or the run stops.
+approve_proxy_check
 callout_after_first_broker
 
 # --- This stack's pod, registered for the session name it exchanges under. The broker binds a
@@ -955,7 +1029,11 @@ fi
 # subscribe, claim a role, send and publish as that session and as no other.
 #
 # start_listener starts it on the keeper's socket and sets LISTENER_PID, and LISTENER_ADDRESS to
-# the address it reported once its health check answers. ---
+# the address it reported, once its /readyz answers 200: the listener answers that only once its
+# /v1 gate is open and its bus answers (readyzHandler, cmd/listener/starting_gate.go). /healthz is
+# no such word: it answers 200 "starting" from the listener's first answer, while the gate still
+# answers every /v1 request 503 "service starting". So the first start and each restart report a
+# listener whose /v1 serves a send. ---
 echo "dev-stack: holding a port for the listener..." >&2
 python3 "$HELD_PORT" keep --host 127.0.0.1 --port-file "$LISTENER_KEEPER_PORT_FILE" \
   --socket "$LISTENER_KEEPER_SOCKET" >"$LISTENER_KEEPER_LOG" 2>&1 &
@@ -995,8 +1073,8 @@ start_listener() {
   LISTENER_PID=$started_pid
   await listener "$LISTENER_PID" "$LISTENER_LOG" "$LISTENER_LOG" 'its address' listener_addr_in
   LISTENER_ADDRESS="$awaited"
-  await listener "$LISTENER_PID" "$LISTENER_LOG" "http://$LISTENER_ADDRESS/healthz" \
-    'its health check answering' answered_at
+  await listener "$LISTENER_PID" "$LISTENER_LOG" "http://$LISTENER_ADDRESS/readyz" \
+    'its /v1 serving (/readyz answering 200)' answered_at
 }
 echo "dev-stack: starting listener..." >&2
 start_listener
@@ -1022,10 +1100,9 @@ dispatch_settings=(PATH="$PATH"
   DATABASE_URL="$DISPATCH_DATABASE_URL"
   DISPATCH_LISTEN_FD=3
   DISPATCH_LISTEN_HOST=127.0.0.1
-  DISPATCH_SERVER_URL="$DISPATCH_URL"
+  DISPATCH_SERVER_URL="$DISPATCH_SERVER_URL_SETTING"
   DISPATCH_IDENTITY=cookie
-  DISPATCH_DEV_SIGNIN=1
-  DISPATCH_INSECURE_COOKIE=1
+  "${DISPATCH_SIGNIN_SETTINGS[@]}"
   DISPATCH_AGENT_TOKEN="$DISPATCH_TOKEN_VALUE"
   DISPATCH_AGENT_SECRETS_URL="$BROKER_URL"
   DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$ACCOUNT_TOKEN_FILE"
@@ -1205,6 +1282,7 @@ dev-stack: ready.
   export DEV_STACK_PERSON_MACHINE_ACCOUNT=$PERSON_FLEET_ACCOUNT
   export DEV_STACK_METADATA_SCRIPT=$METADATA_SCRIPT$callout_exports
 $(project_access_exports)
+$(approve_exports)
 
   the token clients (Go and TypeScript alike), for a session that trades this machine's identity
   or signs a person in. The exchange's answer is a Dispatch access token acting for
@@ -1226,7 +1304,7 @@ $(project_access_exports)
   binaries:   $BIN_DIR
   logs:       $LOG_DIR  (one per process)
   databases:  $BROKER_DB and $DISPATCH_DB on $DISPLAY_SERVER (created and dropped by this run)
-  fake secrets: $FAKE_SECRETS_FILE  (DEMO_READ_TOKEN at the agent tier and DEMO_API_KEY at the
+  memory secrets: $MEMORY_SECRETS_FILE  (DEMO_READ_TOKEN at the agent tier and DEMO_API_KEY at the
                 human tier, both owned by $APPROVER_LOGIN; FLEET_TOKEN at the agent tier, owned
                 by the service $FLEET_SERVICE, which this machine's own sessions read and no
                 person's session does)

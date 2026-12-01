@@ -1,9 +1,11 @@
 import { afterEach, expect } from "bun:test";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
-import { ownGroup, untilRunning } from "./own-group";
+import { ownGroup, untilExecDone, untilRunning } from "./own-group";
+import { libRowBoundMs, rowWaits } from "./row-waits";
 
 const host = hostGate({ programs: ["perl", "bash", "sleep", "true"] });
+const waits = rowWaits(libRowBoundMs);
 
 const started: number[] = [];
 afterEach(() => {
@@ -61,26 +63,76 @@ host.test(
 host.test("untilRunning resolves once the pid runs the program", async () => {
   const child = Bun.spawn(ownGroup(["sleep", "60"]), { stdout: "ignore", stderr: "ignore" });
   started.push(child.pid);
-  await untilRunning(child.pid, "sleep");
+  await untilRunning(child.pid, "sleep", waits.end());
   expect(realpathSync(`/proc/${child.pid}/exe`)).toBe(realpathSync(hostTool("sleep") ?? "sleep"));
 });
 
+// The end a row gives it is the only bound: a short one here, so the row reads the failure soon.
 host.test(
-  "untilRunning fails at its bound, naming the pid, the program and what the pid runs, when the pid never runs the program",
+  "untilRunning fails at the end it is given, not before, naming the pid, the program and what the pid runs, when the pid never runs the program",
   async () => {
     const child = Bun.spawn(ownGroup(["sleep", "60"]), { stdout: "ignore", stderr: "ignore" });
     started.push(child.pid);
+    await untilRunning(child.pid, "sleep", waits.end());
     const want = realpathSync(hostTool("true") ?? "true");
     const sleep = realpathSync(hostTool("sleep") ?? "sleep");
-    const began = Date.now();
+    const end = performance.now() + 1_000;
     let failure = "";
     try {
-      await untilRunning(child.pid, "true");
+      await untilRunning(child.pid, "true", end);
     } catch (error) {
       failure = (error as Error).message;
     }
-    expect(failure).toBe(`pid ${child.pid} did not run ${want} within 10 s (running ${sleep})`);
-    expect(Date.now() - began).toBeGreaterThanOrEqual(10_000);
-  },
-  60_000
+    expect(performance.now()).toBeGreaterThanOrEqual(end);
+    expect(failure.replace(/^waited \d+\.\d s,/, "waited N s,")).toBe(
+      `waited N s, to the end of the row's waits, for pid ${child.pid} to run ${want}: it runs ${sleep}`
+    );
+  }
+);
+
+// An end that has passed before the wait begins still gets one look, as until_true's does.
+host.test("untilRunning looks once even at an end that has passed", async () => {
+  const child = Bun.spawn(ownGroup(["sleep", "60"]), { stdout: "ignore", stderr: "ignore" });
+  started.push(child.pid);
+  await untilRunning(child.pid, "sleep", waits.end());
+  await untilRunning(child.pid, "sleep", performance.now() - 1);
+});
+
+host.test(
+  "untilExecDone resolves once the pid runs the program and its environment reads",
+  async () => {
+    const child = Bun.spawn(ownGroup(["sleep", "60"]), { stdout: "ignore", stderr: "ignore" });
+    started.push(child.pid);
+    await untilExecDone(child.pid, "sleep", waits.end());
+    expect(realpathSync(`/proc/${child.pid}/exe`)).toBe(realpathSync(hostTool("sleep") ?? "sleep"));
+    expect(readFileSync(`/proc/${child.pid}/environ`).length).toBeGreaterThan(0);
+  }
+);
+
+// A process started with an empty environment reads as one inside its exec reads: its exe link
+// names the program and its environment reads empty. A wait on the exe link alone (untilRunning)
+// ends on it. untilExecDone does not, and fails at the end it is given, naming what both read.
+host.test(
+  "untilExecDone does not resolve while the pid's environment reads empty, and fails at the end it is given naming what the exe link and the environment read",
+  async () => {
+    const sleep = realpathSync(hostTool("sleep") ?? "sleep");
+    const child = Bun.spawn(ownGroup([sleep, "60"]), {
+      env: {},
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    started.push(child.pid);
+    await untilRunning(child.pid, "sleep", waits.end());
+    const end = performance.now() + 1_000;
+    let failure = "";
+    try {
+      await untilExecDone(child.pid, "sleep", end);
+    } catch (error) {
+      failure = (error as Error).message;
+    }
+    expect(performance.now()).toBeGreaterThanOrEqual(end);
+    expect(failure.replace(/^waited \d+\.\d s,/, "waited N s,")).toBe(
+      `waited N s, to the end of the row's waits, for pid ${child.pid} to finish its exec of ${sleep}: its exe link read ${sleep} and its environ 0 bytes`
+    );
+  }
 );

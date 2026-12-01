@@ -13,6 +13,8 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The rows the store keeps for a room fold to the room's own document when a peer's update parks in
@@ -21,17 +23,19 @@ import (
 // earlier keystroke arrives. A load of the stored rows - the fold a room load and a compaction make -
 // reads the document the room holds, both while the keystroke waits and once it has landed.
 func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	// No settlement writes the room between the load of its stored rows and the read of the room
 	// that load is compared with.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Seed.\n")
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	alpha := connectPeer(t, server.URL, artifactID, "alice")
 	beta := connectPeer(t, server.URL, artifactID, "alice")
-	waitFor(t, 10*time.Second, "both peers to hold the room's document", func() bool {
-		return strings.TrimSpace(peerMarkdown(alpha)) == "Seed." && strings.TrimSpace(peerMarkdown(beta)) == "Seed."
+	testwait.Until(t, "both peers to hold the room's document", func() (string, bool) {
+		a, b := strings.TrimSpace(peerMarkdown(alpha)), strings.TrimSpace(peerMarkdown(beta))
+		return fmt.Sprintf("alpha %q, beta %q", a, b), a == "Seed." && b == "Seed."
 	})
 
 	// Two keystrokes of one writer, the second typed after the first, so the second parks in a
@@ -46,9 +50,13 @@ func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T)
 	if err := alpha.Write(ygsync.EncodeUpdate(second)); err != nil {
 		t.Fatalf("send the second keystroke: %v", err)
 	}
-	waitFor(t, 10*time.Second, "the room to park the second keystroke", func() bool {
+	testwait.Until(t, "the room to park the second keystroke", func() (string, bool) {
 		live := service.srv.GetDoc(artifactID)
-		return live != nil && live.PendingStats().Items > 0
+		if live == nil {
+			return "no room is resident", false
+		}
+		items := live.PendingStats().Items
+		return fmt.Sprintf("the room holds %d pending items", items), items > 0
 	})
 	requireStoredRowsFoldToTheRoom(t, service, artifactID, "while the second keystroke waits")
 	if got := strings.TrimSpace(peerMarkdown(beta)); got != "Seed." {
@@ -58,8 +66,9 @@ func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T)
 	if err := alpha.Write(ygsync.EncodeUpdate(first)); err != nil {
 		t.Fatalf("send the first keystroke: %v", err)
 	}
-	waitFor(t, 10*time.Second, "the other peer to receive both keystrokes", func() bool {
-		return strings.HasPrefix(peerMarkdown(beta), "second\n\nfirst\n\nSeed.")
+	testwait.Until(t, "the other peer to receive both keystrokes", func() (string, bool) {
+		other := peerMarkdown(beta)
+		return other, strings.HasPrefix(other, "second\n\nfirst\n\nSeed.")
 	})
 	requireStoredRowsFoldToTheRoom(t, service, artifactID, "once the first keystroke landed")
 	if got := currentLiveMarkdown(t, service, artifactID); !strings.HasPrefix(got, "second\n\nfirst\n\nSeed.") {

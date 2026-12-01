@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import {
@@ -9,10 +9,13 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
+import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
+import { CONTROL_LABELS } from "../issue-page/page-words";
+import { draw, settleReads, undraw } from "../issue-page/shared-controls-fixture";
 import { RepoControl } from "./RepoControl";
 
 const issue: Issue = {
@@ -36,6 +39,8 @@ const issue: Issue = {
   primary_artifact_id: "artifact-1",
   verification_artifact_id: "",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   project: "CORE",
   rank: "U",
   repo: null,
@@ -59,6 +64,8 @@ const summary: IssueSummary = {
   parent: null,
   primary_artifact_id: "artifact-1",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   progress: { tasks: null, children: null },
   rank: "U",
   repo: null,
@@ -84,6 +91,7 @@ const projects: Project[] = [
     key: "CORE",
     name: "Core",
     open_asks: 0,
+    proven_sessions: false,
   },
   {
     created_at: "2026-10-01T00:00:00Z",
@@ -92,6 +100,7 @@ const projects: Project[] = [
     key: "OTHER",
     name: "Other",
     open_asks: 0,
+    proven_sessions: false,
   },
 ];
 
@@ -402,6 +411,44 @@ test("RepoControl refuses a value that is not owner/name without writing it", as
   }
 });
 
+/** The line `refusal` stands in, and whether it is an item of its own there, apart from the box. */
+function lineOf(refusal: HTMLElement) {
+  let line = box().parentElement;
+  while (line !== null && !line.contains(refusal)) line = line.parentElement;
+  if (line === null) throw new Error("expected the box and the refusal on one line");
+  const item = (node: Element) => {
+    let at: Element = node;
+    while (at.parentElement !== line && at.parentElement !== null) at = at.parentElement;
+    return at;
+  };
+  return { line, ownItem: item(refusal) !== item(box()), placeFills: item(box()).classList };
+}
+
+// Today's Repository line wraps, so either refusal it draws moves whole onto the next line under
+// the box, which fills its line, rather than squeezing it (dispatch://INFRA-5200, c-review F3).
+// `e2e/issue.e2e.ts` measures it at 360 px in an open Details.
+test("RepoControl's line wraps, and each refusal is an item of its own beside a box that fills the line", async () => {
+  const patchIssue = answerIssuePatches().mockRejectedValue(
+    new ApiError(400, { code: "INVALID_ISSUE", error: "repo refused by the server" })
+  );
+  const { unmount, user } = renderControl({ repo: null, resolvedRepo: "acme/widgets" });
+  try {
+    await write(user, "acme gadgets");
+    const own = lineOf(await screen.findByRole("alert"));
+    expect(own.line.classList.contains("flex-wrap")).toBe(true);
+    expect(own.ownItem).toBe(true);
+    expect(own.placeFills.contains("w-full")).toBe(true);
+
+    await write(user, "acme/gadgets");
+    const server = lineOf(await screen.findByText("repo refused by the server"));
+    expect(server.line.classList.contains("flex-wrap")).toBe(true);
+    expect(server.ownItem).toBe(true);
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+  }
+});
+
 // The box holds what is typed to GitHub's own grammar, which is what the server holds it to:
 // a name GitHub could hold no repository at reaches the box's refusal rather than a round trip,
 // and a name GitHub does hold is written whatever its case, its leading dot or its `.git`.
@@ -472,6 +519,62 @@ test("RepoControl restores the issue's repository on Escape", async () => {
   }
 });
 
+// The Escape that ends an IME composition gives up what the reader was composing, not the
+// repository they typed: an Escape that is the input method's, marked `isComposing`, or sent
+// unmarked with keyCode 229 after the composition's end, as Safari sends it (WebKit bug 165004),
+// restores nothing on `main`'s page. A plain Escape after it restores the issue's repository.
+test("RepoControl restores nothing on an input method's Escape, and restores on a plain Escape", async () => {
+  const patchIssue = answerIssuePatches();
+  const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
+  try {
+    await user.click(box());
+    await user.paste("-typo");
+    pressAsInputMethod(box(), "Escape", {
+      beforePlain: () => expect(box().value).toBe("acme/gadgets-typo"),
+    });
+    expect(box().value).toBe("acme/gadgets");
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+// Inside `NoTooltips` the box's place takes Escape (`RepoControl.tsx`), and an input method's
+// Escape, marked or sent with keyCode 229 as above, leaves the box open with what was typed in
+// it. A plain Escape after it closes the box.
+test("inside NoTooltips an input method's Escape leaves the repository box open, and a plain Escape closes it", async () => {
+  const user = userEvent.setup();
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+  const view = draw(
+    <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
+    "inside"
+  );
+  const scope = within(view.container);
+  const field = () => scope.queryByRole("combobox", { name: "Repository of CORE-1" });
+  try {
+    await user.click(
+      scope.getByRole("button", { name: `${CONTROL_LABELS.none}, Repository of CORE-1` })
+    );
+    const typed = field();
+    if (!(typed instanceof HTMLInputElement)) throw new Error("the none control opened no box");
+    // The project list's read, which the control starts as it mounts, lands before what follows.
+    await settleReads();
+    await user.keyboard("acme/web");
+    expect(
+      pressAsInputMethod(typed, "Escape", {
+        beforePlain: () => {
+          expect(field()).toBe(typed);
+          expect(typed.value).toBe("acme/web");
+        },
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    expect(field()).toBeNull();
+  } finally {
+    undraw(view);
+    listProjects.mockRestore();
+  }
+});
+
 // The placeholder is for sighted readers; the box's description says the same in words, so a
 // screen reader hears the target and whether it is the issue's own.
 test("RepoControl describes the repository the issue resolves to", async () => {
@@ -500,7 +603,9 @@ test("RepoControl describes the repository the issue resolves to", async () => {
 test("RepoControl says No repository when nothing resolves", async () => {
   const { unmount } = renderControl({ repo: null, resolvedRepo: null }, noCoreDefault);
   try {
-    expect(await screen.findByText("Repository:")).toBeTruthy();
+    // The control is the value of the Repository row of the header's Details, which names it.
+    await screen.findByLabelText("Repository of CORE-1");
+    expect(screen.queryByText("Repository:")).toBeNull();
     expect(box().placeholder).toBe("owner/name");
     expect(box()).toHaveAccessibleDescription("No repository");
   } finally {
@@ -509,7 +614,7 @@ test("RepoControl says No repository when nothing resolves", async () => {
 });
 
 // A project with no default repository has nothing to suggest, and its issues take a repository
-// all the same, so the rail carries the item with an empty suggestion list.
+// all the same, so Details carries the item with an empty suggestion list.
 test("RepoControl shows the item for an issue whose project has no default repository", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -527,7 +632,7 @@ test("RepoControl shows the item for an issue whose project has no default repos
       expect(queryClient.getQueryData<Project[]>(["projects"])).toEqual(noCoreDefault)
     );
     await act(async () => {});
-    expect(screen.getByText("Repository:")).toBeTruthy();
+    expect(screen.getByLabelText("Repository of CORE-1")).toBeTruthy();
     expect(suggestions()).toEqual([]);
     await write(user, "zed/elsewhere");
     await waitFor(() =>
@@ -602,6 +707,35 @@ test("RepoControl draws the pick, and the repository it resolves to, in every co
     );
   } finally {
     notifications?.tell();
+    unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+// A reader typing Chinese, Japanese or Korean confirms a word with Enter: that Enter is the input
+// method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as
+// Safari sends it (WebKit bug 165004). It writes nothing; a plain Enter after it writes the box.
+test("RepoControl writes nothing on the Enter that confirms an input method's word, and writes on a plain Enter", async () => {
+  const patchIssue = answerIssuePatches().mockResolvedValue({
+    ...issue,
+    repo: "acme/gadgets",
+    resolved_repo: "acme/gadgets",
+    last_seq: 2,
+  });
+  const { unmount, user } = renderControl({ repo: null, resolvedRepo: "acme/widgets" });
+  try {
+    await user.click(box());
+    await user.paste("acme/gadgets");
+    expect(pressAsInputMethod(box(), "Enter")).toEqual({
+      composing: true,
+      plain: false,
+      safari: true,
+    });
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/gadgets" }, keyedAttempt)
+    );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
     unmount();
     patchIssue.mockRestore();
   }

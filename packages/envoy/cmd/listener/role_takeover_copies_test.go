@@ -119,6 +119,12 @@ func newCopiesRig(t *testing.T) *copiesRig {
 	consumers.deps.delivery.now = listenerClock.Now
 	consumers.harness.config.now = listenerClock.Now
 	consumers.deps.confirmed = newConfirmedRecord(t)
+	// The known-session store is open, as main always opens one: a claim naming the session it
+	// replaces hands that session's messages over only on its record (handoverRefusal), and each
+	// pass of the handover record holds the two sessions to it again (handoverStands).
+	consumers.deps.known = openKnownSessionsOn(t, client.Conn, time.Now)
+	consumers.deps.delivery.known = consumers.deps.known
+	consumers.harness.config.known = consumers.deps.known
 	relays, err := startSessionRelays(consumers.deps.consumers, *consumers.deps.delivery)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
@@ -333,15 +339,12 @@ func (r copiesReceived) takeOne(standIn *sessionStandIn, until time.Time) bool {
 	}
 }
 
-// handoverIdle reports whether no handover of role runs on this listener: none holds the role's
-// guard (roleKeepGuards), which every handover - the claim route's, a keep's, a registration's,
-// the sweep's - holds while it runs.
+// handoverIdle reports whether no handover of role is under way on this listener
+// (roleKeepGuards.idle): none started that has yet to return, and none holding the role's guard,
+// which every handover - the claim route's, a keep's, a registration's, the sweep's - holds while
+// it runs.
 func (rig *relayRig) handoverIdle(role string) bool {
-	release, held := rig.deps.delivery.roleKeepDrains.tryHold(role)
-	if held {
-		release()
-	}
-	return held
+	return rig.deps.delivery.roleKeepDrains.idle(role)
 }
 
 // watch counts by event id every frame standIn, sessionID's process, receives: until each of want
@@ -416,9 +419,12 @@ func (rig *relayRig) awaitHandoverReceived(t *testing.T, role, holder string, he
 
 // returnAndReceive registers sessionID again under a new epoch, as its process coming back does,
 // with a stand-in that answers each frame received, and returns what its consumer hands it: each
-// of want, or what arrived within copiesWatchBound.
+// of want, or what arrived within copiesWatchBound. The new epoch restarts the relay at the ack
+// floor, which deletes the consumer holding the frames the session did not acknowledge and creates
+// it again, so it first waits for the consumer's stored state (awaitSessionConsumerStored).
 func (rig *copiesRig) returnAndReceive(t *testing.T, sessionID string, want ...string) copiesReceived {
 	t.Helper()
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	standIn := startCopiesStandIn(t, rig.url, sessionID, func(relayedFrame) []string { return []string{relayReplyReceived} })
 	rig.register(t, sessionID, map[string]any{"delivery": map[string]any{"consumer": true, "epoch": "epoch-returned-" + sessionID}})
 	received := copiesReceived{}
@@ -528,6 +534,7 @@ func (rig *copiesRig) holdRoleLaneForward(t *testing.T, eventID string) copiesHe
 // (framesNoReadCanTellTheRoleOf): the pass copies each of the first, which reaches B once, and
 // none of the second.
 func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing.T) {
+	t.Parallel()
 	t.Run("1 an outright claim by a different session after the holder crashed inside its live window", func(t *testing.T) {
 		copiesUnreadRoleMessagesRow(t, false)
 	})

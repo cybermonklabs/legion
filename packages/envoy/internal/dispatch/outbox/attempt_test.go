@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -77,6 +78,7 @@ func seedThreeDestinationEvent(t *testing.T, database *store.Store, broker *even
 // the event is released with no attempt counted, to be sent again when a wake comes (a reconnect),
 // rather than sent again and again while NATS stays unreachable.
 func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	event := seedThreeDestinationEvent(t, database, broker)
@@ -86,19 +88,18 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	})
 	unreachable := fmt.Errorf("bus: %w: waiting for NATS to reconnect: context deadline exceeded", bus.ErrUnavailable)
 	publisher := &countingPublisher{fail: unreachable}
-	stop := run(t, database, publisher, broker)
+	outbox := outboxOn(database, publisher, broker)
+	timers := clocktest.New(time.Time{})
+	stop, atRest := runResting(t, outbox, timers)
 	defer stop()
 
-	waitFor(t, 5*time.Second, "the first event's three destinations tried", func() bool { return len(publisher.attempted()) >= 3 })
-	// The hold's first scan and the LISTEN connection's catch-up each wake one scan; after them
-	// nothing does.
-	time.Sleep(500 * time.Millisecond)
-	settled := len(publisher.attempted())
-	time.Sleep(time.Second)
-	topics := publisher.attempted()
-	if len(topics) != settled {
-		t.Fatalf("sent %d more envelopes with no wake while NATS was unreachable", len(topics)-settled)
+	waitFor(t, "the first event's three destinations tried", func() bool { return len(publisher.attempted()) >= 3 })
+	// Read after both the hold's scan and the LISTEN connection's catch-up scan have returned.
+	atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
+	if armed := timers.Armed(); len(armed) != 0 {
+		t.Fatalf("the released batch armed %v while NATS was unreachable, want only a wake to scan again", armed)
 	}
+	topics := publisher.attempted()
 	firstHeads := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
 	for index, topic := range topics {
 		if topic != firstHeads[index%len(firstHeads)] {
@@ -118,6 +119,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 // attempt is counted, and once the store records again the event is published with every
 // destination it reached.
 func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	event := seedThreeDestinationEvent(t, database, broker)
@@ -130,10 +132,12 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 		t.Fatalf("make the record write fail: %v", err)
 	}
 	publisher := &countingPublisher{}
-	stop := run(t, database, publisher, broker)
+	outbox := outboxOn(database, publisher, broker)
+	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
 
-	waitFor(t, 5*time.Second, "the event's three destinations sent", func() bool { return len(publisher.attempted()) >= 3 })
+	waitFor(t, "the event's three destinations sent", func() bool { return len(publisher.attempted()) >= 3 })
+	atRest("the holder to rest after the failing record write")
 	destinations, attempts := publishedDestinations(t, database, event.ID)
 	if len(destinations) != 0 || attempts != 0 || publishedAt(t, database, event.ID) != nil {
 		t.Fatalf("published_destinations = %v, attempt_count = %d, published = %v, though the record write failed",
@@ -152,7 +156,7 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 		t.Fatalf("let the record write succeed: %v", err)
 	}
 	broker.Publish(model.Event{})
-	waitFor(t, 5*time.Second, "the event published once the store records again", func() bool {
+	waitFor(t, "the event published once the store records again", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
 	if destinations, attempts := publishedDestinations(t, database, event.ID); len(destinations) != 3 || attempts != 0 {
@@ -183,6 +187,7 @@ func denial(subject string) error {
 // An attempt that goes on past a denial and then ends at a connection failure returns both: the
 // denial is not lost behind the error that ended the attempt.
 func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	event := seedThreeDestinationEvent(t, database, broker)
@@ -204,6 +209,7 @@ func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
 // ask's thread reaches the ask's followers, and a claim reaches the previous claimant, each besides
 // the issue's route.
 func TestEveryDenialNamesItsDestination(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	reply := seedThreeDestinationEvent(t, database, broker)

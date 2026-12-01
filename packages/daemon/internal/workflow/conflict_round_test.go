@@ -24,8 +24,9 @@ const (
 	remergedHead   = headThree
 )
 
-// implementerConflictRounds is how many of the implementer's rounds the record holds as caused by
-// a conflict with the base, which review_round_cap does not count.
+// implementerConflictRounds is how many of the implementer's rounds the record holds as conflict
+// rounds, opened while the daemon's merge request of the head stood open (recordRound), which
+// review_round_cap does not count.
 func implementerConflictRounds(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	var rounds int
@@ -55,9 +56,9 @@ func standsIn(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string) {
 }
 
 // mergesForward is the implementer's answer to a conflicting head: the forward merge that moves
-// the pull request's own recorded head off the head the record holds conflicting, which is what
-// ends the exemption. The move names the head it came from, so the arrival chains onto the
-// recorded one and the head moves on this fact alone (classify.AdvancePullRequestHead).
+// the pull request's own recorded head off the head the record holds conflicting. The move names
+// the head it came from, so the arrival chains onto the recorded one and the head moves on this
+// fact alone (classify.AdvancePullRequestHead).
 func mergesForward(t *testing.T, pool *pgxpool.Pool, engine *Engine, from, to string, at time.Time) {
 	t.Helper()
 	applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
@@ -74,26 +75,25 @@ func recordedHead(t *testing.T, pool *pgxpool.Pool) string {
 	return head
 }
 
-// A backward move made while the daemon's record holds this head as conflicting with its base
-// costs review_round_cap nothing, for none of the ways it is made (dispatch://INFRA-1442). The
-// cap bounds a loop of rejected work; a head that stopped merging into its base is the daemon's
-// own news, answered by one forward merge, and a tree reached the cap on three rounds of which
-// two were conflicts and none was a rejection (dispatch://INFRA-1265).
+// The cap bounds a loop of rejected work. Only an open, unwithdrawn merge request at the
+// current head excuses a round. recordPass uses the same rule for the work-back pair.
 //
 // The conflict is a confirmed one, two CONFLICTING reads of the head a minute apart
 // (marksConflicting), and it moves no issue (dispatch://INFRA-4374 R1): every move at the
-// conflicting head is a role's. Three are made here, one for each way this release makes one: a
-// worker's own backward move (TriggerBackward, request_backward_move), here the architect's from
-// accepting, a tester's fail at that same head, and the review App's request for changes at it.
-// Each raises the implementer's pass, because a completion's key is built from that number
-// (record.PhaseRow.Pass, api/handoff.go), and the review's is the only one that opens a review
-// round at all - the cap counts rounds, and only a review that requested changes opens one
-// (recordRound). That round is a conflict round, so with review_round_cap=3 and two counted
-// rounds already behind the issue the three moves write no cap message and no pr-blocked notice.
+// conflicting head is a role's. Three are made here: a worker's own backward move
+// (TriggerBackward, request_backward_move), here the architect's from accepting, a tester's fail
+// at that same head, and the review App's request for changes at it, made after the reviewer's
+// technical review there and the read after it asked the implementer to merge main forward
+// (asksMergeAfterTechnicalReview). Each raises the implementer's pass, because a completion's key
+// is built from that number (record.PhaseRow.Pass, api/handoff.go), and the review's is the only
+// one that opens a review round at all - the cap counts rounds, and only a review that requested
+// changes opens one (recordRound). That round is a conflict round, so with review_round_cap=3 and
+// two counted rounds already behind the issue the three moves write no cap message and no
+// pr-blocked notice.
 //
-// Then the implementer's forward merge moves the recorded head, which is what answers a conflict,
-// and the review App's request for changes at the new head is the first counted round since: the
-// mark no longer equals the recorded head, so nothing excuses it, it is the third counted round,
+// The move into implementing drops the merge request, and the implementer's forward merge moves
+// the recorded head. The review App's request for changes at the new head is the first counted
+// round since: no merge request is open, so nothing excuses it, it is the third counted round,
 // and the cap's message names both numbers.
 //
 // The issue then stands at the cap, where a conflict round still costs nothing: it posts no
@@ -103,6 +103,7 @@ func recordedHead(t *testing.T, pool *pgxpool.Pool) string {
 // is counted: the cap's message and its notice go once for each value review_round_cap holds
 // (recordRound, record.PhaseRow.CapTold), and this row told the value 3 when it reached it.
 func TestConflictRoundsCostTheCapNothing(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := workBackEngine(3)
 	seedWorkBackIssue(t, pool, conflictedHead)
@@ -114,37 +115,42 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	// implementing, and the architect's own move back from accepting is the first move at it.
 	marksConflicting(t, pool, engine, conflictedHead)
 	if got := conflictingHead(t, pool); got != conflictedHead {
-		t.Fatalf("the record holds %q conflicting, want %q: the mark is what every move below is read against", got, conflictedHead)
+		t.Fatalf("the record holds %q conflicting, want %q: the moves below are made at the confirmed conflict", got, conflictedHead)
 	}
 	architectMovesBack(t, pool, engine, phase.Implementing)
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("the architect's move back left the issue in %s, want implementing", got)
 	}
 
-	// A tester's fail at that same head, and the review App's request for changes at it. The
-	// first opens no review round, the second opens one and it is a conflict round.
+	// A tester's fail at that same head, and the review App's request for changes at it once the
+	// reviewer's technical review has asked the implementer to merge main forward. The first opens
+	// no review round, the second opens one and it is a conflict round.
 	testerFails(t, pool, engine, "1")
-	reviewerRequestsChanges(t, pool, engine, "1", conflictedHead)
+	asksMergeAfterTechnicalReview(t, pool, engine, "1", conflictedHead)
+	reviewAppRequestsChanges(t, pool, engine, "1", conflictedHead)
 
 	if pass := implementerPass(t, pool); pass != 3 {
 		t.Fatalf("the three moves at the conflicting head counted %d passes, want 3: every move back raises the pass, a conflict round among them", pass)
 	}
 	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 3 || conflicts != 1 {
-		t.Fatalf("rounds = %d of which %d conflict rounds, want the seeded two plus the review's own round, that one excused: the architect's move and the tester's fail open no review round at all", rounds, conflicts)
+		t.Fatalf("rounds = %d of which %d conflict rounds, want the seeded two plus the review's own round, that one excused by the open merge request: the architect's move and the tester's fail open no review round at all", rounds, conflicts)
 	}
 	if messages, blocked := capPosts(t, pool); len(messages) != 0 || blocked != 0 {
 		t.Fatalf("the moves at the conflicting head posted %q and %d pr-blocked notices, want neither: two rounds are counted, and the cap is 3", messages, blocked)
 	}
 
-	// The implementer answers the conflict with one forward merge, which moves the recorded head.
-	// Nothing writes the mark here: it no longer equals the head, and that is what ends the
-	// exemption.
+	// The move into implementing dropped the merge request, and the implementer answers the
+	// conflict with one forward merge, which moves the recorded head. Nothing writes the mark here,
+	// and no merge request is open to excuse the next round.
 	mergesForward(t, pool, engine, conflictedHead, mergedHead, time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC))
 	if got := recordedHead(t, pool); got != mergedHead {
 		t.Fatalf("after the forward merge the record holds head %q, want %q", got, mergedHead)
 	}
 	if got := conflictingHead(t, pool); got != conflictedHead {
-		t.Fatalf("after the forward merge the record holds %q conflicting, want the old head %q kept: the head moving off it is what ends the exemption", got, conflictedHead)
+		t.Fatalf("after the forward merge the record holds %q conflicting, want the old head %q kept: nothing writes the mark when the head moves", got, conflictedHead)
+	}
+	if forward := recordedPR(t, pool, "LEGION-208").MergeForward; forward != nil {
+		t.Fatalf("after the move into implementing the record holds the merge request %+v, want none: the move into implementing drops it", forward)
 	}
 
 	reviewerRequestsChanges(t, pool, engine, "2", mergedHead)
@@ -164,7 +170,8 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	// nothing, because the counted number it leaves is the one the message above already names,
 	// and a second pr-blocked notice would wake the architect to decide a round nobody spent.
 	marksConflicting(t, pool, engine, mergedHead)
-	reviewerRequestsChanges(t, pool, engine, "3", mergedHead)
+	asksMergeAfterTechnicalReview(t, pool, engine, "3", mergedHead)
+	reviewAppRequestsChanges(t, pool, engine, "3", mergedHead)
 	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 5 || conflicts != 2 {
 		t.Fatalf("rounds = %d of which %d conflict rounds, want 5 and 2: a conflict round made at the cap is excused like the one before it", rounds, conflicts)
 	}
@@ -189,24 +196,26 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	}
 }
 
-// What ends the exemption, and what does not. The mark is the head the daemon last judged
-// conflicting, so a read that judges that same head mergeable clears it and the next round
-// counts; a change of the pull request's own recorded head clears it without a write, since the
-// mark is read against that head; and a read of UNKNOWN between the judgement and the move clears
-// nothing, which is why the fact cannot be read off pull_requests.mergeability - UNKNOWN is what
-// GitHub answers while it computes one, and a read on the ladder behind it writes that answer over
-// the conflict.
+// What ends the exemption, and what does not. The exemption is the merge request's, not the
+// conflict mark's: a round is excused only while the record holds the open, unwithdrawn merge
+// request of the pull request's own head (recordRound, record.OpenMergeForward). So the merge
+// forward landing ends it, since it moves the recorded head off the head the request names, and so
+// does a move into testing, which withdraws the implementer's request (mergeForwardOnEntry). A
+// read that judges the head mergeable clears the mark. UNKNOWN preserves it. Neither ends the
+// request or its exemption.
 //
-// Every row makes the mark from implementing, with a base that requires no check, where a
+// Every row confirms the conflict from implementing, with a base that requires no check, where a
 // confirmed conflict needs no merge, so the two reads record their judgement and ask and move
-// nothing (workflow's mergeability, classify.ConflictNeedsMerge): what the rounds below are read
-// against is the mark the record holds. The round itself is the review App's request for changes,
+// nothing (workflow's mergeability, classify.ConflictNeedsMerge). The reviewer's technical review
+// at the head and the read after it then ask the implementer for the merge
+// (asksMergeAfterTechnicalReview). The round itself is the review App's request for changes,
 // because that is what opens a review round at all in this release (recordRound).
-func TestAConflictRoundCountsAgainstNoCapUntilTheMarkIsCleared(t *testing.T) {
+func TestAConflictRoundIsExcusedOnlyWhileItsMergeRequestIsOpen(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// clearing is what happens between the mark and the round; no fact at all for the row
-		// that pins a round at the conflicting head itself as excused.
+		// clearing is what happens between the merge request and the round; no fact at all for
+		// the row that pins a round under the open request itself as excused.
 		clearing intake.Fact
 		// head is the pull request's recorded head when the review requests changes, and excused
 		// whether the round it opens is a conflict round.
@@ -214,24 +223,31 @@ func TestAConflictRoundCountsAgainstNoCapUntilTheMarkIsCleared(t *testing.T) {
 		excused bool
 	}{
 		{
-			name:     "a read that judges the same head mergeable",
-			clearing: intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: conflictedHead, Mergeable: record.MergeabilityMergeable},
-			head:     conflictedHead,
-		},
-		{
-			name: "a change of the pull request's own recorded head",
+			name: "the merge forward lands",
 			clearing: intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 				Before: conflictedHead, Sender: "implementer", HeadSHA: mergedHead, UpdatedAt: time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)},
 			head: mergedHead,
 		},
 		{
-			name:     "a read of UNKNOWN between the judgement and the round",
+			name: "the reviewer's own move back to testing, which withdraws the request",
+			clearing: intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Testing,
+				Reason: "the change needs another pass first"},
+			head: conflictedHead,
+		},
+		{
+			name:     "a read that judges the same head mergeable",
+			clearing: intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: conflictedHead, Mergeable: record.MergeabilityMergeable},
+			head:     conflictedHead,
+			excused:  true,
+		},
+		{
+			name:     "a read of UNKNOWN between the merge request and the round",
 			clearing: intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: conflictedHead, Mergeable: record.MergeabilityUnknown},
 			head:     conflictedHead,
 			excused:  true,
 		},
 		{
-			name:    "nothing: the round is opened at the conflicting head itself",
+			name:    "nothing: the round is opened under the open merge request itself",
 			head:    conflictedHead,
 			excused: true,
 		},
@@ -242,11 +258,9 @@ func TestAConflictRoundCountsAgainstNoCapUntilTheMarkIsCleared(t *testing.T) {
 			seedWorkBackIssue(t, pool, conflictedHead)
 
 			marksConflicting(t, pool, engine, conflictedHead)
-			if got := conflictingHead(t, pool); got != conflictedHead {
-				t.Fatalf("the record holds %q conflicting, want %q", got, conflictedHead)
-			}
+			asksMergeAfterTechnicalReview(t, pool, engine, "1", conflictedHead)
 			if rounds := implementerRounds(t, pool); rounds != 0 {
-				t.Fatalf("the mark made in implementing counted %d rounds, want none: a conflict moves no issue, so the reads count nothing", rounds)
+				t.Fatalf("the reads, the technical review and the merge request counted %d rounds, want none: none of them moves the issue", rounds)
 			}
 			if tc.clearing != nil {
 				applyRefusingNothing(t, pool, engine, tc.clearing)

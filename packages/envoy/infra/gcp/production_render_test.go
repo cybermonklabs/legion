@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -181,24 +182,45 @@ type prodRenderShape struct {
 // prodRenderShapes are the production calls, in the document's order: gcp:Dispatch as production
 // calls it, and again with oidcAudience, Dispatch's service-token verifier, which a consumer sets
 // once its pin carries the input; gcp:ClusteredNatsHub without its tailnet block, as production
-// runs it before the hub's cutover, and with the block and its listener, as the cutover writes it;
-// and gcp:NatsHub, the VM hub.
+// runs it before the hub's cutover, and with the block, its listener and an auth key, as the
+// cutover writes it; gcp:NatsHub, the VM hub; then the tailnet hub and the first Dispatch call
+// again, each with a federated identity in place of its auth key.
 func prodRenderShapes() []prodRenderShape {
 	withAudience := prodRenderDispatchInputs()
 	withAudience["oidcAudience"] = prodRenderString("example-dispatch-audience")
+	hubKey := prodRenderShape{
+		shape: "clustered-hub-with-tailnet", typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub",
+		inputs: prodRenderClusteredTailnetInputs(),
+		// The cutover's update waits for the window that frees the hub's tailnet name.
+		dependsOn: []resource.URN{prodRenderFromConsumer("kubernetes:batch/v1:Job", "example-cutover-switch")},
+	}
+	hubIdentity := hubKey
+	hubIdentity.shape = "clustered-hub-with-tailnet-identity"
+	hubIdentity.inputs = maps.Clone(hubKey.inputs)
+	delete(hubIdentity.inputs, "tailnetAuthKey")
+	hubIdentity.inputs["tailnetIdentity"] = prodRenderObject(map[string]property.Value{
+		"clientId":             prodRenderString(clusteredTailnetClientID),
+		"audience":             prodRenderString(clusteredTailnetAudience),
+		"googleServiceAccount": prodRenderString(clusteredTailnetGoogleAccount),
+	})
+	dispatchKey := prodRenderDispatch("dispatch", prodRenderDispatchInputs())
+	dispatchIdentity := dispatchKey
+	dispatchIdentity.shape = "dispatch-with-tailnet-identity"
+	dispatchIdentity.inputs = maps.Clone(dispatchKey.inputs)
+	delete(dispatchIdentity.inputs, "tailnetAuthKey")
+	dispatchIdentity.inputs["tailnetIdentity"] = prodRenderObject(map[string]property.Value{
+		"clientId":             prodRenderString(dispatchTailnetClientID),
+		"audience":             prodRenderString(dispatchTailnetAudience),
+		"googleServiceAccount": prodRenderString(dispatchTailnetGoogleAccount),
+	})
 	return []prodRenderShape{
-		prodRenderDispatch("dispatch", prodRenderDispatchInputs()),
+		dispatchKey,
 		prodRenderDispatch("dispatch-with-oidc-audience", withAudience),
 		{
 			shape: "clustered-hub", typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub",
 			inputs: prodRenderClusteredInputs(),
 		},
-		{
-			shape: "clustered-hub-with-tailnet", typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub",
-			inputs: prodRenderClusteredTailnetInputs(),
-			// The cutover's update waits for the window that frees the hub's tailnet name.
-			dependsOn: []resource.URN{prodRenderFromConsumer("kubernetes:batch/v1:Job", "example-cutover-switch")},
-		},
+		hubKey,
 		{
 			shape: "vm-hub", typ: "envoy-infra:gcp:NatsHub", name: "example-hub",
 			inputs:    prodRenderVMHubInputs(),
@@ -206,6 +228,8 @@ func prodRenderShapes() []prodRenderShape {
 			// The listener's seed secret exists before the hub boots.
 			dependsOn: []resource.URN{prodRenderFromConsumer("gcp:secretmanager/secret:Secret", "example-nats-seed-example-hub")},
 		},
+		hubIdentity,
+		dispatchIdentity,
 	}
 }
 
@@ -462,8 +486,8 @@ func (e *prodRenderEngine) call(args pulumi.MockCallArgs) (resource.PropertyMap,
 
 // prodRenderComputed answers what a provider computes: an account's email and member, a network's
 // and a health check's self link, a template's unique self link, a group's name, a cluster's
-// endpoint and CA, a database instance's connection name, a password's result and a Kubernetes
-// Secret's resourceVersion.
+// endpoint and CA, a database instance's connection name, a password's result, a Kubernetes
+// Secret's resourceVersion and a Kubernetes ServiceAccount's uid.
 func prodRenderComputed(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
 	out := resource.PropertyMap{}
 	switch args.TypeToken {
@@ -490,14 +514,9 @@ func prodRenderComputed(args pulumi.MockResourceArgs) (string, resource.Property
 	case "random:index/randomPassword:RandomPassword":
 		out["result"] = resource.NewProperty(args.Name + "-result")
 	case "kubernetes:core/v1:Secret":
-		metadata := resource.PropertyMap{}
-		if registered, ok := args.Inputs["metadata"]; ok && registered.IsObject() {
-			for key, value := range registered.ObjectValue() {
-				metadata[key] = value
-			}
-		}
-		metadata["resourceVersion"] = resource.NewProperty(args.Name + "-resource-version")
-		out["metadata"] = resource.NewProperty(metadata)
+		out["metadata"] = resource.NewProperty(registeredMetadataWith(args, "resourceVersion", args.Name+"-resource-version"))
+	case "kubernetes:core/v1:ServiceAccount":
+		out["metadata"] = resource.NewProperty(registeredMetadataWith(args, "uid", mockServiceAccountUID(args.Name)))
 	}
 	return "", out
 }

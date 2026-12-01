@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestLoginStatusFollowsTheCredentialTheHelperHolds: an approved machine login, then a re-login
@@ -35,6 +36,7 @@ import (
 // grant values. Once the broker refuses that credential, login-status exits 1 saying so, and a
 // re-login denied while the helper holds no credential reads denied and exits 1.
 func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
 	srv, sock := serveRealHelper(t, rig.URL, rig.Operator)
@@ -71,7 +73,7 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enrolled, err := helper.Call(sock, helper.Request{Op: "enroll-session-key", RuntimeID: "self-box-" + t.Name(), Thumbprint: thumbprint}, untilGiveUp(t))
+	enrolled, err := helper.Call(sock, helper.Request{Op: "enroll-session-key", RuntimeID: "self-box-" + t.Name(), Thumbprint: thumbprint}, testwait.UntilGiveUp(t))
 	if err != nil || !enrolled.OK {
 		t.Fatalf("enroll-session-key with the approved login's credential: %+v %v", enrolled, err)
 	}
@@ -164,7 +166,7 @@ func machineLoginThen(t *testing.T, rig *ciphertest.Rig, binary, sock, action st
 
 	rig.DecideMachineLogin(t, code, action == "approve")
 
-	if _, ok := received(t, waited); !ok {
+	if _, ok := testwait.Received(t, waited); !ok {
 		_ = cmd.Process.Kill()
 		<-waited
 		t.Fatalf("machine login never read the %s decision, %s before the test binary's deadline; stderr %q", action, waitMargin, errOut.String())
@@ -193,7 +195,7 @@ func refuseTheHeldCredential(t *testing.T, rig *ciphertest.Rig, srv *helper.Serv
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp, err := helper.Call(sock, helper.Request{Op: "enroll-session-key", RuntimeID: "box-" + t.Name(), Thumbprint: thumbprint}, untilGiveUp(t)); err != nil || resp.OK {
+	if resp, err := helper.Call(sock, helper.Request{Op: "enroll-session-key", RuntimeID: "box-" + t.Name(), Thumbprint: thumbprint}, testwait.UntilGiveUp(t)); err != nil || resp.OK {
 		t.Fatalf("enroll-session-key with an expired credential: %+v %v; want the broker's refusal", resp, err)
 	}
 	if srv.Broker.HasCredential() {

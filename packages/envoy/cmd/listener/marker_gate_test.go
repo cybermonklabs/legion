@@ -25,9 +25,12 @@ import (
 // the listener is cut off, and leaves a sentinel the listener cannot read (the server's STREAM.INFO
 // answer stored over it, the deep review's reproduction) or one that says done; the rebuild and bind
 // path (startListenerSubscription) then never creates listener-<m> again. The control is today's
-// main client, which reads no marker at all and creates it at deliver policy all; the liveness row
+// main client, which reads no marker at all and creates it at deliver policy new; the liveness row
 // is a sentinel that still says not converted, on which the bind creates it again.
 func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) {
+	// Not parallel: it requires the reconnect hook's read of the marker within the 4 s its bind
+	// loop retries after the restart: the liveness row's bind must land, and the done marker's
+	// stop must have come, by then.
 	for _, tc := range []struct {
 		name      string
 		gate      bool
@@ -101,8 +104,8 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			if held := infoErr == nil; held != tc.created {
 				t.Fatalf("after the reconnect the server holds %s: %t (%v); want %t", durable, held, infoErr, tc.created)
 			}
-			if tc.created && info.Config.DeliverPolicy != natsgo.DeliverAllPolicy {
-				t.Fatalf("%s was created at %v; want today's deliver policy all", durable, info.Config.DeliverPolicy)
+			if tc.created && info.Config.DeliverPolicy != natsgo.DeliverNewPolicy {
+				t.Fatalf("%s was created at %v; want today's deliver policy new", durable, info.Config.DeliverPolicy)
 			}
 			if tc.gate && !tc.created && !refusedUnread {
 				t.Fatal("no bind after the reconnect was refused by the marker gate")
@@ -124,6 +127,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 // A registration the marker gate refuses is answered 503 consumer_error, naming the marker and the
 // bucket. The control is another failed consumer call, answered with today's text.
 func TestARegistrationTheMarkerGateRefusesNamesTheMarker(t *testing.T) {
+	t.Parallel()
 	delivery := &sessionDelivery{logger: logging.NewWithWriter("test", io.Discard), now: time.Now}
 	refusal := delivery.refused("ses_gated", fmt.Errorf("bus: create: %w", bus.ErrMarkerUnread))
 	if refusal.status != http.StatusServiceUnavailable || refusal.Reason != deliveryReasonConsumerError ||

@@ -23,6 +23,7 @@ import (
 // policy nor bound. The control is the same record naming a consumer whose metadata names the
 // durable, which the bind corrects and binds.
 func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		logical func(r *durableRig) string
@@ -88,6 +89,7 @@ func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
 // adopted and bound. A setting an update changes is corrected instead, and a pause is refused too
 // (TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused).
 func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		made    func(*natsgo.ConsumerConfig)
@@ -153,6 +155,7 @@ func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testi
 // refused its own candidate and exited at every start until an operator replaced the durable. The
 // control is a shared listener, with nats.go's default prefix, adopting its own candidate.
 func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
+	t.Parallel()
 	edge := &edgeGrant{inboxPrefix: natsgrant.EdgeInboxPrefix("m")}
 	for _, tc := range []struct {
 		name    string
@@ -218,6 +221,8 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 // control is that correction (correctListenerDurable) applied to each such candidate and bound,
 // over which the listener receives nothing whole.
 func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
+	// Not parallel: it requires the adopted candidate's message within 3 s of the bind, and holds
+	// a 3 s quiet window in which the control's corrected candidate must deliver nothing whole.
 	dayAhead := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339Nano)
 	for _, tc := range []struct {
 		name    string
@@ -355,6 +360,7 @@ func createRawConsumer(t *testing.T, conn *natsgo.Conn, config natsgo.ConsumerCo
 // so no bind of it sends an update. The control is the same candidate stored with max deliver 5,
 // which the correction brings back to the listener's 20.
 func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
+	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)
 	ctx := context.Background()
 	for _, c := range []struct {

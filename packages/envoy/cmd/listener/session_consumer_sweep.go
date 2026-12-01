@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -84,10 +85,10 @@ type sessionConsumerSweep struct {
 	logger *logging.Logger
 }
 
-// startSessionConsumerSweep runs a pass every interval, and one as the listener starts
-// (startSweep), under the context the listener's other KV loops run under.
-func startSessionConsumerSweep(ctx context.Context, sweep *sessionConsumerSweep, interval time.Duration) <-chan struct{} {
-	return startSweep(ctx, interval, sweep.pass)
+// startSessionConsumerSweep runs a pass every interval, at the phase phase in it (startSweep,
+// sweepPhase), under the context the listener's other KV loops run under, on the real clock.
+func startSessionConsumerSweep(ctx context.Context, sweep *sessionConsumerSweep, interval, phase time.Duration) <-chan struct{} {
+	return startSweep(ctx, clock.Real(), interval, phase, sweep.pass)
 }
 
 // pass deletes the consumer of every session the registry judges gone, trying at most

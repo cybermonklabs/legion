@@ -27,7 +27,7 @@ func pgTestDatabase(t *testing.T) *pgxpool.Pool {
 		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run the Postgres store rows")
 	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, testdb.DatabaseOn(t, server, "consumernames"))
+	pool, err := pgxpool.New(ctx, testdb.DatabaseOn(t, server, "", "consumernames"))
 	if err != nil {
 		t.Fatalf("open the test database: %v", err)
 	}

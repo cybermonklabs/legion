@@ -75,7 +75,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 			tc.cutOff(t, admin)
 			srv.Stop(t)
 			srv.Start(t)
-			awaitConnected(t, consumers.client)
+			awaitClientConnected(t, consumers.client)
 
 			const probe = "ses_after_the_cut"
 			subjects := []string{contracts.LegacyAgentSubject(probe)}
@@ -326,8 +326,8 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	}
 }
 
-// awaitConnected waits until client's connection is connected again after a restart.
-func awaitConnected(t *testing.T, client *Client) {
+// awaitClientConnected waits until client's connection is connected again after a restart.
+func awaitClientConnected(t *testing.T, client *Client) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {

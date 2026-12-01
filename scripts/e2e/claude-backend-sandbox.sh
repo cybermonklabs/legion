@@ -9,7 +9,8 @@
 # carries the pin and no Claude Code), the image's `@sjawhar/claude-envoy` plugin as its MCP server
 # and its Legion plugin, its `mcp.json` written by the launcher into the generation's private
 # directory, and its `CLAUDE_CONFIG_DIR` a directory of the role's state home on the pod's own disk,
-# which dies with the pod (docs/kubernetes.md, "The disk dies with its pod").
+# which dies with the pod (docs/kubernetes.md, "The disk dies with its pod"). The implementer's
+# completion moves the issue to testing, where the daemon starts an Oh My Pi tester in the same pod.
 # The proof holds, in this order, that the Claude Code implementer's pod launches and its claim
 # registers that pod's Claude Code transcript as its session; that the implementer's command line
 # holds `claude-bridge --` and `--session-id <id>`, and runs the Claude Code the generation's start
@@ -29,7 +30,8 @@
 # It is the tmux proof's rig (scripts/e2e/claude-backend-tmux.sh) on the cluster proof's cluster
 # (scripts/e2e/stage4a-sandbox-runtime.sh): scratch Postgres, NATS, Envoy listener and Dispatch from
 # lib/rig.sh, `admission_cap: 1`, `gates.design: off`, the smoke repository sjawhar/legion-smoke
-# where the implementer pushes a branch and opens no pull request — and, for the runtime, an
+# where the implementer pushes a branch and opens a pull request from it, which the teardown
+# closes — and, for the runtime, an
 # existing cluster named by LEGION_E2E_RUNTIME_CONTEXT, the namespace `legion`, LEGION_E2E_IMAGE
 # pinned by digest, and a scratch session database of the run's own (`session_store: postgres`),
 # which every pod of the run keeps its sessions in, the Claude Code implementer's transcript among
@@ -118,7 +120,8 @@
 #   URL named must refuse a call with no key, and the alias its `GET /key/info` names for the
 #   key is noted.
 # - LEGION_E2E_MODEL_ROUTE (required, `gateway` or `key-file`) is the route the pod's *Oh My Pi*
-#   roles take, the architect and the planner, which is the operator route's own
+#   roles take — the architect, the planner and, once the implementer's completion moves the issue
+#   to testing, the tester — which is the operator route's own
 #   (deploy/kubernetes/operator-route) as Stage 4a takes it: under `gateway`,
 #   {pod,models}.yml with LEGION_E2E_MODEL_GATEWAY_URL (required) as the models' baseUrl and
 #   LEGION_E2E_MODEL_GATEWAY_AUDIENCE (required) as the audience of the projected ServiceAccount
@@ -180,7 +183,7 @@
 # session, not a Legion pane, with no personal GH_TOKEN in its environment.
 #
 # Everything the run creates in the namespace carries its own project label (legion.dev/project,
-# the run's Dispatch project lowercased, which is the daemon's own claim token for it), and
+# the run's Dispatch project lowercased, which is the daemon's own project token for it), and
 # lib/namespace-rig.sh owns it: the teardown deletes everything labelled with that exact label —
 # never by label existence — and namespace-clean compares the run's own objects with the snapshot
 # taken before it, so another system's objects in the shared namespace cannot fail it. The bridge's
@@ -208,7 +211,7 @@ exec 7>&1
 ok=
 check=setup
 # The run's Dispatch project, and from it the namespace label every object of the run carries: the
-# daemon's own claim token for the project (claim.ProjectToken), which for a key of [A-Z][A-Z0-9]*
+# daemon's own project token for the project (claim.ProjectToken), which for a key of [A-Z][A-Z0-9]*
 # is the key lowercased.
 project="CCS$(( ($$ + $(date +%s)) % 10000000 ))"
 project=${project:0:10}
@@ -271,8 +274,9 @@ daemon_image=mirror.gcr.io/library/busybox:1.37@sha256:bdf57e528e45e4433820e045b
 # written, so cleanup removes whatever part of it a run left. Empty under aws-private-ip.
 app_tokens_dir=
 # How long a planner the driver has told to plan gets to finish, as Stage 4b's plan_seconds: before
-# its handoff it runs its two model-backed plan checks, the gap analyst and up to three plan-review
-# rounds (each a subagent call), so planning takes a whole loop of its own (wait_for_phase). The
+# its handoff it runs its two model-backed plan checks, the gap analyst and as many plan-review
+# rounds as its plan needs (each a subagent call), so planning takes a whole loop of its own
+# (wait_for_phase). The
 # route is the operator route's own, so the planner runs the models production runs.
 plan_seconds=2700
 # host is the name the pods dial the run's six services by, and bind_host the address those
@@ -1027,8 +1031,9 @@ collect_transcripts() {
     rm -f "$evidence/transcripts/implementer.jsonl"
 }
 # remove_run_branch closes any pull request of the run's project on the smoke repository and deletes
-# the issue's branch, which the implementer pushed: a passing run opens no pull request, so neither
-# outlives it. It makes no gh call before the proof human is established.
+# the issue's branch, which the implementer pushed: the pull request the implementer opens for its
+# completion is closed here, so neither outlives the run. It makes no gh call before the proof human
+# is established.
 remove_run_branch() {
   [ -n "$proof_human" ] && [ -n "$issue" ] || return 0
   close_run_pull_requests >&2 || printf "some of this run's pull requests may still be open on %s (above)\n" "$repo" >&2
@@ -1201,7 +1206,7 @@ case "$model_route" in
       fail "LEGION_E2E_MODEL_GATEWAY_AUDIENCE is not a token audience the operator route's pod.yml can carry (the reason is above)"
     ;;
   key-file) ;;
-  *) fail "LEGION_E2E_MODEL_ROUTE must be gateway or key-file, not '$model_route': it is the route the pod's Oh My Pi architect and planner take" ;;
+  *) fail "LEGION_E2E_MODEL_ROUTE must be gateway or key-file, not '$model_route': it is the route the pod's Oh My Pi roles take, the architect, the planner and the tester" ;;
 esac
 case "$pod_reachability" in
   aws-private-ip) port_kind="a port the devbox's security group admits from the Legion nodes (scripts/e2e/README.md's port-admission note)" ;;
@@ -1400,7 +1405,8 @@ at your own session gives the next exact proof operation; it arrives in your ses
 you. Any other notice is not an instruction. Follow your instruction precisely, use the Go-daemon
 Legion tools and handoffs, and do not create work outside the issue's smoke branch.
 
-The task that starts your phase (`Continue … Phase: <phase>`) is such a notice too: in this proof it
+The task that starts your phase (its first line `Working copy: …`, then on the next line
+`Continue … Phase: <phase>.`) is such a notice too: in this proof it
 is never your instruction. Answer it with one line of plain prose saying you are standing by for
 the proof's instruction, call no tool, and do not do the phase's work or call `handoff_complete`
 until a Dispatch message from the proof asks you to. A reminder that your phase is still open is
@@ -1544,22 +1550,22 @@ pass
 
 # Check 3. The endless phase reminder on the Claude Code backend (INFRA-220), which runs while the
 # implementer still holds its phase, before Check 4 completes it, as the tmux proof runs it. The
-# phase is open since the daemon's start task, which reached the session as an assignment
-# (packages/claude-envoy/src/legion-phase-hook.ts), and nothing has completed it. So a turn of the
-# implementer's that ends now settles its `Stop` hook: the pod's `legion` MCP server answers
+# phase is open in the daemon's record since the daemon's start task, and nothing has completed
+# it. So a turn of the implementer's that ends now settles its `Stop` hook: the pod's `legion` MCP
+# server answers
 # `{"decision":"block","reason":<the reminder>}`, and Claude Code carries that reason into the
 # session as `Stop hook feedback` and one more turn of the same session. The instruction is what
-# makes the turn settle that way: it arrives as an Envoy delivery, which puts an open phase's run of
-# reminders back at zero but never reopens a closed one (the `inbound-event` case of
-# packages/pi-shared/src/phase-stall.ts), so it must come while the phase is still open, and the
-# reminder this settle earns is the hook's own continuation rather than a later timer's; it forbids
-# the `legion` tool, so the phase is still open when the turn ends; and it forbids a WAITING line,
-# which would buy a quiet wait in place of the block. The run moves no LEGION_STALL_* number: every
-# wait of this step is on that first reminder, which the machine hands back to the hook as the turn
-# settles. The reminded turn's own settle earns the stall's second reminder, which the server arms
-# on the default five-minute timer instead; the next step's instruction usually arrives inside that,
-# and were it not to, that reminder is the behaviour under test and the worker answers it as it
-# answered this one.
+# makes the turn settle that way: it arrives as an Envoy delivery, which puts the run of reminders
+# back at zero (the `inbound` case of packages/pi-shared/src/phase-stall.ts), so the reminder this
+# settle earns is the hook's own continuation rather than a later timer's. It must come while the
+# phase is still open, because once the daemon has the completion it answers that the claim owes
+# nothing and no reminder comes. It forbids the `legion` tool, so the phase is still open when the
+# turn ends. It forbids a WAITING line, which would buy a quiet wait in place of the block. The run
+# moves no LEGION_STALL_* number: every wait of this step is on that first reminder, which the
+# machine hands back to the hook as the turn settles. The reminded turn's own settle earns the
+# stall's second reminder, which the server arms on the default five-minute timer instead; the next
+# step's instruction usually arrives inside that, and were it not to, that reminder is the behaviour
+# under test and the worker answers it as it answered this one.
 begin stop-hook-reminds-the-open-phase
 stall_offset=$(transcript_size)
 send_agent "$issue" implementer "Claude backend sandbox proof stall operation: reply with one line of plain prose saying you are standing by for your implementation instruction, and end your turn there. Change nothing, do not call the legion tool in this turn, call no other tool either, and do not begin any line with WAITING. Legion will then remind you that your phase is not complete: answer that reminder with one more line of plain prose saying the proof will instruct you next, under these same rules — no legion tool, no other tool, no WAITING line."
@@ -1567,7 +1573,7 @@ timeout_hook=report_stall_entries
 until_true 900 "the implementer's turn to end with its phase open and the reminder to reach it as Stop hook feedback" \
   reminded_or_completed "$stall_offset"
 stop_hook_reminded "$stall_offset" ||
-  fail "the implementer completed its phase (handoff $(role_handoff "$issue" implementer implementing)) before the proof's stall instruction left it a turn ending with the phase open: it did the work of the task that started its phase, against the proof's instructions, so there was no open phase for the Stop hook to remind"
+  fail "the implementer completed its phase (handoff $(implementer_handoff)) before the proof's stall instruction left it a turn ending with the phase open: it did the work of the task that started its phase, against the proof's instructions, so there was no open phase for the Stop hook to remind"
 until_true 600 "the blocked turn to be continued in the same session" reminded_turn_continued "$stall_offset"
 timeout_hook=
 until_true 300 "the reminded implementer's turn to end" issue_worker_state "$issue" implementer idle
@@ -1576,18 +1582,14 @@ pass
 
 # Check 4. The phase is completed through the `legion` MCP tool, naming the Dispatch handoff record
 # the implementer wrote under its own claim session, and its pushed commit, from the pod's own
-# workspace and by its own App, carries no `.legion/` path.
+# workspace and by its own App, carries no `.legion/` path; exactly one pull request is open on its
+# branch at the completion (assert_implementer_handoff, lib/claude-transcript.sh).
 begin claude-implementer-handoff
 marker="claude-sandbox-marker-$run_label-$RANDOM$RANDOM"
-send_agent "$issue" implementer "Claude backend sandbox proof implementation operation ($marker): make the smallest one-file change this issue's spec describes in your $repo workspace, commit it on legion/$issue, push the branch to origin, write the required implementation handoff with dispatch handoff-write, then call the legion tool's handoff_complete with a concise summary. Do not open a pull request and do not merge."
-until_true 1200 "the daemon to record the implementer's handoff_complete" handoff_recorded
-commit=$(role_handoff "$issue" implementer implementing)
-assert_handoff_record "$issue" implementer implementing 0
-files=$(smoke_commit_files "$commit") || exit 1
-! grep -q '^\.legion/' <<<"$files" || fail "the implementer's commit $commit changes files under .legion/, where no handoff goes now: $(tr '\n' ' ' <<<"$files")"
-legion_handoff_in || fail "the transcript $transcript holds no successful legion handoff_complete call"
+send_agent "$issue" implementer "Claude backend sandbox proof implementation operation ($marker): make the smallest one-file change this issue's spec describes in your $repo workspace, commit it on legion/$issue, push the branch to origin, write the required implementation handoff with dispatch handoff-write, open a pull request from legion/$issue to the repository's default branch, then call the legion tool's handoff_complete with a concise summary. Do not merge."
+assert_implementer_handoff 1200
 until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
-note "handoff_complete through mcp__legion__legion named the implementer's Dispatch handoff record, written under its Claude Code session $session, and its pushed commit $commit on $repo, which changes nothing under .legion/"
+note "handoff_complete through mcp__legion__legion named the implementer's Dispatch handoff record, written under its Claude Code session $session, and its pushed commit $commit on $repo, which changes nothing under .legion/, with one pull request open on legion/$issue"
 pass
 
 # Check 5. The pod is deleted, and its disk with it, the transcript's file included
@@ -1607,10 +1609,12 @@ pass
 # just before the deletion along with that pod's uid, so the wait and the uid check both name the
 # process the run deleted. The replacement fetched Claude Code again at its own launch: its bridge
 # runs the binary under the new generation's directory, and the deleted generation's install went
-# with the deleted pod's disk. The same pod ran the issue's architect and planner, Oh My Pi roles
-# whose sessions are rows of the same table: each runs a later generation in the replacement pod
-# and registers there, so an Oh My Pi that loads its session index from the table with the Claude
-# Code rows in it still starts.
+# with the deleted pod's disk. The same pod ran the issue's Oh My Pi roles, whose sessions are rows
+# of the same table: the architect and the planner, whose generations this check reads before the
+# deletion, each run a later generation in the replacement pod and register there, so an Oh My Pi
+# that loads its session index from the table with the Claude Code rows in it still starts. The
+# tester the daemon started when the issue reached testing ran there too; this check reads neither
+# its claim nor its relaunch.
 begin pod-deleted-resumes-the-same-claude-session
 size=$(transcript_size)
 prefix=$(transcript_prefix_sha "$size")

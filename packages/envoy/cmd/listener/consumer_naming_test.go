@@ -20,6 +20,8 @@ import (
 // on any failed read would stop the Dispatch listener. The same converted bucket read with a grant
 // that allows the read refuses the start.
 func TestAFixedModeStartRefusedTheBucketsReadStartsAndAGrantedReadOfAConversionStops(t *testing.T) {
+	// Not parallel: it sets an environment variable of the whole process (t.Setenv of
+	// NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	stream := "KV_" + consumernames.SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
@@ -63,6 +65,7 @@ func sessionGated(consumers *bus.SessionConsumers) gatedConnection {
 // A fixed-mode start over a server with no selection bucket starts at once; one whose server does
 // not answer waits, reading the marker again, and never starts unread.
 func TestAFixedModeStartThatCannotReadTheMarkerWaits(t *testing.T) {
+	t.Parallel()
 	srv, uri := testnats.Start(t)
 	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil)
 	if err != nil {
@@ -93,6 +96,7 @@ func TestAFixedModeStartThatCannotReadTheMarkerWaits(t *testing.T) {
 // gate (GateOnMarker), which only a listener of no role gets. The control is the same guard for a
 // listener of no role, which reads the marker and refuses.
 func TestAHostListenerReadsNoSelectionMarker(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	ctx := context.Background()
 	admin := testnats.Connect(t, uri)

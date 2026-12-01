@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -24,6 +25,7 @@ import (
 // durable still exists, every health surface answers 200 healthy, and delivery to every session
 // stops with no signal anywhere that the listener has gone deaf.
 func TestHealthzReportsARecreatedDurableUnhealthy(t *testing.T) {
+	t.Parallel()
 	consumer := "listener-unbound-health"
 	client := setupTestNATS(t)
 	get := setupUnboundDurableFixture(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
@@ -53,7 +55,7 @@ func bindBoundDurable(t *testing.T, client *bus.Client, consumer string, handler
 		t.Fatalf("bind the durable: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := awaitDurableBound(context.Background(), client, consumer, 25*time.Millisecond, 10*time.Second); err != nil {
+	if err := awaitDurableBound(context.Background(), clock.Real(), client, consumer, 25*time.Millisecond, 10*time.Second); err != nil {
 		t.Fatalf("wait for the server to report the durable bound: %v", err)
 	}
 	return sub
@@ -124,6 +126,7 @@ func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer strin
 		defer close(done)
 		runSelfHealthMonitor(
 			ctx,
+			clock.Real(),
 			logger,
 			func() error { return checkSelfHealth(caches, nil, probe) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },
@@ -165,6 +168,7 @@ func recreateListenerDurable(t *testing.T, client *bus.Client, consumer string) 
 // subscription stays attached to the deleted consumer's inbox and every message published after
 // the recreation is lost while the listener reports itself healthy.
 func TestTheSelfHealthMonitorRebindsARecreatedDurable(t *testing.T) {
+	t.Parallel()
 	consumer := "listener-unbound-rebind"
 	var delivered atomic.Int64
 	handler := func(msg *natsgo.Msg) {
@@ -182,7 +186,7 @@ func TestTheSelfHealthMonitorRebindsARecreatedDurable(t *testing.T) {
 	terminated, stop := startUnboundDurableMonitor(t, client, consumer, logging.New("test"), handler)
 
 	// The probe's confirming read alone costs 250ms, so the repair takes several intervals.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(listenerWaitBound(t))
 	for delivered.Load() == 0 {
 		if time.Now().After(deadline) {
 			t.Fatalf("the message published after the recreation was never delivered")
@@ -207,6 +211,7 @@ func TestTheSelfHealthMonitorRebindsARecreatedDurable(t *testing.T) {
 // deliver subject against the live subscription's, so a mistake there would make every healthy
 // listener rebuild itself every interval and eventually terminate.
 func TestABoundDurableNeverFailsItsProbe(t *testing.T) {
+	t.Parallel()
 	consumer := "listener-unbound-control"
 	client := setupTestNATS(t)
 	get := setupUnboundDurableFixture(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })

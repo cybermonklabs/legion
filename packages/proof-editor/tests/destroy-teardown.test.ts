@@ -33,7 +33,6 @@ import { withDomWindow } from "./dom-window";
  * handle itself: what the second call to `destroy` does is one of the things under test.
  */
 
-/** A stand-in for the host's reader: a `dispatch://` address or an issue key. */
 function scan(text: string): ReferenceCandidate[] {
   return Array.from(text.matchAll(/dispatch:\/\/[^\s<`]+|\b[A-Z]+-\d+\b/g), (match) => ({
     end: match.index + match[0].length,
@@ -45,7 +44,7 @@ function scan(text: string): ReferenceCandidate[] {
 const CORE_1: ReferenceTarget = { href: "dispatch://CORE-1", title: "CORE-1 Fix the thing" };
 
 function references(targets: Record<string, ReferenceTarget | null>): EditorReferences {
-  return { onKeys: () => {}, scan, targets: new Map(Object.entries(targets)) };
+  return { mentions: new Map(), onKeys: () => {}, scan, targets: new Map(Object.entries(targets)) };
 }
 
 /** A spec as Dispatch stores one: the address is a link whose text is its own address, written
@@ -151,7 +150,6 @@ test("every other write on the handle does nothing after destroy, and says so", 
       expect(handle.retypeBlock(blockId, "ask")).toBe(false);
       expect(handle.setBlockAttributes(blockId, {})).toBe(false);
       expect(handle.blockMenuItems()).toEqual([]);
-      // A menu item the host read before the teardown and ran after it.
       expect(() => staleMenuItem?.run()).not.toThrow();
     },
     { blockSchema: serverBlockSchema }

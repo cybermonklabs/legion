@@ -77,7 +77,6 @@ export const maxBlockNesting = 100;
  * module's own, which nothing here reaches (sjawhar/legion#2519).
  */
 interface ParseRecord {
-  /** The line `blocks` and `directives` were last recorded on. */
   line: number;
   /**
    * How many blocks stand around what that line holds: the depth of the innermost container whose
@@ -97,7 +96,6 @@ interface ParseRecord {
 
 const parses = new WeakMap<ParseContext, ParseRecord>();
 
-/** The record of `context`'s parse, made on the first call. */
 function parseRecord(context: TokenizeContext): ParseRecord {
   let record = parses.get(context.parser);
   if (record === undefined) {
@@ -122,20 +120,14 @@ function recordToWrite(context: TokenizeContext): ParseRecord {
   return record;
 }
 
-/** Records that a container whose content stands inside `depth` blocks went on at the current line. */
 export function recordContinued(context: TokenizeContext, depth: number): void {
   recordToWrite(context).blocks = depth;
 }
 
-/** Records that `depth` directive containers are open around the current line. */
 export function recordDirectivesAround(context: TokenizeContext, depth: number): void {
   recordToWrite(context).directives = depth;
 }
 
-/**
- * How many blocks stand around a container opening now: the one that opened before it on this
- * line, or else the innermost one whose continuation passed the line.
- */
 export function blocksAround(context: TokenizeContext): number {
   const opened = openedOnLine(context);
   if (opened !== undefined) return opened._nestDepth ?? 0;
@@ -173,17 +165,11 @@ function openedOnLine(context: TokenizeContext): Token | undefined {
   return undefined;
 }
 
-/**
- * Holds micromark's `list` and `blockQuote` to `maxBlockNesting`. It runs once; a second call does
- * nothing, so every import of the module that installs it leaves the two constructs rewritten
- * exactly once.
- */
 export function boundBlockNesting(): void {
   bound(list, 2, (state) => state.type === undefined);
   bound(blockQuote, 1, (state) => state.open !== true);
 }
 
-/** Whether a construct already carries the rewrite below. */
 const rewritten = new WeakSet<object>();
 
 /** The container state micromark set before it ran a container's start or continuation. */

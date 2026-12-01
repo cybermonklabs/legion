@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -18,12 +18,19 @@ import {
 } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { InboxBar, type InboxFilters } from "./InboxBar";
 import type { InboxListRow } from "./list-row";
 import { MARK_ALL_REFUSED_TEXT, markAllReadBody, marksThread, useMarkAllRead } from "./mark-all";
 import { useUnreadThreadCount } from "./useInboxCount";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 afterEach(cleanup);
 
@@ -66,16 +73,14 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
       <output data-testid="listed">{rows.length}</output>
       <output data-testid="unread">{(read.data?.rows ?? []).filter((t) => t.unread).length}</output>
       <InboxBar
-        agentToken={undefined}
-        assignees={undefined}
         filters={filters}
         markAll={markAll}
         onAssigneesChange={noop}
-        onClearAgent={noop}
         onFiltersChange={noop}
         onPopoverOpenChange={noop}
         rows={rows}
         selection={["alice"]}
+        tokens={null}
         view={{
           group: "priority",
           onGroupChange: noop,
@@ -252,15 +257,17 @@ test("a read of the list asked before Mark all read does not put back the rows t
     // The read answers as Dispatch held the rows when it was asked: both unread.
     await act(async () => {
       asked.resolve(threadsRead(before));
-      await read;
     });
     expect(unread()).toBe("0");
     expect(listed()).toBe("2");
     // The list the press asked for again waits for its answer, and has asked Dispatch nothing.
     expect(listMyReplies).toHaveBeenCalledTimes(1);
 
+    // The refresh asked before the press, whose read the press gave up, answers once the list
+    // asked again has (`DispatchQueryClient`).
     await act(async () => {
       settle.resolve({ marked: 2 });
+      await read;
     });
     // That read and the press's own refresh of the list and the count each ask after the mark.
     await waitFor(() => expect(listMyReplies).toHaveBeenCalledTimes(4));
@@ -300,14 +307,16 @@ test("a read of the unread count asked before Mark all read does not put back th
     // The read answers as Dispatch held the count when it was asked: two unread.
     await act(async () => {
       asked.resolve(repliesAnswer({ limit: 1 }, before));
-      await read;
     });
     expect(inboxCount()).toBe("0");
     // The count the press asked for again waits for its answer, and has asked Dispatch nothing.
     expect(listMyReplies).toHaveBeenCalledTimes(1);
 
+    // The refresh asked before the press, whose read the press gave up, answers once the count
+    // asked again has (`DispatchQueryClient`).
     await act(async () => {
       settle.resolve({ marked: 2 });
+      await read;
     });
     // That read and the press's own refresh of the list and the count each ask after the mark.
     await waitFor(() => expect(listMyReplies).toHaveBeenCalledTimes(4));

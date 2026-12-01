@@ -4,6 +4,7 @@ import type {
   DeliveryPipelineResponse,
   DeliveryTimelineWithMeasures,
   LegionBoardResponse,
+  LegionIssueResponse,
 } from "./dispatch-api.generated";
 import type { DispatchEvent } from "./dispatch-api-events";
 
@@ -21,12 +22,16 @@ export type DeliveryLiveWindow =
  *  without `from`/`to` (search and every facet), so the live answer and the GET answer are one. A
  *  legion view names the project whose board it shows and nothing else: the board has no window,
  *  and `project` is all `GET /api/v1/projects/{key}/legion/board` reads. Its snapshot and deltas
- *  carry a `LegionBoardResponse`. */
+ *  carry a `LegionBoardResponse`. A legion_issue view names one issue and nothing else, which is
+ *  all `GET /api/v1/issues/{key}/legion` reads, and its snapshot and deltas carry a
+ *  `LegionIssueResponse`. It is never refused for a project that names no daemon: its body says
+ *  `configured` false. Its one refusal is `NOT_FOUND`, for a key Dispatch holds no issue of. */
 export type DeliveryLiveView =
   | { readonly kind: "timeline"; readonly window: DeliveryLiveWindow; readonly query: string }
   | { readonly kind: "measures"; readonly window: DeliveryLiveWindow; readonly query: string }
   | { readonly kind: "pipeline"; readonly at?: string }
-  | { readonly kind: "legion"; readonly project: string };
+  | { readonly kind: "legion"; readonly project: string }
+  | { readonly kind: "legion_issue"; readonly issue: string };
 
 /** The timeline's lists sent item by item, by id. */
 export type DeliveryLiveList = "prs" | "runs" | "session_groups";
@@ -82,7 +87,6 @@ export interface AgentLiveView {
   /** The session's id, a UUID. */
   readonly session_id: string;
 }
-/** One view a live socket subscription shows. */
 export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView;
 
 /** An events view's resume: the decimal id of the last event the page applied. */
@@ -90,7 +94,6 @@ export interface EventsLiveResume {
   readonly since: string;
 }
 
-/** A subscribe frame for a view of type `V`, whose resume is an `R`. */
 interface LiveSubscribeTo<V extends LiveView, R> {
   readonly type: "subscribe";
   /** The page's own id for this subscription, echoed on every frame for it. */
@@ -119,7 +122,8 @@ export type DeliveryLiveBody =
   | DeliveryTimelineWithMeasures
   | DeliveryMeasuresResponse
   | DeliveryPipelineResponse
-  | LegionBoardResponse;
+  | LegionBoardResponse
+  | LegionIssueResponse;
 
 export interface DeliveryLiveSnapshot {
   readonly type: "snapshot";
@@ -183,7 +187,6 @@ export interface LiveEventsStart {
    *  replaced), which start at the head and replay nothing the page missed. */
   readonly replay_complete: boolean;
 }
-/** One event of the feed. */
 export interface LiveEventFrame {
   readonly type: "event";
   readonly sub: string;

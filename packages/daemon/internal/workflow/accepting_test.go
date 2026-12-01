@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,8 +35,10 @@ func seedAccepting(t *testing.T, pool *pgxpool.Pool) {
 // the architect for. The board already reads needs_review, so no status is written; the
 // architect that owns the issue is already live, so no worker is started, no architect phases row
 // is written and no entry is raised (a start is what raises one); the reviewer's phase-finished
-// is the architect's cue to accept.
+// goes to the architect as before, and beside it the one owner-step that tells the owner its
+// acceptance (TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep).
 func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1, Summary: "looks right"})
@@ -50,9 +53,12 @@ func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != "needs_review" {
 		t.Fatalf("status = %q, %v; want needs_review kept", status, err)
 	}
-	assertOutboxKinds(t, pool, []string{"notice"})
+	assertOutboxKinds(t, pool, []string{"notice", "notice"})
+	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}) {
+		t.Fatalf("the move into accepting told %v, want the owner-step and the reviewer's phase-finished", got)
+	}
 	var kind, role, from, summary string
-	if err := pool.QueryRow(context.Background(), "select payload->>'kind', payload->>'role', payload->>'phase', payload->>'summary' from outbox where kind = 'notice'").Scan(&kind, &role, &from, &summary); err != nil {
+	if err := pool.QueryRow(context.Background(), "select payload->>'kind', payload->>'role', payload->>'phase', payload->>'summary' from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&kind, &role, &from, &summary); err != nil {
 		t.Fatalf("read the notice: %v", err)
 	}
 	if kind != "phase-finished" || role != string(claim.RoleReviewer) || from != string(phase.Reviewing) || summary != "looks right" {
@@ -71,6 +77,7 @@ func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 // sign_off is the architect's acceptance, taken in accepting alone: elsewhere it changes nothing
 // and says so.
 func TestSignOffIsRefusedOutsideAccepting(t *testing.T) {
+	t.Parallel()
 	for _, at := range []phase.Phase{phase.Reviewing, phase.Merging} {
 		t.Run(string(at), func(t *testing.T) {
 			pool := migratedPool(t)
@@ -95,6 +102,7 @@ func TestSignOffIsRefusedOutsideAccepting(t *testing.T) {
 // completion seeded here reported no commit) and the pull request; the architect that just acted
 // is told nothing.
 func TestSignOffInAcceptingStartsRetro(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -110,12 +118,13 @@ func TestSignOffInAcceptingStartsRetro(t *testing.T) {
 		t.Fatalf("status write = %q, %v; want retro", written, err)
 	}
 	task := startTask(t, pool, claim.RoleImplementer)
-	for _, want := range []string{"Phase: retro.", "Handoff: review version 1 (dispatch handoff-read --issue LEGION-208 --phase review --version 1).", "Pull request: #42."} {
+	for _, want := range []string{"Phase: retro.", "Pull request: #42."} {
 		if !strings.Contains(task, want) {
 			t.Fatalf("the implementer's retro task %q does not carry %q", task, want)
 		}
 	}
-	if strings.Contains(task, "Handoff commit:") {
+	assertNamesTheHandoff(t, task, "LEGION-208", "review", 1)
+	if strings.Contains(task, "Handoff commit:") || strings.Contains(task, "Where a later version") {
 		t.Fatalf("the implementer's retro task %q names a commit the seeded reviewer's completion never reported", task)
 	}
 	if pass := implementerPass(t, pool); pass != 0 {
@@ -126,6 +135,7 @@ func TestSignOffInAcceptingStartsRetro(t *testing.T) {
 // The architect accepts with sign_off: its handoff_complete in accepting is refused and records
 // nothing, before the phase gate that phase.RoleFor(accepting) would let it through.
 func TestTheArchitectsCompletionInAcceptingIsRefused(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
 	result, err := intake.ApplyFact(context.Background(), pool, "api", "architect-complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleArchitect, Claim: "architect-claim", Summary: "accepted", Commit: "head"},
@@ -147,6 +157,7 @@ func TestTheArchitectsCompletionInAcceptingIsRefused(t *testing.T) {
 // as every move back to an earlier step of the task counts one. The review rounds are untouched,
 // since no review requested changes. The move writes no architect phase row.
 func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		to     phase.Phase
 		role   claim.Role
@@ -199,6 +210,7 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 // Accepting is the architect's phase: a planner's backward move from it is refused, moving and
 // counting nothing.
 func TestAPlannersBackwardMoveFromAcceptingIsRefused(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
 	result, err := intake.ApplyFact(context.Background(), pool, "api", "planner-backward",
@@ -220,6 +232,7 @@ func TestAPlannersBackwardMoveFromAcceptingIsRefused(t *testing.T) {
 // no phase of the working line (phase.Order), so no backward row serves a move out of it, and
 // the refusal names that missing row for both roles.
 func TestArchitectUnchangedByABackwardMoveFromAdmitted(t *testing.T) {
+	t.Parallel()
 	for _, requester := range []claim.Role{claim.RoleArchitect, claim.RolePlanner} {
 		t.Run(string(requester), func(t *testing.T) {
 			pool := migratedPool(t)
@@ -250,6 +263,7 @@ func TestArchitectUnchangedByABackwardMoveFromAdmitted(t *testing.T) {
 // A backward move onto accepting from a later phase writes needs_review, the status the board shows
 // for the phase, and starts nobody.
 func TestABackwardMoveOntoAcceptingWritesNeedsReview(t *testing.T) {
+	t.Parallel()
 	for _, from := range []phase.Phase{phase.Retro, phase.Merging} {
 		t.Run(string(from), func(t *testing.T) {
 			pool := migratedPool(t)
@@ -285,8 +299,10 @@ func seedAcceptingChild(t *testing.T, pool *pgxpool.Pool, key, parent string, at
 // its acceptance is gone (dispatch://INFRA-980, "A parent is accepted after its children"): an
 // issue beneath that is still in the workflow now refuses the sign-off
 // (TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow), since a parent is accepted only once
-// no issue beneath it is still in the workflow.
+// no issue beneath it is still in the workflow, and once its checks pass on a base commit that
+// carries its children's merges.
 func TestSignOffIsAcceptedWhenNothingBeneathIsInTheWorkflow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		seed func(t *testing.T, pool *pgxpool.Pool)
@@ -312,6 +328,7 @@ func TestSignOffIsAcceptedWhenNothingBeneathIsInTheWorkflow(t *testing.T) {
 
 // A child is accepted while its own root is still running, as any issue is whatever surrounds it.
 func TestSignOffOnAChildIsAcceptedWhileItsRootRuns(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
 	seedAcceptingChild(t, pool, "LEGION-209", "LEGION-208", phase.Accepting, "needs_review")

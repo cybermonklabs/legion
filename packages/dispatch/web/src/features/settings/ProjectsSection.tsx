@@ -1,5 +1,5 @@
 import { PROJECT_NAME_MAX } from "@legion/contracts";
-import type { Mutation, QueryKey } from "@tanstack/react-query";
+import type { Mutation, QueryKey, QueryStatus } from "@tanstack/react-query";
 import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -17,7 +17,18 @@ import type {
   ProjectDefaultAssignee,
   ProjectDefaultRepository,
 } from "../../api/types";
+import { heldField } from "../../components/held-press";
+import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
+import {
+  TableBody,
+  TableCell,
+  TableEmpty,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   borderDefault,
@@ -27,11 +38,9 @@ import {
   linkHoverText,
   linkText,
   textMutedOnCanvas,
-  textMutedOnSurface,
   textPrimaryOnCanvas,
   textPrimaryOnSurface,
   textSecondaryOnCanvas,
-  textSecondaryOnSurface,
 } from "../../theme/classes";
 import { Timestamp } from "../refs/Timestamp";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -41,11 +50,10 @@ import {
   NOT_OWNER_NAME,
   ownerRepoPattern,
   settingsFieldLabel,
+  settingsListText,
+  settingsListTrigger,
   settingsMonoInput,
   settingsSubmitButton,
-  settingsTableHead,
-  settingsTableRow,
-  settingsTableWrapper,
   wholeValue,
 } from "./classes";
 
@@ -58,7 +66,13 @@ import {
  *  - The default repository: the `owner/name` an issue of the project resolves to when neither
  *    the issue nor an issue above it names a repository. A project has one or none, and a person
  *    sets or clears it in the project's row. The project list (`projectsQuery`) holds it, as
- *    `default_repo`, which a project with none does not carry. */
+ *    `default_repo`, which a project with none does not carry.
+ *
+ *  Its create form's groups, in this order: Key, Name, Default assignee and New project, four
+ *  columns from `sm` and one below it; each field shrinks with its column, and a value longer than
+ *  its field ends in an ellipsis with the whole value as its title. A row's Default repository is
+ *  one group: its field, Save, Clear (while the project has one), and the line that says why a
+ *  value was refused. */
 export function ProjectsSection(): ReactNode {
   const queryClient = useQueryClient();
   const [projectKey, setProjectKey] = useState("");
@@ -101,7 +115,8 @@ export function ProjectsSection(): ReactNode {
   const submitProject = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     // An emptied form - a create that landed - sends nothing, whatever submits it, and so does
-    // one whose default assignee is nobody, which is a page whose viewer has not resolved.
+    // one whose default assignee is nobody, which is a page whose viewer has not resolved: the
+    // people list is a button, which no `required` holds.
     if (projectKey === "" || projectName.trim() === "" || newProjectAssignee === "") return;
     projectSubmitGuard.guard(() =>
       createProject.mutate({
@@ -133,69 +148,57 @@ export function ProjectsSection(): ReactNode {
       ) : null}
       {projects.isSuccess ? (
         <>
-          <div className={settingsTableWrapper}>
-            <table className="w-full text-left text-sm">
-              <thead className={settingsTableHead}>
-                <tr>
-                  <th className="px-4 py-3 font-semibold" scope="col">
-                    Key
-                  </th>
-                  <th className="px-4 py-3 font-semibold" scope="col">
-                    Name
-                  </th>
-                  <th className="px-4 py-3 font-semibold" scope="col">
-                    Default assignee
-                  </th>
-                  <th className="px-4 py-3 font-semibold" scope="col">
-                    Default repository
-                  </th>
-                  <th className="px-4 py-3 font-semibold" scope="col">
-                    Created
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {projects.data.length === 0 ? (
-                  <tr>
-                    <td className={`px-4 py-5 ${textMutedOnSurface}`} colSpan={5}>
-                      No projects yet.
-                    </td>
-                  </tr>
-                ) : (
-                  projects.data.map((candidate) => (
-                    <tr className={settingsTableRow} key={candidate.key}>
-                      <td className={`px-4 py-3 font-mono ${textPrimaryOnSurface}`}>
-                        {candidate.key}
-                      </td>
-                      <td className={`px-4 py-3 ${textSecondaryOnSurface}`}>{candidate.name}</td>
-                      <td className="px-4 py-3">
-                        <DefaultAssigneeCell
-                          logins={logins}
-                          onReach={() => setWantUsers(true)}
-                          project={candidate.key}
-                          readFailed={defaults.isError}
-                          // A project the defaults read has not answered for - one created since
-                          // that read - reads as not read yet rather than as nobody: every project
-                          // names a person, and the read behind this cell is the one place it is.
-                          stored={defaultAssignees.get(candidate.key)}
-                        />
-                      </td>
-                      <td className="px-4 py-3">
-                        <DefaultRepositoryCell
-                          project={candidate.key}
-                          // A project with no default repository carries no `default_repo`.
-                          stored={candidate.default_repo ?? null}
-                        />
-                      </td>
-                      <td className={`px-4 py-3 ${textMutedOnSurface}`}>
-                        <Timestamp at={candidate.created_at} />
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+          <TableShell
+            className="mt-6"
+            // Each row draws its default assignee's picker and its default repository's box.
+            holdsControls={projects.data.length > 0}
+            label="Projects"
+          >
+            <TableHead>
+              <TableHeadCell>Key</TableHeadCell>
+              <TableHeadCell>Name</TableHeadCell>
+              <TableHeadCell>Default assignee</TableHeadCell>
+              <TableHeadCell>Default repository</TableHeadCell>
+              <TableHeadCell>Created</TableHeadCell>
+            </TableHead>
+            <TableBody>
+              {projects.data.length === 0 ? (
+                <TableEmpty colSpan={5}>No projects yet.</TableEmpty>
+              ) : (
+                projects.data.map((candidate) => (
+                  <TableRow key={candidate.key}>
+                    <TableCell mono tone="primary">
+                      {candidate.key}
+                    </TableCell>
+                    <TableCell tone="secondary">{candidate.name}</TableCell>
+                    <TableCell>
+                      <DefaultAssigneeCell
+                        logins={logins}
+                        onReach={() => setWantUsers(true)}
+                        people={users.status}
+                        project={candidate.key}
+                        readFailed={defaults.isError}
+                        // A project the defaults read has not answered for - one created since
+                        // that read - reads as not read yet rather than as nobody: every project
+                        // names a person, and the read behind this cell is the one place it is.
+                        stored={defaultAssignees.get(candidate.key)}
+                      />
+                    </TableCell>
+                    <TableCell>
+                      <DefaultRepositoryCell
+                        project={candidate.key}
+                        // A project with no default repository carries no `default_repo`.
+                        stored={candidate.default_repo ?? null}
+                      />
+                    </TableCell>
+                    <TableCell tone="muted">
+                      <Timestamp at={candidate.created_at} />
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </TableShell>
           <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
             Every project names a default assignee, and it cannot be cleared: an issue created with
             nobody named, and with no person, token owner or assigned parent to take it, goes to
@@ -213,6 +216,10 @@ export function ProjectsSection(): ReactNode {
             </div>
           ) : null}
 
+          {/* While the create is out, Key and Name are held, `aria-disabled` and read-only, and
+              New project by `aria-disabled`, never disabled: the control the reader submitted
+              from keeps the focus, and the guard refuses a submit then (`projectSubmitGuard`). The
+              default assignee's list starts no write, and is disabled. */}
           <form
             className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-[1fr_2fr_1fr_auto] sm:items-end ${borderDefault}`}
             onSubmit={submitProject}
@@ -220,8 +227,8 @@ export function ProjectsSection(): ReactNode {
             <label className={settingsFieldLabel} htmlFor="project-key">
               Key
               <input
+                {...heldField(createProject.isPending)}
                 className={settingsMonoInput}
-                disabled={createProject.isPending}
                 id="project-key"
                 onChange={(event) => {
                   createProject.forgetUnanswered();
@@ -229,51 +236,48 @@ export function ProjectsSection(): ReactNode {
                 }}
                 placeholder="CORE"
                 required
+                title={projectKey === "" ? undefined : projectKey}
                 value={projectKey}
               />
             </label>
             <label className={settingsFieldLabel} htmlFor="project-name">
               Name
               <input
-                className={`rounded-md px-3 py-2 ${inputClasses(false)} ${textPrimaryOnSurface}`}
-                disabled={createProject.isPending}
+                {...heldField(createProject.isPending)}
+                className={`rounded-md px-3 py-2 text-ellipsis ${inputClasses(false)} ${textPrimaryOnSurface}`}
                 id="project-name"
                 maxLength={PROJECT_NAME_MAX}
                 onChange={(event) => setProjectName(event.target.value)}
                 placeholder="Core"
                 required
+                title={projectName === "" ? undefined : projectName}
                 value={projectName}
               />
             </label>
-            <label className={settingsFieldLabel} htmlFor="project-default-assignee">
-              Default assignee
-              <select
-                className={`w-full min-w-0 rounded-md px-3 py-2 ${inputClasses(false)} ${textPrimaryOnSurface}`}
+            <div className={settingsFieldLabel}>
+              {/* The list is named for the field itself, so its words here are for the eye
+                  alone. */}
+              <span aria-hidden="true">Default assignee</span>
+              {/* The viewer is a person who has signed in, so they are in the list once it is
+                  read; until it is, they are the only option. An empty value is nobody picked
+                  yet, which is the page before the viewer resolves. */}
+              <PersonSelect
+                className={`w-full min-w-0 ${settingsListTrigger}`}
                 disabled={createProject.isPending || newProjectAssignee === ""}
-                id="project-default-assignee"
-                onChange={(event) => setProjectAssignee(event.target.value)}
-                onFocus={() => setWantUsers(true)}
-                onPointerEnter={() => setWantUsers(true)}
-                onTouchStart={() => setWantUsers(true)}
-                required
-                value={newProjectAssignee}
-              >
-                {/* The viewer is a person who has signed in, so they are in the list once it is
-                    read; until it is, they are the only option. An empty value is nobody picked
-                    yet, which is the page before the viewer resolves. */}
-                {assigneeOptions(
+                label="Default assignee"
+                onPick={setProjectAssignee}
+                onReach={() => setWantUsers(true)}
+                options={assigneeOptions(
                   newProjectAssignee === "" ? undefined : newProjectAssignee,
                   logins
-                ).map((login) => (
-                  <option key={login} value={login}>
-                    {login}
-                  </option>
-                ))}
-              </select>
-            </label>
+                )}
+                people={users.status}
+                value={newProjectAssignee === "" ? undefined : newProjectAssignee}
+              />
+            </div>
             <button
+              aria-disabled={createProject.isPending || undefined}
               className={settingsSubmitButton}
-              disabled={createProject.isPending}
               type="submit"
             >
               New project
@@ -318,16 +322,19 @@ function assigneeOptions(
 /** One project's default-assignee cell: the picker and, under it, the error of this project's
  *  newest save when the server refused it. `stored` is the person the page has read, and
  *  `undefined` while the defaults read has not answered for this project: the control then takes
- *  no pick and names nobody, since who holds the project is not known yet. */
+ *  no pick and names nobody, since who holds the project is not known yet. `people` is the
+ *  status of the people list's read. */
 function DefaultAssigneeCell({
   logins,
   onReach,
+  people,
   project,
   readFailed,
   stored,
 }: {
   logins: readonly string[];
   onReach: () => void;
+  people: QueryStatus;
   project: string;
   readFailed: boolean;
   stored: string | undefined;
@@ -341,6 +348,7 @@ function DefaultAssigneeCell({
         logins={logins}
         onPick={write.submit}
         onReach={onReach}
+        people={people}
         project={project}
         unread={unread}
       />
@@ -396,12 +404,12 @@ interface ProjectSettingWrite<TValue> {
  *  once none is pending it shows the stored value. The row's error is read from the cache too:
  *  when the project's newest save was refused, the row says so with its reason, even on a row
  *  mounted after it failed, until a newer pick or Retry starts another save. Each answer lands in
- *  `read`, the read that holds the setting, so the control does not flash back to the old value,
- *  and `read` is refetched after each save that reached the server settles. */
+ *  `queryKey`, the read that holds the setting, so the control does not flash back to the old
+ *  value, and that read is refetched after each save that reached the server settles. */
 function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
   label,
   project,
-  read,
+  queryKey,
   save,
   setting,
   store,
@@ -410,11 +418,11 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
   /** What the shell's pending-writes indicator names a pick. */
   label: (value: TValue) => string;
   project: string;
-  read: QueryKey;
+  queryKey: QueryKey;
   save: (value: TValue, bounds: WriteBounds) => Promise<TAnswer>;
   /** The setting's name in the mutation key and scope, such as `default-assignee`. */
   setting: string;
-  /** The rows of `read` with a save's answer in them. */
+  /** The rows of the `queryKey` read with a save's answer in them. */
   store: (rows: TRows | undefined, saved: TAnswer) => TRows | undefined;
   /** The setting in the row's refusal, such as `the default assignee`. */
   what: string;
@@ -451,13 +459,13 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
     // after the press can be out still when the answer lands - the save may wait its turn behind
     // another in the scope - so the answer is put over the reads out then as well
     // (`replaceQueryData`).
-    onMutate: () => queryClient.cancelQueries({ queryKey: read }),
+    onMutate: () => queryClient.cancelQueries({ queryKey }),
     onSuccess: (saved) => {
       // Saved with no answer to give: the store reads every query again.
       if (saved === null || "superseded" in saved) {
         return;
       }
-      replaceQueryData<TRows>(queryClient, read, (rows) => store(rows, saved));
+      replaceQueryData<TRows>(queryClient, queryKey, (rows) => store(rows, saved));
     },
     onSettled: (saved) => {
       // With gcTime Infinity nothing else clears this project's saves. A save settles in pick
@@ -473,7 +481,7 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
       // A superseded save changed nothing on the server. Not awaited: the next pick in the scope
       // need not wait for this refetch.
       if (saved == null || !("superseded" in saved)) {
-        void queryClient.invalidateQueries({ queryKey: read });
+        void queryClient.invalidateQueries({ queryKey });
       }
     },
   });
@@ -538,7 +546,7 @@ function useDefaultAssigneeWrite(project: string): ProjectSettingWrite<string> {
   return useProjectSettingWrite<ProjectDefaultAssignee, string, ProjectDefaultAssignee[]>({
     label: (assignee) => `${project}'s default assignee ${assignee}`,
     project,
-    read: projectDefaultAssigneesQuery().queryKey,
+    queryKey: projectDefaultAssigneesQuery().queryKey,
     save: (assignee, bounds) => api.putProjectDefaultAssignee(project, { assignee }, bounds),
     setting: "default-assignee",
     store: (rows, saved) => {
@@ -562,6 +570,7 @@ function DefaultAssigneeSelect({
   logins,
   onPick,
   onReach,
+  people,
   project,
   unread,
 }: {
@@ -570,31 +579,74 @@ function DefaultAssigneeSelect({
   logins: readonly string[];
   onPick: (assignee: string) => void;
   onReach: () => void;
+  people: QueryStatus;
   project: string;
   unread: string | null;
 }): ReactNode {
-  const options = assigneeOptions(assignee, logins);
   return (
-    <select
-      aria-label={`Default assignee of ${project}`}
-      className={`rounded-md px-3 py-2 disabled:cursor-not-allowed disabled:opacity-50 ${inputClasses(false)} ${textPrimaryOnSurface}`}
+    <PersonSelect
+      className={settingsListTrigger}
       disabled={unread !== null}
-      onChange={(event) => onPick(event.target.value)}
-      onFocus={onReach}
-      onPointerEnter={onReach}
-      onTouchStart={onReach}
-      value={unread ?? assignee ?? ""}
-    >
-      {unread === null ? (
-        options.map((login) => (
-          <option key={login} value={login}>
-            {login}
-          </option>
-        ))
-      ) : (
-        <option value={unread}>{unread}</option>
-      )}
-    </select>
+      label={`Default assignee of ${project}`}
+      onPick={onPick}
+      onReach={onReach}
+      options={unread === null ? assigneeOptions(assignee, logins) : [unread]}
+      people={people}
+      value={unread ?? assignee}
+    />
+  );
+}
+
+/** A pick of one person, the shared list's single pick (`MultiSelect`), whose text box narrows
+ *  the people as the reader types; both pickers of this section are one. `onReach` fires the
+ *  moment a reader points at, touches or focuses it, and `people` is the status of the people
+ *  list's read. While the read is out, the options hold only the person shown, if any, and the
+ *  list says `Loading people…` only where no option is visible: with nobody shown, or once a
+ *  search hides the person shown. Where the read failed, the open list says `Could not load the
+ *  people list.` under its options (`MultiSelect`'s `error`). A pick of the person it shows
+ *  hands nothing on, as a `<select>` fires nothing for the value it holds. */
+function PersonSelect({
+  className,
+  disabled,
+  label,
+  onPick,
+  onReach,
+  options,
+  people,
+  value,
+}: {
+  className: string;
+  disabled: boolean;
+  label: string;
+  onPick: (login: string) => void;
+  onReach: () => void;
+  options: readonly string[];
+  people: QueryStatus;
+  /** The person shown, or `undefined` while nobody is. */
+  value: string | undefined;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only start the people list's read when a reader reaches for the list's trigger, which is the button inside, so the wrapper needs no role of its own.
+    <span onFocus={onReach} onPointerEnter={onReach} onTouchStart={onReach}>
+      <MultiSelect
+        disabled={disabled}
+        emptyMessage={people === "pending" ? "Loading people…" : "Nobody matches that."}
+        error={people === "error" ? "Could not load the people list." : null}
+        label={label}
+        mode="single"
+        onOpenChange={setOpen}
+        onPick={(picked) => {
+          if (picked !== value) onPick(picked);
+        }}
+        open={open}
+        options={options}
+        searchLabel="Search people"
+        triggerClassName={className}
+        triggerTextClassName={settingsListText}
+        value={value}
+      />
+    </span>
   );
 }
 
@@ -657,6 +709,7 @@ function DefaultRepositoryCell({
           }}
           placeholder="None"
           spellCheck={false}
+          title={(draft ?? repo ?? "") === "" ? undefined : (draft ?? repo ?? "")}
           value={draft ?? repo ?? ""}
         />
         <button
@@ -700,7 +753,7 @@ function useDefaultRepositoryWrite(project: string): ProjectSettingWrite<string 
         ? `${project}'s default repository cleared`
         : `${project}'s default repository ${repo}`,
     project,
-    read: projectsQuery().queryKey,
+    queryKey: projectsQuery().queryKey,
     save: (repo, bounds) => api.putProjectDefaultRepository(project, { repo }, bounds),
     setting: "default-repository",
     store: (rows, saved) =>
