@@ -239,8 +239,9 @@ type outbox struct {
 	issueLocks *issuelock.Locks
 	// refreshPause reads the project's open pause into the daemon's flag
 	// (internal/pause's Service.Refresh) at each sweep (decision 18 of dispatch://INFRA-3759), so a
-	// pause made or ended through another daemon of a rolling restart holds this daemon's launches
-	// within one sweep. nil — a daemon with no pause service, a test's runner — reads nothing.
+	// pause made or ended through a daemon of an earlier release during an upgrade, which takes no
+	// project hold, holds this daemon's launches within one sweep. nil — a daemon with no pause
+	// service, a test's runner — reads nothing.
 	refreshPause func(context.Context) error
 	// unheldWarned is every claim publish has written its refusal's Warn line for since that
 	// claim's hold last passed (a claim.Token), so a claim's held rows — one at each attempt of its
