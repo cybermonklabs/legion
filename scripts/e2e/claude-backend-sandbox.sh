@@ -239,14 +239,6 @@ storage_class=${LEGION_E2E_STORAGE_CLASS:-}
 priority_class=${LEGION_E2E_PRIORITY_CLASS:-}
 # lib/bridge-tunnel.sh's optional input: the bridge pod's priority class.
 bridge_priority_class=$priority_class
-# lib/bridge-tunnel.sh's label_owner and label_project: the bridge pod's labels owner and project
-# (see Inputs, above), checked in prerequisites.
-label_owner=${LEGION_E2E_OWNER:-}
-if [ -n "${LEGION_E2E_LABEL_PROJECT:-}" ]; then
-  label_project=$LEGION_E2E_LABEL_PROJECT label_project_input=LEGION_E2E_LABEL_PROJECT
-else
-  label_project=${LEGION_PROJECT:-} label_project_input=LEGION_PROJECT
-fi
 pod_reachability=${LEGION_E2E_POD_REACHABILITY:-}
 model_route=${LEGION_E2E_MODEL_ROUTE:-}
 claude_key_file=${LEGION_E2E_CLAUDE_KEY_FILE:-}
@@ -1200,17 +1192,8 @@ pod_service_account=$(bash "$root/scripts/e2e/lib/pod-service-account.sh") ||
   fail "LEGION_E2E_POD_SERVICE_ACCOUNT is not a ServiceAccount name the operator route's pod.yml can carry (the reason is above)"
 [ -z "$priority_class" ] || [[ "$priority_class" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ && ${#priority_class} -le 253 ]] ||
   fail "LEGION_E2E_PRIORITY_CLASS must be a PriorityClass's name, not '$priority_class'"
-# The labels owner and project of the bridge pod (Inputs, above): the owner has no default, and the
-# project is LEGION_PROJECT where LEGION_E2E_LABEL_PROJECT does not give it. A value is refused,
-# never rewritten, when it breaks the rule of a label value.
-label_shape='^[a-z][a-z0-9_-]{0,62}$'
-label_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
-[ -n "$label_owner" ] ||
-  fail "LEGION_E2E_OWNER is unset: name the login of the person who answers for the run, written as the label owner on the bridge pod; it is required in both modes and has no default"
-[[ $label_owner =~ $label_shape ]] || fail "LEGION_E2E_OWNER=$label_owner breaks the rule of a label value: $label_rule"
-[ -n "$label_project" ] ||
-  fail "LEGION_E2E_LABEL_PROJECT and LEGION_PROJECT are both unset or empty: one of the two names the key of the project the run is for, written as the label project on the bridge pod"
-[[ $label_project =~ $label_shape ]] || fail "$label_project_input=$label_project breaks the rule of a label value: $label_rule"
+# The labels owner and project of the bridge pod (Inputs, above; lib/namespace-rig.sh).
+owner_project_labels "the bridge pod"
 [ -n "$claude_key_file" ] ||
   fail "LEGION_E2E_CLAUDE_KEY_FILE is unset: name a file holding the Anthropic API key the Claude Code implementer reaches its model with"
 [ -f "$claude_key_file" ] && [ -r "$claude_key_file" ] ||

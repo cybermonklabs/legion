@@ -218,15 +218,6 @@ pod_block=$work/pod-block.json
 project=${LEGION_E2E_PROJECT:-LEGSMOKE}
 run_label=${project,,}
 label_exact=$run_label
-# The labels owner and project of the run's two bare pods, the memory hog and the reachability pod
-# (see Inputs, above), checked in prerequisites. Neither is project or run_label: those are the
-# run's scratch Dispatch project and its token.
-label_owner=${LEGION_E2E_OWNER:-}
-if [ -n "${LEGION_E2E_LABEL_PROJECT:-}" ]; then
-  label_project=$LEGION_E2E_LABEL_PROJECT label_project_input=LEGION_E2E_LABEL_PROJECT
-else
-  label_project=${LEGION_PROJECT:-} label_project_input=LEGION_PROJECT
-fi
 repo=sjawhar/legion-smoke
 dispatch_base=${LEGION_E2E_DISPATCH_URL:-}
 # The proof human writes with the agents' bearer, so it names a session of its own: one that holds
@@ -3287,17 +3278,10 @@ note "$(jq --version) runs lib/stage4b-tools.jq"
 case "$image" in *@sha256:*) ;; *) fail "LEGION_E2E_IMAGE must be the worker image by digest (…@sha256:…), not '$image'" ;; esac
 [[ $project =~ ^[A-Z][A-Z0-9]{1,9}$ ]] ||
   fail "LEGION_E2E_PROJECT must be a Dispatch project key ([A-Z][A-Z0-9]{1,9}, projectKeyPattern in packages/envoy/internal/dispatch/api/server.go), not '$project'"
-# The labels owner and project of the memory hog and the reachability pod (Inputs, above): the
-# owner has no default, and the project is LEGION_PROJECT where LEGION_E2E_LABEL_PROJECT does not
-# give it. A value is refused, never rewritten, when it breaks the rule of a label value.
-label_shape='^[a-z][a-z0-9_-]{0,62}$'
-label_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
-[ -n "$label_owner" ] ||
-  fail "LEGION_E2E_OWNER is unset: name the login of the person who answers for the run, written as the label owner on the memory hog and the reachability pod; it is required and has no default"
-[[ $label_owner =~ $label_shape ]] || fail "LEGION_E2E_OWNER=$label_owner breaks the rule of a label value: $label_rule"
-[ -n "$label_project" ] ||
-  fail "LEGION_E2E_LABEL_PROJECT and LEGION_PROJECT are both unset or empty: one of the two names the key of the project the run is for, written as the label project on the memory hog and the reachability pod (LEGION_E2E_PROJECT is the run's Dispatch project, not this label)"
-[[ $label_project =~ $label_shape ]] || fail "$label_project_input=$label_project breaks the rule of a label value: $label_rule"
+# The labels owner and project of the memory hog and the reachability pod (Inputs, above;
+# lib/namespace-rig.sh). Neither is project or run_label: those are the run's scratch Dispatch
+# project and its token.
+owner_project_labels "the memory hog and the reachability pod"
 case "$port_session_db" in
   '') fail "LEGION_E2E_SESSION_DB_PORT is unset: the run's scratch Postgres, which every pod of the run keeps its Oh My Pi session in (session_store postgres), listens on a port the devbox's security group admits from the Legion nodes, as the worker stream's is" ;;
   *[!0-9]*) fail "LEGION_E2E_SESSION_DB_PORT must be a port number, not '$port_session_db'" ;;

@@ -958,14 +958,6 @@ jq -e '[.spec.template.spec.containers[0].env[] | select(.name | startswith("CEN
   fail "the listener-identity Job takes something of the census"
 for job in "$FAKE/created-job.json" "$FAKE/created-census-job.json"; do
   expect_line "JOB: deleted envoy/$(jq -r .metadata.name "$job"), and envoy holds no Job or pod of that name"
-done
-done_case
-
-new_case "each Job the gate creates, the census Job too, carries the owner and project labels on itself and on its pod template"
-first_reading_secs 200 reading
-reading --since "$FAKE/earlier.json"
-expect_status 0
-for job in "$FAKE/created-job.json" "$FAKE/created-census-job.json"; do
   expect_labels "$job" alice acme
 done
 done_case

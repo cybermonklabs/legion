@@ -3141,10 +3141,9 @@ pass "up labels each pod it applies and creates with the first session of OMP_SE
 # alone carries owner OWNER and project PROJECT, each in double quotes, and no object up applied
 # carries either label.
 runner_labels_are() {
-  local label value
-  for label in owner project; do
-    value=$1
-    [ "$label" = owner ] || value=$2
+  local kv label value
+  for kv in "owner=$1" "project=$2"; do
+    label=${kv%%=*} value=${kv#*=}
     [ "$(pod_label "$label" "$fake/applied.yaml" "$fake/created.yaml" | LC_ALL=C sort)" = "$(runner_only "\"$value\"")" ] ||
       fail "after $3, the runner pod alone does not carry $label=\"$value\": $(pod_label "$label" "$fake/applied.yaml" "$fake/created.yaml")"
     ! grep -qE "^[[:space:]]+$label: " "$fake/applied.yaml" ||
@@ -3184,9 +3183,7 @@ jq -e '.owner == "alice" and .project == "acme"' "$labels_state" >/dev/null ||
 # anything (no scale, apply, create, delete, exec or cp, state.json as it was), naming up --owner.
 labels_kept=$(cat -- "$labels_state")
 for missing in owner project; do
-  jq "del(.$missing)" <<<"$labels_kept" >"$tmp/labels-state.json"
-  cat -- "$tmp/labels-state.json" >"$labels_state"
-  rm -f -- "$tmp/labels-state.json"
+  jq "del(.$missing)" <<<"$labels_kept" >"$labels_state"
   labels_before=$(cat -- "$labels_state")
   for sub in seed step db-size; do
     case $sub in

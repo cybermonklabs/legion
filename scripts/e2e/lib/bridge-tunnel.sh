@@ -47,8 +47,9 @@
 #   label_owner  the login of the person who answers for the run, the bridge pod's label owner
 #                beside run_label (the caller's LEGION_E2E_OWNER, which has no default)
 #   label_project  the key of the project the run is for, the bridge pod's label project beside
-#                it (the caller's LEGION_E2E_LABEL_PROJECT, else LEGION_PROJECT). The caller holds
-#                each of the two to the rule of a label value before it creates anything;
+#                it (the caller's LEGION_E2E_LABEL_PROJECT, else LEGION_PROJECT). The caller sets
+#                both with lib/namespace-rig.sh's owner_project_labels in prerequisites, which
+#                holds each to the rule of a label value before it creates anything;
 #                bridge_start refuses to start a bridge while either is empty.
 # defines:
 #   kill_harness stops whatever the caller's run drives. Both of the watchdog's fatal paths go

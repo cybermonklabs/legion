@@ -218,6 +218,7 @@ name=$(jq -r .metadata.name "$FAKE/created-job.json")
 expect_line "JOB: deleted envoy/$name, and envoy holds no Job or pod of that name"
 grep -qF -- "-n envoy get pods -l job-name=$name -o name" "$FAKE/calls" || fail "the Job's pods were not read back"
 ! grep -q 'eyJtZXNzYWdl' <<<"$output" || fail "the driver printed a message's content"
+expect_labels "$FAKE/created-job.json" alice acme
 done_case
 
 for fact in a1 a2 a3 b; do
@@ -298,12 +299,6 @@ new_case "a usage error calls nothing"
 purge --seed-class envoy-purge-seed
 expect_status 2
 [ ! -s "$FAKE/calls" ] || fail "the driver called $(head -n 1 "$FAKE/calls")"
-done_case
-
-new_case "the Job carries the owner and project labels on itself and on its pod template"
-purge
-expect_status 0
-expect_labels "$FAKE/created-job.json" alice acme
 done_case
 
 new_case "without --project, LEGION_PROJECT gives the Job its project label"

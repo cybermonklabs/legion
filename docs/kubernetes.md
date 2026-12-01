@@ -8413,7 +8413,7 @@ It runs as a `bash` of its own, from a file, and detached from the command that 
 Detached, the sequence is outside what the tool kills; the last line holds the call until the sequence has ended and then prints what it printed.
 The four lines in angle brackets are the only ones a role fills in: the issue key, the owner, and the two lines it reads from the deployment's declaration.
 The owner is the login of the person who answers for the run, and it has no default.
-The project is the key of the project the run is for, which `LEGION_PROJECT` gives in a Legion pod; a role that runs outside one writes the key in its place.
+The project is the key of the project the run is for, which `LEGION_PROJECT` gives in a Legion pod; a role that runs outside one exports `LEGION_PROJECT=<key>` before it starts the sequence, which inherits it.
 The sequence writes both as the labels `owner` and `project` on the Job and on its pod template, and it stops before it creates anything when either is missing or breaks the rule of a label value: a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters.
 
 ```sh

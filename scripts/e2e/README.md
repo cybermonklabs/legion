@@ -112,13 +112,15 @@ Each item below names a script, then what it proves.
   a shared check that clears every call, and a rule file of one rule, for the invented host, which k1's cases name in `LEGION_PRIVATE_NAME_RULES_FILE`.
   The probe the Job runs is `leak-guard-image-probe.sh` beside the harness, which reads it in and writes it into the Job's command, since a Job holds no checkout to read it from, so the two files are one recipe and neither is changed without the other.
   Needs a pod whose projected credential may create a Job (`kubectl -n <namespace> auth can-i create jobs` answers `yes`), the image to prove by digest (`--image`, from the `Worker Image` run's `Record digest` step), and the deployment's compute class (`--node-selector`), whose value is in that deployment's own declaration and in no file of this repository.
-  It also needs the login of the person who answers for the run (`--owner`, with no default) and the key of the project the run is for (`--project`, else `LEGION_PROJECT`), which it writes as the labels `owner` and `project` on each arm's Job and on its pod template, and it refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters), before it reads or writes the cluster.
   Each arm also runs a negative control in the same Job: a `jj git push` of the message case with `/opt/legion/bin` taken off `PATH`, so the real jj and the real git push with no wrapper and no hook, which must land on the scratch remote.
   Its second negative control (`--control`) is the base branch's published image from before the `legion` binary stopped carrying a rule file of its own:
   it carries the same wrappers and runs the rules embedded in its `legion`, reading no `LEGION_PRIVATE_NAME_RULES_FILE`, so it refuses the refusable push with no file named, refuses k1's cases with the Job's file named while naming the class alone, and lands the clean push with a missing or an unparseable file named, and it refuses under the shared check's two failures as the head does.
   A run without it proves only the head, and an image built after the change is no control;
   `--dry-run` renders the manifest and validates it with `kubectl` without creating anything.
   Legion pod only
+
+  - The labels `owner` and `project` on each arm's Job and on its pod template: the login of the person who answers for the run (`--owner`, with no default), and the key of the project the run is for (`--project`, else `LEGION_PROJECT`).
+    It refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters), before it reads or writes the cluster.
 
 - `pack-memory-job.sh`
 
@@ -136,10 +138,12 @@ Each item below names a script, then what it proves.
   The probe the Job runs is `pack-memory-probe.sh` beside the harness, which writes it and the sampler into the Job's command, since a Job holds no checkout to read them from, so the three files are one recipe and none is changed without the others;
   the harness refuses to run when `packages/daemon/internal/shim/commands.go` or `packages/pi-shared/src/handoff-record.ts` no longer builds a command the probe copies.
   Needs a pod whose projected credential may create a Job (`kubectl -n <namespace> auth can-i create jobs` answers `yes`), `go` and a checkout of the head measured, the image to measure by digest (`--image`, from the `Worker Image` run's `Record digest` step), and the deployment's compute class, storage class, labels and annotations (`--node-selector`, `--storage-class`, `--label`, `--annotation`), whose values are in that deployment's own declaration and in no file of this repository.
-  Two more labels, the run's own, are required of every run: `--label owner=<login>`, the login of the person who answers for the run, with no default, and `--label project=<key>`, which the harness adds as `project=$LEGION_PROJECT` where no `--label` gives it and `LEGION_PROJECT` is set; it refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters), before it reads or writes the cluster.
   `--repo` and `--walk-file` name another public repository and file than firefox's;
   `--dry-run` renders the manifest, validates it with `kubectl` (the namespace's admission where this pod may create a Job, else `kubectl`'s own schema), creates nothing, and exits.
   Legion pod only
+
+  - Two labels are the run's own and required of every run: `--label owner=<login>`, the login of the person who answers for the run, with no default, and `--label project=<key>`, which the harness adds as `project=$LEGION_PROJECT` where no `--label` gives it and `LEGION_PROJECT` is set.
+    It refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters), before it reads or writes the cluster.
 
 - `repository-cache-burst-job.sh`
 
@@ -8774,6 +8778,13 @@ Each item below names a function, then what it does.
 
   `kubectl --context $operator -n $namespace ARGS…`, bounded at 300 s (`timeout --foreground`, so a Ctrl-C still reaches kubectl)
 
+- `owner_project_labels PODS`
+
+  sets `label_owner` and `label_project`, the labels `owner` and `project` the run writes on PODS (a phrase its refusals name, such as `the bridge pod`), which `lib/bridge-tunnel.sh`'s `bridge_start` and the caller's own pods read:
+  the owner is `LEGION_E2E_OWNER`, with no default, and the project `LEGION_E2E_LABEL_PROJECT`, else `LEGION_PROJECT`.
+  The caller calls it in `prerequisites`.
+  It refuses, through the caller's `fail`, a missing value or one that breaks the rule of a label value (a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters), naming its input, and never rewrites a value
+
 - `snapshot FILE`
 
   writes the run's own Sandboxes, Secrets, PVCs, pods, ConfigMaps and Services (`kinds`), sorted:
@@ -8876,7 +8887,7 @@ Stage 4a, which bridges two ports (the worker stream and the session database), 
 . "$root/scripts/e2e/lib/bridge-tunnel.sh"     # sourced, never run
 ```
 
-The caller sets `operator` (the admin kubectl context, the only one this file uses), `work` (the run's scratch directory), `bridge_name` (the run's deterministic bridge pod/Service name, set before `bridge_start` runs, so the cluster-DNS name pods dial is known from it alone), `run_label`, `label_owner` and `label_project` (the bridge pod's labels `owner` and `project`: the caller's `LEGION_E2E_OWNER`, and its `LEGION_E2E_LABEL_PROJECT` or else `LEGION_PROJECT`, each held to the rule of a label value by the caller) and, optionally, `bridge_priority_class` (a PriorityClass the bridge pod runs at;
+The caller sets `operator` (the admin kubectl context, the only one this file uses), `work` (the run's scratch directory), `bridge_name` (the run's deterministic bridge pod/Service name, set before `bridge_start` runs, so the cluster-DNS name pods dial is known from it alone), `run_label`, `label_owner` and `label_project` (the bridge pod's labels `owner` and `project`: the caller's `LEGION_E2E_OWNER`, and its `LEGION_E2E_LABEL_PROJECT` or else `LEGION_PROJECT`, which the caller sets with `lib/namespace-rig.sh`'s `owner_project_labels`, holding each to the rule of a label value) and, optionally, `bridge_priority_class` (a PriorityClass the bridge pod runs at;
 unset, it has none), beside `lib/namespace-rig.sh`'s own (`namespace`, and `op`, which every read and write here goes through) and `begin`, `note`, `fail` and `pass`.
 It defines `kill_harness`, which stops whatever the run drives.
 This file defines `bridge_start` and `bridge_stop`.

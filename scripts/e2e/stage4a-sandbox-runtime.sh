@@ -155,14 +155,6 @@ image=${LEGION_E2E_IMAGE:-}
 pod_reachability=${LEGION_E2E_POD_REACHABILITY:-}
 model_route=${LEGION_E2E_MODEL_ROUTE:-}
 storage_class=${LEGION_E2E_STORAGE_CLASS:-}
-# The labels owner and project of the bridge pod (lib/bridge-tunnel.sh's label_owner and
-# label_project; see Inputs, above), checked in prerequisites.
-label_owner=${LEGION_E2E_OWNER:-}
-if [ -n "${LEGION_E2E_LABEL_PROJECT:-}" ]; then
-  label_project=$LEGION_E2E_LABEL_PROJECT label_project_input=LEGION_E2E_LABEL_PROJECT
-else
-  label_project=${LEGION_PROJECT:-} label_project_input=LEGION_PROJECT
-fi
 agent_secrets_url=${LEGION_E2E_AGENT_SECRETS_URL:-}
 agent_secrets_auto_sha=${LEGION_E2E_AGENT_SECRETS_AUTO_SHA256:-}
 agent_secrets_account=${LEGION_E2E_AGENT_SECRETS_ACCOUNT:-}
@@ -263,17 +255,8 @@ trap 'exit 143' TERM
 
 begin prerequisites
 for tool in go kubectl curl ss agent-secrets diff docker jq bun; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-# The labels owner and project of the bridge pod (Inputs, above): the owner has no default, and the
-# project is LEGION_PROJECT where LEGION_E2E_LABEL_PROJECT does not give it. A value is refused,
-# never rewritten, when it breaks the rule of a label value.
-label_shape='^[a-z][a-z0-9_-]{0,62}$'
-label_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
-[ -n "$label_owner" ] ||
-  fail "LEGION_E2E_OWNER is unset: name the login of the person who answers for the run, written as the label owner on the bridge pod; it is required in both modes and has no default"
-[[ $label_owner =~ $label_shape ]] || fail "LEGION_E2E_OWNER=$label_owner breaks the rule of a label value: $label_rule"
-[ -n "$label_project" ] ||
-  fail "LEGION_E2E_LABEL_PROJECT and LEGION_PROJECT are both unset or empty: one of the two names the key of the project the run is for, written as the label project on the bridge pod"
-[[ $label_project =~ $label_shape ]] || fail "$label_project_input=$label_project breaks the rule of a label value: $label_rule"
+# The labels owner and project of the bridge pod (Inputs, above; lib/namespace-rig.sh).
+owner_project_labels "the bridge pod"
 [ -n "$runtime_context" ] || fail "LEGION_E2E_RUNTIME_CONTEXT is unset: the runtime must run as the Legion daemon's restricted identity, never the operator's"
 [ -r "$runtime_kubeconfig" ] || fail "the runtime kubeconfig $runtime_kubeconfig is not readable"
 case "$runtime_identity_kind" in

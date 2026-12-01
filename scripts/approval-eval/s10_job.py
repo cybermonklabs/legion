@@ -117,10 +117,10 @@ def program_variable():
     return base64.b64encode(lzma.compress(source)).decode("ascii")
 
 
-def job_spec(name, pod, image, account, owner, project, variables, environ, deadline=SANDBOX.OMP_TIMEOUT + 900):
+def job_spec(name, pod, image, account, labels, variables, environ, deadline=SANDBOX.OMP_TIMEOUT + 900):
     """The sandbox Job of one request, from this pod's own spec (see the module's docstring): the Job
-    and its pod labelled `LABEL`, `owner` and `project`."""
-    labels = {**LABEL, "owner": owner, "project": project}
+    and its pod labelled `LABEL` and `labels` (`owner` and `project`)."""
+    labels = {**LABEL, **labels}
     spec = pod["spec"]
     container = next((one for one in spec["containers"]
                       if any(mount.get("mountPath") == SANDBOX.KEY_MOUNT for mount in one.get("volumeMounts", []))), None)
@@ -246,19 +246,18 @@ def account_refusal(pod, account):
 
 
 class KubeRunner:
-    """Runs one request's sandbox as a Job in this pod's namespace, labelled with `owner` and
-    `project`, reads its log, deletes it; and, before each request, the same Job with no bundle
+    """Runs one request's sandbox as a Job in this pod's namespace, labelled with `labels` (`owner`
+    and `project`), reads its log, deletes it; and, before each request, the same Job with no bundle
     (`preflight`). It refuses an image its own pod does not run and its own pod's account, and holds
     the gateway key's bytes, which the driver keeps out of every file it keeps. Each Kubernetes API
     call is tried again after each of `pauses`; one that still fails raises `KubeUnavailable`, as
     does a Job none of whose pods the driver has seen started once `PLACEMENT_LIMIT` has passed.
     `clock` measures the driver's own waits."""
 
-    def __init__(self, image, account, owner, project, environ, poll=15, pauses=RETRY_PAUSES):
+    def __init__(self, image, account, labels, environ, poll=15, pauses=RETRY_PAUSES):
         self.image = image
         self.account = account
-        self.owner = owner
-        self.project = project
+        self.labels = labels
         self.environ = environ
         self.poll = poll
         self.pauses = pauses
@@ -328,8 +327,7 @@ class KubeRunner:
         run = SandboxRun(job=name)
         try:
             try:
-                spec = job_spec(name, pod, self.image, self.account, self.owner, self.project, variables, self.environ,
-                                deadline)
+                spec = job_spec(name, pod, self.image, self.account, self.labels, variables, self.environ, deadline)
             except ValueError as error:
                 run.failure = str(error)
                 return run

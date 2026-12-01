@@ -626,12 +626,9 @@ positional() {
   [ ${#POS[@]} -eq "$1" ] || die "$CMD takes $2 (got ${#POS[@]} arguments: ${POS[*]:-none})"
 }
 
-# usage_error MESSAGE: die's line, then exit 2, cluster.sh's usage status (usage, refuse_lock): the
+# usage_error MESSAGE: note's line, then exit 2, cluster.sh's usage status (usage, refuse_lock): the
 # refusal of an input that a command needs and was not given, or that breaks the input's rule.
-usage_error() {
-  printf '%s: %s\n' "${0##*/}" "$*" >&2
-  exit 2
-}
+usage_error() { note "$*"; exit 2; }
 
 # ---- registry -------------------------------------------------------------------------------------
 
@@ -799,7 +796,7 @@ require_own_issuer() {
 # --project started it, so its runner pod carries neither label, and no manifest of it renders
 # again (manifest_values). use_run calls it for every command that drives the run.
 require_owner_project() {
-  [ -n "$(state '.owner // empty')" ] && [ -n "$(state '.project // empty')" ] ||
+  [ "$(state '((.owner // "") != "") and ((.project // "") != "")')" = true ] ||
     die "$CMD: run $RUN's state.json records no owner or no project: a cluster.sh from before up took --owner and --project started it, so its runner pod carries neither label and its manifests no longer render. Nothing was changed. Take it down and start a new run: cluster.sh down --namespace $NS, then cluster.sh up --owner <login> --project <key> (or LEGION_PROJECT set) with up's other flags"
 }
 

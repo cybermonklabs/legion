@@ -243,14 +243,14 @@ def flags_of(argv, environ):
     if not flags.owner:
         raise CannotRun("--owner <login> is required: the login of the person who answers for the run, which each "
                         "sandbox Job carries as its owner label")
-    project = f"--project {flags.project}"
+    project_given = f"--project {flags.project}"
     if flags.project is None and environ.get("LEGION_PROJECT"):
         flags.project = environ["LEGION_PROJECT"]
-        project = f"LEGION_PROJECT={flags.project}"
+        project_given = f"LEGION_PROJECT={flags.project}"
     if not flags.project:
         raise CannotRun("--project <key> is required where LEGION_PROJECT is unset or empty: the project each "
                         "sandbox Job carries as its project label")
-    for value, given in ((flags.owner, f"--owner {flags.owner}"), (flags.project, project)):
+    for value, given in ((flags.owner, f"--owner {flags.owner}"), (flags.project, project_given)):
         if not re.fullmatch(LABEL_VALUE, value):
             raise CannotRun(f"{given} breaks the rule of a label value: {LABEL_RULE}")
     return flags
@@ -897,7 +897,8 @@ def run(flags, argv, environ, pins, admit, runner_of, read_back_of):
     refusal = bundles_link_refusal(pins.work, admission["out"])
     if refusal is not None:
         raise CannotRun(refusal)
-    runner = runner_of(image, flags.service_account, flags.owner, flags.project, environ)
+    labels = {"owner": flags.owner, "project": flags.project}
+    runner = runner_of(image, flags.service_account, labels, environ)
     chain = {"claimRun": admission["claimRun"], "reference": admission["reference"],
              "runDigest": admission["runDigest"], "claimDirectory": admission["claimDirectory"],
              "inputs": {"directory": admission["inputs"]["directory"], "stageSha256": admission["inputs"]["stageSha256"],

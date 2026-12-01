@@ -61,6 +61,9 @@ PERSON = "person@example.test"
 SKILL = b"# The skill, as the tests give it\n\nJudge the request.\n"
 NEVER = b"# What the agent never decides, as the tests give it\n\nNothing here.\n"
 IMAGE = "registry.example.test/sandbox@sha256:" + "a" * 64
+# The labels `owner` and `project` the tests' runs give (`--owner alice --project acme`), which the
+# driver hands its runner and the runner each Job.
+OWNER_PROJECT = {"owner": "alice", "project": "acme"}
 HARNESS = "/opt/legion/pi-envoy/dist/skills/approval-review"
 OPENED = "2026-11-17T10:00:00.000001Z"
 EARLIER = "2026-11-16T09:00:00.000001Z"
@@ -415,7 +418,6 @@ class Base(unittest.TestCase):
         self.work = os.path.join(self.root, "shadow")
         self.inputs = os.path.join(self.root, "s10-inputs")
         self.out = os.path.join(self.root, "s10-judged")
-        self.saved = os.environ.get("S10_TEST_WORK")
         os.environ["S10_TEST_WORK"] = self.work
         self.skill = os.path.join(self.root, "skill", "SKILL.md")
         self.never = os.path.join(self.root, "skill", "references", "never-decide.md")
@@ -429,10 +431,6 @@ class Base(unittest.TestCase):
         self.addCleanup(calls.stop)
 
     def tearDown(self):
-        if self.saved is None:
-            os.environ.pop("S10_TEST_WORK", None)
-        else:
-            os.environ["S10_TEST_WORK"] = self.saved
         shutil.rmtree(self.root, ignore_errors=True)
 
     def argv(self, code=CODE, image=IMAGE, more=(), owner="alice", project="acme"):
@@ -449,8 +447,8 @@ class Base(unittest.TestCase):
         stdout, stderr = io.StringIO(), io.StringIO()
         self.runners = []
 
-        def runner_of(image, account, owner, project, environ):
-            self.runners.append((image, account, owner, project))
+        def runner_of(image, account, labels, environ):
+            self.runners.append((image, account, labels))
             return sandbox
 
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
@@ -719,7 +717,7 @@ class JudgingTest(Base):
         self.assertEqual(found["judgement"]["judge_models"],
                          [{"asked": self.pins.asked, "served": None, "fallback": False}] * 5)
         self.assertEqual([line["askId"] for line in self.outcomes()], [ask_id("a1")])
-        self.assertEqual(self.runners, [(IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme")])
+        self.assertEqual(self.runners, [(IMAGE, JOB.SERVICE_ACCOUNT, OWNER_PROJECT)])
         # One preflight, while the bundles' link was there, before the request started.
         self.assertEqual(len(sandbox.preflights), 1)
         self.assertIn(f"{STORE.PREFLIGHT_DIRECTORY}/0/record.json", self.record()["files"])
@@ -732,7 +730,7 @@ class JudgingTest(Base):
                          ("written", "start-1", "registration-1", "session-account"))
         self.assertNotIn("owner", record)
         self.assertNotIn("project", record)
-        self.assertEqual(self.runners, [(IMAGE, "session-account", "alice", "acme")])
+        self.assertEqual(self.runners, [(IMAGE, "session-account", OWNER_PROJECT)])
         self.assertEqual(record["inputs"], {"directory": self.inputs, "stageSha256": "e" * 64,
                                             "files": admission["inputs"]["files"]})
         self.assertEqual(record["claimDirectory"], self.root)
@@ -1632,7 +1630,7 @@ class StageTest(Base):
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             status = J.main(self.argv(), pins=self.pins, admit=refuse,
-                            runner_of=lambda image, account, owner, project, environ: None)
+                            runner_of=lambda image, account, labels, environ: None)
         self.assertEqual(status, 2)
         self.assertIn("registers no read", stderr.getvalue())
         self.assertFalse(os.path.exists(self.out))
@@ -1701,12 +1699,12 @@ class LabelTest(Base):
     def test_legion_project_gives_the_project_where_no_project_is_given(self):
         with mock.patch.dict(os.environ, {"LEGION_PROJECT": "acme"}):
             self.assertEqual(self.judge(self.one_request(), FakeSandbox(self), project=None), 0, self.stderr)
-        self.assertEqual(self.runners, [(IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme")])
+        self.assertEqual(self.runners, [(IMAGE, JOB.SERVICE_ACCOUNT, OWNER_PROJECT)])
 
     def test_project_wins_over_legion_project(self):
         with mock.patch.dict(os.environ, {"LEGION_PROJECT": "other-project"}):
             self.assertEqual(self.judge(self.one_request(), FakeSandbox(self)), 0, self.stderr)
-        self.assertEqual(self.runners, [(IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme")])
+        self.assertEqual(self.runners, [(IMAGE, JOB.SERVICE_ACCOUNT, OWNER_PROJECT)])
 
 
 # ---------- the sandbox's own checks ----------
@@ -2225,7 +2223,7 @@ class JobSpecTest(unittest.TestCase):
                "HOME": "/home/legion", "SESSION_TOKEN": "secret"}
 
     def test_the_job_holds_the_three_mounts_beside_an_emptydir_and_no_credential(self):
-        spec = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme",
+        spec = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, OWNER_PROJECT,
                             {"S10_SANDBOX": "program", "S10_PAYLOAD_0": "x"}, self.environ)
         pod = spec["spec"]["template"]["spec"]
         self.assertEqual((spec["metadata"]["name"], spec["metadata"]["namespace"]), ("s10-judge-1", "sessions"))
@@ -2255,15 +2253,15 @@ class JobSpecTest(unittest.TestCase):
         self.assertEqual(pod["tolerations"], own_pod()["spec"]["tolerations"])
         kept = JOB.redacted(spec)["spec"]["template"]["spec"]["containers"][0]["env"]
         self.assertEqual(next(one["value"] for one in kept if one["name"] == "S10_SANDBOX"), "sha256:" + sha("program"))
-        other = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, "session-account", "alice", "acme", {}, self.environ)
+        other = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, "session-account", OWNER_PROJECT, {}, self.environ)
         self.assertEqual(other["spec"]["template"]["spec"]["serviceAccountName"], "session-account")
 
     def test_the_job_and_its_pod_carry_the_owner_and_project_beside_the_policys_label(self):
         # The NetworkPolicy selects `JOB.LABEL` alone; `owner` and `project` stand beside it, on the
         # Job and on its pod, of a request's Job and of the preflight's.
-        request = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme",
+        request = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, OWNER_PROJECT,
                                {SANDBOX.MODE_VARIABLE: "request"}, self.environ)
-        preflight = JOB.job_spec("s10-judge-preflight-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme",
+        preflight = JOB.job_spec("s10-judge-preflight-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, OWNER_PROJECT,
                                  {SANDBOX.MODE_VARIABLE: "preflight"}, self.environ, JOB.PREFLIGHT_DEADLINE)
         for spec in (request, preflight):
             self.assertEqual(spec["metadata"]["labels"], LABELS)
@@ -2279,7 +2277,7 @@ class JobSpecTest(unittest.TestCase):
         container = unrouted["spec"]["containers"][0]
         container["volumeMounts"] = [one for one in container["volumeMounts"] if one["name"] != "route"]
         for pod in (own_pod(), unrouted):
-            spec = JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ)
+            spec = JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, OWNER_PROJECT, {}, self.environ)
             volumes = {one["name"]: one for one in spec["spec"]["template"]["spec"]["volumes"]}
             self.assertEqual(volumes["route"]["configMap"]["name"], "s10-judge-route")
             self.assertNotIn("route-map", json.dumps(spec))
@@ -2291,17 +2289,17 @@ class JobSpecTest(unittest.TestCase):
         for name in ("agent-session-priority", "another-priority"):
             pod = own_pod()
             pod["spec"]["priorityClassName"] = name
-            spec = JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ)
+            spec = JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, OWNER_PROJECT, {}, self.environ)
             self.assertEqual(spec["spec"]["template"]["spec"]["priorityClassName"], name)
-        spec = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ)
+        spec = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, OWNER_PROJECT, {}, self.environ)
         self.assertNotIn("priorityClassName", spec["spec"]["template"]["spec"])
 
     def test_a_runs_deadline_counts_from_its_pods_start_and_the_job_waits_for_a_node_too(self):
         # A Job's deadline also counts the time its pod waits for a node; a pod's counts from its
         # start there. So the run's deadline is the pod's, and the Job's is PLACEMENT_LIMIT and
         # MARGIN longer, so a pod the driver keeps after the limit still has its whole deadline.
-        request = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ)
-        preflight = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ,
+        request = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, OWNER_PROJECT, {}, self.environ)
+        preflight = JOB.job_spec("s10-judge-1", own_pod(), IMAGE, JOB.SERVICE_ACCOUNT, OWNER_PROJECT, {}, self.environ,
                                  JOB.PREFLIGHT_DEADLINE)
         for spec, deadline in ((request, SANDBOX.OMP_TIMEOUT + 900), (preflight, JOB.PREFLIGHT_DEADLINE)):
             self.assertEqual(spec["spec"]["template"]["spec"]["activeDeadlineSeconds"], deadline)
@@ -2311,10 +2309,10 @@ class JobSpecTest(unittest.TestCase):
         pod = own_pod()
         pod["spec"]["volumes"][3]["secret"]["items"].append({"key": "OTHER", "path": "other"})
         with self.assertRaisesRegex(STORE.CannotRun, "one item"):
-            JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ)
+            JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, OWNER_PROJECT, {}, self.environ)
         pod["spec"]["containers"][0]["volumeMounts"].pop(4)
         with self.assertRaisesRegex(STORE.CannotRun, "no gateway key"):
-            JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, "alice", "acme", {}, self.environ)
+            JOB.job_spec("s10-judge-1", pod, IMAGE, JOB.SERVICE_ACCOUNT, OWNER_PROJECT, {}, self.environ)
 
     def test_the_sandbox_runs_only_the_image_its_driver_runs(self):
         pod = own_pod()
@@ -2349,7 +2347,7 @@ class ScriptedRunner(JOB.KubeRunner):
         self.calls = [] if calls is None else calls
         with mock.patch.object(JOB, "NAMESPACE_FILE", namespace_file), \
                 mock.patch.object(SANDBOX, "gateway_key", return_value=None):
-            super().__init__(image or container["image"], account, "alice", "acme", {}, poll=0, pauses=(0, 0))
+            super().__init__(image or container["image"], account, OWNER_PROJECT, {}, poll=0, pauses=(0, 0))
         self.constructed = list(self.calls)
         self.calls.clear()
 
