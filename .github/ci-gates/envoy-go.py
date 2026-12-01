@@ -79,9 +79,11 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # need not carry; the fixture step of envoy-go-build runs both, with the check that
     # makes the first a requirement. It also takes the backend count's tests of cmd/cipher
     # and internal/cipher/api out (BACKEND_COUNT_TESTS), which envoy-go-skips' backend count runs
-    # in the same build and environment, and the rows whose bound is on time (UNIT_ALONE_TESTS),
-    # which envoy-go-alone runs. The tests stay compiled into this step's binary, which is what a
-    # skipped test is.
+    # in the same build and environment, the rows whose bound is on time (UNIT_ALONE_TESTS),
+    # which envoy-go-alone runs, the pmdoc differential's two tests (DIFFERENTIAL_TESTS), which
+    # envoy-go-differential runs, and the airlock's three comparisons with its Lean model
+    # (AIRLOCK_MODEL_TESTS), which airlock-lean runs against the model it builds. The tests stay
+    # compiled into this step's binary, which is what a skipped test is.
     pinned_step(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY, UNIT_TEST_SCRIPT, [
         (ENVOY, [f"./{p}/" for p in ENVOY_UNIT_PACKAGES],
          f"database-skips.sh --count-table's go test -json -timeout {UNIT_TEST_TIMEOUT} over each unit leg's "

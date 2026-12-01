@@ -703,7 +703,13 @@ those mutants out on purpose: each prints `SKIPPED:`, the summary lists them, an
 make the run exit 3. Each `proxy-*`, `policy-*` and `requests-*` mutant's named tests run first on
 an unpatched copy and must pass there: one that fails there (a database that refuses connections,
 a test broken on the head) is reported `UNKNOWN:` and not run, since its failure would read as a
-catch. A run in which no mutant ran exits 3. A mutant nothing catches fails the run.
+catch. A `go-*` or `lean-*` mutant whose comparison has no executable model to start (a `lean-*`
+build that passed and wrote none), or that `testprereq.Require` fails for want of its model, is
+reported `UNKNOWN:` too, since no case reached a model. So is a `go-*` mutant whose comparison
+fails in this checkout's own model — it does not start or answer a case, or the run times out —
+rather than on a case the two sides disagree on, since that model is no part of the mutant; a
+`lean-*` mutant's model is the mutated one, so its failing there is a catch. A run in which no
+mutant ran exits 3. A mutant nothing catches fails the run.
 
 Each `go test` it runs takes a `-timeout` of its own, so a mutant that makes a test wait reads as
 caught in seconds rather than at go test's default ten minutes, which once ran the CI step 27
@@ -713,7 +719,8 @@ unmutated run of the same tests: five times their time there, plus the half minu
 The comparison fuzz test, which runs in no unmutated copy here, takes that minute. A test still
 running when its bound ends the binary counts as one the mutant made fail — go test's alarm
 panics and names it, and prints no `--- FAIL:` line for it — while a named test that had not
-started reads, as ever, as one that did not run.
+started reads, as ever, as one that did not run; a `go-*` mutant's comparison is the exception,
+reported `UNKNOWN:` as above, since the hang may be the model's.
 
 ```bash
 AIRLOCK_MODEL=<the built airlock-model> BROKER_TEST_DATABASE_URL=<a Postgres server> \

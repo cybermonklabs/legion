@@ -230,7 +230,7 @@ else:
 unit_listing=$(py 'import audited_scripts
 print("packages/envoy set -o pipefail\npython3 ../../.github/scripts/go_legs.py packages/envoy envoy-go "
       "${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r go test -count=1 -skip " + audited_scripts.UNIT_SKIP + " -timeout 20m")')
-check "envoy-go's unit legs pipe go_legs.py's packages into the counter's go test, less the fixture's, the backend count's and the alone rows' tests" \
+check "envoy-go's unit legs pipe go_legs.py's packages into the counter's go test, less the fixture's, the backend count's, the alone rows', the pmdoc differential's and the airlock model comparisons' tests" \
   "$(is "$(read_audited .github/workflows/ci-job-envoy-go.yaml "Unit test envoy Go package" "")" "$unit_listing")"
 check "the unit legs' step with one more argument, which the entry's xargs does not list, is refused" \
   "$(is "$(read_audited .github/workflows/ci-job-envoy-go.yaml "Unit test envoy Go package" " --race")" "refused")"

@@ -4,8 +4,9 @@
 # The fixture holds the real .github/scripts/go-test.sh and go-test.jq, which every go test of the
 # script runs under, and the real gotestsum runs the stand-in go, as a CI run would.
 #
-# The real script is copied into a fixture packages/envoy that holds one file, fixture.go, and three
-# requests-* mutants of it. The stand-in go answers `go test -run '^(<Test>)$'` from the copy it
+# The real script is copied into a fixture packages/envoy that holds internal/cipher/requests's
+# fixture.go and three requests-* mutants of it, beside the model's and the Go mutants' fixtures
+# below. The stand-in go answers `go test -run '^(<Test>)$'` from the copy it
 # runs in: TestFixtureEnds passes while fixture.go says ENDS=yes and fails once a patch made it say
 # ENDS=no, and every named test fails when BROKER_TEST_DATABASE_URL names port 1, as a real test
 # does when its database refuses the connection. It holds the script to:
@@ -34,6 +35,18 @@
 #     is given, named for the mutant and for which of its runs wrote it, so that a CI job's
 #     "Upload the go test events" step keeps them: the two runs of a requests mutant leave
 #     airlock-mutants-<mutant>.baseline.jsonl and airlock-mutants-<mutant>.jsonl there.
+#   - a Go mutant (go-*) the comparison fuzz test fails on, the two sides disagreeing, is PASS;
+#     one whose comparison testprereq.Require failed for want of the model (its prerequisite line,
+#     then `--- FAIL: FuzzAirlock`, before any case reached the model) is UNKNOWN, not caught, and
+#     the run exits 3; and a model mutant whose build passes and writes no executable model is
+#     UNKNOWN and the run exits 3, since neither compared a case. A Go mutant whose comparison
+#     fails in the model itself (`start lean model …`, then `--- FAIL: FuzzAirlock`) is UNKNOWN and
+#     the run exits 3, since that model is this checkout's own, while a model mutant whose mutated
+#     model fails to answer a case (`read from model: EOF`) is PASS, since that model is the
+#     mutant. The stand-in go answers `-run FuzzAirlock` from the copy's
+#     internal/cipher/proxyrules/fixture.go and lean/Airlock/Model.lean, and the fixture holds an
+#     executable stand-in model, which the stand-in lake removes from a copy whose Model.lean says
+#     BREAKS=noprogram.
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -66,9 +79,13 @@ EOF
 }
 
 lean="$envoy/internal/cipher/proxyrules/lean"
-mkdir -p "$lean/Airlock" "$envoy/internal/cipher/proxyrules/testdata/mutants"
+mkdir -p "$lean/Airlock" "$lean/.lake/build/bin" "$envoy/internal/cipher/proxyrules/testdata/mutants"
 printf -- '-- BREAKS=none\n' >"$lean/Airlock/Model.lean"
 printf 'theorem fixture_one : True := trivial\n\ntheorem fixture_two : True := by\n  trivial\n' >"$lean/Airlock/Proofs.lean"
+# The model a Go mutant is compared against and a model mutant's build leaves behind: the script
+# requires an executable one, and the stand-in go never starts it.
+printf '#!/bin/sh\nexit 0\n' >"$lean/.lake/build/bin/airlock-model"
+chmod +x "$lean/.lake/build/bin/airlock-model"
 lean_mutant() { # <name> <what the mutated Model.lean's BREAKS line says>
 	cat >"$envoy/internal/cipher/proxyrules/testdata/mutants/$1.patch" <<EOF
 # $1: a fixture model mutant.
@@ -82,15 +99,37 @@ EOF
 }
 lean_mutant lean-fixture-proof proof
 lean_mutant lean-fixture-model model
+lean_mutant lean-fixture-no-program noprogram
+lean_mutant lean-fixture-no-answer noanswer
+
+printf 'package proxyrules\n\n// MODEL=agrees\n' >"$envoy/internal/cipher/proxyrules/fixture.go"
+go_mutant() { # <name> <the line its patch writes in place of "// MODEL=agrees">
+	cat >"$envoy/internal/cipher/proxyrules/testdata/mutants/$1.patch" <<EOF
+# $1: a fixture Go mutant.
+
+--- a/packages/envoy/internal/cipher/proxyrules/fixture.go
++++ b/packages/envoy/internal/cipher/proxyrules/fixture.go
+@@ -1,3 +1,3 @@
+ package proxyrules
+ 
+-// MODEL=agrees
++$2
+EOF
+}
+go_mutant go-fixture-disagrees '// MODEL=disagrees'
+go_mutant go-fixture-prerequisite '// MODEL=unset'
+go_mutant go-fixture-model-fails '// MODEL=fails'
 
 cat >"$work/bin/lake" <<'EOF'
 #!/usr/bin/env bash
 # The stand-in lake: `lake build` in the copy's Lean project fails where Model.lean's BREAKS line
 # says, as a real build fails in a proof or in the model, and an error names the line it is on.
+# BREAKS=noprogram builds and leaves no airlock-model behind, as a build that wrote none would.
 [ "$1" = build ] || { echo "stand-in lake: only lake build is answered, not $*" >&2; exit 2; }
 case "$(cat Airlock/Model.lean)" in
 *BREAKS=proof*) echo "error: Airlock/Proofs.lean:4:2: unsolved goals"; exit 1 ;;
 *BREAKS=model*) echo "error: Airlock/Model.lean:1:0: unknown identifier"; exit 1 ;;
+*BREAKS=noprogram*) rm -f .lake/build/bin/airlock-model ;;
 esac
 EOF
 chmod +x "$work/bin/lake"
@@ -128,6 +167,36 @@ output() { # <test> <line>
 package_output() { # <line>
 	printf '{"Action":"output","Package":"%s","Output":"%s\\n"}\n' "$package" "$1"
 }
+# The comparison fuzz test, `-run FuzzAirlock`, answered from the copy's proxyrules fixture.go and
+# its Model.lean: a fixture that says MODEL=unset fails it as testprereq.Require does under
+# GITHUB_ACTIONS=true for want of the model, with its prerequisite line and then
+# `--- FAIL: FuzzAirlock`, before any case reached the model; one that says MODEL=disagrees fails
+# it as the two sides disagreeing does; one that says MODEL=fails fails it as a model that does not
+# start does (leanModel); and a Model.lean that says BREAKS=noanswer fails it as a model that stops
+# answering does (model.ask).
+if [ "$run" = FuzzAirlock ]; then
+	package=example.test/internal/cipher/proxyrules
+	event run FuzzAirlock
+	output FuzzAirlock "=== RUN   FuzzAirlock"
+	case "$(cat internal/cipher/proxyrules/fixture.go internal/cipher/proxyrules/lean/Airlock/Model.lean)" in
+	*MODEL=unset*) output FuzzAirlock "    airlock_fuzz_test.go:471: a prerequisite that ci.yaml's airlock-lean job must give on GitHub Actions is missing: AIRLOCK_MODEL names no built airlock-model; lake build in lean/ writes one to lean/.lake/build/bin/airlock-model" ;;
+	*MODEL=disagrees*) output FuzzAirlock "    airlock_fuzz_test.go:460: Go and the Lean model disagree" ;;
+	*MODEL=fails*) output FuzzAirlock "    airlock_fuzz_test.go:96: start lean model /fixture/airlock-model: fork/exec /fixture/airlock-model: exec format error" ;;
+	*BREAKS=noanswer*) output FuzzAirlock "    airlock_fuzz_test.go:130: read from model: EOF" ;;
+	*)
+		output FuzzAirlock "--- PASS: FuzzAirlock (0.00s)"
+		event pass FuzzAirlock
+		package_output "ok  \\t$package\\t0.001s"
+		event pass
+		exit 0
+		;;
+	esac
+	output FuzzAirlock "--- FAIL: FuzzAirlock (0.00s)"
+	event fail FuzzAirlock
+	package_output "FAIL\\t$package\\t0.001s"
+	event fail
+	exit 1
+fi
 # The alarm's panic: the test it was running is begun and never ended, and no `--- FAIL:` line
 # is printed for it. go test attributes those lines to that test, as a real timed-out run does,
 # and prints the test's time as a time.Duration rounded to the second: `1m5s` for 65 s.
@@ -234,6 +303,30 @@ check "a model mutant whose build fails in a proof is caught, naming the theorem
 out="$(run "" lean-fixture-model)"
 check "a model mutant whose build fails outside the proofs fails the run" 1 \
 	"FAIL: lean-fixture-model — the mutant does not build outside the proofs, at Airlock/Model.lean:1" "$out" $?
+
+out="$(run "" go-fixture-disagrees)"
+check "a Go mutant the comparison fuzz test fails on, the two sides disagreeing, is caught" 0 \
+	"PASS: go-fixture-disagrees — caught by the comparison fuzz test" "$out" $?
+
+out="$(run "" go-fixture-prerequisite)"
+check "a Go mutant whose comparison testprereq.Require failed for want of the model is UNKNOWN and exits 3" 3 \
+	"UNKNOWN: go-fixture-prerequisite — not run: the comparison failed for want of its model, before any case reached it: airlock_fuzz_test.go:471: a prerequisite" "$out" $?
+check "and that mutant is not counted as caught" 0 "not counted" \
+	"$([[ "$out" == *"PASS: go-fixture-prerequisite"* ]] && echo counted || echo 'not counted')" 0
+
+out="$(run "" lean-fixture-no-program)"
+check "a model mutant whose build passes and writes no executable model is UNKNOWN, not compared, and exits 3" 3 \
+	"UNKNOWN: lean-fixture-no-program — not run: no executable model at" "$out" $?
+
+out="$(run "" go-fixture-model-fails)"
+check "a Go mutant whose comparison fails in this checkout's own model, not on a disagreement, is UNKNOWN and exits 3" 3 \
+	"UNKNOWN: go-fixture-model-fails — not compared: the comparison failed in this checkout's own model, not on a case the two sides disagree on: airlock_fuzz_test.go:96: start lean model" "$out" $?
+check "and that mutant is not counted as caught" 0 "not counted" \
+	"$([[ "$out" == *"PASS: go-fixture-model-fails"* ]] && echo counted || echo 'not counted')" 0
+
+out="$(run "" lean-fixture-no-answer)"
+check "a model mutant whose mutated model stops answering a case is caught, since that model is the mutant" 0 \
+	"PASS: lean-fixture-no-answer — caught by the comparison fuzz test on seed none, but a fixed case before the corpus, the mutated model failing there: airlock_fuzz_test.go:130: read from model: EOF" "$out" $?
 
 if [ "$failures" -gt 0 ]; then
 	printf '%d check(s) of airlock-mutants.sh failed\n' "$failures"

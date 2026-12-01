@@ -11,13 +11,23 @@
 #
 #   - a Go mutant (go-*.patch) must fail the comparison fuzz test over the committed seed
 #     corpus, run as `go test -run FuzzAirlock ./internal/cipher/proxyrules/` with AIRLOCK_MODEL
-#     naming the model this checkout already built;
+#     naming the model this checkout already built, on a case the two sides disagree on. That
+#     model is no part of the mutant, so a failure of the model itself (it did not start, or did
+#     not answer a case: MODEL_FAILED) and a run whose bound ended it with the comparison still
+#     running, which a hang of either side reads as, are no catch: the mutant's line says UNKNOWN
+#     and the run exits 3;
 #   - a model mutant (lean-*.patch) must fail `lake build` in the copy, because a proof no
 #     longer holds, or, when it still builds, fail that same comparison against the mutated
-#     model. The line says which of the two caught it, and for the build, the theorems of
-#     Airlock/Proofs.lean its errors are in. A build that fails in another file (the model or
-#     the program around it) is a mutant that does not build, and fails the run rather than
-#     counting as caught;
+#     model, where the mutated model's failing to start or to answer a case is a catch too, since
+#     that model is the mutant. The line says which of the two caught it, and for the build, the
+#     theorems of Airlock/Proofs.lean its errors are in. A build that fails in another file (the
+#     model or the program around it) is a mutant that does not build, and fails the run rather
+#     than counting as caught;
+#   - a comparison that has no model to start (a lean-* mutant's build that passed and wrote no
+#     executable airlock-model, or a path that names no executable file) is not run, and one that
+#     testprereq.Require failed for want of its model, whose `--- FAIL: FuzzAirlock` line follows
+#     that prerequisite's line before any case reached the model, compared nothing: either
+#     mutant's line says UNKNOWN and the run exits 3, since it is neither caught nor missed;
 #   - a proxy mutant (proxy-*.patch, internal/cipher/proxy/testdata/mutants) must fail the
 #     tests its own header names, one `# must fail: <Test>` line each, run as
 #     `go test -run '^(<Test>|...)$' ./internal/cipher/proxy/`, which runs each once with
@@ -80,7 +90,9 @@
 # here to read a time off, so its bound is TIMEOUT_FLOOR, sixty times the second that run takes.
 # A test still running when the bound ends the binary counts as a test the mutant made fail: go
 # test's alarm panics and names each test that was running, and prints no `--- FAIL:` line for
-# it. A named test that had not started by then did not run, and the mutant's line says so.
+# it. A named test that had not started by then did not run, and the mutant's line says so. A Go
+# mutant's comparison is the exception: a hang there may be this checkout's own model's, so that
+# mutant is UNKNOWN (above).
 #
 # The `airlock-lean` job of ci.yaml runs it, in a step behind the airlock_mutants filter, so it
 # runs only when the airlock's own files change.
@@ -130,7 +142,10 @@ requests-*.patch must fail every test of its package its own `# must fail: <Test
 and is counted by those tests alone, after those tests pass on an unpatched copy; a mutant whose
 tests fail there is not run, is reported UNKNOWN, and the run exits 3. A requests-*.patch needs
 the Postgres BROKER_TEST_DATABASE_URL names; without one it is not run, reported UNKNOWN, and
-the run exits 3.
+the run exits 3. So is a go-*.patch or lean-*.patch whose comparison has no executable model to
+start, or fails for want of one (testprereq.Require's prerequisite line), and a go-*.patch whose
+comparison fails in this checkout's own model (it does not start or answer a case, or the run
+times out) rather than on a case the two sides disagree on.
 
 Each go test here runs under a -timeout of its own, so a mutant that makes a test wait reads as
 caught in seconds rather than at go test's default ten minutes: a mutant's run is bounded by the
@@ -297,10 +312,25 @@ timed_out() { # <log> <test>
 		grep -qE "^[[:space:]]+$2(/[^[:space:]]+)? \(([0-9]+h)?([0-9]+m)?[0-9]+(\.[0-9]+)?s\)\$" "$1"
 }
 
+# PREREQUISITE_MISSING matches the line testprereq.Require (packages/envoy/testprereq) fails a
+# test with under GITHUB_ACTIONS=true when what the test needs is missing, as FuzzAirlock's
+# requireModel does without a model. The test's `--- FAIL:` line follows it, though no case was
+# compared.
+PREREQUISITE_MISSING="a prerequisite that ci\.yaml's .* job must give on GitHub Actions is missing"
+# DISAGREED is the line airlock_fuzz_test.go's compare fails a case with when the model answered
+# and Go answered otherwise. MODEL_FAILED matches the lines it fails FuzzAirlock with when the
+# model itself failed instead: it did not start (leanModel), or a case could not be written to
+# it, its answer could not be read or parsed, or it could not parse the case (model.ask).
+DISAGREED='Go and the Lean model disagree'
+MODEL_FAILED='^[[:space:]]*airlock_fuzz_test\.go:[0-9]+: (start lean model |write to model: |read from model: |model answer |model could not parse case )'
+
 # compare runs the comparison fuzz test over the seed corpus in <copy>, against <model>, under
-# COMPARE_TIMEOUT, and answers 0 when the two sides disagreed, 1 when they agreed, 2 when the
-# test did not run. Its go test runs under go-test.sh, with the package written out, so a reader
-# of what this script runs reads the package it tests.
+# COMPARE_TIMEOUT, and answers 0 when the comparison failed on a case, 1 when the two sides
+# agreed, 2 when the test did not run, 3 when testprereq.Require failed it for want of its model,
+# before any case reached the model, and 4 when it failed in the model itself (MODEL_FAILED) or
+# its bound ended the run with the comparison still running, with no case the two sides
+# disagreed on. Its go test runs under go-test.sh, with the package written out, so a reader of
+# what this script runs reads the package it tests.
 compare() {
 	local copy="$1" model="$2" log="$3"
 	if (
@@ -311,14 +341,34 @@ compare() {
 	) >"$log" 2>&1; then
 		return 1
 	fi
-	# A non-zero exit is the mutant caught when the comparison itself failed, and when its bound
-	# ended the run with the comparison still running, which the alarm's panic names and no
-	# `--- FAIL:` line says (timed_out); a copy that does not build or a model that does not
-	# answer is a broken run, not a catch.
-	if grep -q -- '--- FAIL: FuzzAirlock' "$log" || timed_out "$log" FuzzAirlock; then
+	# A run testprereq.Require failed for want of the model prints the same `--- FAIL:` line a
+	# disagreement does, so it is read first: no case reached the model, and it is no catch. A
+	# case the two sides disagreed on is a catch whatever else the run printed. A failure of the
+	# model itself, or a run its bound ended with the comparison still running (which the alarm's
+	# panic names and no `--- FAIL:` line says, timed_out), is 4, which the caller reads by the
+	# mutant: a lean-* mutant's model is the mutated one, so its failing to start, to answer a case
+	# or to answer in time is a catch, while a go-* mutant's is this checkout's own, so it is no
+	# catch of the mutant. Any other failure of the comparison (Go's side failing a case) is a
+	# catch, and a copy that does not build is a broken run, not a catch.
+	if grep -qE -- "$PREREQUISITE_MISSING" "$log"; then
+		return 3
+	fi
+	if grep -qF -- "$DISAGREED" "$log"; then
+		return 0
+	fi
+	if grep -qE -- "$MODEL_FAILED" "$log" || timed_out "$log" FuzzAirlock; then
+		return 4
+	fi
+	if grep -q -- '--- FAIL: FuzzAirlock' "$log"; then
 		return 0
 	fi
 	return 2
+}
+
+# model_failure prints the line of <log> that shows the model failing: the first MODEL_FAILED
+# matches, else the panic of the alarm that ended the run.
+model_failure() { # <log>
+	{ grep -m1 -E -- "$MODEL_FAILED" "$1" || grep -m1 '^panic: test timed out after ' "$1"; } | sed 's/^[[:space:]]*//' | cut -c1-200
 }
 
 # failing_seed names the first corpus seed the comparison failed on, for the PASS: line, or the
@@ -551,6 +601,14 @@ for name in "${mutants[@]}"; do
 	else
 		model="$MODEL"
 	fi
+	# The comparison needs a model it can start. Off GitHub Actions a path that names no file
+	# makes FuzzAirlock skip, which would read as agreement, and on GitHub Actions fail for want
+	# of it (PREREQUISITE_MISSING); neither compares a case, so the mutant is not run.
+	if [[ ! -f "$model" || ! -x "$model" ]]; then
+		echo "UNKNOWN: $name — not run: no executable model at $model for the comparison to start"
+		unrun+=("$name")
+		continue
+	fi
 
 	set +e
 	compare "$copy" "$model" "$log"
@@ -561,6 +619,18 @@ for name in "${mutants[@]}"; do
 	1)
 		echo "FAIL: $name — nothing caught it: the mutated code still agrees with the model ($((SECONDS - started))s)"
 		failures=$((failures + 1))
+		;;
+	3)
+		echo "UNKNOWN: $name — not run: the comparison failed for want of its model, before any case reached it: $(grep -m1 -E -- "$PREREQUISITE_MISSING" "$log" | sed 's/^[[:space:]]*//' | cut -c1-200)"
+		unrun+=("$name")
+		;;
+	4)
+		if [[ "$name" == lean-* ]]; then
+			echo "PASS: $name — caught by the comparison fuzz test on seed $(failing_seed "$log"), the mutated model failing there: $(model_failure "$log") ($((SECONDS - started))s)"
+		else
+			echo "UNKNOWN: $name — not compared: the comparison failed in this checkout's own model, not on a case the two sides disagree on: $(model_failure "$log")"
+			unrun+=("$name")
+		fi
 		;;
 	*)
 		echo "FAIL: $name — the comparison did not run: $(tail -n 3 "$log" | tr '\n' ' ')"
@@ -580,7 +650,7 @@ if [[ ${#skipped[@]} -gt 0 ]]; then
 	echo "skipped by --skip-database-mutants, so neither caught nor missed: ${skipped[*]}"
 fi
 if [[ ${#unrun[@]} -gt 0 ]]; then
-	echo "UNKNOWN: ${#unrun[@]} mutant(s) not run, so neither caught nor missed: ${unrun[*]}; a requests-* mutant needs BROKER_TEST_DATABASE_URL to name a Postgres server that answers (or --skip-database-mutants to leave it out on purpose), and a mutant whose named tests fail without it needs those tests fixed first"
+	echo "UNKNOWN: ${#unrun[@]} mutant(s) not run, so neither caught nor missed: ${unrun[*]}; a requests-* mutant needs BROKER_TEST_DATABASE_URL to name a Postgres server that answers (or --skip-database-mutants to leave it out on purpose), a mutant whose named tests fail without it needs those tests fixed first, a go-* or lean-* mutant needs an executable model its comparison can start, and a go-* mutant needs that model to answer each case"
 fi
 # A run that left every mutant out, by --skip-database-mutants or for any other reason, caught
 # nothing at all, which is no pass either.
