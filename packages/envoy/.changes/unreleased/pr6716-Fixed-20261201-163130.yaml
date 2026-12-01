@@ -8,4 +8,4 @@ body: |-
   of its attributes, a mark the approved block already held, or any other block.
 time: 2026-12-01T16:31:30Z
 custom:
-    Issue: marks-carry
+    Issue: pr6716
