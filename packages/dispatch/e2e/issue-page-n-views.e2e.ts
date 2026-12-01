@@ -1059,3 +1059,45 @@ test("every way a view opens starts it at the top of a scrolled page @phone", as
     expect(failed, `${failed.length} openings did not start at the top ${at}`).toEqual([]);
   });
 });
+
+// Part N's R1 (spec v132) and `c-view-opens-top`'s words: a press that turns a view on leaves the
+// page at 0 px "with the page's title and the view row on screen". At 390 px the Contents list is
+// the Outline sheet, and its brief rows ("In short": How it gets done, What you will be shown)
+// turn Plan or Verification on. Since part N draws the sheet with a view on too (R4), the sheet a
+// brief row was pressed in stays open over the view it opened, over the title and the view row,
+// where a Contents entry of the same sheet closes it (`contents-chosen.ts`), and where `main`,
+// which draws the sheet beside Conversation alone, takes it away as the view opens. Written by
+// the tester of round 6, who saw it on a preview of the tested tree; INV-14's row presses the
+// sheet's Close before it reads, so it does not read this.
+// SLOW(>=2s): R7's seed with long counts, then at 390 px two loads of Conversation, each waited
+// out until it has stopped reading for 1.5 s, and two openings.
+test("a brief row of the Outline sheet that turns a view on closes the sheet @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  await phase(browser, seedLongCounts, async (page, seeded) => {
+    const settling = watchApiRequests(page);
+    await page.setViewportSize(PHONE);
+    for (const view of ["plan", "verification"] as const) {
+      const name = PRESET_NAMES[view];
+      await test.step(name, async () => {
+        await openPageState(page, seeded.key, { kind: "view", preset: "conversation" });
+        await expectLoadSettled(settling);
+        await outlineControl(page).click();
+        await expect(
+          outlineSheet(page),
+          "the Outline control opens no sheet at 390 px"
+        ).toBeVisible();
+        await briefRow(outlineSheet(page), view).click();
+        await expect(page, `the brief row of ${name} did not open ${name}`).toHaveURL(
+          new RegExp(`${presetPath(seeded.key, view)}$`, "u")
+        );
+        await expectLoadSettled(settling);
+        await expect(
+          outlineSheet(page),
+          `the Outline sheet stays open over ${name}, which its brief row opened, at 390 px`
+        ).toHaveCount(0);
+      });
+    }
+  });
+});
