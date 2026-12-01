@@ -32,7 +32,9 @@ const EXPECTED_TYPE_WORDS: Readonly<Record<string, string>> = {
   ask: "Question",
   callout: "Note",
   check: "Check",
+  decision: "Decision",
   plan_task: "Task",
+  reading: "Reading",
   requirement: "Statement",
 };
 
@@ -41,6 +43,7 @@ const EXPECTED_TYPE_WORDS: Readonly<Record<string, string>> = {
  *  badge and heading instead). */
 const EXPECTED_ATTRIBUTE_WORDS: Readonly<Record<string, string>> = {
   ci_check: "CI check",
+  from_ask: "From question",
   merges: "Merges",
   multiple: "More than one answer",
   needs: "Needs",
@@ -48,11 +51,15 @@ const EXPECTED_ATTRIBUTE_WORDS: Readonly<Record<string, string>> = {
   owner: "Task owner",
   parent: "Stands under",
   program: "Program",
+  replaced: "Replaced",
   run: "Run",
   serves: "Serves",
+  shaped: "Shaped",
   steps: "Steps",
   subject: "Subject",
   surface: "Surface",
+  uncertainty: "Uncertainty",
+  uncertainty_reason: "Why unsure",
   urgency: "Urgency",
   when: "When",
 };
