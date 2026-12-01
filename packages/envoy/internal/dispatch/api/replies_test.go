@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -400,7 +401,7 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 	if closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	if response := markThreadRead(t, handler, "alice", root.ID, time.Now()); response.Code != http.StatusNoContent {
+	if response := markThreadRead(t, handler, "alice", root.ID, databaseNow(t, database.Pool)); response.Code != http.StatusNoContent {
 		t.Fatalf("mark on a closed issue: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if listsThread(getMyReplies(t, handler, "alice", ""), root.ID) {
@@ -419,19 +420,26 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 
 func TestMarkThreadReadRefusesWhatItCannotStore(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	// The server's clock starts an hour behind the wall clock, so only a cutoff judged on the
+	// server's clock refuses the mark below: judged on time.Now(), the mark is in the past.
+	fake := clocktest.New(time.Now().Add(-time.Hour))
+	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	issue := createInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Root"}, "alice")
-	if response := markThreadRead(t, handler, "alice", root.ID, time.Now().Add(2*time.Minute)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
+	// One second past the one-minute allowance (agentStateCutoffSkew) on the server's own clock,
+	// which stands still, so the mark stays past it however slowly the run goes. The offset is
+	// written out and not derived from agentStateCutoffSkew, so widening that allowance by a second
+	// or more fails this test.
+	if response := markThreadRead(t, handler, "alice", root.ID, fake.Now().Add(time.Minute+time.Second)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
 		t.Fatalf("future mark: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if response := markThreadRead(t, handler, "alice", "not-a-uuid", time.Now()); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"THREAD_ID_INPUT"`) {
+	if response := markThreadRead(t, handler, "alice", "not-a-uuid", fake.Now()); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"THREAD_ID_INPUT"`) {
 		t.Fatalf("non-uuid thread: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/threads/"+root.ID+"/read", map[string]string{}, "alice"); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
 		t.Fatalf("missing read_through: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if bearer := sessionRequest(t, handler, http.MethodPut, "/api/v1/me/threads/"+root.ID+"/read", map[string]string{"read_through": time.Now().UTC().Format(time.RFC3339)}); bearer.Code != http.StatusForbidden {
+	if bearer := sessionRequest(t, handler, http.MethodPut, "/api/v1/me/threads/"+root.ID+"/read", map[string]string{"read_through": fake.Now().UTC().Format(time.RFC3339)}); bearer.Code != http.StatusForbidden {
 		t.Fatalf("bearer mark: status=%d body=%s", bearer.Code, bearer.Body.String())
 	}
 }
@@ -477,11 +485,12 @@ func readThrough(t *testing.T, database *store.Store, threadID string) (time.Tim
 func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 	t.Parallel()
 	t.Run("comment thread", func(t *testing.T) {
+		t.Parallel()
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "TEST", "Race", "A spec")
 		root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Racing"}, "alice")
 		for round := range raceRounds {
-			mark := time.Now()
+			mark := databaseNow(t, database.Pool)
 			marked, replied := race(t, round,
 				func() *httptest.ResponseRecorder { return markThreadRead(t, handler, "alice", root.ID, mark) },
 				func() *httptest.ResponseRecorder {
@@ -494,7 +503,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			}
 			reply := decodeBody[model.Comment](t, replied)
 			through, repliedAt := readThrough(t, database, root.ID)
-			if through.Before(mark.Truncate(time.Microsecond)) {
+			if through.Before(mark) {
 				t.Fatalf("round %d: read mark %s lost the mark %s", round, through, mark)
 			}
 			if repliedAt == nil || repliedAt.Before(reply.CreatedAt) {
@@ -503,6 +512,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 		}
 	})
 	t.Run("message thread", func(t *testing.T) {
+		t.Parallel()
 		live := true
 		sent := []map[string]any{}
 		listener := sessionListener(t, &live, &sent)
@@ -513,7 +523,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			"body": "Racing", "target": "session:s1", "delivery": "btw",
 		}, "alice")
 		for round := range raceRounds {
-			mark := time.Now()
+			mark := databaseNow(t, database.Pool)
 			body := "Reply " + time.Now().Format(time.RFC3339Nano)
 			marked, replied := race(t, round,
 				func() *httptest.ResponseRecorder { return markThreadRead(t, handler, "alice", root.ID, mark) },
@@ -527,7 +537,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			}
 			reply := decodeBody[model.Message](t, replied)
 			through, repliedAt := readThrough(t, database, root.ID)
-			if through.Before(mark.Truncate(time.Microsecond)) {
+			if through.Before(mark) {
 				t.Fatalf("round %d: read mark %s lost the mark %s", round, through, mark)
 			}
 			if repliedAt == nil || repliedAt.Before(reply.CreatedAt) {
@@ -570,7 +580,7 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 		}
 		sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Reply", "ask_id": askID})
 		selected := []string{"REST", "gRPC"}[round%2]
-		mark := time.Now()
+		mark := databaseNow(t, database.Pool)
 		marked, answered := race(t, round,
 			func() *httptest.ResponseRecorder { return markThreadRead(t, handler, "alice", askID, mark) },
 			func() *httptest.ResponseRecorder {
@@ -583,7 +593,7 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 		}
 		answerAt = decodeBody[model.Ask](t, answered).Answer.At
 		through, _ := readThrough(t, database, askID)
-		if through.Before(mark.Truncate(time.Microsecond)) {
+		if through.Before(mark) {
 			t.Fatalf("round %d: read mark %s lost the mark %s", round, through, mark)
 		}
 	}
