@@ -31,13 +31,15 @@ export function focusIsLoose(tree: HTMLElement | null): boolean {
   return focusOnDocument() || (tree !== null && document.activeElement?.contains(tree) === true);
 }
 
-/** The element a view's stage is giving the view's opening focus to, while it gives it
+/** The element a view's stage or chord is giving the view's opening focus to, while it gives it
  *  (`focusAsOpening`), and null at every other moment. */
 let openingFocus: HTMLElement | null = null;
 
-/** Puts a view's opening focus on `to`, the view's tab-stop row or a failed read's Retry, without
- *  scrolling to it (`slots/stage.tsx`'s `ViewStage`): a row takes it as the opening's, and does not
- *  place itself on screen while it holds it (`useOpeningFocus`). */
+/** Puts a view's opening focus on `to` without scrolling to it: the view's tab-stop row or a
+ *  failed read's Retry, which its stage gives it (`slots/stage.tsx`'s `ViewStage`), or the view's
+ *  tree itself, which the chord that opens a view focuses where the tree draws no row yet
+ *  (`useIssueKeymap.ts`'s `reachPart`). A row takes it as the opening's, and does not place
+ *  itself on screen while it holds it (`useOpeningFocus`). */
 export function focusAsOpening(to: HTMLElement): void {
   openingFocus = to;
   try {
@@ -45,6 +47,12 @@ export function focusAsOpening(to: HTMLElement): void {
   } finally {
     openingFocus = null;
   }
+}
+
+/** Whether `element` takes the opening focus a view's stage or chord is giving right now
+ *  (`focusAsOpening`): true only in the focus events that focus raises. */
+export function takesOpeningFocus(element: Element): boolean {
+  return openingFocus !== null && element.contains(openingFocus);
 }
 
 /**
@@ -65,7 +73,7 @@ export function useOpeningFocus(row: RefObject<HTMLElement | null>): boolean {
     if (element === null) return;
     let acts: AbortController | undefined;
     const taken = () => {
-      if (openingFocus === null || !element.contains(openingFocus)) return;
+      if (!takesOpeningFocus(element)) return;
       acts?.abort();
       acts = abortOnReaderAct(() => setOpening(false));
       setOpening(true);

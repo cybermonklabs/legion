@@ -9,6 +9,7 @@ import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { wholeOnScreen } from "./on-screen";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
+import { focusAsOpening } from "./tree-focus";
 
 /**
  * The parts of the page a chord brings the reader to, by the mark the page draws each one
@@ -72,9 +73,12 @@ function showPart(found: HTMLElement, takes: HTMLElement): HTMLElement {
  * has drawn it: a chord navigates, and what it opens is on the page a frame or two later (R9,
  * c-keyboard, which reads both the box and the focus). A part that is mounted inside a hidden
  * element is not drawn yet either, and a hidden control takes no focus. A page that draws no
- * such part leaves the focus where it was.
+ * such part leaves the focus where it was. A chord that turns a view on (`opensView`) shows
+ * nothing: the view opens at the top of the page (part N's R1, `slots/stage.tsx`'s `ViewStage`),
+ * and the focus the chord puts in its tree is the view's opening focus (`focusAsOpening`), on
+ * the tab-stop row or on the tree itself, which places nothing on screen.
  */
-function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES): void {
+function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES, opensView = false): void {
   const found = document.querySelector<HTMLElement>(PARTS[part]);
   if (found === null || found.closest("[hidden]") !== null) {
     // The words are in the Outline sheet where the row has no room for them: the chord opens
@@ -82,7 +86,7 @@ function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES): void {
     if (part === "filter" && left === DRAWING_FRAMES) {
       document.querySelector<HTMLElement>(OUTLINE_CONTROL)?.click();
     }
-    if (left > 0) requestAnimationFrame(() => reachPart(part, left - 1));
+    if (left > 0) requestAnimationFrame(() => reachPart(part, left - 1, opensView));
     return;
   }
   // The words' small control opens into the box, which is what takes the caret.
@@ -93,6 +97,10 @@ function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES): void {
   }
   const inside = TAKES_FOCUS[part];
   const takes = inside === undefined ? found : (found.querySelector<HTMLElement>(inside) ?? found);
+  if (opensView) {
+    focusAsOpening(takes);
+    return;
+  }
   // The focus is taken without scrolling to it, and what the chord opens is then shown from its
   // own top. A part taller than the screen cannot be shown whole, so there the chord shows the
   // control it leaves the reader on instead, in the middle of the screen.
@@ -222,11 +230,16 @@ export function useIssueKeymap(issueKey: string): void {
       keys,
       label,
       run: () => {
-        navigate(path(issueKey, active));
+        const to = path(issueKey, active);
+        navigate(to);
         // The part is looked for once the address has drawn: the outline is the same element
         // under every view, and a row of the view being left would take the focus and then be
-        // unmounted with it - a view draws its rows at another depth than the outline does.
-        if (part !== undefined) requestAnimationFrame(() => reachPart(part));
+        // unmounted with it - a view draws its rows at another depth than the outline does. A
+        // chord that turns a view on reaches its tree as the view opens, at the page's top.
+        const opensView = to !== presetPath(issueKey, "conversation");
+        if (part !== undefined) {
+          requestAnimationFrame(() => reachPart(part, DRAWING_FRAMES, opensView));
+        }
       },
     }))
   );
@@ -243,7 +256,9 @@ export function useIssueKeymap(issueKey: string): void {
         navigate(presetPath(issueKey, "documents"), {
           state: { outline: active === "documents" ? outline : `${pathname}${search}` },
         });
-        requestAnimationFrame(() => reachPart("documents"));
+        // Documents' list opens at the top of the page as a view does (part N's R1): the chord
+        // gives its first row the view's opening focus and shows nothing.
+        requestAnimationFrame(() => reachPart("documents", DRAWING_FRAMES, true));
       },
     },
   ]);

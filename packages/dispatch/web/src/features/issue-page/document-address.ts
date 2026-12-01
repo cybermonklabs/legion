@@ -240,8 +240,9 @@ export function useFollowWayBack(): (way: WayBack) => void {
   };
 }
 
-/** The location's `chip`, if it carries one (`ReturnFocus`). */
-function returnFocusOf(state: unknown): ReturnFocus | undefined {
+/** The location's `chip`, if it carries one (`ReturnFocus`): the way back of an opened document
+ *  (`useFollowWayBack`) writes it, and the stage reads it too (`slots/stage.tsx`). */
+export function returnFocusOf(state: unknown): ReturnFocus | undefined {
   if (typeof state !== "object" || state === null || !("chip" in state)) return undefined;
   const chip = state.chip;
   if (typeof chip !== "object" || chip === null) return undefined;

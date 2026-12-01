@@ -1,9 +1,18 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { useLocation, useNavigationType } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { focusOnDocument } from "../../shell/roving";
 import { DocumentsList } from "../DocumentsList";
+import { returnFocusOf } from "../document-address";
 import { DocumentStages } from "../document-stage";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
@@ -18,7 +27,7 @@ import {
   ViewNodeKeeper,
   type ViewTold,
 } from "../stage-landing";
-import { focusAsOpening, focusIsLoose, TAB_STOP_ROW } from "../tree-focus";
+import { focusAsOpening, focusIsLoose, TAB_STOP_ROW, takesOpeningFocus } from "../tree-focus";
 import { BodySlot, ReaderActsWatch } from "./body";
 import { FAILED_READ_RETRY, FailedLineLeaves } from "./failed-read-line";
 import { useFollowing } from "./following";
@@ -91,7 +100,14 @@ export function StageSlot({
    *  stand-in view in a test, which reads the stage's rule apart from what each view draws. */
   readonly views?: ViewSlots;
 }): ReactNode {
-  const { hash, search } = useLocation();
+  const { hash, search, state } = useLocation();
+  const move = useNavigationType();
+  // Whether the stage has drawn before: the first draw is the load's, whose move the router
+  // calls "POP" too.
+  const drawnBefore = useRef(false);
+  useEffect(() => {
+    drawnBefore.current = true;
+  }, []);
   const landed = useStageLanding(props);
   const following = useFollowing();
   const address = issueAddress(props.route, search, hash, primarySpec(props.issue)?.slug);
@@ -99,6 +115,17 @@ export function StageSlot({
   // Whether the address names a node beside the view's own address and opens no document, which
   // is the outline's to land on wherever the view draws none of it.
   const beside = address.target !== undefined && address.document === undefined;
+  // Whether the view or Documents' list the address turns on opens at the top of the page (part
+  // N's R1, `useOpensAtTop`): unless the address names a node for it to land on - beside a view's
+  // own address, a block of the spec on the Spec view's, or a record of Threads (R6) - or the
+  // location is the way back of an opened document, which puts the focus back where the document
+  // was opened from, a chip or Documents' list's row of it (R2, R4, `useReturnFocus`), or it is
+  // Back or Forward after the load, where the browser keeps the page's place.
+  const opensAtTop =
+    address.target === undefined &&
+    address.record === undefined &&
+    returnFocusOf(state) === undefined &&
+    !(move === "POP" && drawnBefore.current);
   // The following of the address whose first call from the view the stage took, which takes no
   // other call in it, and the following for which the view said its tree draws no node the
   // address names (`ViewSlotProps.onAddressDrawn`): the body is drawn in the view's place for the
@@ -153,11 +180,13 @@ export function StageSlot({
   if (preset === "documents") {
     return (
       <DocumentStages>
-        <DocumentsList
-          artifacts={props.issue.artifacts ?? []}
-          isClosed={props.issue.closed_at !== null}
-          issueKey={props.issue.key}
-        />
+        <ListStage opensAtTop={opensAtTop}>
+          <DocumentsList
+            artifacts={props.issue.artifacts ?? []}
+            isClosed={props.issue.closed_at !== null}
+            issueKey={props.issue.key}
+          />
+        </ListStage>
       </DocumentStages>
     );
   }
@@ -180,7 +209,7 @@ export function StageSlot({
           <BodySlot {...props} acts={swapped && undrawn.viewsFocus ? undefined : acts} />
         </StageBox>
       ) : (
-        <ViewStage box={viewBox} key={preset}>
+        <ViewStage box={viewBox} key={preset} opensAtTop={opensAtTop}>
           <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
         </ViewStage>
       )}
@@ -278,10 +307,17 @@ const SLOT_TREE = '[role="tree"]';
  * stage's box does (`StageBox`), and the view draws its own measure. The stage draws one for each
  * view, keyed on it, so a view turned on is a new one, which takes the focus once.
  *
+ * A view opens at the top of the page (part N's R1) where `opensAtTop` says so (`StageSlot`,
+ * `useOpensAtTop`): every way a view opens draws a new stage - a cold load of its address, its
+ * control on the row or in More's menu, the one control's item, its chord or the palette's row
+ * of it, a brief row of Contents, Escape back to it from Documents' list - and a change that keeps
+ * the view on - words typed, a version picked - draws none, so it moves no page.
+ *
  * The focus the take places is the view's opening focus (`focusAsOpening`): the row takes it
- * without placing itself on screen, so the page stands where it stood as the view opens, at the
- * top on a cold load of a view's address, as the outline's first row the page opens on does not
- * place itself (`IssueTree.tsx`); a row the reader moves to later places itself as before.
+ * without placing itself on screen, so the page stays at the top as the view opens, as the
+ * outline's first row the page opens on does not place itself (`IssueTree.tsx`); a row the reader
+ * moves to later places itself as before. The chord that opens a view gives the same focus
+ * (`reachPart`), on the tab-stop row or on the tree itself, and shows nothing of the view.
  *
  * An address that names a node lands once (decision 413): while the stage marks the box
  * undecided (`ADDRESS_LANDING`, `useLandingMarks`), the take gives no row the focus but the
@@ -302,18 +338,23 @@ const SLOT_TREE = '[role="tree"]';
 export function ViewStage({
   box: given,
   children,
+  opensAtTop = false,
 }: {
   /** The box's element, for a caller that reads it too (`StageSlot`); else the stage's own. */
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
+  /** Whether the view opens at the top of the page (`StageSlot`, `useOpensAtTop`). */
+  opensAtTop?: boolean;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
+  useOpensAtTop(opensAtTop);
   useEffect(() => {
     const stage = box.current;
     if (stage === null) return;
-    // Whether the focus placed is brought on screen too: once a focus on the tree itself started
-    // the take again, as the chord's does, which scrolls the tree to the screen's top.
+    // Whether the focus placed is brought on screen too: once a focus on the tree itself from
+    // outside the view started the take again - a failed read's line leaving with it, or a press
+    // on the tree - but not the chord's, which is the view's opening focus and shows nothing.
     let bring = false;
     // What the take gave the focus to, until the next frame. The chord that opens a view
     // focuses the tree a frame after it opens it (`reachPart`), so where the view draws its
@@ -412,7 +453,7 @@ export function ViewStage({
       const from = event.relatedTarget;
       if (from instanceof Node && from !== placed && stage.contains(from)) return;
       if (stage.querySelector(TAB_STOP_ROW) !== null) return;
-      bring = true;
+      bring = !takesOpeningFocus(target);
       watch();
     };
     stage.addEventListener("focusin", treeFocused);
@@ -425,6 +466,36 @@ export function ViewStage({
     };
   }, [box]);
   return <StageBox box={box}>{children}</StageBox>;
+}
+
+/**
+ * Puts the page at its top, 0 px, with no smooth scroll, as a view or Documents' list is first
+ * drawn, where `opens` (part N's R1: "a cold load of a view's address, or a press that turns a
+ * view on, scrolls the page 0 px"). It runs in the commit that draws it, after what it holds has
+ * laid itself out and before the browser paints. The window kept the place of what the stage drew
+ * before: Conversation scrolled 900 px down left Spec 784 px down at 390 px, as far down as the
+ * shorter view let the page stand. The outline records no place for it, since it records only
+ * while it is drawn (`stage-landing.tsx`'s `useOutlinePlace`), so Conversation keeps its own on a
+ * round trip. `opens` is read as the stage is first drawn alone.
+ */
+function useOpensAtTop(opens: boolean): void {
+  const atTop = useRef(opens);
+  useLayoutEffect(() => {
+    if (atTop.current) window.scrollTo({ behavior: "instant", top: 0 });
+  }, []);
+}
+
+/** What the stage draws Documents' list in (`StageSlot`'s second branch), which opens at the top
+ *  of the page as a view does (`useOpensAtTop`). */
+function ListStage({
+  children,
+  opensAtTop,
+}: {
+  children: ReactNode;
+  opensAtTop: boolean;
+}): ReactNode {
+  useOpensAtTop(opensAtTop);
+  return children;
 }
 
 /**
@@ -470,9 +541,9 @@ function StageBox({
 }
 
 /** Puts the focus on `to` without scrolling to it, then brings it on screen on the next frame
- *  where it still holds the focus (`bringOnScreen`). The frame is for the chord that opens a view:
- *  `reachPart` scrolls the tree to the screen's top after it focuses it, which would leave a Retry
- *  that stands over the tree above the screen. */
+ *  where it still holds the focus (`bringOnScreen`), once the page has laid out the render that
+ *  drew it: a focus on the tree itself from outside the view that the take hands on to what the
+ *  view draws (`ViewStage`'s `bring`). */
 function focusOn(to: HTMLElement): void {
   to.focus({ preventScroll: true });
   requestAnimationFrame(() => {

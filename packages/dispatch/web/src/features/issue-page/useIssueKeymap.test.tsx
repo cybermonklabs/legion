@@ -140,16 +140,17 @@ test("t f opens the words box with the caret in it", async () => {
   }
 });
 
-// A chord's target the reader already sees whole takes the focus where it stands, and the page
-// stays where it was (part N's R1): a chord back to the outline finds the row the reader was on
-// at the place they left it. One the reader does not see is brought on screen as before.
-// happy-dom lays nothing out, so the list's first row's link is given a box, on screen and then
-// below it, and every other box is empty.
-test("a chord leaves a target already on screen where it is", async () => {
+// A chord that opens a view, Documents' list among them, gives its target the focus and scrolls
+// nothing, wherever the target stands (part N's R1: "a press that turns a view on scrolls the page
+// 0 px"): the stage puts the page at its top as the list opens (`slots/stage.tsx`'s
+// `useOpensAtTop`), and the chord brings nothing on screen after it (`reachPart`). happy-dom lays
+// nothing out, so the list's first row's link is given a box, on screen and then below it, and
+// every other box is empty.
+test("a chord that opens Documents' list focuses its first row and scrolls nothing, on screen or below it", async () => {
   const user = userEvent.setup();
-  for (const [where, top, moves] of [
-    ["on screen", 200, false],
-    ["below the screen", 2_000, true],
+  for (const [where, top] of [
+    ["on screen", 200],
+    ["below the screen", 2_000],
   ] as const) {
     const view = drawRow("/issues/CORE-1/spec");
     const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -167,9 +168,9 @@ test("a chord leaves a target already on screen where it is", async () => {
       const link = within(first as HTMLElement).getByRole("link", { name: "spec" });
       await waitFor(() => expect(link, where).toHaveFocus());
       expect(
-        intoView.mock.calls.length + scrolled.mock.calls.length > 0,
-        `the chord's target ${where} ${moves ? "was not brought on screen" : "moved the page"}`
-      ).toBe(moves);
+        intoView.mock.calls.length + scrolled.mock.calls.length,
+        `the chord's target ${where} moved the page`
+      ).toBe(0);
     } finally {
       boxes.mockRestore();
       intoView.mockRestore();
