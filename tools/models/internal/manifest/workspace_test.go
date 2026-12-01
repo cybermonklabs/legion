@@ -154,25 +154,60 @@ func TestWorkspaceCopiesDirectoryLeftByDotDot(t *testing.T) {
 }
 
 // The boundary holds for every step of the walk, not for the cleaned text: the
-// kernel leaves the repository through "up/../lib" when up points outside it.
+// kernel leaves the repository through "up/../lib" when up points outside it,
+// and through relative link text whose ".." goes up past the root. For the
+// relative text the ".." step is the only check that stops the walk.
 func TestWorkspaceRefusesDotDotThroughOutsideLink(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		up, text string // up is the middle link's text, if any; text is linkedlib's
+	}{
+		{"absolute middle link", "{outside}/inner", "up/../lib"},
+		{"relative middle link", "{relative}/inner", "up/../lib"},
+		{"relative link text", "", "{relative}/lib"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			outside := t.TempDir()
+			relative, err := filepath.Rel(f.root, outside)
+			if err != nil || !strings.HasPrefix(relative, "..") {
+				t.Fatalf("outside %s is not reached from %s through \"..\": %s (%v)", outside, f.root, relative, err)
+			}
+			expand := strings.NewReplacer("{outside}", outside, "{relative}", relative).Replace
+			put(t, outside, "inner/keep", "")
+			put(t, outside, "lib/go.mod", "module example.com/lib\ngo 1.24\n")
+			f.write("app/go.mod", "module example.com/app\ngo 1.23\nreplace example.com/lib => ../linkedlib\n")
+			f.write("lib/go.mod", "module example.com/lib\ngo 1.23\n")
+			if tc.up != "" {
+				link(t, f.root, "up", expand(tc.up))
+			}
+			link(t, f.root, "linkedlib", expand(tc.text))
+			kernel, err := filepath.EvalSymlinks(filepath.Join(f.root, "linkedlib"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if Within(f.root, kernel) || !RegularFile(filepath.Join(kernel, "go.mod")) {
+				t.Fatalf("kernel control: linkedlib resolves to %s, want a module outside %s", kernel, f.root)
+			}
+			if _, err := Workspace(t.Context(), f.root, "app"); err == nil || !strings.Contains(err.Error(), "outside the repository") {
+				t.Errorf("replacement through linkedlib -> %s not refused: %v", expand(tc.text), err)
+			}
+		})
+	}
+}
+
+// A link cycle ends at the kernel's limit of 40 links, with ELOOP, naming the
+// link past it.
+func TestWorkspaceRefusesLinkCycle(t *testing.T) {
 	f := newFixture(t)
-	outside := t.TempDir()
-	put(t, outside, "inner/keep", "")
-	put(t, outside, "lib/go.mod", "module example.com/lib\ngo 1.24\n")
-	f.write("app/go.mod", "module example.com/app\ngo 1.23\nreplace example.com/lib => ../linkedlib\n")
-	f.write("lib/go.mod", "module example.com/lib\ngo 1.23\n")
-	link(t, f.root, "up", filepath.Join(outside, "inner"))
-	link(t, f.root, "linkedlib", "up/../lib")
-	kernel, err := filepath.EvalSymlinks(filepath.Join(f.root, "linkedlib"))
-	if err != nil {
-		t.Fatal(err)
+	f.write("app/go.mod", "module example.com/app\ngo 1.23\nreplace example.com/lib => ../a\n")
+	link(t, f.root, "a", "b")
+	link(t, f.root, "b", "a")
+	if _, err := os.ReadFile(filepath.Join(f.root, "a", "go.mod")); !errors.Is(err, syscall.ELOOP) {
+		t.Fatalf("kernel control: reading a/go.mod gives %v, want ELOOP", err)
 	}
-	if Within(f.root, kernel) {
-		t.Fatalf("kernel control: linkedlib resolves to %s, want a path outside %s", kernel, f.root)
-	}
-	if _, err := Workspace(t.Context(), f.root, "app"); err == nil || !strings.Contains(err.Error(), "outside the repository") {
-		t.Errorf("replacement through an outside link not refused: %v", err)
+	if _, err := Workspace(t.Context(), f.root, "app"); !errors.Is(err, syscall.ELOOP) || !strings.Contains(err.Error(), "symlink a ") {
+		t.Errorf("cycle a -> b -> a not refused with ELOOP naming a: %v", err)
 	}
 }
 
