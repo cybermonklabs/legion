@@ -42,7 +42,8 @@ import (
 // signin_renewer.go), and the renewer has a third of the lease for each renewal call. Under -race on
 // a loaded dev box, 3 s once failed TestAPersonApprovedGrantOutlivesTheSignInsLease in about one
 // run in ten of these tests together. CI runs these tests without -race (envoy-go leg 2 alone lists
-// cmd/cipher).
+// cmd/cipher). A test's rows each wait several leases on a rig of their own, so they run beside each
+// other, and the test takes about as long as its longest row.
 //
 // The margin: the first lease starts at the update in newRenewalRig, so the first command, the
 // start of the two-process renewer and its first renewal fit in one lease while the other rows run
