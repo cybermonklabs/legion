@@ -205,11 +205,14 @@ func TestFaultFillsAModuleItsPatchAddsAsAMember(t *testing.T) {
 	}
 }
 
+// The tree's go.work takes its go line after the patch, from the members: a
+// patch that raises the test module's go line raises the workspace's, as Go
+// requires of a member.
 func TestPatchedWorkspaceVersion(t *testing.T) {
 	s, m := replacementFixture(t)
 	file(t, s.Root, "go.work", "go 1.23\n")
 	f := manifest.Fault{Name: "raise-go", Patch: "patches/raise-go.patch"}
-	file(t, s.Root, f.Patch, "--- a/lib/go.mod\n+++ b/lib/go.mod\n@@ -1,3 +1,3 @@\n module example.com/lib\n \n-go 1.23\n+go 1.24\n")
+	file(t, s.Root, f.Patch, "--- a/mod/go.mod\n+++ b/mod/go.mod\n@@ -1,4 +1,4 @@\n module example.com/checks\n \n-go 1.22\n+go 1.24\n require example.com/lib v0.0.0\n")
 	tree, err := s.faultTree(t.Context(), m, f, treeOptions{test: &m.GoTests[0]})
 	if err != nil {
 		t.Fatal(err)

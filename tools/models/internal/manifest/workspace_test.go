@@ -44,9 +44,10 @@ func TestWorkspaceBoundaryAndClosureControls(t *testing.T) {
 	put(t, root, "dep/go.mod", "module example.com/dep\ngo 1.23\nreplace example.com/app => ../app\n")
 	put(t, root, "go.work", "go 1.23\n")
 	// lib is reached through app's replacement, so Go reads no replacement in
-	// lib's go.mod, and dep is not in the closure.
+	// lib's go.mod, and dep is not in the closure. The go line is the
+	// go.work's, the highest of it and the member app; lib's raises nothing.
 	w, err := Workspace(t.Context(), root, "app")
-	if err != nil || !slices.Equal(w.Directories, []string{"app", "lib"}) || w.Go != "1.24" {
+	if err != nil || !slices.Equal(w.Directories, []string{"app", "lib"}) || w.Go != "1.23" {
 		t.Fatalf("closure/version control: %+v %v", w, err)
 	}
 	outside := t.TempDir()
@@ -164,10 +165,38 @@ func TestWorkspaceReadsGoWorkUseAndReplace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"app", "lib", "other", "fork"}; !slices.Equal(w.Directories, want) || w.Go != "1.25" {
-		t.Fatalf("closure %v at go %s, want %v at the highest version 1.25", w.Directories, w.Go, want)
+	if want := []string{"app", "lib", "other", "fork"}; !slices.Equal(w.Directories, want) || w.Go != "1.24" {
+		t.Fatalf("closure %v at go %s, want %v at the members' highest version 1.24", w.Directories, w.Go, want)
 	}
 	resolvesAsCheckout(t, root, "value fork")
+}
+
+// Go needs the go.work's go line at least each member's, and no higher for a
+// replacement target. So the generated go.work takes the line of the root
+// go.work and the members alone: a target Go never reads, at go 1.99, raises
+// nothing (the tree would need a go 1.99 toolchain where the checkout
+// builds), and one Go reads at go 1.26 builds under the members' 1.22.
+func TestGeneratedWorkspaceTakesItsGoVersionFromTheMembers(t *testing.T) {
+	for _, tc := range []struct{ name, work, mod, want string }{
+		{"a target Go never reads", "replace example.com/lib => ./lib\n", "replace example.com/lib => ../shadowed\n", "value lib"},
+		{"a target Go reads", "", "replace example.com/lib => ../lib\n", "value lib"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			put(t, root, "go.work", "go 1.22\n\nuse ./app\n\n"+tc.work)
+			put(t, root, "app/go.mod", "module example.com/app\ngo 1.22\nrequire example.com/lib v0.0.0\n"+tc.mod)
+			put(t, root, "app/app_test.go", libTest)
+			put(t, root, "lib/go.mod", "module example.com/lib\ngo 1.26\n")
+			put(t, root, "lib/lib.go", libSource("lib"))
+			put(t, root, "shadowed/go.mod", "module example.com/lib\ngo 1.99\n")
+			put(t, root, "shadowed/lib.go", libSource("shadowed"))
+			w, err := Workspace(t.Context(), root, "app")
+			if err != nil || w.Go != "1.22" {
+				t.Fatalf("the workspace is at go %q (%v), want the members' 1.22", w.Go, err)
+			}
+			resolvesAsCheckout(t, root, tc.want)
+		})
+	}
 }
 
 // A go.mod replacement whose target does not exist is left out of the walk,
@@ -543,8 +572,8 @@ func TestWorkspaceFollowsLinksBeforeDotDot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(w.Directories) != 2 || w.Directories[1] != "deep/lib" || w.Go != "1.24" {
-		t.Errorf("discovery read %v at go %s, want deep/lib, the module the kernel reads", w.Directories, w.Go)
+	if len(w.Directories) != 2 || w.Directories[1] != "deep/lib" {
+		t.Errorf("discovery read %v, want deep/lib, the module the kernel reads", w.Directories)
 	}
 	if !slices.Contains(w.Inputs, "sub") {
 		t.Errorf("Inputs are %v, want the passed link sub among them", w.Inputs)

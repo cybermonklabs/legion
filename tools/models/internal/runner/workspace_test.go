@@ -159,7 +159,10 @@ func TestGoTreeCarriesModelControlInputs(t *testing.T) {
 	}
 }
 
-func TestWorkspaceRaisesVersionForReplacementModule(t *testing.T) {
+// The root go.work and the test module are at go 1.22, below lib, the
+// replacement target, at 1.23. Go builds it, and so does the tree, whose
+// go.work takes the members' go line.
+func TestWorkspaceBelowAReplacementModulesVersionBuilds(t *testing.T) {
 	s, m := replacementFixture(t)
 	file(t, s.Root, "go.work", "go 1.22\n")
 	row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)

@@ -18,7 +18,8 @@ import (
 )
 
 // GoWorkspace is the repository-local module closure needed by a Go check.
-// Directories are repository-relative; Go is the highest module/workspace version.
+// Directories are repository-relative; Go is the highest go line of the root
+// go.work and the members.
 // Directories holds the members, the modules the caller named and those the
 // root go.work uses, and each module a local replacement names in the root
 // go.work or in a member's go.mod, at any version. Go itself decides which of
@@ -441,7 +442,6 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 			return "", err
 		}
 		mods[resolved] = mod
-		newest(mod.Go)
 		result.Directories = append(result.Directories, local)
 		return local, nil
 	}
@@ -519,6 +519,11 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 			return local, err
 		}
 		followed[local] = true
+		// Go needs the go.work's go line at least each member's, and no
+		// higher for a replacement target (measured: a target at go 1.26
+		// builds under a 1.22 go.work), so a target's line, which may be one
+		// Go never reads, raises nothing.
+		newest(mods[resolved].Go)
 		replaces := mods[resolved].Replace
 		rewritten := map[string]bool{} // the module paths an absolute local replacement names
 		declared := make([]string, len(replaces))
