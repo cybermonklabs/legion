@@ -30,7 +30,7 @@ func (j *jjCheckout) Repo() *gitx.Repo      { return j.repo }
 func (j *jjCheckout) DefaultTarget() string { return "main@origin" }
 
 func (j *jjCheckout) jj(ctx context.Context, args ...string) (string, error) {
-	return run(ctx, j.root, nil, "jj", append([]string{"-R", j.root, "--color=never", "--no-pager"}, args...)...)
+	return run(ctx, j.root, "jj", append([]string{"-R", j.root, "--color=never", "--no-pager"}, args...)...)
 }
 
 // one runs a jj log template that names one value per line and returns the one line it printed.

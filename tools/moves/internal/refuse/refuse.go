@@ -43,29 +43,19 @@ func Print(w io.Writer, err error) int {
 	}
 	var refusal *Refusal
 	if errors.As(err, &refusal) {
-		fmt.Fprintf(w, "legion-carry: REFUSED [%s]: %s: %s\nNext: %s\n", refusal.Kind, refusal.Subject, refusal.Reason, refusal.Next)
+		_, _ = fmt.Fprintf(w, "legion-carry: REFUSED [%s]: %s: %s\nNext: %s\n", refusal.Kind, refusal.Subject, refusal.Reason, refusal.Next)
 		return 1
 	}
 	var failure *Failure
 	if errors.As(err, &failure) {
-		fmt.Fprintf(w, "legion-carry: FAILED: %s\nNext: %s\n", failure.Error(), failure.Next)
+		_, _ = fmt.Fprintf(w, "legion-carry: FAILED: %s\nNext: %s\n", failure.Error(), failure.Next)
 		return 3
 	}
-	fmt.Fprintf(w, "legion-carry: FAILED: %s\nNext: nothing was written; fix the cause above and run the same command again\n", err)
+	_, _ = fmt.Fprintf(w, "legion-carry: FAILED: %s\nNext: nothing was written; fix the cause above and run the same command again\n", err)
 	return 1
 }
 
 // Code is the exit code Print would return for err, without printing it.
 func Code(err error) int {
-	var refusal *Refusal
-	var failure *Failure
-	switch {
-	case err == nil:
-		return 0
-	case errors.As(err, &refusal):
-		return 1
-	case errors.As(err, &failure):
-		return 3
-	}
-	return 1
+	return Print(io.Discard, err)
 }

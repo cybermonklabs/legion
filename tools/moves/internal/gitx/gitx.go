@@ -291,7 +291,7 @@ func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string,
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(scratch)
+	defer func() { _ = os.RemoveAll(scratch) }()
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index")}
 	if _, err := r.exec(ctx, env, nil, "read-tree", treeOID); err != nil {
 		return "", err
