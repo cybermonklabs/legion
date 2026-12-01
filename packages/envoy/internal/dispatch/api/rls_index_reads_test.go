@@ -1310,6 +1310,8 @@ var plainIndexConditions = map[string]plainIndexCondition{
 	"api/suggestion_outcomes.go const suggestionActedOnByCitation #2": {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
 	"api/suggestion_outcomes.go const suggestionActedOnByCitation #3": {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
 	"api/suggestion_outcomes.go const suggestionActedOnByCitation #4": {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
+	"access/session_projects_fill.go FillSessionProjects #1": {form: indexFormSystem,
+		why: "the start fill of session_projects, which only cmd/dispatch's fillSessionProjects runs, once per database while session_projects_filled holds no row, in a transaction on the system pool; no request reads through it"},
 }
 
 // requestSQLPackages are the packages, under internal/dispatch, whose SQL a request runs on the

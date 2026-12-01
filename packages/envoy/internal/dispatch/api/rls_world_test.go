@@ -407,7 +407,8 @@ func makeRLSPrivate(t *testing.T, database *store.Store, broker *events.Broker, 
 }
 
 // newRLSWorld builds the world: the people, the server, the four projects and their content,
-// written while every project is public, then the access lists, then HUSH and VEIL made private.
+// written while every project is public, then the access lists, then HUSH and VEIL made private,
+// then the projects each session acted in filled as Dispatch fills them at start.
 func newRLSWorld(t *testing.T) *rlsWorld {
 	t.Helper()
 	database := storetest.Open(t)
@@ -445,6 +446,17 @@ func newRLSWorld(t *testing.T) *rlsWorld {
 	listOnProject(t, database, rlsList, "person", rlsListed)
 	makeRLSPrivate(t, database, world.deps.Events, rlsHush)
 	makeRLSPrivate(t, database, world.deps.Events, rlsVeil)
+	// seedRLSPeople wrote session_projects_filled's row, the stand-in a world had before the
+	// backfill existed. This world's sessions act under the shared token that names them in the
+	// body, an act whose append records no pair (events' queueSessionProject records proven
+	// sessions alone), so that row placed no session in any project, and while HUSH is private
+	// SessionClause passed bob no session but his own. The backfill Dispatch runs at start records
+	// each such act's pair, every one of them stored before its line (access.FillSessionProjects),
+	// and writes the row again.
+	if _, err := database.Pool.Exec(context.Background(), `delete from session_projects_filled`); err != nil {
+		t.Fatalf("take back the stand-in filled row: %v", err)
+	}
+	actsFill(t, database)
 	awaitSettledDocuments(t, database)
 	processAllPending(t, database, world.embedder)
 	world.awaitWork(t)
