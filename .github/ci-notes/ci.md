@@ -3832,6 +3832,11 @@ and time out after 25 minutes with setup included. Deep legs time out after 350 
 the simulator draws and reports a fresh seed and deep input families use `GITHUB_RUN_NUMBER`
 to choose a shard. One leg's failure does not stop the others.
 
+The leg passes `--enforce-limit` at both depths. If a model reaches its limit for that
+depth, the command stops its runs, reports the limit, and fails the leg. A run in a pod
+or on a person's machine omits the flag, runs each check to its end, and reports each
+model's time against its limit.
+
 Quint legs run simulation and exhaustive TLC where the manifest calls for them. Only a
 leg that needs Java installs the pinned JRE and Apalache. Lean legs restore elan and
 check their proofs and axioms. The matrix starts PostgreSQL only for Go tests that need it
@@ -3852,7 +3857,7 @@ FuzzAirlock drives Validate, Decide and Rewrite against the model's program, so 
 on one side and not on the other fails here rather than in production.
 
 The `ci` depth fuzzes for two minutes because that time counts against the model's five-minute
-limit and the leg is part of the required verdict. The deep run fuzzes for 1,800 seconds.
+limit, which the required CI leg enforces with `--enforce-limit`. The deep run fuzzes for 1,800 seconds.
 The leg restores the Go fuzz corpus at both depths and saves it only at deep depth on main.
 The standalone deep workflow [deletes superseded corpora](ci-caches.md#what-fuzz-corpus-superseded-deletes)
 after the legs finish.

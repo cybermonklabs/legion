@@ -334,8 +334,9 @@ def documents() -> dict:
 
 def model_steps(path: str, job: str, name: str, script: str) -> list[Step]:
     """The per-model leg reads its Go packages and test patterns from the model manifest."""
-    if not re.search(r'(?m)^\s*"\$RUNNER_TEMP/models" run "\$MODEL_ID" --depth "\$MODELS_DEPTH"(?:\s|$)', script):
-        raise Refused(f"{path}'s {job} / {name}: expected the command to run the selected model")
+    if not re.search(r'(?m)^\s*"\$RUNNER_TEMP/models" run "\$MODEL_ID" --depth "\$MODELS_DEPTH"'
+                     r' --enforce-limit(?:\s|$)', script):
+        raise Refused(f"{path}'s {job} / {name}: expected the command to run the selected model with --enforce-limit")
     try:
         steps = []
         for model, module, package, pattern, tags in model_test_specs(ROOT):

@@ -184,7 +184,7 @@ jobs:
           DISPATCH_TEST_DATABASE_URL: ${{ matrix.model.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
         run: |
           mkdir -p "$RUNNER_TEMP/go-test-events"
-          "$RUNNER_TEMP/models" run "$MODEL_ID" --depth "$MODELS_DEPTH" --report "$RUNNER_TEMP/go-test-events/formal-models.jsonl" --summary "$GITHUB_STEP_SUMMARY"
+          "$RUNNER_TEMP/models" run "$MODEL_ID" --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/go-test-events/formal-models.jsonl" --summary "$GITHUB_STEP_SUMMARY"
       - name: Save the Go fuzz corpus
         if: always() && needs.formal-models.outputs.save-fuzz-corpus == 'true' && steps.fuzz-restore.outputs.cache-primary-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

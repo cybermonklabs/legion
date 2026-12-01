@@ -278,6 +278,17 @@ check "the fixture leg reads the fixture replay" \
   "$(contains "$model_runs" '^fixture packages/envoy \./internal/modelreplay/fixturelock \^TestTheLockAgreesWithTheFixtureModel\$$')"
 check "the airlock leg reads all three comparisons" \
   "$(contains "$model_runs" '^airlock packages/envoy \./internal/cipher/proxyrules \^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)\$$')"
+without_limit=$(py '
+found = ex.documents()
+steps = found[ex.MODELS_WORKFLOW]["jobs"]["formal-models-legs"]["steps"]
+step = next(s for s in steps if s.get("name") == ex.MODELS_STEP)
+step["run"] = step["run"].replace(" --enforce-limit", "", 1)
+try:
+    ex.steps_of(found)
+except ex.Refused as refusal:
+    print(refusal)')
+check "the model command without --enforce-limit is refused" \
+  "$(contains "$without_limit" 'expected the command to run the selected model with --enforce-limit$')"
 
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
