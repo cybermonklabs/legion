@@ -18,9 +18,10 @@ import (
 //     choice of token_command is the runbook's, not the daemon's;
 //   - a session's measurements: a process measures at most CAPABILITY_ATTEMPTS times
 //     (pi-legion's capability-schedule.ts);
-//   - a new overlay mount: an issue pod that lacks it has drifted (driftedInPod, PodDrift), its
-//     roles run on and its update round opens, and only a pod no round covers, the controller's,
-//     reads StaleAddress (movedInPod);
+//   - a new overlay mount: an issue pod that lacks it has drifted (driftedInPod) in a kind that
+//     drains (runtime.DriftRoleOverlays), so no update round opens and its roles run without the
+//     file until the pod's release, and only a pod no round covers, the controller's, reads
+//     StaleAddress (movedInPod);
 //   - a rename under a role's home: the home overlay is mounted with userxattr, so the rename no
 //     longer panics gVisor (launcher's homeOverlayOptions);
 //   - a root's label taken off: a running tree goes on, and a root awaiting a person leaves the
@@ -92,9 +93,9 @@ func TestTheOperatorGuidesAgreeOnEachPairAsTheCodeDoes(t *testing.T) {
 				{
 					path: runningLegion,
 					want: []string{
-						"Adding the mount to a running deployment opens no update round and replaces no issue pod: a role's overlays are drift that drains",
-						"and the issue's next pod, made after the pod's idle release, mounts the file.",
-						"The controller's pod, which no round covers, is replaced at the restart",
+						"Adding the mount to a running deployment replaces no issue pod: that drift drains, so no update round opens",
+						"and run without the new file; the issue's next pod mounts it.",
+						"The controller's pod, which no round covers, is still replaced for a moved mount of a file its own `role_config_files` names",
 					},
 					gone: []string{
 						"replaces every affected issue pod at the restart: each of its running roles, named or not, loses its turn",
