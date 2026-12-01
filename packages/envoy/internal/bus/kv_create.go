@@ -26,10 +26,12 @@ import (
 // another send's refusal of its subject while the call still waited on an earlier request
 // (TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn).
 //
-// The account request, create and equal-configuration update each use resentWriteWait.
-// The create step can be sent again after a try with no answer. The account request reads
-// only, the server answers an equal create as the same assignment, and the same update twice
-// changes nothing the second time.
+// The account request, the create, the stream read and the equal-configuration update each wait
+// resentWriteWait. The create step can be sent again after a try with no answer. The account
+// request only reads, the server answers an equal create as the same assignment, and the same
+// update twice changes nothing the second time. The stream read changes nothing either: one with
+// no answer leaves the step's answer "already in use", and the start then waits for the bucket
+// with its own read limits.
 //
 // It answers the errors CreateKeyValue answers, and no handle: nats.go builds the handle from the
 // stream's info with a function it does not export, so EnsureKeyValue looks the bucket up once the
@@ -60,7 +62,10 @@ func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 	cancel()
 	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
 		// nats.go drops the read's own error: a stream it cannot read stays "already in use".
-		if info, _ := js.StreamInfo(stream.Name); info != nil {
+		wait, cancel := resentWriteWait(ctx)
+		info, _ := js.StreamInfo(stream.Name, wait)
+		cancel()
+		if info != nil {
 			info.Config.Discard = stream.Discard
 			info.Config.AllowDirect = stream.AllowDirect
 			if reflect.DeepEqual(&info.Config, stream) {

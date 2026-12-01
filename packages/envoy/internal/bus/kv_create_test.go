@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,6 +171,69 @@ func TestABucketStreamDiscardsNewOnlyFromServersThatTakeIt(t *testing.T) {
 		if stream.Discard != want {
 			t.Errorf("the stream configuration on a server reporting %q discards %v, want %v", version, stream.Discard, want)
 		}
+	}
+}
+
+// A start whose create meets "stream name already in use" reads the stream next, and when that
+// read draws no answer it ends at the bus's own RequestTimeout (resentWriteWait): the step keeps
+// its "already in use" answer, and the start goes on. The bucket is there with another history,
+// so the create answers "already in use". missingOnceJetStream skips the start's first lookup, so
+// the first STREAM.INFO of the bucket, which the relay drops, is the create step's read.
+//
+// The client is answered, so the read on its own request wait would wait until the test's
+// give-up. Once the relay has seen the read, the row moves the start's fake clock once, to the
+// earliest pending deadline: the read's own RequestTimeout, or the start's hang guard where the
+// read waits on the JetStream context instead. No verdict reads how long anything took.
+func TestACreateStepWhoseStreamReadDrawsNoAnswerGoesOn(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_create_unanswered_stream_read"
+	url := testnats.URL(t)
+	setup := testnats.Connect(t, url)
+	t.Cleanup(setup.Close)
+	setupJS, err := setup.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for setup: %v", err)
+	}
+	if _, err := setupJS.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, History: 2}); err != nil {
+		t.Fatalf("create the existing bucket: %v", err)
+	}
+	t.Cleanup(func() { _ = setupJS.DeleteKeyValue(bucket) })
+
+	relay := startUnansweredRelayOn(t, url, openSubject(bucket))
+	start := time.Unix(0, 0)
+	fake := clocktest.New(start)
+	client := relayedClient(t, relay, WithClock(fake))
+	relay.passThenDrop(0, 1)
+	opened := runCall(func() (KeyValue, error) {
+		js := &missingOnceJetStream{JetStreamContext: client.JS()}
+		return EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, History: 1})
+	})
+	relay.awaitSent(t, 1, "the create step's stream read, which the relay drops")
+	pending, moved := fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
+		if len(pending) == 0 {
+			return time.Time{}, false
+		}
+		return pending[0], true
+	})
+	if !moved {
+		t.Fatal("the relay dropped the create step's stream read, but the start's clock has no pending deadline")
+	}
+
+	handle, err := opened.await(t, "the start to go on after the create step's stream read drew no answer")
+	if err != nil {
+		if strings.Contains(err.Error(), "hang guard") {
+			t.Fatalf("the start ended at its hang guard: %v", err)
+		}
+		t.Fatalf("the start did not go on after the create step's stream read drew no answer: %v", err)
+	}
+	if want := start.Add(RequestTimeout); !pending[0].Equal(want) {
+		t.Fatalf("earliest deadline on the start's clock = %v, want the stream read's %v", pending[0], want)
+	}
+	if reads := relay.sent(); reads <= 1 {
+		t.Fatalf("stream reads sent = %d, want the dropped read and at least one more", reads)
+	}
+	if _, err := handle.ReadStreamState(testwait.Context(t)); err != nil {
+		t.Fatalf("read the bucket's stream through the handle the start returned: %v", err)
 	}
 }
 
