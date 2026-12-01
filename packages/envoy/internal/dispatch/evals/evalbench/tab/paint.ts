@@ -58,6 +58,15 @@
 // control, each load runs in a Chromium of its own on a fresh profile, so no load has stored code
 // to run and the timed load's FAIL line shows.
 //
+// In an interleaved run (run.sh's tab with EVALBENCH_INTERLEAVE_PAIRS: a frozen web build and the
+// candidate alternate in one job, on one host, so a cut smaller than the spread between hosts can
+// be measured) run.sh runs this step once per case, variant and pair, each time on a server that
+// serves that variant's web build and in a profile of its own, with --variant <candidate|frozen>
+// and --pair <i>. It runs the same three loads and prints the same lines, and every RESULT,
+// RECORD, FAIL and THROTTLED line it prints carries `variant=… pair=…` after its `rate=` (lib.ts's
+// tagLines); the timed load's line holds its raw, scaled and judged first paint as in any run,
+// which lib.ts's interleaved summary ratios across the pairs. The two flags are named together.
+//
 // A split run's `RESULT tab paint dom` line counts the timed load's DOM at its first paint: the
 // split's instrument counts the page's elements, its SVG elements and each section's at each
 // presentation of a section's mark or a CI job list, once a frame, and the line takes the count of
@@ -318,6 +327,7 @@ import {
   type Logged,
   latest,
   launchReader,
+  lineTagOf,
   logSize,
   type MainThread,
   MODULE_CACHE_CHROMIUM,
@@ -370,6 +380,7 @@ import {
   type Task,
   type TaskPart,
   TRACE_CATEGORIES,
+  tagLines,
   throttle,
   throttledLine,
   throttleFields,
@@ -394,6 +405,9 @@ const restartsDir = given.get("restarts");
 const freshProfile = switchOf(given, "fresh-profile");
 const bothWays = switchOf(given, "both-ways");
 const split = splitOf(given);
+// An interleaved run's tag (the header): every RESULT, RECORD, FAIL and THROTTLED line carries it.
+const lineTag = lineTagOf(given);
+tagLines(lineTag);
 // The server's log, which every run names (the header), and where the step's span in it begins.
 const serverLog = given.get("server-log");
 const serverFrom = serverLog === undefined ? 0 : logSize(serverLog);
@@ -629,7 +643,8 @@ const speed = speedOf(await benchmarkIndex(first.browser));
 const machine = speedFields(speed, node, instanceType, readCpu());
 mark(
   `paint case=${which}: Chromium ${first.browser.version()}, ${base}${path}${split ? " (a split run)" : ""}, ${machine}, ` +
-    `${freshProfile ? "a fresh profile for each load (the negative control)" : "one profile kept on disk"}${bothWays ? ", both ways" : ""}`
+    `${freshProfile ? "a fresh profile for each load (the negative control)" : "one profile kept on disk"}${bothWays ? ", both ways" : ""}` +
+    `${lineTag === null ? "" : `, ${lineTag}`}`
 );
 result(
   `tab paint machine case=${which} rate=${rate} ${machine} cpu=unthrottled ` +

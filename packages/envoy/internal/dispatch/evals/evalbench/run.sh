@@ -125,6 +125,28 @@
 # `RESULT tab driver cpu step=<step>` line (driver_cpu): the driver's CPU time over it, its wall
 # time, the cores it kept busy on average and the kernel's throttling of it.
 #
+# With EVALBENCH_INTERLEAVE_PAIRS=N (job.sh's interleaved run, which also names the frozen web
+# build, EVALBENCH_WEB_DIST_FROZEN, beside the candidate's EVALBENCH_WEB_DIST) tab measures the
+# first paint of the two builds alternately, to show a code cut smaller than the 15 to 20% the same
+# code runs slower on one host than on another (dispatch://INFRA-2918, the architect's decision of
+# comment f3ea05f6-4eb5-4a12-aeb2-2f1cbd705913, item 2). Once the consumers have caught up, for each
+# of the four cases and each pair i = 1..N, paint.ts runs once with each variant, in ABBA order
+# (the candidate first in an odd pair, the frozen build first in an even one), each time as
+# above: the server started on that variant's web app (DISPATCH_WEB_DIST; its binary is the
+# candidate's in both), a Chromium profile of that variant's own, empty before the run, and the
+# same three loads, cold, warm run and timed, with the same restarts, so each timed load is the
+# one k4 judges; paint.ts runs with --variant <candidate|frozen> --pair <i>, which tag each line it
+# prints. The recompute drive and every other step are skipped. The mode judges nothing: a run's
+# output goes to a file, is printed once it ends with each FAIL line of paint.ts's as an INFO-FAIL
+# line, and a drive's exit status 3, which only FAIL lines (now INFO-FAIL) set, fails no step; an
+# error of any drive does fail it, with the FAIL line it prints. At the end tab/lib.ts, run as a
+# script over all the runs' lines, prints for each case and for the judged and the raw first
+# paint a `RESULT tab interleave` line: the pairs that have both variants (`pairs`) and those that
+# lack one (`pairs_incomplete`), the median of each variant's times and, of the pairs' ratios
+# candidate ÷ frozen, their median, their 90th percentile and a 95% bootstrap interval of the
+# median (lib.ts's interleaveRows); a case no pair completes prints a FAIL line, which fails the
+# step.
+#
 # capture-base is k22's capture at the base head (legion/INFRA-978 82380570f8) over the
 # one-project fixture: once the consumers have caught up, GET /api/v1/delivery/timeline for the 84
 # days before EVALBENCH_NOW, written to EVALBENCH_BASE_TIMELINE. pages is k22's read at this head
@@ -185,6 +207,10 @@
 #                         kept on disk for the case's loads
 #   EVALBENCH_BOTH_WAYS   tab: 1 for the one-off both-ways run (tab/paint.ts's --both-ways 1), which
 #                         judges nothing, 0 or unset for none
+#   EVALBENCH_INTERLEAVE_PAIRS, EVALBENCH_WEB_DIST_FROZEN   tab: N (from 1), and the frozen web
+#                         app's dist beside EVALBENCH_WEB_DIST, for the interleaved run (the header);
+#                         unset, a plain run. With N set, EVALBENCH_SPLIT, EVALBENCH_FRESH_PROFILE
+#                         and EVALBENCH_BOTH_WAYS are 0 or unset, which the run checks
 #   EVALBENCH_BASE_TIMELINE   capture-base and pages: the capture's file
 #   EVALBENCH_PAGES       pages: the built timelinepages command
 #
@@ -303,6 +329,24 @@ if [ "$command" = tab ]; then
   source_map_flags=()
   if [ "$split" = 1 ] && [ -n "${EVALBENCH_WEB_MAPS:-}" ]; then
     source_map_flags=(--web-dist "$web_dist" --source-maps "$EVALBENCH_WEB_MAPS")
+  fi
+  # The interleaved run (the header): N pairs, and the frozen web app beside the candidate's, which
+  # is only a plain page's first paint: no split, no fresh profile, no both-ways load.
+  interleave=${EVALBENCH_INTERLEAVE_PAIRS:-}
+  if [ -n "$interleave" ]; then
+    case "$interleave" in '' | *[!0-9]* | 0*)
+      echo "FAIL run.sh: EVALBENCH_INTERLEAVE_PAIRS is a count from 1, not '$interleave'"
+      exit 2
+      ;;
+    esac
+    if [ ! -d "${EVALBENCH_WEB_DIST_FROZEN:-}" ]; then
+      echo "FAIL run.sh: EVALBENCH_INTERLEAVE_PAIRS needs EVALBENCH_WEB_DIST_FROZEN, the frozen web app's directory (job.sh sets it), not '${EVALBENCH_WEB_DIST_FROZEN:-}'"
+      exit 2
+    fi
+    if [ "$split" = 1 ] || [ "$fresh_profile" = 1 ] || [ "$both_ways" = 1 ]; then
+      echo "FAIL run.sh: the interleaved run measures the plain first paint, so EVALBENCH_SPLIT, EVALBENCH_FRESH_PROFILE and EVALBENCH_BOTH_WAYS are 0 or unset"
+      exit 2
+    fi
   fi
 fi
 
@@ -455,47 +499,101 @@ tab_drive_status() {
   esac
 }
 
+# paint_run CASE NAME OUT [FLAGS...] runs paint.ts for one case, with NAME naming its files (its
+# profile, its handshake directory and its server's log), FLAGS after its own, and OUT, a file, to
+# take its output where the run is interleaved (the header; no OUT, its output is this script's).
+# The case's profile, which paint.ts keeps on disk for the case's loads (empty before them), and
+# the directory of its handshake: before each load but the first it writes restart-<n> there, and
+# this script restarts the server and writes restarted-<n> once the new process serves. Every
+# server process of the run logs to one file, which the step's --server-log names in every run: it
+# reads the file's warnings and errors from its start, and a split run's debug lines from the timed
+# load's navigation on.
+paint_run() {
+  local paint_case=$1 name=$2 out=$3 profile restarts server_log paint_cpu restart drive described
+  local -a paint_args
+  shift 3
+  profile=$work/paint-$name.profile restarts=$work/paint-$name.restarts
+  server_log=$work/server-paint-$name.log
+  rm -rf "$profile" "$restarts"
+  mkdir -p "$profile" "$restarts"
+  start_server "$server_log"
+  step_flags_of "$server_log"
+  paint_cpu=$(cpu_stat)
+  paint_args=("$EVALBENCH_TAB/paint.ts" --url "$url" --database "$database_url" --project INFRA --case "$paint_case" --rate "$mode"
+    --quiet "${EVALBENCH_TAB_QUIET:-30}" --catalog "${EVALBENCH_TAB_CATALOG:-65}" --profile "$profile" --restarts "$restarts"
+    --measure "$EVALBENCH_MEASURE" --fresh-profile "$fresh_profile" --both-ways "$both_ways"
+    --node "${EVALBENCH_NODE:-}" --instance-type "${EVALBENCH_INSTANCE_TYPE:-}" "${step_flags[@]}" "${source_map_flags[@]}" "$@")
+  if [ -n "$out" ]; then
+    bun "${paint_args[@]}" >"$out" 2>&1 &
+  else
+    bun "${paint_args[@]}" &
+  fi
+  paint_pid=$!
+  # Each load but the first is the first reader of a server started again under it: two
+  # restarts, before the warm run and before the timed load, and one more for the both-ways run.
+  restart=1
+  while :; do
+    until [ -e "$restarts/restart-$restart" ] || ! kill -0 "$paint_pid" 2>/dev/null; do sleep 0.2; done
+    [ -e "$restarts/restart-$restart" ] || break
+    stop_server
+    start_server "$server_log"
+    touch "$restarts/restarted-$restart"
+    restart=$((restart + 1))
+  done
+  # A drive exits 3 (tab/lib.ts's MISSED_EXIT) where it ran to its end and printed FAIL lines, and
+  # any other status but 0 where it ended in an error, which prints no FAIL line of its own: a case
+  # it did not measure fails by name, never only through the exit status.
+  drive=0
+  wait "$paint_pid" || drive=$?
+  paint_pid=""
+  described="--case $paint_case"
+  if [ -n "$out" ]; then
+    # An interleaved run judges nothing (the header): the output is printed whole with paint.ts's
+    # FAIL lines as INFO-FAIL lines, which neither the Job's verdict nor this script's status counts,
+    # and kept for the summary. It was written to a file, so bun, which leaves the stdout it writes
+    # to non-blocking, never touched the pipe the Job's log reads.
+    sed 's/^FAIL /INFO-FAIL /' "$out"
+    cat "$out" >>"$interleave_lines"
+    described="$described $*"
+    if [ "$drive" -eq 3 ]; then drive=0; fi
+  fi
+  tab_drive_status paint.ts "$described" "$drive"
+  driver_cpu "paint:$name" "$paint_cpu"
+  stop_server
+  rm -rf "$profile"
+}
+
+if [ "$command" = tab ] && [ -n "$interleave" ]; then
+  # The interleaved run (the header): every case, every pair, each pair's two variants in ABBA order.
+  interleave_lines=$work/interleave.lines
+  : >"$interleave_lines"
+  interleave_cases=(84d-compare 28d 84d-author inbox)
+  echo "MARK $(date -u +%FT%TZ) run.sh tab interleaved: $interleave pairs of ${#interleave_cases[@]} cases, candidate web app $EVALBENCH_WEB_DIST ($(find "$EVALBENCH_WEB_DIST" -type f | wc -l) files), frozen web app $EVALBENCH_WEB_DIST_FROZEN ($(find "$EVALBENCH_WEB_DIST_FROZEN" -type f | wc -l) files)"
+  for paint_case in "${interleave_cases[@]}"; do
+    for pair in $(seq 1 "$interleave"); do
+      order=(candidate frozen)
+      if [ $((pair % 2)) -eq 0 ]; then order=(frozen candidate); fi
+      for variant in "${order[@]}"; do
+        web_dist=$EVALBENCH_WEB_DIST
+        if [ "$variant" = frozen ]; then web_dist=$EVALBENCH_WEB_DIST_FROZEN; fi
+        paint_run "$paint_case" "$paint_case-$variant-$pair" "$work/interleave-$paint_case-$variant-$pair.out" --variant "$variant" --pair "$pair"
+      done
+    done
+  done
+  # The summary over all the runs' lines, printed from a file for the reason paint_run's output is.
+  summary_file=$work/interleave.summary
+  drive=0
+  bun "$EVALBENCH_TAB/lib.ts" --lines "$interleave_lines" --pairs "$interleave" --rate "$mode" \
+    --cases "$(IFS=,; echo "${interleave_cases[*]}")" >"$summary_file" 2>&1 || drive=$?
+  cat "$summary_file"
+  tab_drive_status lib.ts "--pairs $interleave" "$drive"
+  echo "MARK $(date -u +%FT%TZ) run.sh tab $mode interleaved exits $status"
+  exit "$status"
+fi
+
 if [ "$command" = tab ]; then
   for paint_case in 84d-compare 28d 84d-author inbox; do
-    # The case's profile, which paint.ts keeps on disk for the case's loads (empty before them),
-    # and the directory of its handshake: before each load but the first it writes restart-<n>
-    # there, and this script restarts the server and writes restarted-<n> once the new process
-    # serves. Every server process of the case logs to one file, which the step's --server-log
-    # names in every run: it reads the file's warnings and errors from its start, and a split run's
-    # debug lines from the timed load's navigation on.
-    profile=$work/paint-$paint_case.profile restarts=$work/paint-$paint_case.restarts
-    server_log=$work/server-paint-$paint_case.log
-    rm -rf "$profile" "$restarts"
-    mkdir -p "$profile" "$restarts"
-    start_server "$server_log"
-    step_flags_of "$server_log"
-    paint_cpu=$(cpu_stat)
-    bun "$EVALBENCH_TAB/paint.ts" --url "$url" --database "$database_url" --project INFRA --case "$paint_case" --rate "$mode" \
-      --quiet "${EVALBENCH_TAB_QUIET:-30}" --catalog "${EVALBENCH_TAB_CATALOG:-65}" --profile "$profile" --restarts "$restarts" \
-      --measure "$EVALBENCH_MEASURE" --fresh-profile "$fresh_profile" --both-ways "$both_ways" \
-      --node "${EVALBENCH_NODE:-}" --instance-type "${EVALBENCH_INSTANCE_TYPE:-}" "${step_flags[@]}" "${source_map_flags[@]}" &
-    paint_pid=$!
-    # Each load but the first is the first reader of a server started again under it: two
-    # restarts, before the warm run and before the timed load, and one more for the both-ways run.
-    restart=1
-    while :; do
-      until [ -e "$restarts/restart-$restart" ] || ! kill -0 "$paint_pid" 2>/dev/null; do sleep 0.2; done
-      [ -e "$restarts/restart-$restart" ] || break
-      stop_server
-      start_server "$server_log"
-      touch "$restarts/restarted-$restart"
-      restart=$((restart + 1))
-    done
-    # A drive exits 3 (tab/lib.ts's MISSED_EXIT) where it ran to its end and printed FAIL lines, and
-    # any other status but 0 where it ended in an error, which prints no FAIL line of its own: a case
-    # it did not measure fails by name, never only through the exit status.
-    drive=0
-    wait "$paint_pid" || drive=$?
-    paint_pid=""
-    tab_drive_status paint.ts "--case $paint_case" "$drive"
-    driver_cpu "paint:$paint_case" "$paint_cpu"
-    stop_server
-    rm -rf "$profile"
+    paint_run "$paint_case" "$paint_case" ""
   done
   # The recompute server's log, read in a split run from where this server's start begins it (the
   # supervisor appends to the file).

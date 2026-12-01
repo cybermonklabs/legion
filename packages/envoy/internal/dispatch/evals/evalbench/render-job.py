@@ -8,7 +8,8 @@ means. A variable it marks optional drops the line that names it when it is unse
 (SIZES) left unset takes its measured value; every other variable is required, and the render
 refuses when one is missing. The render also computes what follows from the mode and the sizes: the
 driver container's CPU (the pod's CPU less the server's and Postgres's), one attempt's deadline (two
-hours, four in mode k14, three in modes tab and k22) and the Job's (three attempts'), and the
+hours, four in mode k14, three in modes tab and k22; an interleaved run of mode tab takes an hour
+and its pairs' time where that is more than three hours) and the Job's (three attempts'), and the
 CPU-hours and memory GiB-hours of the Job's cost annotations at one attempt's length. It names no
 compute class, runtime class, machine size, issue or session: the deployment and the run that render
 the Job choose them.
@@ -33,11 +34,26 @@ SIZES = {
     "SERVER_CPU": "9", "SERVER_MEMORY": "21Gi", "PG_CPU": "6", "PG_MEMORY": "12Gi", "POD_CPU": "24",
     "DRIVER_MEMORY": "8Gi", "SCRATCH": "32Gi",
 }
-OPTIONAL = ("RUNTIME_CLASS", "GATING_CLASS", "PAINT_RUNS", "CATCHUP", "SPLIT", "FRESH_PROFILE", "BOTH_WAYS")
+OPTIONAL = (
+    "RUNTIME_CLASS", "GATING_CLASS", "PAINT_RUNS", "CATCHUP", "SPLIT", "FRESH_PROFILE", "BOTH_WAYS",
+    "INTERLEAVE_PAIRS", "FROZEN_PATCH_URL", "FROZEN_PATCH_SHA256",
+)
+# The three of the interleaved mode (mode tab alone, job.yaml's header): set together or not at all.
+INTERLEAVE = ("INTERLEAVE_PAIRS", "FROZEN_PATCH_URL", "FROZEN_PATCH_SHA256")
 # tab builds the web app and drives Chromium through the paint's cases and the recompute beside the
 # measurement; k22 loads and catches up two databases of the one-project fixture, one at the base
 # the checks name and one at this head: each takes three hours at most (dispatch://INFRA-2918, T27).
 ATTEMPT_HOURS = {"head": 2, "base": 2, "k14": 4, "tab": 3, "k22": 3}
+# An interleaved run (INTERLEAVE_PAIRS) runs each of the paint's 4 cases twice a pair, each run with
+# a server start and a Chromium of its own and a restart before two of its three loads. A paint case
+# took 2 min 46 s in the tab run of 2026-11-29 whose log shows its first case's start and its
+# second's, and each run is given 4 minutes. Before its first run the load and the catch-up took
+# 27 minutes in that tab run; the interleaved run adds the frozen patch's fetch and the frozen web
+# build to the candidate's, and an hour covers them. The recompute drive, which the mode skips, is
+# not in it.
+INTERLEAVE_RUN_MINUTES = 4
+INTERLEAVE_RUNS_PER_PAIR = 4 * 2
+INTERLEAVE_BASE_HOURS = 1
 ATTEMPTS = 3
 
 
@@ -80,7 +96,29 @@ def main():
     for switch in ("SPLIT", "FRESH_PROFILE", "BOTH_WAYS"):
         if values[switch] and (values["MODE"] != "tab" or values[switch] not in ("0", "1")):
             sys.exit(f"render-job.py: {switch} is 1 or 0, in mode tab alone, not {values[switch]!r} in mode {values['MODE']!r}")
+    pairs = 0
+    given = [name for name in INTERLEAVE if values[name]]
+    if given:
+        if len(given) != len(INTERLEAVE):
+            unset = ", ".join(name for name in INTERLEAVE if not values[name])
+            sys.exit("render-job.py: " + ", ".join(INTERLEAVE) + f" are set together or not at all; unset: {unset}")
+        if values["MODE"] != "tab":
+            sys.exit(f"render-job.py: the interleaved run (INTERLEAVE_PAIRS) is in mode tab alone, not {values['MODE']!r}")
+        pairs = count("INTERLEAVE_PAIRS", values["INTERLEAVE_PAIRS"], "pairs")
+        # The object goes into a shell variable and a URL path of job.sh: a bucket and an object of
+        # plain characters, which job.sh reads (it names no bucket itself).
+        if not re.fullmatch(r"gs://[a-z0-9][a-z0-9._-]*/[A-Za-z0-9._/-]+", values["FROZEN_PATCH_URL"]):
+            sys.exit(f"render-job.py: FROZEN_PATCH_URL is gs://<bucket>/<object> of letters, digits and . _ - /, not {values['FROZEN_PATCH_URL']!r}")
+        if not re.fullmatch(r"[0-9a-f]{64}", values["FROZEN_PATCH_SHA256"]):
+            sys.exit(f"render-job.py: FROZEN_PATCH_SHA256 is 64 lower-case hexadecimal digits, not {values['FROZEN_PATCH_SHA256']!r}")
+        # The interleaved run measures the first paint alone, on the plain page: none of the three
+        # switches is its own.
+        on = [switch for switch in ("SPLIT", "FRESH_PROFILE", "BOTH_WAYS") if values[switch] == "1"]
+        if on:
+            sys.exit("render-job.py: the interleaved run (INTERLEAVE_PAIRS) measures the plain first paint, so " + ", ".join(on) + " is 0 or unset")
     hours = ATTEMPT_HOURS[values["MODE"]]
+    if pairs:
+        hours = max(hours, INTERLEAVE_BASE_HOURS + -(-pairs * INTERLEAVE_RUNS_PER_PAIR * INTERLEAVE_RUN_MINUTES // 60))
     values["DRIVER_CPU"] = str(pod - server - pg)
     values["ATTEMPT_SECONDS"] = str(hours * 3600)
     values["JOB_DEADLINE_SECONDS"] = str(ATTEMPTS * hours * 3600)

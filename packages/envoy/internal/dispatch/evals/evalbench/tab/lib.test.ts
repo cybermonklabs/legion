@@ -16,6 +16,11 @@
 // of most database time in a paint's reading (dbTopLines); and the server's log lines, which every
 // run keeps (serverLines, slowPassOf, rewriteText) and whose warnings and errors every step
 // prints (serverWarnings, serverWarningLines, printServerWarnings).
+// The interleaved run's tag on every line paint.ts prints (taggedLine, lineTagOf, tagLines) and its
+// summary over the timed loads' lines (timedLoads, interleaveRows, interleaveLine, interleaveCli):
+// the pairs a run's ABBA order makes, a pair that lacks a variant, the median and the 90th
+// percentile of an even and an odd count (medianOf, quantileOf) and the bootstrap interval's bounds
+// on a known input (bootstrapMedianCi).
 import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +32,7 @@ import {
   appFunctions,
   type BrowserContext,
   BUDGETED,
+  bootstrapMedianCi,
   boxChange,
   busyIn,
   type CallFrame,
@@ -46,6 +52,7 @@ import {
   domLine,
   driverCpuLine,
   exitStatus,
+  fail,
   framesIn,
   INBOX_DRAWN_MARK,
   type Instrumented,
@@ -53,13 +60,20 @@ import {
   inboxPaint,
   inFirstScreen,
   instrument,
+  interleaveCli,
+  interleaveLine,
+  interleaveRows,
+  type Judged,
   judge,
   judgedByRule,
+  judgedFields,
   LOGGED,
   type Logged,
+  lineTagOf,
   type MeasureWire,
   MODULE_CACHE_CHROMIUM,
   mainThreadTasks,
+  medianOf,
   nameOf,
   otherRecomputes,
   type Page,
@@ -75,9 +89,12 @@ import {
   profileOf,
   profileSpanLines,
   profileSpans,
+  quantileOf,
   readFrames,
   recomputedOf,
   recomputesWithin,
+  recordLine,
+  result,
   rewriteText,
   SERVER_WARNINGS_MAX,
   type SectionPaint,
@@ -98,7 +115,11 @@ import {
   splitPayload,
   startProfile,
   stopProfile,
+  taggedLine,
+  tagLines,
+  throttledLine,
   throttleFields,
+  timedLoads,
   type View,
   type WireBytes,
   wireOf,
@@ -1968,5 +1989,329 @@ describe("the boot line", () => {
       "/api/v1/projects/INFRA/evals/pr-ci@420.0-455.0"
     );
     expect(apiReadsBefore(api, 0)).toBe("[]");
+  });
+});
+
+describe("the interleaved run's tag", () => {
+  const tag = "variant=frozen pair=2";
+
+  test("it goes after the line's rate, before a colon that follows it, or at the end of a line with none", () => {
+    expect(taggedLine("tab paint case=28d rate=stated path=/x first_paint_raw_ms=1.0", tag)).toBe(
+      "tab paint case=28d rate=stated variant=frozen pair=2 path=/x first_paint_raw_ms=1.0"
+    );
+    expect(taggedLine("tab paint case=28d rate=ten: the first paint has no judged time", tag)).toBe(
+      "tab paint case=28d rate=ten variant=frozen pair=2: the first paint has no judged time"
+    );
+    expect(taggedLine("tab driver cpu step=paint_load:28d:cold cpu_ms=1.0", tag)).toBe(
+      "tab driver cpu step=paint_load:28d:cold cpu_ms=1.0 variant=frozen pair=2"
+    );
+  });
+
+  test("a field that only ends in rate= is not the rate, and no tag leaves the line as it is", () => {
+    expect(taggedLine("tab paint cpu_throttle_rate=none case=28d rate=stated hot=1", tag)).toBe(
+      "tab paint cpu_throttle_rate=none case=28d rate=stated variant=frozen pair=2 hot=1"
+    );
+    expect(taggedLine("tab paint case=28d rate=stated hot=1", null)).toBe(
+      "tab paint case=28d rate=stated hot=1"
+    );
+  });
+
+  test("--variant and --pair are named together, the variant is one of two and the pair counts from 1", () => {
+    const named = (...pairs: [string, string][]) => lineTagOf(new Map(pairs));
+    expect(named()).toBeNull();
+    expect(named(["variant", "candidate"], ["pair", "1"])).toBe("variant=candidate pair=1");
+    expect(named(["variant", "frozen"], ["pair", "12"])).toBe("variant=frozen pair=12");
+    expect(() => named(["variant", "frozen"])).toThrow("together");
+    expect(() => named(["pair", "1"])).toThrow("together");
+    expect(() => named(["variant", "base"], ["pair", "1"])).toThrow("candidate or frozen");
+    expect(() => named(["variant", "frozen"], ["pair", "0"])).toThrow("whole number from 1");
+    expect(() => named(["variant", "frozen"], ["pair", "1.5"])).toThrow("whole number from 1");
+  });
+
+  test("every RESULT, RECORD, FAIL and THROTTLED line a tagged step prints carries it, and none carries it after", () => {
+    const printed: string[] = [];
+    const spy = spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      printed.push(parts.join(" "));
+    });
+    try {
+      tagLines("variant=candidate pair=3");
+      result("tab paint case=28d rate=stated first_paint_raw_ms=1.0");
+      recordLine("tab paint load=cold case=28d rate=stated loads_before=0");
+      fail("tab paint case=28d rate=stated: sections refused: cards");
+      throttledLine("tab paint load=timed case=28d rate=stated throttled_periods=2");
+      tagLines(null);
+      result("tab paint case=28d rate=stated first_paint_raw_ms=1.0");
+    } finally {
+      tagLines(null);
+      spy.mockRestore();
+    }
+    expect(printed).toEqual([
+      "RESULT tab paint case=28d rate=stated variant=candidate pair=3 first_paint_raw_ms=1.0",
+      "RECORD tab paint load=cold case=28d rate=stated variant=candidate pair=3 loads_before=0",
+      "FAIL tab paint case=28d rate=stated variant=candidate pair=3: sections refused: cards",
+      "THROTTLED tab paint load=timed case=28d rate=stated variant=candidate pair=3 throttled_periods=2",
+      "RESULT tab paint case=28d rate=stated first_paint_raw_ms=1.0",
+    ]);
+  });
+});
+
+describe("the interleaved run's summary", () => {
+  const CASE = "84d-compare";
+  /** A moment judged as `judged` ms (its scaled time too) of a raw time `raw`, or none. */
+  const moment = (raw: number, judged: number | null): Judged | null =>
+    judged === null ? null : { raw, scaled: judged, judged, waits: 1, main: 2 };
+  /** The line paint.ts prints for a case's timed load: the judged fields it prints today, tagged. */
+  const timed = (
+    name: string,
+    variant: "candidate" | "frozen",
+    pair: number,
+    raw: number,
+    judged: number | null
+  ) =>
+    `RESULT tab paint case=${name} rate=stated variant=${variant} pair=${pair} path=${PATH} ` +
+    `${judgedFields("first_paint", raw, moment(raw, judged))} budget_ms=400 ` +
+    `first_paint_busy_parts=[script=1.0 other=0.5] ${judgedFields("every_section", 900, null)} ` +
+    'cpu_model="Intel Xeon" first_screen=[cards legion] hot_compiles=3';
+  /** What a run prints beside the timed loads, which the summary reads none of. */
+  const noise = (name: string, variant: string, pair: number) => [
+    `MARK 2026-12-01T09:00:00.000Z paint case=${name}: Chromium 159, variant ${variant}`,
+    `RESULT tab paint case=${name} rate=stated variant=${variant} pair=${pair} cold_first_paint_raw_ms=800.0 cold_every_section_raw_ms=1200.0`,
+    `RECORD tab paint load=warm-run case=${name} rate=stated variant=${variant} pair=${pair} first_paint_raw_ms=700.0 first_paint_judged_ms=700.0`,
+    `RESULT tab paint boot case=${name} rate=stated variant=${variant} pair=${pair} first_paint_raw_ms=1.0 first_paint_judged_ms=1.0`,
+    `INFO-FAIL tab paint case=${name} rate=stated variant=${variant} pair=${pair}: first_paint_judged_ms=999.0 is over its 400 ms`,
+    `RESULT tab driver cpu step=paint:${name}-${variant}-${pair} cpu_ms=1.0 first_paint_raw_ms=2.0 variant=${variant} pair=${pair}`,
+  ];
+  /** The rows of one case's pairs, `candidate` and `frozen` times (judged = raw) in pair order. */
+  const rowsOf = (candidate: number[], frozen: number[], metric: "judged" | "raw" = "judged") => {
+    const lines = candidate.flatMap((time, place) => [
+      timed(CASE, "candidate", place + 1, time, time),
+      timed(CASE, "frozen", place + 1, frozen[place] ?? 0, frozen[place] ?? 0),
+    ]);
+    const rows = interleaveRows(lines, { pairs: candidate.length, cases: [CASE] });
+    const row = rows.find((one) => one.metric === metric);
+    if (row === undefined) throw new Error("no row");
+    return row;
+  };
+
+  test("the median and the 90th percentile of an odd and an even count, null where there is none", () => {
+    expect(medianOf([3, 1, 2])).toBe(2);
+    expect(medianOf([4, 1, 3, 2])).toBe(2.5);
+    expect(medianOf([7])).toBe(7);
+    expect(medianOf([])).toBeNull();
+    // The 90th percentile interpolates between the two ranks it falls between: 0.9 of the way
+    // from the first rank to the last at five values is rank 3.6 (counting from 0), and at four
+    // rank 2.7.
+    expect(quantileOf([5, 1, 4, 2, 3], 0.9)).toBeCloseTo(4.6, 12);
+    expect(quantileOf([4, 1, 3, 2], 0.9)).toBeCloseTo(3.7, 12);
+    expect(quantileOf([1, 2, 3, 4, 5], 1)).toBe(5);
+    expect(quantileOf([1, 2, 3, 4, 5], 0)).toBe(1);
+    expect(quantileOf([9], 0.9)).toBe(9);
+    expect(quantileOf([], 0.9)).toBeNull();
+  });
+
+  test("the timed loads alone are read, from lines tagged with a variant and a pair", () => {
+    const lines = [
+      ...noise(CASE, "candidate", 1),
+      timed(CASE, "candidate", 1, 300, 310),
+      ...noise(CASE, "frozen", 1),
+      timed(CASE, "frozen", 1, 320, null),
+      // A plain run's line names no variant: it is not a timed load of the interleaved run.
+      `RESULT tab paint case=${CASE} rate=stated path=${PATH} first_paint_raw_ms=1.0 first_paint_judged_ms=1.0`,
+    ];
+    expect(timedLoads(lines)).toEqual([
+      { case: CASE, variant: "candidate", pair: 1, raw: 300, judged: 310 },
+      { case: CASE, variant: "frozen", pair: 1, raw: 320, judged: null },
+    ]);
+  });
+
+  test("a pair is its two variants' lines, whatever order the ABBA order printed them in", () => {
+    // Pair 1 runs the candidate first, pair 2 the frozen build first, pair 3 the candidate first.
+    const lines = [
+      timed(CASE, "candidate", 1, 90, 90),
+      timed(CASE, "frozen", 1, 100, 100),
+      timed(CASE, "frozen", 2, 100, 100),
+      timed(CASE, "candidate", 2, 110, 110),
+      timed(CASE, "candidate", 3, 100, 100),
+      timed(CASE, "frozen", 3, 100, 100),
+    ];
+    for (const order of [lines, [...lines].reverse()]) {
+      const rows = interleaveRows(order, { pairs: 3, cases: [CASE] });
+      expect(rows.map((row) => `${row.case}:${row.metric}`)).toEqual([
+        `${CASE}:judged`,
+        `${CASE}:raw`,
+      ]);
+      for (const row of rows) {
+        expect(row.pairs).toBe(3);
+        expect(row.incomplete).toBe(0);
+        expect(row.candidateMs).toBe(100);
+        expect(row.frozenMs).toBe(100);
+        // The ratios are 0.9, 1.1 and 1.0, each pair's own: the host's speed cancels in each.
+        expect(row.median).toBeCloseTo(1, 12);
+        expect(row.p90).toBeCloseTo(1.08, 12);
+      }
+    }
+  });
+
+  test("a pair that lacks a variant is left out and counted, and a case no pair completes has no ratio", () => {
+    const lines = [
+      timed(CASE, "candidate", 1, 90, 90),
+      timed(CASE, "frozen", 1, 100, 100),
+      // Pair 2 has no frozen line (its run ended in an error), pair 4 none at all.
+      timed(CASE, "candidate", 2, 500, 500),
+      timed(CASE, "frozen", 3, 100, 100),
+      timed(CASE, "candidate", 3, 120, 120),
+      // A line of another case, and one of a pair the run did not ask for, are no pair of this one.
+      timed("28d", "frozen", 4, 100, 100),
+      timed(CASE, "frozen", 9, 1, 1),
+      timed(CASE, "candidate", 9, 1, 1),
+    ];
+    const rows = interleaveRows(lines, { pairs: 4, cases: [CASE, "28d", "inbox"] });
+    expect(rows.map((row) => `${row.case}:${row.metric}`)).toEqual([
+      `${CASE}:judged`,
+      `${CASE}:raw`,
+      "28d:judged",
+      "28d:raw",
+      "inbox:judged",
+      "inbox:raw",
+    ]);
+    for (const row of rows.slice(0, 2)) {
+      expect(row.pairs).toBe(2);
+      expect(row.incomplete).toBe(2);
+      // Pair 2's candidate time is in neither median: only the complete pairs' times are.
+      expect(row.candidateMs).toBe(105);
+      expect(row.frozenMs).toBe(100);
+      expect(row.median).toBeCloseTo(1.05, 12);
+    }
+    for (const row of rows.slice(2)) {
+      expect(row.pairs).toBe(0);
+      expect(row.incomplete).toBe(4);
+      expect(row.candidateMs).toBeNull();
+      expect(row.median).toBeNull();
+      expect(row.p90).toBeNull();
+      expect(row.ci).toBeNull();
+    }
+  });
+
+  test("a load with no judged time still gives its raw time: the pair is left out of the judged ratio alone", () => {
+    const lines = [
+      timed(CASE, "candidate", 1, 90, 90),
+      timed(CASE, "frozen", 1, 100, 100),
+      timed(CASE, "candidate", 2, 200, 200),
+      timed(CASE, "frozen", 2, 100, null),
+    ];
+    const rows = interleaveRows(lines, { pairs: 2, cases: [CASE] });
+    const judged = rows.find((row) => row.metric === "judged");
+    const raw = rows.find((row) => row.metric === "raw");
+    expect([judged?.pairs, judged?.incomplete]).toEqual([1, 1]);
+    expect([raw?.pairs, raw?.incomplete]).toEqual([2, 0]);
+    expect(judged?.median).toBeCloseTo(0.9, 12);
+    expect(raw?.median).toBeCloseTo(1.45, 12);
+  });
+
+  test("the ratios' median and 90th percentile at an even count and at an odd one", () => {
+    // Frozen 100 throughout, so each ratio is its candidate time ÷ 100.
+    const even = rowsOf([100, 110, 120, 130], [100, 100, 100, 100]);
+    expect(even.median).toBeCloseTo(1.15, 12);
+    expect(even.p90).toBeCloseTo(1.27, 12);
+    const odd = rowsOf([100, 110, 120, 130, 140], [100, 100, 100, 100, 100]);
+    expect(odd.median).toBeCloseTo(1.2, 12);
+    expect(odd.p90).toBeCloseTo(1.36, 12);
+  });
+
+  test("the interval of the median ratio on a known input: seven ratios, whose bootstrap bounds are its second and sixth", () => {
+    // The median of seven values drawn with replacement from them is below the second smallest with
+    // probability 0.0102 and above the sixth with 0.0102, each under 0.025 and each far enough
+    // from it that no seed moves a bound off these ranks: the bounds are 0.92 and 1.00.
+    const row = rowsOf([96, 90, 100, 94, 104, 92, 98], [100, 100, 100, 100, 100, 100, 100]);
+    expect(row.median).toBeCloseTo(0.96, 12);
+    expect(row.ci?.[0]).toBeCloseTo(0.92, 12);
+    expect(row.ci?.[1]).toBeCloseTo(1.0, 12);
+    // Five ratios and three: the interval is the whole range of them (the median of a resample is
+    // the smallest with probability 0.058 for five and 0.26 for three, each over 0.025).
+    const five = rowsOf([90, 95, 100, 105, 110], [100, 100, 100, 100, 100]);
+    expect(five.ci?.[0]).toBeCloseTo(0.9, 12);
+    expect(five.ci?.[1]).toBeCloseTo(1.1, 12);
+    const three = rowsOf([80, 100, 130], [100, 100, 100]);
+    expect(three.ci?.[0]).toBeCloseTo(0.8, 12);
+    expect(three.ci?.[1]).toBeCloseTo(1.3, 12);
+  });
+
+  test("the interval is deterministic, holds the median, stays within the ratios, and is one point for one ratio or equal ones", () => {
+    const candidate = [103, 97, 110, 95, 101, 120, 99, 104];
+    const frozen = [100, 100, 98, 102, 100, 105, 97, 100];
+    const first = rowsOf(candidate, frozen);
+    const second = rowsOf(candidate, frozen);
+    expect(second.ci).toEqual(first.ci);
+    const ratios = candidate.map((time, place) => time / (frozen[place] ?? 1));
+    const [lo, hi] = first.ci ?? [Number.NaN, Number.NaN];
+    expect(lo).toBeGreaterThanOrEqual(Math.min(...ratios));
+    expect(hi).toBeLessThanOrEqual(Math.max(...ratios));
+    expect(lo).toBeLessThanOrEqual(first.median ?? Number.NaN);
+    expect(hi).toBeGreaterThanOrEqual(first.median ?? Number.NaN);
+    expect(rowsOf([120], [100]).ci).toEqual([1.2, 1.2]);
+    expect(rowsOf([100, 100, 100], [100, 100, 100]).ci).toEqual([1, 1]);
+    expect(bootstrapMedianCi([])).toBeNull();
+    // The values' order is no input of it.
+    expect(bootstrapMedianCi([3, 1, 2, 5, 4, 9, 7])).toEqual(
+      bootstrapMedianCi([9, 7, 5, 4, 3, 2, 1])
+    );
+  });
+
+  test("one line per case and time, in the form the log carries", () => {
+    const row = rowsOf([96, 90, 100, 94, 104, 92, 98], [100, 100, 100, 100, 100, 100, 100]);
+    expect(interleaveLine(row, "stated")).toBe(
+      "tab interleave case=84d-compare rate=stated metric=judged pairs=7 pairs_incomplete=0 " +
+        "candidate_median_ms=96.0 frozen_median_ms=100.0 ratio_median=0.960 ratio_p90=1.016 " +
+        "ratio_ci95=[0.920,1.000]"
+    );
+    const none = interleaveRows([], { pairs: 2, cases: ["inbox"] })[1];
+    expect(none && interleaveLine(none, "ten")).toBe(
+      "tab interleave case=inbox rate=ten metric=raw pairs=0 pairs_incomplete=2 " +
+        "candidate_median_ms=none frozen_median_ms=none ratio_median=none ratio_p90=none " +
+        "ratio_ci95=[none,none]"
+    );
+  });
+
+  test("the command reads the lines' file, prints the summary, and exits 3 for a case without a ratio", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalbench-interleave-"));
+    const printed: string[] = [];
+    const spy = spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      printed.push(parts.join(" "));
+    });
+    try {
+      const file = join(dir, "interleave.lines");
+      writeFileSync(
+        file,
+        `${[
+          ...noise(CASE, "candidate", 1),
+          timed(CASE, "candidate", 1, 90, 90),
+          timed(CASE, "frozen", 1, 100, 100),
+          timed(CASE, "frozen", 2, 100, 100),
+          timed(CASE, "candidate", 2, 110, 110),
+        ].join("\n")}\n`
+      );
+      const whole = ["--lines", file, "--pairs", "2", "--rate", "stated"];
+      expect(interleaveCli([...whole, "--cases", CASE])).toBe(0);
+      expect(printed).toHaveLength(2);
+      expect(printed[0]).toStartWith(
+        `RESULT tab interleave case=${CASE} rate=stated metric=judged pairs=2 pairs_incomplete=0 `
+      );
+      expect(printed[1]).toStartWith(
+        `RESULT tab interleave case=${CASE} rate=stated metric=raw pairs=2 pairs_incomplete=0 `
+      );
+      printed.length = 0;
+      expect(interleaveCli([...whole, "--cases", `${CASE},inbox`])).toBe(3);
+      expect(printed).toHaveLength(6);
+      expect(printed.filter((line) => line.startsWith("FAIL tab interleave case=inbox "))).toEqual([
+        "FAIL tab interleave case=inbox rate=stated metric=judged: no pair has both variants' first paint, so the case has no ratio (2 pairs incomplete)",
+        "FAIL tab interleave case=inbox rate=stated metric=raw: no pair has both variants' first paint, so the case has no ratio (2 pairs incomplete)",
+      ]);
+      expect(() => interleaveCli([...whole, "--cases", CASE, "--pairs", "0"])).toThrow(
+        "whole number from 1"
+      );
+    } finally {
+      spy.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

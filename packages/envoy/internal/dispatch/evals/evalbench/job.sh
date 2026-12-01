@@ -47,6 +47,23 @@
 #                  reads each write's commit; the install, the web app's build and the tab's
 #                  checks each print the driver's CPU over them (`RESULT tab driver cpu`,
 #                  driver_cpu), beside run.sh's of each paint case and the recompute drive
+#   job.sh tab, interleaved   with EVALBENCH_INTERLEAVE_PAIRS (N), EVALBENCH_FROZEN_PATCH_URL and
+#                  EVALBENCH_FROZEN_PATCH_SHA256 all set: the first paint of a frozen web build and
+#                  of the candidate's, alternated in this one job, on this one host and one Chromium
+#                  build, N timed loads each (run.sh's tab says how), so that a code cut smaller than
+#                  the 15 to 20% between hosts can be measured (dispatch://INFRA-2918, the
+#                  architect's decision of comment f3ea05f6-4eb5-4a12-aeb2-2f1cbd705913, item 2).
+#                  Before Postgres starts, this script reads the patch from GCS (the pod's
+#                  metadata-server token and the JSON API), checks its sha256, and refuses it, with a
+#                  FAIL line that names what is wrong and exit status 1, unless it applies to the
+#                  checkout and touches packages/dispatch/web/ alone. After the install it applies
+#                  the patch, builds the web app with the candidate's build flags into a directory
+#                  of its own (EVALBENCH_WORK/web-dist-frozen, which it exports as
+#                  EVALBENCH_WEB_DIST_FROZEN), reverses the patch and checks the tree is at the
+#                  commit again, and then builds the candidate as in any run. The server binary is
+#                  the candidate's in both variants: the patch is web-only. The run measures the
+#                  first paint alone (no recompute drive, no split, no other step), and its SHAPE
+#                  line reads record, so its verdict is record at SCALE=1 (job.yaml's header)
 #
 # With EVALBENCH_ONE_PROJECT=1, head and base load the one-project fixture of k22 and k24
 # (evalbench's -one-project: INFRA alone, its pull requests in two repositories) and run k22's
@@ -99,6 +116,12 @@
 #                          the build k4 and k19 name (Verification v27: the first that holds the fix
 #                          for Chromium issue 547300514, so a module script consumes its code cache),
 #                          downloaded from Chrome for Testing's public bucket
+#   EVALBENCH_INTERLEAVE_PAIRS, EVALBENCH_FROZEN_PATCH_URL, EVALBENCH_FROZEN_PATCH_SHA256
+#                          tab: the interleaved run's N (from 1), the frozen patch's object
+#                          (gs://<bucket>/<object>) and its sha256 (64 lower-case hexadecimal digits),
+#                          set together or not at all, with EVALBENCH_SPLIT, EVALBENCH_FRESH_PROFILE
+#                          and EVALBENCH_BOTH_WAYS 0 or unset (the header); run.sh reads the first
+#                          and EVALBENCH_WEB_DIST_FROZEN, which this script sets
 #   run.sh's EVALBENCH_PORT, EVALBENCH_CATCHUP, EVALBENCH_QUIET, EVALBENCH_CATALOG,
 #   EVALBENCH_PAINT_RUNS, EVALBENCH_TAB_QUIET, EVALBENCH_TAB_CATALOG, EVALBENCH_RECOMPUTE_ARGS,
 #   EVALBENCH_SPLIT, EVALBENCH_FRESH_PROFILE and EVALBENCH_BOTH_WAYS pass through. With
@@ -164,6 +187,106 @@ else
   mark "machine type: unread: the pod reads no node label and the metadata server answered none; read it from outside: kubectl get node ${EVALBENCH_NODE:-<node>} -L node.kubernetes.io/instance-type"
 fi
 
+# The interleaved run (EVALBENCH_INTERLEAVE_PAIRS, the header): its inputs are checked, and the
+# frozen patch is read, checked against its sha256, tried on the checkout and read for the paths it
+# touches, before anything that takes time starts, so a patch that is refused costs seconds and not
+# the hour the load takes. The token the metadata server gives goes to curl on its standard input
+# (-H @-), never in a command line.
+interleave=${EVALBENCH_INTERLEAVE_PAIRS:-}
+frozen_patch=$work/frozen.patch
+frozen_dist=$work/web-dist-frozen
+# gcs_cat gs://<bucket>/<object> prints the object, read with the pod's metadata-server token and
+# the Cloud Storage JSON API.
+gcs_cat() {
+  local url=${1#gs://} bucket object token
+  bucket=${url%%/*}
+  object=${url#*/}
+  token=$(curl -fsS -m 20 --retry 3 -H 'Metadata-Flavor: Google' \
+    http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token |
+    sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p') || return 1
+  [ -n "$token" ] || return 1
+  printf 'Authorization: Bearer %s\n' "$token" |
+    curl -fsSL -m 300 --retry 3 -H @- "https://storage.googleapis.com/storage/v1/b/$bucket/o/${object//\//%2F}?alt=media"
+}
+if [ -n "$interleave" ]; then
+  if [ "$mode" != tab ]; then
+    echo "job.sh: EVALBENCH_INTERLEAVE_PAIRS is for mode tab alone, not $mode" >&2
+    exit 2
+  fi
+  case "$interleave" in '' | *[!0-9]* | 0*)
+    echo "job.sh: EVALBENCH_INTERLEAVE_PAIRS is a count from 1, not '$interleave'" >&2
+    exit 2
+    ;;
+  esac
+  frozen_url=${EVALBENCH_FROZEN_PATCH_URL:-}
+  frozen_sha256=${EVALBENCH_FROZEN_PATCH_SHA256:-}
+  case "$frozen_url" in gs://[a-z0-9]*/?*) ;; *)
+    echo "job.sh: EVALBENCH_FROZEN_PATCH_URL is gs://<bucket>/<object>, not '$frozen_url'" >&2
+    exit 2
+    ;;
+  esac
+  case "${frozen_url#gs://}" in *[!A-Za-z0-9._/-]*)
+    echo "job.sh: EVALBENCH_FROZEN_PATCH_URL names its object with letters, digits and . _ - / alone, not '$frozen_url'" >&2
+    exit 2
+    ;;
+  esac
+  case "$frozen_sha256" in *[!0-9a-f]*) frozen_sha256="" ;; esac
+  if [ "${#frozen_sha256}" -ne 64 ]; then
+    echo "job.sh: EVALBENCH_FROZEN_PATCH_SHA256 is 64 lower-case hexadecimal digits, not '${EVALBENCH_FROZEN_PATCH_SHA256:-}'" >&2
+    exit 2
+  fi
+  for switch in EVALBENCH_SPLIT EVALBENCH_FRESH_PROFILE EVALBENCH_BOTH_WAYS; do
+    if [ "${!switch:-0}" != 0 ]; then
+      echo "job.sh: the interleaved run measures the plain first paint, so $switch is 0 or unset, not '${!switch}'" >&2
+      exit 2
+    fi
+  done
+  if ! gcs_cat "$frozen_url" >"$frozen_patch" 2>"$work/frozen-fetch.log"; then
+    tail -n 20 "$work/frozen-fetch.log"
+    echo "FAIL job.sh: the frozen patch $frozen_url could not be read from GCS with the pod's metadata-server token, so the interleaved run is refused"
+    exit 1
+  fi
+  actual_sha256=$(sha256sum <"$frozen_patch")
+  actual_sha256=${actual_sha256%% *}
+  if [ "$actual_sha256" != "$frozen_sha256" ]; then
+    echo "FAIL job.sh: the frozen patch $frozen_url has sha256 $actual_sha256, not the $frozen_sha256 the run names, so the interleaved run is refused"
+    exit 1
+  fi
+  # Every path the patch touches, as git itself reads them: the patch applied to a scratch index
+  # (nothing in the checkout changes) and that index's difference from HEAD, a rename as the
+  # removal of its old path and the addition of its new one.
+  frozen_index=$work/frozen.index
+  rm -f "$frozen_index"
+  if ! { GIT_INDEX_FILE=$frozen_index git -C "$source_dir" read-tree HEAD &&
+    GIT_INDEX_FILE=$frozen_index git -C "$source_dir" apply --cached --whitespace=nowarn "$frozen_patch"; } >"$work/frozen-apply.log" 2>&1; then
+    tail -n 20 "$work/frozen-apply.log"
+    rm -f "$frozen_index"
+    echo "FAIL job.sh: the frozen patch $frozen_url does not apply to the checkout at $commit, so the interleaved run is refused"
+    exit 1
+  fi
+  touched=()
+  while IFS= read -r -d '' touched_path; do
+    touched+=("$touched_path")
+  done < <(GIT_INDEX_FILE=$frozen_index git -C "$source_dir" diff --cached --name-only --no-renames -z HEAD)
+  rm -f "$frozen_index"
+  outside=()
+  for touched_path in "${touched[@]}"; do
+    case "$touched_path" in packages/dispatch/web/*) ;; *) outside+=("$touched_path") ;; esac
+  done
+  if [ "${#touched[@]}" -eq 0 ]; then
+    echo "FAIL job.sh: the frozen patch $frozen_url changes no path of the checkout, so the frozen build would be the candidate and the interleaved run is refused"
+    exit 1
+  fi
+  if [ "${#outside[@]}" -gt 0 ]; then
+    echo "FAIL job.sh: the frozen patch $frozen_url touches ${#outside[@]} of its ${#touched[@]} paths outside packages/dispatch/web/: ${outside[*]}, so the interleaved run is refused"
+    exit 1
+  fi
+  mark "interleaved run: $interleave pairs; the frozen patch $frozen_url has sha256 $actual_sha256 and touches ${#touched[@]} paths, all under packages/dispatch/web/"
+elif [ -n "${EVALBENCH_FROZEN_PATCH_URL:-}${EVALBENCH_FROZEN_PATCH_SHA256:-}" ]; then
+  echo "job.sh: EVALBENCH_FROZEN_PATCH_URL and EVALBENCH_FROZEN_PATCH_SHA256 are for an interleaved run, which EVALBENCH_INTERLEAVE_PAIRS turns on" >&2
+  exit 2
+fi
+
 # The supervisors of Postgres and of the server: the pod's, or two started here, which serve this
 # script for as long as it holds their driver lock, so they end once it exits (supervise.sh). Each
 # is started without the lock's descriptor, which would hold the lock for as long as it runs.
@@ -219,6 +342,9 @@ shape() {
       fi
       ;;
   esac
+  if [ -n "${EVALBENCH_INTERLEAVE_PAIRS:-}" ]; then
+    reasons+=("an interleaved run measures a cut against a frozen build and judges no budget")
+  fi
   [ "${#reasons[@]}" -eq 0 ] || word=record
   echo "SHAPE $word compute_class=${EVALBENCH_COMPUTE_CLASS:-none} gating_class=${EVALBENCH_GATING_CLASS:-none}" \
     "runtime_class=${EVALBENCH_RUNTIME_CLASS:-none} node=${EVALBENCH_NODE:-unnamed} instance_type=${EVALBENCH_INSTANCE_TYPE:-unread} machine_cpus=$cpus" \
@@ -357,11 +483,57 @@ if [ "$mode" = tab ]; then
   if [ "${EVALBENCH_SPLIT:-0}" = 1 ]; then
     web_build_flags=(--sourcemap hidden)
   fi
-  (cd "$source_dir/packages/dispatch" && bun run build:contracts >"$work/web-build.log" 2>&1 && bun run build:web "${web_build_flags[@]}" >>"$work/web-build.log" 2>&1) || {
-    tail -n 40 "$work/web-build.log"
-    echo "FAIL job.sh: the web app did not build, so the tab is not measured"
-    exit 1
+  # build_web LOG WHAT builds the web app as CI does, the contracts and then Vite's build into
+  # packages/dispatch/web/dist, with the flags above and its output in LOG; a build that fails prints
+  # the end of LOG and a FAIL line that names WHAT, and returns 1.
+  build_web() {
+    local log=$1 what=$2
+    (cd "$source_dir/packages/dispatch" && bun run build:contracts >"$log" 2>&1 && bun run build:web "${web_build_flags[@]}" >>"$log" 2>&1) || {
+      tail -n 40 "$log"
+      echo "FAIL job.sh: $what did not build, so the tab is not measured"
+      return 1
+    }
   }
+  if [ -n "$interleave" ]; then
+    # The frozen web build (the header): the patch applied to the checkout, the web app built as the
+    # candidate's is, its dist moved out of packages/dispatch/web/dist (where the candidate's build
+    # writes) into a directory of its own, and the patch reversed, with the tree checked at the
+    # commit before and after. The patch was tried on the checkout, and its paths read, above.
+    tree_at_commit() {
+      git -C "$source_dir" diff --quiet "$commit" -- && [ -z "$(git -C "$source_dir" ls-files --others --exclude-standard)" ]
+    }
+    if ! tree_at_commit; then
+      echo "FAIL job.sh: the checkout is not at $commit before the frozen patch is applied (git diff, git ls-files --others), so the interleaved run is refused"
+      exit 1
+    fi
+    if ! git -C "$source_dir" apply --whitespace=nowarn "$frozen_patch" >"$work/frozen-apply.log" 2>&1; then
+      tail -n 20 "$work/frozen-apply.log"
+      echo "FAIL job.sh: the frozen patch did not apply to the checkout, so the interleaved run is refused"
+      exit 1
+    fi
+    frozen_cpu=$(cpu_stat)
+    frozen_built=0
+    if build_web "$work/web-build-frozen.log" "the frozen web app"; then
+      rm -rf "$frozen_dist"
+      mv "$source_dir/packages/dispatch/web/dist" "$frozen_dist"
+      frozen_built=1
+    fi
+    driver_cpu web_build_frozen "$frozen_cpu"
+    if ! git -C "$source_dir" apply -R --whitespace=nowarn "$frozen_patch" >>"$work/frozen-apply.log" 2>&1; then
+      tail -n 20 "$work/frozen-apply.log"
+      echo "FAIL job.sh: the frozen patch did not reverse on the checkout, so the interleaved run is refused"
+      exit 1
+    fi
+    [ "$frozen_built" = 1 ] || exit 1
+    if ! tree_at_commit; then
+      echo "FAIL job.sh: the checkout is not back at $commit after the frozen patch was reversed (git diff, git ls-files --others), so the interleaved run is refused"
+      exit 1
+    fi
+    export EVALBENCH_WEB_DIST_FROZEN=$frozen_dist
+    mark "built the frozen web app at $frozen_dist; the patch is reversed and the tree is at $commit again"
+    step_cpu=$(cpu_stat)
+  fi
+  build_web "$work/web-build.log" "the web app" || exit 1
   driver_cpu web_build "$step_cpu"
   export EVALBENCH_WEB_DIST=$source_dir/packages/dispatch/web/dist EVALBENCH_DISPATCH_DIR=$source_dir/packages/dispatch
   if [ "${EVALBENCH_SPLIT:-0}" = 1 ]; then

@@ -35,6 +35,15 @@
 // keeps one profile on disk (launchReader), so a load after two others of the tab runs the code V8
 // stored for the app's scripts, which the load's trace shows (codeCacheOf). Only the both-ways run,
 // which judges nothing, slows a page's CPU (throttle).
+//
+// In an interleaved run (run.sh's tab with EVALBENCH_INTERLEAVE_PAIRS, which alternates a frozen web
+// build and the candidate in one job, on one host, to measure a cut smaller than the spread between
+// hosts) paint.ts runs once per case, variant and pair with --variant and --pair, and every
+// RESULT, RECORD, FAIL and THROTTLED line it prints carries `variant=… pair=…` after its `rate=`
+// (tagLines, taggedLine). Run as a script (`bun lib.ts --lines <file> --pairs <n> --rate <r> --cases
+// <a,b>`, which run.sh does at the end of such a run) this file prints the interleaved summary
+// (interleaveCli): for each case, the candidate-to-frozen ratio of each pair's timed load, judged
+// and raw, its median and 90th percentile and a 95% interval of the median ratio (interleaveRows).
 import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -88,28 +97,65 @@ export function switchOf(given: Map<string, string>, name: string): boolean {
 
 let failures = 0;
 
+/** The tag every RESULT, RECORD, FAIL and THROTTLED line carries (an interleaved run's
+ *  `variant=… pair=…`, paint.ts), or null for none. */
+let lineTag: string | null = null;
+
+/** Sets the tag the lines this step prints from now on carry (taggedLine); null for none. */
+export function tagLines(tag: string | null): void {
+  lineTag = tag;
+}
+
+/** The `rate=<name>` field of a line, after whitespace or at its start, so that a field which only
+ *  ends in `rate=` (cpu_throttle_rate) is none. */
+const RATE_FIELD = /(^|\s)(rate=[\w-]+)/;
+
+/** `line` with `tag` after its rate field (and before a colon that follows the rate), or at its end
+ *  where it has none; `line` as it is where there is no tag. */
+export function taggedLine(line: string, tag: string | null): string {
+  if (tag === null) return line;
+  return RATE_FIELD.test(line)
+    ? line.replace(RATE_FIELD, (_whole, space: string, rate: string) => `${space}${rate} ${tag}`)
+    : `${line} ${tag}`;
+}
+
+/** The tag an interleaved run's paint.ts prints on its lines, from `--variant <candidate|frozen>`
+ *  and `--pair <i>` (i from 1), which are named together or not at all; null where neither is. */
+export function lineTagOf(given: Map<string, string>): string | null {
+  const variant = given.get("variant");
+  const pair = given.get("pair");
+  if (variant === undefined && pair === undefined) return null;
+  if (variant === undefined || pair === undefined)
+    throw new Error("--variant and --pair are named together or not at all");
+  if (variant !== "candidate" && variant !== "frozen")
+    throw new Error(`--variant is candidate or frozen, not ${JSON.stringify(variant)}`);
+  if (!/^[1-9][0-9]*$/.test(pair))
+    throw new Error(`--pair is a whole number from 1, not ${JSON.stringify(pair)}`);
+  return `variant=${variant} pair=${pair}`;
+}
+
 /** Prints one measurement, as every evalbench step prints its own. */
 export function result(line: string): void {
-  console.log(`RESULT ${line}`);
+  console.log(`RESULT ${taggedLine(line, lineTag)}`);
 }
 
 /** Prints one measurement that missed its budget or its rule, and marks the step failed. */
 export function fail(line: string): void {
   failures++;
-  console.log(`FAIL ${line}`);
+  console.log(`FAIL ${taggedLine(line, lineTag)}`);
 }
 
 /** Prints one measurement over a budget no check gates at the run's rate, as a RECORD line, which
  *  fails nothing (run.sh's header): at ten times the stated rate, the first paint's database time,
  *  which counts inside the judged 0.4 s there. */
 export function recordLine(line: string): void {
-  console.log(`RECORD ${line}`);
+  console.log(`RECORD ${taggedLine(line, lineTag)}`);
 }
 
 /** Prints a load the kernel throttled the driver during (cpuThrottled), which is not judged, as a
  *  THROTTLED line (paint.ts's header). */
 export function throttledLine(line: string): void {
-  console.log(`THROTTLED ${line}`);
+  console.log(`THROTTLED ${taggedLine(line, lineTag)}`);
 }
 
 /** Prints what the step did, for the reader of the log. */
@@ -3272,3 +3318,248 @@ export function dbTopLines(
       );
     });
 }
+
+// ---------------------------------------------------------------------------------------------
+// Interleaved runs (run.sh's tab with EVALBENCH_INTERLEAVE_PAIRS)
+//
+// One job on one host runs, for each paint case and each pair i = 1..N, paint.ts once on the
+// candidate's web build and once on a frozen one, in ABBA order (the candidate first in an odd
+// pair, the frozen build first in an even one), each run with its own server start and Chromium
+// profile and the same three loads as any run (cold, warm run, timed). The host's speed, which
+// differs 15 to 20% between hosts of one machine type, is the same for the two runs of a pair, so
+// each pair's ratio of its two timed loads' first paints (candidate ÷ frozen) cancels it, and the
+// ratios' median measures a cut smaller than that spread (dispatch://INFRA-2918, the architect's
+// decision of comment f3ea05f6-4eb5-4a12-aeb2-2f1cbd705913, item 2: the way tachometer and
+// Chromium's Pinpoint compare two builds).
+
+/** The q-th quantile (q from 0 to 1) of an ascending array, by linear interpolation between the two
+ *  ranks it falls between: rank (n − 1) × q counting from 0, R's type 7 (the default of R, NumPy
+ *  and a spreadsheet's PERCENTILE.INC). Not for an empty array. */
+function quantileSorted(sorted: ArrayLike<number>, q: number): number {
+  const at = (sorted.length - 1) * q;
+  const below = Math.floor(at);
+  const above = Math.min(sorted.length - 1, below + 1);
+  return sorted[below] + (at - below) * (sorted[above] - sorted[below]);
+}
+
+/** The q-th quantile of xs (quantileSorted), null where xs holds none. */
+export function quantileOf(xs: readonly number[], q: number): number | null {
+  if (xs.length === 0) return null;
+  const sorted = [...xs].sort((a, b) => a - b);
+  return quantileSorted(sorted, q);
+}
+
+/** The median of xs: the middle value of an odd count, the mean of the two middle values of an even
+ *  one; null where xs holds none. */
+export function medianOf(xs: readonly number[]): number | null {
+  return quantileOf(xs, 0.5);
+}
+
+/** The seed of the bootstrap's draws (INFRA-2918's number), so that the interval is a function of
+ *  the ratios alone: the same lines print the same interval on every run. */
+const INTERVAL_SEED = 2918;
+/** How many resamples the bootstrap draws. */
+const INTERVAL_RESAMPLES = 10_000;
+/** What a 95% interval cuts off at each end. */
+const INTERVAL_TAIL = 0.025;
+
+/** A deterministic generator of numbers in [0, 1) from `seed` (mulberry32). */
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), state | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The 95% interval of the median of xs by the percentile bootstrap: INTERVAL_RESAMPLES samples of
+ *  xs's size drawn from it with replacement, by a generator seeded with INTERVAL_SEED, each sample's
+ *  median taken, and the 2.5th and 97.5th percentiles of those medians. It is a bootstrap, not a
+ *  t-interval on the log ratios, because the number the run reports is the median, which a t-interval
+ *  does not bound (it bounds the geometric mean), and because a first paint's noise has a heavy
+ *  right tail that a bootstrap of the median does not assume away; the draws are seeded, so the same
+ *  ratios always give the same interval, whatever order they come in (xs is sorted first). Null where
+ *  xs holds none. */
+export function bootstrapMedianCi(xs: readonly number[]): [number, number] | null {
+  if (xs.length === 0) return null;
+  const sorted = [...xs].sort((a, b) => a - b);
+  const next = seededRandom(INTERVAL_SEED);
+  const resample = new Float64Array(sorted.length);
+  const medians = new Float64Array(INTERVAL_RESAMPLES);
+  for (let round = 0; round < INTERVAL_RESAMPLES; round++) {
+    for (let place = 0; place < sorted.length; place++)
+      resample[place] = sorted[Math.floor(next() * sorted.length)];
+    resample.sort();
+    medians[round] = quantileSorted(resample, 0.5);
+  }
+  medians.sort();
+  return [quantileSorted(medians, INTERVAL_TAIL), quantileSorted(medians, 1 - INTERVAL_TAIL)];
+}
+
+/** One timed load of an interleaved run, from its `RESULT tab paint case=…` line: the case, the
+ *  variant and pair its tag names, and its first paint's raw and judged times (null where the line
+ *  states none). */
+export interface TimedLoad {
+  case: string;
+  variant: "candidate" | "frozen";
+  pair: number;
+  raw: number | null;
+  judged: number | null;
+}
+
+/** The start of the line paint.ts prints for a case's timed load: `RESULT tab paint case=<case> `. */
+const TIMED_LOAD_LINE = /^RESULT tab paint case=(\S+) /;
+
+/** The value of the `name=` field of a line, after whitespace or at its start; null where it has none. */
+function fieldOf(line: string, name: string): string | null {
+  return new RegExp(`(?:^|\\s)${name}=(\\S+)`).exec(line)?.[1] ?? null;
+}
+
+/** The timed loads among a run's lines: the `RESULT tab paint case=` lines that carry a variant, a
+ *  pair and the first paint's raw and judged times (paint.ts's line of the timed load, the only one
+ *  to hold `first_paint_raw_ms`); no other line of the run, and no line of a plain run, which names
+ *  no variant. */
+export function timedLoads(lines: readonly string[]): TimedLoad[] {
+  // A time that reads `none` is not a number: Number("none") is NaN.
+  const timeOf = (text: string) => (Number.isFinite(Number(text)) ? Number(text) : null);
+  const loads: TimedLoad[] = [];
+  for (const line of lines) {
+    const named = TIMED_LOAD_LINE.exec(line);
+    const variant = fieldOf(line, "variant");
+    const pair = fieldOf(line, "pair");
+    const raw = fieldOf(line, "first_paint_raw_ms");
+    const judged = fieldOf(line, "first_paint_judged_ms");
+    if (named === null || raw === null || judged === null) continue;
+    if (variant !== "candidate" && variant !== "frozen") continue;
+    if (pair === null || !/^[1-9][0-9]*$/.test(pair)) continue;
+    loads.push({
+      case: named[1],
+      variant,
+      pair: Number(pair),
+      raw: timeOf(raw),
+      judged: timeOf(judged),
+    });
+  }
+  return loads;
+}
+
+/** Which first paint a summary row ratios: the judged one (the larger of its scaled and raw times,
+ *  paint.ts's rule) or the raw one. */
+export type InterleaveMetric = "judged" | "raw";
+
+/** What the summary says of one case and one metric: the pairs that have both variants' times
+ *  (`pairs`) and those that lack one (`incomplete`, of the run's N); the median of each variant's
+ *  times over the complete pairs; and, of the complete pairs' ratios candidate ÷ frozen, their
+ *  median, 90th percentile and 95% interval of the median (bootstrapMedianCi). Null where no pair is
+ *  complete. */
+export interface InterleaveRow {
+  case: string;
+  metric: InterleaveMetric;
+  pairs: number;
+  incomplete: number;
+  candidateMs: number | null;
+  frozenMs: number | null;
+  median: number | null;
+  p90: number | null;
+  ci: [number, number] | null;
+}
+
+/** The run's N (`pairs`) and the cases it ran, in the order the summary prints them. */
+export interface InterleaveOptions {
+  pairs: number;
+  cases: readonly string[];
+}
+
+/** The summary of an interleaved run over its lines (timedLoads): for each case, in `cases` order,
+ *  one row for the judged first paint and one for the raw. A pair is the two variants' timed loads
+ *  of one pair number, in whatever order the run printed them; a pair of which either variant has no
+ *  such time (no line, as a run that ended in an error prints none, or a time the line states
+ *  `none`), a pair beyond N, and a time of 0 or less, which has no ratio, are left out of the row,
+ *  and the left-out pairs counted (`incomplete`). A variant's later line for a pair replaces its
+ *  earlier one. */
+export function interleaveRows(
+  lines: readonly string[],
+  options: InterleaveOptions
+): InterleaveRow[] {
+  const loads = timedLoads(lines);
+  const rows: InterleaveRow[] = [];
+  for (const name of options.cases) {
+    for (const metric of ["judged", "raw"] as const) {
+      const times = new Map<number, { candidate?: number; frozen?: number }>();
+      for (const load of loads) {
+        const time = load[metric];
+        if (load.case !== name || load.pair > options.pairs || time === null || time <= 0) continue;
+        times.set(load.pair, { ...times.get(load.pair), [load.variant]: time });
+      }
+      const candidate: number[] = [];
+      const frozen: number[] = [];
+      for (const pair of [...times.keys()].sort((a, b) => a - b)) {
+        const both = times.get(pair);
+        if (both?.candidate === undefined || both.frozen === undefined) continue;
+        candidate.push(both.candidate);
+        frozen.push(both.frozen);
+      }
+      const ratios = candidate.map((time, place) => time / frozen[place]);
+      rows.push({
+        case: name,
+        metric,
+        pairs: ratios.length,
+        incomplete: options.pairs - ratios.length,
+        candidateMs: medianOf(candidate),
+        frozenMs: medianOf(frozen),
+        median: medianOf(ratios),
+        p90: quantileOf(ratios, 0.9),
+        ci: bootstrapMedianCi(ratios),
+      });
+    }
+  }
+  return rows;
+}
+
+/** A ratio for a RESULT line: three decimals, or "none". */
+function ratioText(value: number | null): string {
+  return value === null || !Number.isFinite(value) ? "none" : value.toFixed(3);
+}
+
+/** A summary row's line, at run rate `rate`:
+ *  `tab interleave case=<c> rate=<r> metric=<judged|raw> pairs=<n> pairs_incomplete=<m>
+ *  candidate_median_ms=… frozen_median_ms=… ratio_median=… ratio_p90=… ratio_ci95=[lo,hi]`. */
+export function interleaveLine(row: InterleaveRow, rate: string): string {
+  const ci = row.ci === null ? "[none,none]" : `[${ratioText(row.ci[0])},${ratioText(row.ci[1])}]`;
+  return (
+    `tab interleave case=${row.case} rate=${rate} metric=${row.metric} pairs=${row.pairs} ` +
+    `pairs_incomplete=${row.incomplete} candidate_median_ms=${ms(row.candidateMs)} ` +
+    `frozen_median_ms=${ms(row.frozenMs)} ratio_median=${ratioText(row.median)} ` +
+    `ratio_p90=${ratioText(row.p90)} ratio_ci95=${ci}`
+  );
+}
+
+/** The summary command (run.sh runs it at the end of an interleaved run):
+ *  `--lines <file> --pairs <n> --rate <r> --cases <a,b,…>`. It reads the run's lines from the file
+ *  and prints a RESULT line for each case's judged and raw first paint (interleaveLine), and a FAIL
+ *  line for each that no pair completes, which has no ratio. Answers the exit status: MISSED_EXIT
+ *  where it printed a FAIL line, else 0. */
+export function interleaveCli(argv: readonly string[]): number {
+  const given = flags(argv);
+  const pairs = need(given, "pairs");
+  if (!/^[1-9][0-9]*$/.test(pairs))
+    throw new Error(`--pairs is a whole number from 1, not ${JSON.stringify(pairs)}`);
+  const rate = need(given, "rate");
+  const cases = need(given, "cases").split(",");
+  const lines = readFileSync(need(given, "lines"), "utf8").split("\n");
+  let missed = false;
+  for (const row of interleaveRows(lines, { pairs: Number(pairs), cases })) {
+    result(interleaveLine(row, rate));
+    if (row.pairs > 0) continue;
+    missed = true;
+    fail(
+      `tab interleave case=${row.case} rate=${rate} metric=${row.metric}: no pair has both ` +
+        `variants' first paint, so the case has no ratio (${row.incomplete} pairs incomplete)`
+    );
+  }
+  return missed ? MISSED_EXIT : 0;
+}
+
+if (import.meta.main) process.exit(interleaveCli(process.argv.slice(2)));

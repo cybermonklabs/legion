@@ -66,6 +66,19 @@
 # server's warnings and errors (run.sh's header). The Job keeps no log of the server's, so a slow
 # write's cause is named in those lines or not at all.
 #
+# An interleaved run (mode tab with INTERLEAVE_PAIRS, FROZEN_PATCH_URL and FROZEN_PATCH_SHA256, below)
+# measures a code cut smaller than the 15 to 20% the same code runs slower on one host than on
+# another (Broadwell, no co-tenants, no throttling), which two separate runs cannot show: in this one
+# pod, on one host and with one Chromium build, it alternates a frozen web build and the candidate,
+# N timed loads each, and reports the candidate-to-frozen ratio of each case's first paint, its
+# median and 90th percentile and a 95% interval of the median (job.sh's header for the builds,
+# run.sh's for the loop, tab/lib.ts for the summary: `RESULT tab interleave` lines). Its server is
+# the candidate's in both variants, whose web build differs by the patch. It measures the first
+# paint alone: the recompute drive and every other step are skipped, and the paint's budget misses
+# print as INFO-FAIL lines, so a run that finished reads record (its SHAPE line says so; smoke at
+# any other scale) and fail only where the run itself broke (a FAIL line of job.sh's or run.sh's:
+# a patch refused, a build or a server that failed, a case no pair completes).
+#
 # The deployment that runs this Job chooses where it runs and how large it is: this public file
 # names no compute class, runtime class or machine size. Render it with render-job.py, which fills
 # the placeholders below from the environment, refuses when a required one is unset, and drops the
@@ -92,6 +105,18 @@
 #                          judges nothing: each case once more with its CPU throttled at index ÷
 #                          1500 beside the scaled times (EVALBENCH_BOTH_WAYS, run.sh's tab); unset
 #                          or 0, none
+#   INTERLEAVE_PAIRS FROZEN_PATCH_URL FROZEN_PATCH_SHA256
+#                          (optional, mode tab alone, the three together) the interleaved run
+#                          (EVALBENCH_INTERLEAVE_PAIRS, EVALBENCH_FROZEN_PATCH_URL and
+#                          EVALBENCH_FROZEN_PATCH_SHA256, which job.sh and run.sh's tab read): the
+#                          number of pairs N, from 1; the patch, an object of the build bucket
+#                          (gs://<bucket>/<object>) that job.sh reads with the pod's metadata-server
+#                          token; and its sha256, 64 hexadecimal digits, which job.sh checks. The
+#                          patch turns the checkout's web app into the frozen one and may touch
+#                          packages/dispatch/web/ alone, which job.sh checks too. The render refuses
+#                          SPLIT, FRESH_PROFILE and BOTH_WAYS beside them, and gives the attempt an
+#                          hour and the time of N pairs where that is more than the tab's three
+#                          hours; unset, none of this
 #   OMP_SESSION OMP_SESSION_TITLE      the session that runs it, as the farm's policy reads it
 #   LABEL_DOMAIN           the build farm's label domain, under which its policy reads a Job's
 #                          session, cost, branch, head and CPU class
@@ -273,6 +298,9 @@ spec:
         - {name: EVALBENCH_SPLIT, value: "${SPLIT}"}
         - {name: EVALBENCH_FRESH_PROFILE, value: "${FRESH_PROFILE}"}
         - {name: EVALBENCH_BOTH_WAYS, value: "${BOTH_WAYS}"}
+        - {name: EVALBENCH_INTERLEAVE_PAIRS, value: "${INTERLEAVE_PAIRS}"}
+        - {name: EVALBENCH_FROZEN_PATCH_URL, value: "${FROZEN_PATCH_URL}"}
+        - {name: EVALBENCH_FROZEN_PATCH_SHA256, value: "${FROZEN_PATCH_SHA256}"}
         - {name: EVALBENCH_NODE, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
         - {name: EVALBENCH_COMPUTE_CLASS, value: "${COMPUTE_CLASS}"}
         - {name: EVALBENCH_GATING_CLASS, value: "${GATING_CLASS}"}
