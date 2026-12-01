@@ -311,12 +311,12 @@ function DeliverySettingsFields({
     // The press the save began under, which its holds after the answer keep live (`pressOfWrite`).
     onMutate: pressOfWrite,
     onSuccess: (saved, input, press: WritePress) => {
-      // A `PUT` goes under no key (`goesUnderKey`), so Dispatch keeps nothing under one for it
-      // and answers each with the record it stored: a landing with no answer (`null`) is a keyed
-      // write's alone, and here the type's only. The answer is the record from the landing on,
-      // written where the form and every other reader of it read it, unless a newer one is there
-      // already: another writer's, read meanwhile. The fields this Save sent follow it in the
-      // render that takes it in (`retired`, by the Save's own input), before the read below.
+      // A `PUT` goes under its `Idempotency-Key`, as every write does, so a landing that brings
+      // no answer (`null`) can come back: then the read below brings the record. Otherwise the
+      // answer is the record from the landing on, written where the form and every other reader
+      // of it read it, unless a newer one is there already: another writer's, read meanwhile. The
+      // fields this Save sent follow it in the render that takes it in (`retired`, by the Save's
+      // own input), before the read below.
       if (saved !== null) {
         queryClient.setQueryData(deliverySettingsQuery().queryKey, (current) =>
           laterRecord(current, saved)

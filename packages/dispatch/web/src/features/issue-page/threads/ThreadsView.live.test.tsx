@@ -421,11 +421,13 @@ describe("live updates (R14)", () => {
     const create = spyOn(api, "createComment").mockImplementation(async () => {
       // The server stores the reply. Its thread is the newest now, and the reader's own write
       // moves the reader's read mark of it past the reply, so it leaves the reader's unread
-      // threads (migration `0095_user_threads`).
+      // threads (migration `0095_user_threads`), and their total counts one thread fewer.
       drawn.server.comments = commentsWith(TEXT, own);
+      const unread = (REPLIES.items ?? []).filter((row) => row.thread_id !== TEXT.id);
       drawn.server.replies = {
         ...REPLIES,
-        items: (REPLIES.items ?? []).filter((row) => row.thread_id !== TEXT.id),
+        items: unread,
+        total: (REPLIES.total ?? 0) - ((REPLIES.items ?? []).length - unread.length),
       };
       return own as never;
     });
