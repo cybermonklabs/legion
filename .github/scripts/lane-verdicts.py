@@ -171,7 +171,7 @@ def main():
           "matched):")
     errors = 1 if unknown else 0
     for name, runs in decided.items():
-        carried = [x for x in ("full-ci", f"lane:{name}") if x in lowered]
+        carried = [f"lane:{name}"] if f"lane:{name}" in lowered else []
         text, error = line(", ".join(jobs_of.get(name, [name])), name, runs, event, every_job,
                            None if widened_names is None else ("*" in widened_names or name in widened_names),
                            filter_outputs.get(name) == "true", carried)

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests for `dispatch-browser-fetch-binaries.sh`, the second read of the browser suite's binaries
 # artifact. Each case starts a stand-in GitHub on 127.0.0.1: the run's artifact list, which holds
-# the other caller's binaries beside this caller's, as a run of a pull request labelled full-ci
-# does, and answers a `name=` query with the artifacts of that name, as the REST API does; the
+# the other caller's binaries beside this caller's, as a run of a pull request that runs
+# dispatch-references beside it does, and answers a `name=` query with the artifacts of that name, as the REST API does; the
 # artifact's API address, which redirects to a blob address on another host name (localhost);
 # and the blob, which serves a fixture zip and honours a byte range. A case's mode makes the blob
 # stall partway through its first answer, serve bytes whose digest is not the artifact's, the list

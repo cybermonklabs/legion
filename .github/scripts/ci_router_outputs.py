@@ -2,9 +2,9 @@
 """What each output of `.github/workflows/ci.yaml#changes` job evaluates to for one event, one
 ref, one set of pull request labels, one set of workflow_dispatch inputs and one set of
 paths-filter verdicts, read as GitHub Actions evaluates an expression. Its harness,
-ci-router-outputs.test.sh, holds the outputs' label terms to what they promise: `full-ci` turns on
-every slow suite, a `lane:<output>` label turns on that one output, and a label that names no
-output turns on nothing (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request);
+ci-router-outputs.test.sh, holds the outputs' label terms to what they promise: a `lane:<output>`
+label turns on that one output, and every other label, `full-ci` among them, turns on nothing
+(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request);
 it holds a dispatched run's selection and the workflow's cancel key to what they promise: a
 dispatch of main selects every job, a dispatch of a branch selects what a merge group with the
 same verdicts selects and its filters are measured against its merge base with main as a merge

@@ -142,7 +142,7 @@ run_label
 check "labels it" "$(is "$(writes)" "added ")"
 
 echo "case: a large pull request that carries the label already"
-reset; event 300 1 1 full-ci LARGE-PR
+reset; event 300 1 1 priority LARGE-PR
 run_label
 check "exits 0" "$(is "$status" 0)"
 check "writes nothing, reading the label without regard to case as GitHub does" "$(is "$(call_count)" 0)"

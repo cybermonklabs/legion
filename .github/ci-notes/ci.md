@@ -67,9 +67,9 @@ too. The run is
 red all the same: the lint job's two readers of the filters refuse a fail-open file, whatever the
 cause. The ci-filters job, which every filter then selects, fails as well when the cause is the
 engine's own (a go command, a gate file, a `//ci:` line), but not when it is the Bun install or the
-TypeScript listing, which only the changes job runs. The `full-ci` term still holds the slow
-suites back on a pull request that has no label, as it does when their filters match; the merge
-group runs them.
+TypeScript listing, which only the changes job runs. The lane term still holds the slow
+suites back on a pull request that carries no `lane:<output>` label, as it does when their
+filters match; the merge group runs them.
 
 The job keeps no Go cache: its key was exact, so each pull request's first run and every merge
 group missed it, and each miss saved 895 MB. It installs Go from go.dev's archive with
@@ -648,7 +648,7 @@ own, whose patterns .github/ci-gates/dispatch-references.py keeps by hand. ci.ya
 dispatch-browser-pr job runs its pull-request lane on an ordinary pull request
 (.github/ci-notes/ci.md#what-the-lane-input-reads). Its dispatch-browser job runs the full lane, every
 project and the two-process job, in the merge group, on a dispatched run and on a
-pull request carrying `lane:dispatch_browser` or `full-ci`, which is the lane the
+pull request carrying `lane:dispatch_browser`, which is the lane the
 nightly (.github/workflows/dispatch-browser-nightly.yaml) calls. So a worker who needs the
 whole suite's result before the merge can put it on a pull request with
 `lane:dispatch_browser`, and the group is where a change to that file meets it before main
@@ -1480,7 +1480,7 @@ It passes no input, and the three inputs this file reads, `migration-base`, `eve
 A dispatched run of any branch but exactly refs/heads/main selects the jobs its own commit's diff
 with its merge base with main touches: the filter step runs paths-filter over that diff with
 the filters and the predicate a merge group reads, and every output takes the filter's verdict
-as a merge group's does, the slow suites' included, since their `full-ci` term holds a suite
+as a merge group's does, the slow suites' included, since their lane term holds a suite
 back on a pull request alone. So a branch that touched only a shell script runs that script's
 harness step, lint and ci-ok, and not the Go suites, as the merge queue would. A diff that
 touches ci.yaml still selects every job, since every filter names it (`ci_router`), and so does a
@@ -1856,7 +1856,7 @@ matrix that job passes only when every leg passed.
 `.github/scripts/ci_job_reads.py#TAG_RUNS` holds `daemon_go_tests` to every file this job's step
 reads. That entry selects no job: ci.yaml's own label terms turn each output on. So a pull
 request that needs this job's result at its head carries `lane:step_models_chain` and
-`lane:daemon_go_tests` together, or `full-ci`. `lane:step_models_chain` alone runs the tagged
+`lane:daemon_go_tests` together. `lane:step_models_chain` alone runs the tagged
 job while its companion stays off. Such a run is not the paired result
 (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 
@@ -1937,9 +1937,9 @@ filter matched alone, the steps that run are exactly the steps naming that filte
 branch hands on its filter step's list and runs the steps it names, and every one runs on a run
 that selects every job, on a fall-open run and when changes did not succeed.
 
-## Why the browser image's build carries no full-ci term
+## Why the browser image's build carries no label term
 
-The browser image's build. No `full-ci` term, and none is wanted: the image is what the
+The browser image's build. No label term, and none is wanted: the image is what the
 shard and alone jobs of .github/workflows/dispatch-browser.yaml pin, so gating its build behind a label would leave a pull request that edits
 the Dockerfile writing a row whose digest the package does not hold, which the
 ci-images job then refuses.
@@ -1952,7 +1952,7 @@ packages/envoy/internal/cipher/store/**. dispatch_browser_pr selects the dispatc
 which runs the `pull-request` lane's `@pr` rows on each selected push.
 When the same pull-request run selects the full lane, its output is false: the full lane runs
 every one of those rows and the same embedder check, so a second invocation adds no coverage.
-The condition checks the full lane's paths as well as `full-ci` or `lane:dispatch_browser`.
+The condition checks the full lane's paths as well as `lane:dispatch_browser`.
 With no full-lane selection, the pull-request lane still runs. ci-ok requires the selected full
 lane to succeed and explains the subset's skip as coverage on this head, not work deferred to
 the merge queue. If generation widens every filter to every path, a labelled pull request
@@ -1984,9 +1984,9 @@ a job's time from its first leg's start to its last leg's end; the numbers below
 - Every other test is a slow suite: the merge queue runs it when the queue's own generator selects
   it, and a pull request runs it only
   under its `lane:<output>` label, for a need the pull request names
-  (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request says what
-  `full-ci`, every slow suite, is for). A slow suite is held back through its job's `changes`
-  output
+  (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request says what the
+  label is for, and that no label runs them all). A slow suite is held back through its job's
+  `changes` output
   (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request). No job runs in part:
   a job that held a slow suite beside steps a pull request runs is split in two, the slow half
   keeping the job's id and output and the other half a job of its own, so each runs all its
@@ -2044,20 +2044,20 @@ tree.
 A slow suite (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue)
 is held back through its job's `changes` output. The merge queue runs it when the queue's own
 generator, against the queue's base, selects it, and that is where its result normally comes from; a pull request runs
-it only when it carries the label `full-ci`, or that one when it carries its `lane:<output>`
+it only when it carries its `lane:<output>`
 label (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). Each such output is false on a pull-request run without the label, so
 the skip is one `changes` chose: ci-ok reads it as it reads any other output, and no job's `if:`
 knows about the label. The run says so where a reader looks: the changes job's log names each
 suite it held back and why
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite), and ci-ok's notice on
 the pull request's checks names them again
-(.github/ci-notes/ci.md#the-paths-filters-own-verdict-for-every-filter-before-the-full-ci-term). The label is read
+(.github/ci-notes/ci.md#the-paths-filters-own-verdict-for-every-filter-before-the-label-term). The label is read
 from the pull request the run's own event carries, so it takes effect at the next push,
 reopen or ready-for-review, not when it is added: this workflow takes no `labeled`
 trigger, which would start a run that joins this workflow's concurrency group and cancels the
 pull request's run in progress. Take the label off once the run it was added for passes,
 since every later push would run the slow suites again, unless a `ci_check` of the issue
-names one of them: then that job's own `lane:<output>`, never `full-ci`, stays on, since without
+names one of them: then that job's own `lane:<output>` stays on, since without
 it that job's own check run (`test`) concludes `skipped`, no job of the file it calls starts, and
 the run the check names (`test / test`) is absent.
 
@@ -2175,8 +2175,8 @@ cache, at the version the root package.json and bun.lock give.
 
 ## A lane label turns on one slow suite on a pull request
 
-A pull request label `lane:<output>` turns on that one slow suite, as `full-ci` turns on all of
-them. `<output>` is one of the sixteen outputs the `full-ci` term gates. The label turns that
+A pull request label `lane:<output>` turns on that one slow suite. `<output>` is one of the
+sixteen outputs the lane terms gate. The label turns that
 output on where its paths matched. The sixteen are `daemon_go_tests`, `dispatch_browser`,
 `dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`, `envoy_go`,
 `envoy_go_checks`, `envoy_go_claim_model`, `envoy_go_race`, `envoy_go_race_api`,
@@ -2185,11 +2185,21 @@ output on where its paths matched. The sixteen are `daemon_go_tests`, `dispatch_
 running the others. The result it needs is that of a test that only that suite runs, or of a
 `ci_check` naming that job; the pull request's body names that need. Each term names its own
 label, so the label that turns a job on is written beside it and nowhere else, and the paths term
-stays: a lane label never runs a suite its filter did not select. No such need asks for
-`full-ci`: keep it for a change to the Dispatch store's migrations before its approval, or for a
-person who asks for it. Between 19:40 and 21:35Z on 2026-11-26 the slow suites took 13,072 of
-the 24,967 pull-request runner-minutes, 9,981 of them under `full-ci`, and on Legion's branches
-819 of 9,384 went to a suite a `ci_check` of the issue named (dispatch://INFRA-3862).
+stays: a lane label never runs a suite its filter did not select. Between 19:40 and 21:35Z on
+2026-11-26 the slow suites took 13,072 of the 24,967 pull-request runner-minutes, and on Legion's
+branches 819 of 9,384 went to a suite a `ci_check` of the issue named (dispatch://INFRA-3862).
+
+No label runs every slow suite. A pull-request push read `full-ci` until 2026-12-01 and reads it
+no longer: no output carries a `full-ci` term, so the label turns on nothing, and the two needs it
+was kept for are served otherwise. A change to the Dispatch store's migrations carries, before its
+approval, the `lane:<output>` label of each suite the changes job's log says the run held back
+(.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). Whoever wants every
+slow suite on a head dispatches the workflow by hand instead: `gh workflow run ci.yaml --ref
+<branch>` selects by paths as a merge group does, and `-f every-job=true` runs every job
+(.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
+On 2026-11-30 the sixteen suites took 82,746 of the 172,422 pull-request runner-minutes, 31,803
+of them under `full-ci` on heads a later push replaced, and 57 open pull requests carried the
+label (dispatch://INFRA-6366).
 
 A label that names no such output - a misspelling, a job id such as `lane:envoy-go` where the
 output is `lane:envoy_go`, or an output that is not held back - turns on nothing and fails
@@ -2198,16 +2208,16 @@ a pull request held back with the label that would run it, so a misspelt label s
 job not run. Failing the run on such a label would fail every check of it for a typo and need a
 step of its own that reads the labels. GitHub compares the label without regard to case.
 
-A lane label is read as `full-ci` is, from the pull request the run's own event carries: it
+A lane label is read from the pull request the run's own event carries: it
 takes effect at the next push, reopen or ready-for-review, not when it is added, since this
 workflow takes no `labeled` trigger. On a head with no new commit to push, close the pull
-request and reopen it. Take it off once the run it was added for passes, as `full-ci`.
+request and reopen it. Take it off once the run it was added for passes.
 .github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own outputs
 (.github/scripts/ci_router_outputs.py) and holds them to what follows. Each lane label turns on
 its own output, and every other output stays as an unlabelled pull request has it, but for
-dispatch_browser_pr: `lane:dispatch_browser` and `full-ci` each turn it off when the full lane's
-paths match, since the full lane covers that subset. `full-ci` turns all sixteen slow suites on,
-and the paths term still holds under both. A label naming no such output turns on nothing.
+dispatch_browser_pr: `lane:dispatch_browser` turns it off when the full lane's
+paths match, since the full lane covers that subset. The paths term still holds under a label. A
+label naming no such output, `full-ci` among them, turns on nothing.
 
 ## A large pull request runs its slow suites once, at the approved head
 
@@ -2302,7 +2312,7 @@ Two workflows make it:
     (ci_images.py's recipe_sha256), so any edit of it rebuilds the image and moves its row, and
     following does the same work with no second run of the suites at all.
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
-    called workflow runs under its caller's event, and on pull_request_review the `full-ci` term
+    called workflow runs under its caller's event, and on pull_request_review the lane term
     of every held-back output (`github.event_name != 'pull_request' || …`) is true, so each takes its
     paths filter's verdict, as on a merge group. ci-router-outputs.test.sh holds a review run's
     outputs equal to a merge group's for the same paths verdicts. This file's own ci-ok judges
@@ -2406,14 +2416,14 @@ What it leaves as it was:
   (.github/scripts/runner-shutdown.sh), and under this caller each is named `approval / <job>`,
   so a job the platform killed in an approval-time run reads as a failure, not as cancelled.
   Re-run that run's failed jobs, and then each run that followed it.
-- `full-ci` and the lane labels decide nothing here: the approval's run selects by paths alone,
+- The lane labels decide nothing here: the approval's run selects by paths alone,
   as the queue does.
 
 ## Why envoy-go's build and checks come back on every push
 
 envoy-go's build and checks (envoy-go-build: the format and generated-code checks, the vets,
 the migration check and the build and pack of the envoy commands), split out so they come back
-on every push: no `full-ci` term, only the every-job one,
+on every push: no lane term, only the every-job one,
 `steps.scope.outputs.every_job && 'true'`.
 
 ## The two-build job builds the previous release and runs both halves against
@@ -2425,19 +2435,19 @@ gated like the other slow suites.
 ## The two-build job's Go step alone, behind a gate of its own
 
 The two-build job's Go step alone, behind a gate of its own (ci-job-dispatch-two-builds.yaml
-says why). The dispatch_two_builds output decides whether the job runs at all, the `full-ci` term with
+says why). The dispatch_two_builds output decides whether the job runs at all, the lane term with
 it, so this one carries only the every-job term.
 
-## Why the tool fallback proof carries no full-ci term
+## Why the tool fallback proof carries no label term
 
-The second source of every tool install, proved by driving it: no `full-ci` term, so the
+The second source of every tool install, proved by driving it: no label term, so the
 proof comes back on every change that selects it. It selects the arm64 half of that
 proof too, which drives the same action over the same manifest through the same helper
 and so reads the same files.
 
-## The paths filter's own verdict for every filter, before the `full-ci` term
+## The paths filter's own verdict for every filter, before the label term
 
-The paths filter's own verdict for every filter, before the `full-ci` term (`(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))`) rewrites
+The paths filter's own verdict for every filter, before the label term (`(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:<output>'))`) rewrites
 the outputs the slow suites run behind. On a pull request without that
 label each of those is `false` whether its paths matched or not, so a reader of the
 outputs alone cannot tell "the filter said no" from "the label is absent"; with this
@@ -2454,7 +2464,7 @@ A job a pull request held back did not run at this head, and ci-ok passes over i
 ci-ok.sh names it once more after its verdict, pass or fail, on a line of its own:
 `not run at this head: <job> (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and lane:<output> runs it here only for a need the pull request names)`,
 where `<output>` is the job's own `changes` output, so the line names the one label that runs it
-on a pull request and never `full-ci`
+on a pull request
 (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). The same lines
 go to the ci-ok job's summary, apart from the jobs that ran and passed, and all of them to one
 notice annotation, which GitHub shows on the pull request's checks beside ci-ok, so a green ci-ok
@@ -3107,7 +3117,7 @@ the merge queue, where it costs under a second.
 
 The dashboard's and the proof editor's lint, typecheck, unit tests, build and asset checks.
 They were split out of the browser suite (the dispatch-browser job), whose full lane - the one
-the merge queue, the nightly and a pull request labelled `full-ci` or `lane:dispatch_browser`
+the merge queue, the nightly and a pull request labelled `lane:dispatch_browser`
 run - is a slow suite, while these checks must come back on every push.
 No Postgres service and no Go, but contracts is built
 before the suites: one case of the dashboard's harness lane spawns Playwright, whose own
@@ -3134,7 +3144,7 @@ pull request, over the `@pr` rows (.github/ci-notes/ci.md#what-the-lane-input-re
 proves those rows and no more - it is not the run that proves the suite before main.
 dispatch-browser runs `full` - every project, the three `-alone` ones, the two-process job and
 the visual review - in the merge group, on a workflow_dispatch and on a pull request carrying
-`full-ci` or `lane:dispatch_browser`, replacing the subset. The merge group also runs the whole
+`lane:dispatch_browser`, replacing the subset. The merge group also runs the whole
 suite before it lands, and the nightly
 (.github/workflows/dispatch-browser-nightly.yaml, which calls the same file with the full
 lane, from main, under the job id dispatch-browser) runs it again on main's tip. A third lane,
@@ -3149,7 +3159,7 @@ engines (dispatch://INFRA-1443), and the two-process job installs Chromium whate
 `job` is the caller's own id. GitHub names each job of a called workflow `<caller> / <job>`, and
 `<outer> / <caller> / <job>` where the caller is itself in a called workflow, as ci.yaml is under
 `.github/workflows/large-pr-lanes.yaml#approval`. An ordinary pull request's browser checks are
-`dispatch-browser-pr / shard (1)` and the like. Under `lane:dispatch_browser` or `full-ci`, the
+`dispatch-browser-pr / shard (1)` and the like. Under `lane:dispatch_browser`, the
 full lane supplies `dispatch-browser / shard (1)` instead. An approval-time run's checks are
 `approval / dispatch-browser / shard (1)`. A `ci_check` naming `dispatch-browser / merge`
 finds no run on a pull request without the label: the dispatch-browser job's own run concludes
@@ -3190,7 +3200,7 @@ the two-process job and the visual review over every row, and dispatch-reference
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
 Which lane a run gets is which caller runs: dispatch-browser-pr and dispatch-references on a
 pull request alone, and dispatch-browser wherever its `dispatch_browser` output is true, which
-a pull request gets only under `full-ci` or `lane:dispatch_browser`
+a pull request gets only under `lane:dispatch_browser`
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane). On the pull-request lane
 the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
 jobs of a lane it does not run, and on the references lane those three and the embedder job.
@@ -3240,7 +3250,7 @@ Pull requests alone: the merge queue's full lane already runs these rows, so a m
 would pay for them twice. The merge-group attempt term is the one every job of ci.yaml but
 ci-ok and pr-title carries; with the pull_request term it holds nothing back, and it is there
 because check-ci-filters.sh's rule 12 holds every job to it. Its `changes` output,
-dispatch_references, carries no `full-ci` or `lane:` term either: the job is no slow suite held
+dispatch_references, carries no `lane:` term either: the job is no slow suite held
 back on a pull request, and the merge queue's full lane runs the same rows whatever the labels.
 The `dispatch_references` filter selects it;
 .github/ci-notes/ci.md#dispatch_references-the-reference-rows-preview-dispatch-references-the-eleven-spec-files
@@ -3248,7 +3258,7 @@ says why that filter is narrower than what the job reads.
 
 Not beside the full lane: the `if:` also holds `needs.changes.outputs.dispatch_browser != 'true'`,
 so the preview runs only on a pull request whose own run does not run the dispatch-browser job.
-A pull request labelled `full-ci` or `lane:dispatch_browser` runs that job on the full lane,
+A pull request labelled `lane:dispatch_browser` runs that job on the full lane,
 whose `chromium` project holds every row of the `references` lane, and ci-ok needs it, so there
 the preview ran each of its rows a second time in the same run and reported the full lane's
 own failures again under a check that gates nothing. Measured over every pull-request run of
