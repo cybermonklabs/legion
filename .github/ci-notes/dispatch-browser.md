@@ -19,7 +19,9 @@ on a pull request that changes what the reference rows test and whose run does n
 lane; the nightly workflow calls it with
 the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
-starts every artifact name, so two callers of one run share no artifact. The rows are spread
+starts every artifact name, so two callers of one run share no artifact. One job builds the Go
+binaries the stacks run and one builds the dashboard the rows read, each handing what it built
+to the jobs that run rows. The rows are spread
 over the shard job's machines, the three `-alone` projects get a machine each, the two-process job,
 the fake-embedder job and the containerised visual review take one each, and one merge job
 joins what the shard and alone legs wrote into a single report and publishes the run's flake
@@ -197,6 +199,63 @@ One name per caller for the whole run, `<job>-binaries`, with no `github.run_att
 re-run of a run's failed jobs re-runs a shard or an alone leg without this one, and that attempt
 must find the artifact this job uploaded on the attempt before.
 
+## Why one job builds the dashboard every lane serves
+
+Each workflow call builds the primary dashboard (`packages/dispatch/web/dist`) once and uploads
+it as `<job>-dashboard`. In the full lane its twelve consumers are six shards, three alone jobs,
+and the visual, multiprocess and embedder jobs. The last two previously built it inside their
+browser commands; the other ten had an explicit build step.
+
+The dashboard job runs alongside the binaries job. The shards and alone jobs need both; the
+other consumers need only the dashboard. Adding the frontend build after the Go build would
+put both on the path to every shard. A separate job leaves the Go build and the job that fills
+its cache identical. A queue wait or a slow artifact transfer can still delay a consumer.
+
+The artifact is the build directory itself, and every download names
+`packages/dispatch/web/dist` as its path: actions/upload-artifact makes the one directory it is
+given the archive's root, so the archive holds `index.html` and `assets/` and no `dist/` above
+them, and a download into `packages/dispatch/web` would scatter the bundle beside the SPA's
+sources. The name carries no `github.run_attempt`, for the reason the binaries artifact's name
+carries none (.github/ci-notes/dispatch-browser.md#why-the-binaries-artifacts-name-holds-no-run-attempt).
+
+It builds the one bundle every lane serves and no second one. `web/dist-b`, a second build of
+this source under another build id, is read by the two-process job's rows alone, so that job
+builds it
+(.github/ci-notes/dispatch-browser.md#what-the-two-process-dashboard-step-runs-against): an
+artifact of it would be the same single build, uploaded and downloaded once for one reader, with
+its minute in front of every job that waits for this one.
+
+No contracts build before the build step, where every job that runs Playwright carries one:
+packages/dispatch/web/vite.config.ts resolves each `@legion/contracts` and `@legion/proof-editor`
+import to that package's `src/` through its `alias` block, so this build reads no built dist/ at
+all. .github/workflows/docs-site.yaml builds this same SPA without one, and so does
+`packages/envoy/docker/Dockerfile#RUN bun run build:web`.
+
+## The dashboard job's budget
+
+There is no hosted census of this job yet. As a sizing reference, the shard census below
+records 146 s across comparable steps: 2 s setup, 20 s checkout, 7 s Bun setup, 52 s install,
+45 s build, 8 s upload, and 12 s cleanup. Shards run in a container; the producer runs on the
+host. The visual job's host also took up to 218 s to install Bun during a release CDN outage.
+Using 218 s in place of 7 s gives 357 s. The job limit rounds that estimate up to 6 minutes;
+measure the producer itself before using either estimate as its usual run time.
+
+## What a job that runs rows downloads in place of a dashboard build
+
+The dashboard job's `web/dist`, in place of the `bun run build:web` each of these jobs made: the
+shard, alone, two-process, embedder and visual jobs each download it into
+`packages/dispatch/web/dist`, the path their servers read the pages from
+(`packages/dispatch/e2e/harness-processes.ts#webDistOf`, which run-server.sh hands the server as
+DISPATCH_WEB_DIST). The step names that path because the archive's root is the directory the
+upload was given, not a `dist/` inside it.
+
+It carries no budget of its own, where the binaries download carries one and a second attempt
+(.github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script): that
+pattern was written for a 55,287,947-byte read that stalled in 5 of about 4,330 reads, and no
+read of this smaller artifact has been measured here yet. Each job's budget counts this step at
+31 s, the maximum the shard job's census measured for the binaries download, until runs of it
+are measured; a read that stalls is cut by the job's budget until then.
+
 ## The shard job, its stacks and its container
 
 One leg of the lane's rows. Each leg runs the lane's projects with `--shard=N/M`, M the job's leg
@@ -347,7 +406,8 @@ job of each (`run/job`):
   ./.github/actions/setup-bun                            7   44495468251/135462529348
   bun install --frozen-lockfile                         52   44495468251/135462529348
   Build contracts for dispatch e2e                       2   44495468251/135462529348
-  Build dispatch dashboard                              45   44430694686/135248042392
+  Build dispatch dashboard                              45   44430694686/135248042392   (the dashboard job makes it now)
+  actions/download-artifact, the dashboard               -   not in this census         (counted at 31 s, below)
   Read the lanes' PostgreSQL and time its provider      10   44495468251/135462529348
   Start an S3-compatible server for uploaded files       1   44917243574/136888280815
   Wait for the S3-compatible server                     35   44495468251/135462529348
@@ -362,7 +422,8 @@ job of each (`run/job`):
   Complete job                                           1   44917238659/136889169686
 
 The three uploads are three steps of this job and not one, so the sum counts each of them.
-The steps without a budget sum to 565 s with the pull at 355 s.
+The steps without a budget sum to 565 s with the pull at 355 s, and to 551 s once the dashboard
+build leaves for the dashboard job and its download takes that step's place at the 31 s above.
 
 The job's budget before this census was 540 s for the browser step plus the maxima of 24 legs
 in five runs at the two heads that pinned sha256:ba003193 (CI runs 42481141876 and
@@ -404,8 +465,9 @@ still fits. "Check that no write grew the file store", after the browser step, i
 store's log, one request to its master and one `weed shell` command: under a second in each of
 CI's four shard legs, and no row above. Its `timeout-minutes` is 2, past its own bounds, 10 s
 for the request and 60 s for the shell, so a store that stops answering fails it by the request
-that hung, not by the step's end. So the steps without a budget sum to 565 - 35 = 530 s, and the
-job's budget is 1,080 + 120 + 120 + 530 + 180 + 120 = 2,150 s, 35 min 50 s, rounded up to the
+that hung, not by the step's end. So the steps without a budget sum to 565 - 35 = 530 s, and to
+516 s with the dashboard build gone, and the job's budget is
+1,080 + 120 + 120 + 516 + 180 + 120 = 2,136 s, 35 min 36 s, rounded up to the
 36 minutes of the shard job's `timeout-minutes`.
 
 The rows behind those seconds were the suite of the head those runs measured. Listed
@@ -674,7 +736,7 @@ Go tests' bound for the same start.
 ## Why the shard job calls Playwright directly, and what its browser step's budget is
 
 `bun run e2e` builds the SPA itself, which would rebuild it a second time in this job.
-Calling Playwright directly reuses the "Build dispatch dashboard" step's dist and
+Calling Playwright directly reuses the dist the download step placed and
 drops this job to one Vite build. Safe because that build and this one are now the same
 binary: `packages/dispatch` no longer has an E2E-only build flag (removed with its sole,
 unconsumed consumer, the `window.__dispatchDocument` inspection probe). The run starts
@@ -920,7 +982,7 @@ nine legs, in seconds:
   Make the downloaded binaries executable                0
   ./.github/actions/setup-bun                           20
   bun install --frozen-lockfile                          9
-  Build dispatch dashboard                              35
+  Build dispatch dashboard                              35   (the dashboard job makes it now)
   Read the lanes' PostgreSQL and time its provider       3
   Browser-test dispatch dashboard                       69   (carries its own budget)
   upload-artifact, this leg's blob report                2
@@ -948,8 +1010,10 @@ two legs is this job's: in run 44213916667 alone (chromium-alone) spent 355 s pu
 image, and the 6-minute budget cancelled it 3 s into its checkout. The download carries the
 same budget and second attempt as there, and the pull is counted at that 355 s. The job's
 budget is the browser step's 180 s, the two download attempts' 120 s each, and the steps
-without a budget at 137 - 5 - 45 + 355 = 442 s: 862 s, 14 min 22 s, rounded up to the 15
-minutes of the alone job's `timeout-minutes`, whose 38 s left over hold the new step that places the binaries
+without a budget at 137 - 5 - 45 + 355 = 442 s, which the dashboard build's departure takes to
+442 - 35 + 31 = 438 s, its download counted at the 31 s the shard job's census measured for the
+binaries download: 858 s, 14 min 18 s, rounded up to the 15
+minutes of the alone job's `timeout-minutes`, whose 42 s left over hold the new step that places the binaries
 (.github/ci-notes/dispatch-browser.md#what-the-shard-job-places-and-what-its-budget-leaves-for-it).
 The browser step's own budget is unchanged, and it still
 fires first.
@@ -985,7 +1049,7 @@ four, since this job runs one worker.
 ## Why the alone job runs one stack and no file store, and what its browser step's budget is
 
 `bun run e2e` builds the SPA itself, which would rebuild it a second time in this job.
-Calling Playwright directly reuses the "Build dispatch dashboard" step's dist and
+Calling Playwright directly reuses the dist the download step placed and
 drops this job to one Vite build. Safe because that build and this one are now the same
 binary: `packages/dispatch` no longer has an E2E-only build flag (removed with its sole,
 unconsumed consumer, the `window.__dispatchDocument` inspection probe). The run starts
@@ -1117,6 +1181,16 @@ the stack's container and builds the stall library, and its four runs since took
 the 202 s its 4 min derives from. With budgets on the steps, the
 `if: failure()` upload of `${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}` still runs, which a cancelled job skips.
 
+Two steps the sum above does not hold have taken the dashboard's place in this job: the download
+of the dashboard job's `web/dist`, counted at the 31 s the shard job's census measured for the
+binaries download, and `bun run build:web-b`, B's build, counted at the 45 s that census
+measured for `Build dispatch dashboard`. So the steps without a budget read 135 + 31 + 45 =
+211 s, and 4 + 4 + 2 + 2 min plus 211 s and 120 s = 17 min 31 s -> 18 min, this job's
+`timeout-minutes`. The browser step keeps the 4 minutes its 202 s derives from, which held
+`bun run e2e:multiprocess`'s two dashboard builds as well as its rows; it runs
+`bun run e2e:multiprocess:run` now, which runs the rows alone, so the first runs re-derive that
+budget, as this file's head requires.
+
 The move into this workflow changed none of that: the job runs the same steps on the same
 machine, and full-lane run 42316487530 falls inside every figure above - 9 s install,
 191 s dashboard, 12 s sign-in, 96 s in the steps without a budget, 313 s whole. The first
@@ -1137,8 +1211,10 @@ go-browser-binaries entry, whose objects are `CGO_ENABLED=0` ones. It saves none
 
 The shard job's step of this name, for the reason it gives: Playwright's Node runner
 reads `@legion/contracts` out of a build this checkout has to make before the config
-loads, and the entries Dispatch imports are all it needs. `bun run e2e:multiprocess`
-in the "Browser-test dispatch dashboard against two server processes" step makes the same build again (packages/dispatch's build:contracts).
+loads, and the entries Dispatch imports are all it needs. The step
+"Browser-test dispatch dashboard against two server processes" runs `bun run e2e:multiprocess:run`,
+which makes that build no second time; `bun run e2e:multiprocess`, the command a person runs,
+makes it (packages/dispatch's build:contracts).
 
 ## Why the two-process job builds the Dispatch server itself
 
@@ -1199,8 +1275,11 @@ for four.
 
 ## What the two-process dashboard step runs against
 
-Builds the dashboard twice (A's and B's, with distinct build ids) and runs the
-multiprocess specs through the round-robin proxy, against one Postgres the harness
+Runs the multiprocess specs through the round-robin proxy against A's dashboard, downloaded from
+the dashboard job, and B's, `web/dist-b`, which the step before it builds under another build id:
+`bun run e2e:multiprocess:run` runs the rows alone, where `bun run e2e:multiprocess`, the command
+a person runs, builds the contracts and both dashboards first (packages/dispatch/package.json).
+It runs against one Postgres the harness
 starts from the image the "Pull the multiprocess stack's Postgres image" step pulls. DISPATCH_E2E_PG_STALL_DIR is the directory the
 harness builds e2e/fsync-stall.c into and preloads into that server, which
 e2e/read-marker-disk-stall.multiprocess.e2e.ts needs: on GitHub Actions
@@ -1254,14 +1333,17 @@ their own, as this file's head requires. Its Postgres then moved from a `service
 container to the harness's own, for the reason .github/ci-notes/dispatch-browser.md#what-the-two-process-job-runs gives, which
 added that job's two steps for it at that job's figures: the pull at 120 s and the
 connections read at its two-minute floor. 4 + 4 + 2 min plus 135 s and 120 s = 14 min 15 s
--> 15 min.
+-> 15 min. Its dashboard is downloaded now rather than built inside its browser step, one more
+step without a budget, counted at the 31 s the shard job's census measured for the binaries
+download: 4 + 4 + 2 min plus 166 s and 120 s = 14 min 46 s -> 15 min.
 
 ## Why the embedder job builds contracts
 
 The e2e helpers the specs import read some of contracts' values from its built dist/,
 through Playwright's own Node resolution (the shard job's step of the same name), which
-takes the entries Dispatch imports alone. `bun run e2e:embedder`, the "Browser-test the bar's two tiers against a counting embedder" step, makes the same
-build again (packages/dispatch's build:contracts).
+takes the entries Dispatch imports alone. The "Browser-test the bar's two tiers against a counting embedder" step runs `bun run e2e:embedder:run`,
+which makes neither that build nor the dashboard's; `bun run e2e:embedder`, the command a person
+runs, makes both (packages/dispatch/package.json).
 
 ## Why the embedder job's server build carries the lane in its name
 
@@ -1361,7 +1443,11 @@ the section on the guard that took its place says why.
 #4383 counted the steps without a budget at 314 s, the five columns' figure before the sixth
 was added (240 + 314 + 120 = 674 s), where #2856 had already re-measured them at 333 s over the
 six columns above, the sixth being run 42614920253 (job 129152410516). So the sum is
-240 + 333 + 120 = 693 s, 11 min 33 s, and the budget stays 12 minutes.
+240 + 333 + 120 = 693 s, 11 min 33 s, and the budget stays 12 minutes. The dashboard build of
+that table, 37 s at its maximum, is this job's no longer: it downloads the dashboard job's
+build instead, counted at the 31 s the shard job's census measured for the binaries download,
+so the steps without a budget read 327 s and the sum is 240 + 327 + 120 = 687 s, 11 min 27 s,
+which the 12 minutes of this job's `timeout-minutes` still hold.
 
 ## Why the visual job restores go-envoy-test
 
@@ -1488,13 +1574,13 @@ behind it, and the old head would collect a red ci-ok. ci.yaml writes `!cancelle
 own jobs for the same reason. The step-level `if: always()` inside this job are a different
 thing and stay: a step's condition is about the steps before it, not about the run.
 
-## Why the merge job needs the binaries job
+## Why the merge job needs the binaries and dashboard jobs
 
-Every job of this workflow, the binaries job among them: a build that failed leaves the
-shard and alone jobs skipped and no blob report anywhere, and without it in this list the
-run would be reported as legs that uploaded nothing rather than as the build that never
+Every job of this workflow, the binaries and dashboard jobs among them: a build that failed
+leaves the jobs that run rows skipped and no blob report anywhere, and without those two in this
+list the run would be reported as legs that uploaded nothing rather than as the build that never
 handed them anything. The verdict step, "Fail when a leg failed or the merged report holds a
-failed row", names it as it names the rest.
+failed row", names both as it names the rest.
 
 ## Why the merge job runs on arm64
 
@@ -1672,6 +1758,14 @@ of the job's four failures are here - an upstream job that neither succeeded nor
 skipped, the binaries job among them, and a failed row in the merged report - and the
 other two are in reading one, where they are found: a missing blob, and a row of the
 selection that no shard leg ran or that two ran.
+
+The dashboard job's result is read apart from the other five, and only `success` admits a run:
+that job carries no `if:` and every job that runs rows serves what it built, so a `skipped`
+there is a producer that did not run, and it leaves every one of those jobs skipped too - which
+the other five results, written for the jobs a lane's own `if:` holds back, would read as a lane
+that ran nothing. An empty result is read the same way. The lanes keep their own reading: the
+alone, two-process and visual jobs are skipped by their `if:` on the lanes that do not run them,
+and that is still a pass.
 
 ## When the merge job posts ci-ok
 
