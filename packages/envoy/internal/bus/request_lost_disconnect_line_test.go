@@ -45,8 +45,8 @@ const disconnectLineHold = 2 * time.Second
 // before it returns, so a reconnect that comes while the line is still being written is reported
 // only once the write ends: the read waits for the disconnect line as it waited for the reconnect
 // line before 807147406.
-// Not parallel: the read must fail within 500 ms of the reconnect it times.
 func TestALostRequestFailsAtTheReconnectWhileTheDisconnectLineIsHeld(t *testing.T) {
+	// Not parallel: the read must fail within 500 ms of the reconnect it times.
 	const (
 		bucket = "envoy_read_lost_under_held_disconnect_line"
 		key    = "ses_read_lost_under_held_disconnect_line"

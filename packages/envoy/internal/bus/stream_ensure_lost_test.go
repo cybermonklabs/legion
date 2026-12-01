@@ -29,6 +29,8 @@ const ensureAfterALostRequest = 2 * time.Second
 // The stream's age, changed behind the client's back, is what the ensure puts back, so the row
 // reads the ensure's end off the stream itself.
 func TestAStreamEnsureWhoseReadIsLostWithItsConnectionFinishesAtTheReconnect(t *testing.T) {
+	// Not parallel: the ensure and its hook must finish within ensureAfterALostRequest (2 s) of
+	// the reconnect it times.
 	uri := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
 	// The keeper also puts the stream's age back; a period past the row keeps that to the ensure.
