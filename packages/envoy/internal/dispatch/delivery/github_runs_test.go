@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io/fs"
 	"net/http"
@@ -697,6 +698,105 @@ func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 	last := artifacts[artifactsPageSize]
 	if last.ID != 15201889647+artifactsPageSize || !last.Expired || last.Digest != "" || last.RunID != 0 {
 		t.Fatalf("the last artifact = %+v, want it expired with no digest and no run", last)
+	}
+}
+
+// TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal: one attempt's jobs and the artifacts
+// are each read whole. An empty page that comes before the listing holds the total GitHub names is
+// an error that names the listing, the page and how many of that total the listing holds, whether
+// the empty page is the first or follows a full one. The latest attempt's jobs, a read of a run
+// that may still be running, answer the same pages with the items the pages before the empty one
+// held.
+func TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal(t *testing.T) {
+	t.Parallel()
+	artifactItems := make([]map[string]any, artifactsPageSize)
+	for i := range artifactItems {
+		artifactItems[i] = map[string]any{"id": i + 1, "name": "spec-report--go-checks", "workflow_run": map[string]any{"id": 7}}
+	}
+	for _, read := range []struct {
+		name  string
+		route string           // the listing's route under the run's
+		key   string           // the array of GitHub's answer that holds the listing's items
+		full  []map[string]any // a full page of the listing
+		what  string           // how an error names the listing; empty for the read that takes a short one
+		list  func(*githubapp.Client) (int, error)
+	}{
+		{"one attempt's jobs", "/attempts/2/jobs", "jobs", repeatJobItems(runJobsPageSize), "jobs of acme/widgets run 7 attempt 2",
+			func(c *githubapp.Client) (int, error) {
+				jobs, err := ListWorkflowRunAttemptJobs(t.Context(), c, "acme", "widgets", 7, 2)
+				return len(jobs), err
+			}},
+		{"the artifacts", "/artifacts", "artifacts", artifactItems, `artifacts of acme/widgets run 7 named "spec-report--go-checks"`,
+			func(c *githubapp.Client) (int, error) {
+				artifacts, err := ListWorkflowRunArtifacts(t.Context(), c, "acme", "widgets", 7, "spec-report--go-checks")
+				return len(artifacts), err
+			}},
+		{"the latest attempt's jobs", "/jobs", "jobs", repeatJobItems(runJobsPageSize), "",
+			func(c *githubapp.Client) (int, error) {
+				jobs, err := ListWorkflowRunJobs(t.Context(), c, "acme", "widgets", 7)
+				return len(jobs), err
+			}},
+	} {
+		for _, short := range []struct {
+			name  string
+			full  int // the full pages before the empty one
+			total int // the total GitHub names
+		}{
+			{"an empty first page", 0, 3},
+			{"an empty page after a full one", 1, len(read.full) + 5},
+		} {
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/widgets/actions/runs/7"+read.route, func(w http.ResponseWriter, r *http.Request) {
+				items := []map[string]any{}
+				if page, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && page <= short.full {
+					items = read.full
+				}
+				mustEncode(t, w, map[string]any{"total_count": short.total, read.key: items})
+			})
+			listed, err := read.list(fake.newTestClient())
+			held := short.full * len(read.full)
+			if read.what == "" {
+				if err != nil || listed != held {
+					t.Errorf("%s, %s: listed %d, %v; want the %d items of the pages before the empty one and no error", read.name, short.name, listed, err, held)
+				}
+				continue
+			}
+			page := short.full + 1
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("list %s (page %d): ", read.what, page)) ||
+				!strings.Contains(err.Error(), fmt.Sprintf(" %d of the %d items ", held, short.total)) {
+				t.Errorf("%s, %s: listed %d, %v; want an error naming the %s, page %d and %d of the %d items", read.name, short.name, listed, err, read.what, page, held, short.total)
+			}
+		}
+	}
+}
+
+// TestRunReadsOfACIResultsRunReadATotalOfZeroAsAnEmptyListing: an answer whose total_count is 0
+// and whose first page is empty is a whole listing of no item, for one attempt's jobs and for the
+// artifacts, each read in one page.
+func TestRunReadsOfACIResultsRunReadATotalOfZeroAsAnEmptyListing(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	var pages atomic.Int64
+	empty := func(key string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			pages.Add(1)
+			mustEncode(t, w, map[string]any{"total_count": 0, key: []map[string]any{}})
+		}
+	}
+	fake.handle("GET /repos/acme/widgets/actions/runs/7/attempts/2/jobs", empty("jobs"))
+	fake.handle("GET /repos/acme/widgets/actions/runs/7/artifacts", empty("artifacts"))
+	client := fake.newTestClient()
+
+	jobs, err := ListWorkflowRunAttemptJobs(t.Context(), client, "acme", "widgets", 7, 2)
+	if err != nil || len(jobs) != 0 {
+		t.Fatalf("ListWorkflowRunAttemptJobs = %+v, %v; want no job and no error", jobs, err)
+	}
+	artifacts, err := ListWorkflowRunArtifacts(t.Context(), client, "acme", "widgets", 7, "spec-report--go-checks")
+	if err != nil || len(artifacts) != 0 {
+		t.Fatalf("ListWorkflowRunArtifacts = %+v, %v; want no artifact and no error", artifacts, err)
+	}
+	if pages.Load() != 2 {
+		t.Fatalf("asked GitHub for %d pages, want one of each listing", pages.Load())
 	}
 }
 

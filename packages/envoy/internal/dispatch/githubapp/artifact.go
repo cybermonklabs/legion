@@ -33,17 +33,22 @@ import (
 // redirect, and so is a redirect that names no location.
 //
 // GitHub's request is sent and its answer read as request sends and reads a REST call
-// (requestVia), through noRedirect: under the token's shared limit, marked sent and its failures
-// noted on the attempt ctx carries, its answer read for a limit. Storage's request is no
-// API request: no shared limit holds it, it carries no token the rate reading counts, and it is
-// noted nowhere. Its errors name the artifact and never the location, whose query is the signature
-// that grants the read.
+// (requestVia), as one round trip of the client's transport (oneTrip): under the token's shared
+// limit, marked sent and its failures noted on the attempt ctx carries, its answer read for a
+// limit. net/http's Client.Do would read the Location of GitHub's redirect before any CheckRedirect
+// is asked, and fail on one that does not parse with an error that quotes it, which send would
+// return and note; the round trip leaves the Location to this read, which parses it and names the
+// artifact, never the location, where it does not parse. Storage's request is no API request: no
+// shared limit holds it, it carries no token the rate reading counts, and it is noted nowhere. It
+// is one round trip of the same transport (oneTrip), so a redirect of storage's own is an error
+// that names its status alone, whatever its Location. Its errors name the artifact and never the
+// location, whose query is the signature that grants the read.
 func (c *Client) ArtifactZip(ctx context.Context, token, owner, repo string, id, limit int64) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
 	target := c.base + repoPath(owner, repo) + "/actions/artifacts/" + strconv.FormatInt(id, 10) + "/zip"
-	body, status, header, err := c.requestVia(ctx, c.noRedirect, c.TokenScope(token), http.MethodGet, target, "Bearer "+token, mediaTypeJSON, "", nil, responseLimit)
+	body, status, header, err := c.requestVia(ctx, c.oneTrip, c.TokenScope(token), http.MethodGet, target, "Bearer "+token, mediaTypeJSON, "", nil, responseLimit)
 	if err != nil {
 		return body, status, header, err
 	}
@@ -65,15 +70,17 @@ func (c *Client) ArtifactZip(ctx context.Context, token, owner, repo string, id,
 	}
 	location, err := from.Parse(named)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("read the storage location GitHub named for %s: %w", what, withoutLocation(err))
+		return nil, 0, nil, fmt.Errorf("GitHub named a storage location for %s that does not parse: %w", what, withoutLocation(err))
 	}
 	return c.fromStorage(ctx, what, location.String(), limit)
 }
 
 // fromStorage asks storage for location, where GitHub redirected the download of what, with a
 // request that carries no Authorization header, bounded as send bounds a call (callTimeout), and
-// answers its body within limit at status 200 with its header. A body storage says is past limit
-// is refused before it is read.
+// answers its body within limit at status 200 with its header. The request is one round trip of
+// the client's transport (oneTrip), which reads no Location of a redirect of storage's, so that
+// redirect is an error as any status but 200 is, naming the artifact and the status. A body
+// storage says is past limit is refused before it is read.
 func (c *Client) fromStorage(ctx context.Context, what, location string, limit int64) ([]byte, int, http.Header, error) {
 	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 	defer cancel()
@@ -81,7 +88,7 @@ func (c *Client) fromStorage(ctx context.Context, what, location string, limit i
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("ask storage for %s: %w", what, withoutLocation(err))
 	}
-	response, err := c.noRedirect.Do(request)
+	response, err := c.oneTrip.Do(request)
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("ask storage for %s: %w", what, withoutLocation(err))
 	}
@@ -114,4 +121,18 @@ func withoutLocation(err error) error {
 		return ShownErr(located.Err)
 	}
 	return ShownErr(err)
+}
+
+// roundTrip sends a request as one round trip of transport: it follows no redirect and reads no
+// Location, as net/http's Client.Do reads a redirect's before it asks CheckRedirect. It carries no
+// Timeout or Jar of a Client's, since New's http has neither and send and fromStorage bound each
+// call by its context (callTimeout), and its errors are transport's own, which send names its
+// request beside and fromStorage its artifact.
+type roundTrip struct {
+	transport http.RoundTripper
+}
+
+// Do is transport's round trip of request.
+func (r *roundTrip) Do(request *http.Request) (*http.Response, error) {
+	return r.transport.RoundTrip(request)
 }
