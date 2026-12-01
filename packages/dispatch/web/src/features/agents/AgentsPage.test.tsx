@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { NO_LIVE_SESSION, RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts";
+import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
+import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import {
   focusManager,
   onlineManager,

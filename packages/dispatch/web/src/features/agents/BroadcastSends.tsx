@@ -1,9 +1,10 @@
+import type { DeliveryAttemptState } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { api } from "../../api/client";
-import type { BroadcastCreated, DeliveryAttemptState } from "../../api/types";
+import type { BroadcastCreated } from "../../api/types";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -15,7 +16,7 @@ import {
   secondaryButtonCompact,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { deliveryOutcomeState } from "../conversation/delivery";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";

@@ -17,13 +17,10 @@ import { activityDescription, dateKey, dayLabel } from "../activity/activity-mod
 import type { SentencePart } from "../activity/SentenceParts";
 import { keptForRole } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
+import { buildIssuePath } from "../refs/page-routes";
+import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import {
-  buildIssuePath,
-  parseNodeReference,
-  referenceHref,
-  sessionOfAddress,
-} from "../refs/routes";
+import { parseNodeReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import type { StepRow } from "../steps/steps-model";
 import { historyIds } from "./agents-only";
