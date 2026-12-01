@@ -97,13 +97,21 @@ func controllerP0Role(ctx context.Context, q queryer, writer issueWriter, projec
 	if !canUseControllerRole(writer, project) {
 		return "", nil
 	}
+	role, err := queryControllerP0Role(ctx, q, controllerP0Select, project, writer.actor.ID)
+	if err != nil {
+		return "", fmt.Errorf("read the controller of %s: %w", project, err)
+	}
+	return role, nil
+}
+
+func queryControllerP0Role(ctx context.Context, q queryer, statement, project, session string) (string, error) {
 	var matched int
-	err := q.QueryRow(ctx, controllerP0Select, project, writer.actor.ID).Scan(&matched)
+	err := q.QueryRow(ctx, statement, project, session).Scan(&matched)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("read the controller of %s: %w", project, err)
+		return "", err
 	}
 	return controllerP0RoleName, nil
 }
@@ -289,9 +297,17 @@ func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issu
 	return standing, true, nil
 }
 
-// decidePatchP0 reports whether PATCH relies on controller authority. Without the p0 scope, a
-// write of the issue's own priority to 0 needs that authority first. A move or clear that changes
-// the resolved priority from 1 to 3, or none, to 0 also needs it (priorityMove.makesP0).
+type patchP0Decision uint8
+
+const (
+	patchP0NoController patchP0Decision = iota
+	patchP0OwnNeedsController
+	patchP0InheritedNeedsController
+)
+
+// decidePatchP0 reports why a PATCH relies on controller authority, if at all. Without the
+// p0 scope, a write of the issue's own priority to 0 needs that authority first. A move or clear
+// that changes the resolved priority from 1 to 3, or none, to 0 also needs it (priorityMove.makesP0).
 // move is what the write does to what key passes down, as readPriorityMove read it.
 //
 // The rule is decided on key alone. Each issue under key whose own priority is none, with none
@@ -304,24 +320,45 @@ func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issu
 // (movesOrClears).
 //
 // The move or clear is checked against the written issue's project, not the source of its P0.
-func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, key string, write p0Write, own *int, move priorityMove) (bool, error) {
-	makesOwnP0 := makesP0WithoutScope(writer.credential, write.priority, own)
-	if !makesOwnP0 && (!write.movesOrClears() || !move.makesP0() || writer.credential.Holds(model.ScopeP0)) {
-		return false, nil
+func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, key string, write p0Write, own *int, move priorityMove) (patchP0Decision, error) {
+	var decision patchP0Decision
+	switch {
+	case makesP0WithoutScope(writer.credential, write.priority, own):
+		decision = patchP0OwnNeedsController
+	case write.movesOrClears() && move.makesP0() && !writer.credential.Holds(model.ScopeP0):
+		decision = patchP0InheritedNeedsController
+	default:
+		return patchP0NoController, nil
 	}
 	role, err := controllerP0Role(ctx, q, writer, project)
 	if err != nil {
-		return false, err
+		return patchP0NoController, err
 	}
 	if role == "" {
-		return false, patchP0Refusal(key, write, move, makesOwnP0)
+		return patchP0NoController, patchP0Refusal(key, write, move, decision)
 	}
-	return true, nil
+	return decision, nil
+}
+
+// recheckPatchP0 waits for any concurrent publication or clear. READ COMMITTED rechecks the
+// session after the wait, and a match holds the binding until the patch commits.
+func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, project, key, session string, write p0Write, move priorityMove) (string, error) {
+	if decision == patchP0NoController {
+		return "", nil
+	}
+	role, err := queryControllerP0Role(ctx, tx, controllerP0Select+` for share`, project, session)
+	if err != nil {
+		return "", fmt.Errorf("lock the controller of %s: %w", project, err)
+	}
+	if role == "" {
+		return "", patchP0Refusal(key, write, move, decision)
+	}
+	return role, nil
 }
 
 // patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.
-func patchP0Refusal(key string, write p0Write, move priorityMove, makesOwnP0 bool) error {
-	if makesOwnP0 {
+func patchP0Refusal(key string, write p0Write, move priorityMove, decision patchP0Decision) error {
+	if decision == patchP0OwnNeedsController {
 		return missingScopeError(model.ScopeP0, p0ScopeRefusal)
 	}
 	if write.namesParent && write.parent != nil {

@@ -33,22 +33,9 @@ type projectControllerState struct {
 }
 
 type projectControllerInput struct {
-	Session  json.RawMessage            `json:"session" required:"true"`
-	Revision *projectControllerRevision `json:"revision,omitempty" minimum:"0"`
-	Actor    *model.Actor               `json:"actor"`
-}
-
-// Keep the integer schema but defer the INVALID_PROJECT refusal to the daemon check.
-// A negative value also represents input that was not a signed 64-bit integer.
-type projectControllerRevision int64
-
-func (r *projectControllerRevision) UnmarshalJSON(raw []byte) error {
-	n, err := strconv.ParseInt(string(raw), 10, 64)
-	if err != nil {
-		n = -1
-	}
-	*r = projectControllerRevision(n)
-	return nil
+	Session  json.RawMessage `json:"session" required:"true"`
+	Revision json.RawMessage `json:"revision,omitempty"`
+	Actor    *model.Actor    `json:"actor"`
 }
 
 type projectControllerChange struct {
@@ -135,11 +122,12 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	// Only the project's daemon can advance the revision. A manual clear ignores it.
 	var revision *int64
 	if daemon {
-		if input.Revision == nil || *input.Revision < 0 || (*input.Revision == 0 && session != nil) {
+		parsed, err := strconv.ParseInt(string(input.Revision), 10, 64)
+		if err != nil || parsed < 0 || (parsed == 0 && session != nil) {
 			writeError(w, r, apicode.InvalidProject, "invalid controller publication revision")
 			return
 		}
-		revision = (*int64)(input.Revision)
+		revision = &parsed
 	}
 
 	ctx := r.Context()

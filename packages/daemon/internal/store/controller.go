@@ -91,15 +91,22 @@ func (s *Store) ControllerTx(ctx context.Context, tx pgx.Tx, project string) (co
 	return scanController(tx.QueryRow(ctx, controllerSelect, project), project)
 }
 
-// AdvanceControllerPublication gives an existing row a new revision at broker boot.
-// An older daemon can change the session without advancing the revision.
-// The caller queues the publication in the same transaction.
-func AdvanceControllerPublication(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `update controllers set publication_revision = publication_revision + 1
-		where project = $1`, project); err != nil {
-		return fmt.Errorf("advance the controller publication of %s: %w", project, err)
+// AdvanceControllerPublication advances an existing row's revision and queues a publication
+// in one transaction. At broker boot this lets Dispatch see a session change an older daemon
+// made without advancing the revision. With no controller row, it still queues a publication.
+func (s *Store) AdvanceControllerPublication(ctx context.Context, project string) error {
+	publish := s.controllerPublish.Load()
+	if publish == nil || publish.project != project || publish.queue == nil {
+		return fmt.Errorf("controller publication is not configured for %s", project)
 	}
-	return nil
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update controllers set publication_revision = publication_revision + 1
+			where project = $1`, project); err != nil {
+			return fmt.Errorf("advance the controller publication of %s: %w", project, err)
+		}
+		// Use the same hook that passed the check above, even if the configuration changes.
+		return publish.queue(ctx, tx)
+	})
 }
 
 // ControllerPublication reads the session and its revision from one snapshot. An absent

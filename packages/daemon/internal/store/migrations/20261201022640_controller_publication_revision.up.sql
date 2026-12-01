@@ -3,10 +3,5 @@
 -- If the row does not exist, the daemon publishes a null session at revision 0.
 --
 -- Dispatch keeps its highest revision after a clear and ignores lower revisions.
--- If a restored or reset database is behind, follow the controller rollback procedure
--- in docs/kubernetes.md. Stop all publishers. Confirm that their requests finished.
--- Clear the binding. Read the revision with GET /api/v1/projects/{key}/controller.
--- Restore a backup with a revision at least that high. Verify the correct controller
--- registration before restarting. If no such backup exists, keep the binding clear
--- with a daemon release that does not publish.
+-- See the controller rollback and recovery procedure in docs/kubernetes.md.
 alter table controllers add column publication_revision bigint not null default 1;

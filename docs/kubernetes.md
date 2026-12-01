@@ -4805,24 +4805,40 @@ Leave the revision column in place on rollback.
 An earlier daemon can change the registered session without advancing the revision.
 When the publisher returns on the same database, its boot advances the revision before it sends the new session.
 
-A reset or an older database backup can leave the daemon's revision behind Dispatch's revision.
+A reset or an older backup can leave the daemon's revision behind Dispatch's.
 Dispatch ignores a lower revision and returns its current record.
-The daemon logs a warning with the sent and returned revisions when they differ.
-To recover without granting P0 to a stale session:
+The daemon logs a warning with both revisions when they differ.
 
-1. Stop all publishers.
-   Confirm that Dispatch processed their requests before you clear the binding as described above.
+Stop all publishers and clear the Dispatch binding before you start a broker-enabled daemon on a reset or restored database.
+Boot can advance a restored revision even if the stored session belongs to a retired controller.
 
-2. Read `revision` from `GET /api/v1/projects/<KEY>/controller` after the clear.
-   Dispatch keeps that revision when it clears the binding.
+1. Stop all publishers for the project.
+   Confirm that Dispatch processed their requests.
+   Clear the project's binding as described above.
 
-3. Restore a daemon backup whose `controllers.publication_revision` for the project is at least the returned revision.
-   Confirm that the restored registration names the intended controller or has no session.
+2. Read `GET /api/v1/projects/<KEY>/controller`.
+   Confirm that `session` is `null`.
+   Record the returned `revision`, which the clear does not reset.
+   Skip step 4 if `revision` is `null`, which means Dispatch has not accepted a publication.
 
-4. Start the broker-enabled daemon.
-   Check the binding with the same `GET`.
+3. Check the `controllers` row for the lower-case project key in the daemon database before boot.
+   Proceed only if the row is absent, the session is empty, or the session belongs to the intended controller.
+   If the session is retired or unverified, keep publication stopped.
+   Replace the registration through the normal controller startup procedure on a daemon release that does not publish.
+   Stop that daemon and check the row again.
 
-If no suitable backup is available, keep the binding clear and use a daemon release that does not publish it.
+4. If the row exists and its revision is lower than the value from `GET`, an authorized database operator can raise it while all publishers remain stopped.
+   Set only that project's `controllers.publication_revision` to the revision from `GET`.
+   Do not lower the local revision or create a row for an empty database.
+   Do not change the session or credential fields.
+
+5. Start the broker-enabled daemon.
+   If there is no registration, let `controller: daemon` register a new controller or run `legion controller start` under `controller: operator`.
+   If the daemon's revision is still behind, the binding stays clear while its revision advances.
+   To recover sooner once a row exists, stop the publishers again and repeat steps 1 through 5.
+
+6. Read `GET` again.
+   The controller can use the P0 exception only when Dispatch reports its current registered session.
 
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.

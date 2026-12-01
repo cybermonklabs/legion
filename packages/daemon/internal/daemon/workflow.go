@@ -944,12 +944,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	if cfg.DispatchTokenBroker {
 		w.putProjectController = client.PutProjectController
 		st.PublishProjectController(projectID, w.enqueueProjectController)
-		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := store.AdvanceControllerPublication(ctx, tx, projectID); err != nil {
-				return err
-			}
-			return w.enqueueProjectController(ctx, tx)
-		}); err != nil {
+		if err := st.AdvanceControllerPublication(ctx, projectID); err != nil {
 			return nil, fmt.Errorf("queue the controller publication at boot: %w", err)
 		}
 	}

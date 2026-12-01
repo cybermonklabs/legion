@@ -515,7 +515,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// Check explicit P0 first against the issue's own priority, then moves and clears
 	// against the effective priority held still by the dependency lock. These are the
 	// first refusals that read the issue. Recheck a controller grant in the write phase.
-	needsController, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
+	p0Decision, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -785,19 +785,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	// The write phase: the statements from here on run back to back.
-	var p0Role string
-	if needsController {
-		// Wait for any concurrent publication or clear. READ COMMITTED rechecks the
-		// session after the wait. A match holds the binding until this patch commits.
-		var matched int
-		err := tx.QueryRow(ctx, controllerP0Select+` for share`, before.Project, actor.ID).Scan(&matched)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return issueWriteResult{}, patchP0Refusal(key, p0, move, makesP0WithoutScope(call.writer.credential, p0.priority, before.Priority))
-		}
-		if err != nil {
-			return issueWriteResult{}, fmt.Errorf("lock the controller of %s: %w", before.Project, err)
-		}
-		p0Role = controllerP0RoleName
+	p0Role, err := recheckPatchP0(ctx, tx, p0Decision, before.Project, key, actor.ID, p0, move)
+	if err != nil {
+		return issueWriteResult{}, err
 	}
 	if changed {
 		sets = append(sets, "updated_at = "+issueUpdatedNow)
