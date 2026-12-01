@@ -136,14 +136,18 @@ func (w Walk) MovesBack(from, to phase.Phase) bool {
 // moveTask is the one writer of where a task stands: it moves w's task to the place of to in state
 // (record.Store.MoveTask), keeping its place on a move to done and standing it at no act on a move
 // to admitted, where a task waits for its first step (waitForFirstStep), and sets issue.Phase to the
-// phase that place derives (record.PhaseAt), in the caller's transaction and before the caller's write
-// of issue (WriteIssue). w then stands where the task does, for whatever the caller reads of it after
-// the move. A run with no plan rows has no task to move, and issue.Phase is to, as it always was. A
-// move to where the task already stands writes nothing. The caller clears or keeps issue.Hold
-// itself.
+// phase that place derives (record.PhaseAt) and issue.Running to the running steps a fresh read
+// gives (record.Store.RunningSteps), in the caller's transaction and before the caller's write of
+// issue (WriteIssue), so a caller that reads the issue after the move reads the steps a fresh read
+// gives: the moved task's step at its new place, with the role and the phase of that place, and
+// none for a task moved to no act, done or left. w then stands where the task does, for whatever
+// the caller reads of it after the move. A run with no plan rows has no task to move: issue.Phase
+// is to, as it always was, and its one running step stands at to (record.RunningOf). A move to
+// where the task already stands writes nothing. The caller clears or keeps issue.Hold itself.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *Walk, to phase.Phase, state record.TaskState) error {
 	if !w.Stored {
 		issue.Phase = to
+		issue.Running = record.RunningOf(*issue, false, nil)
 		return nil
 	}
 	place := w.Place
@@ -165,6 +169,11 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w
 		w.Place, w.State = place, state
 	}
 	issue.Phase = record.PhaseAt(w.Line, place, state)
+	running, err := e.store.RunningSteps(ctx, tx, *issue)
+	if err != nil {
+		return err
+	}
+	issue.Running = running
 	return nil
 }
 

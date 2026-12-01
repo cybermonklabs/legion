@@ -20,7 +20,10 @@ import (
 // which phase.RoleFor answers the tree's architect for since #3711, has no phase holder, since a
 // member there has not started its work and its first phase's start carries its news; accepting,
 // which the owning architect holds, is named through newsClaims.holderOf and not here; a phase no
-// role works names none. A member in reviewing names its reviewer's claim.
+// role works names none. A member in reviewing names its reviewer's claim. Each member is read as
+// the store reads an issue whose run has no plan rows, with the one running step of the task
+// default at its phase (record.IssueStanding), which is how every member reaches phaseHolder
+// (newsClaims.member).
 func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -33,7 +36,8 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 		{phase.Reviewing, claim.RoleReviewer},
 		{phase.Merging, claim.RoleMerger},
 	} {
-		holder, held := phaseHolder("legion", record.Issue{Key: "LEGION-801", Phase: tc.phase})
+		member := record.IssueStanding("LEGION-801", tc.phase, "", false, nil)
+		holder, held := phaseHolder("legion", member)
 		if held != (tc.role != "") || held && holder.role != tc.role {
 			t.Fatalf("the holder of a member in %s = %+v (held %t), want role %q", tc.phase, holder, held, tc.role)
 		}

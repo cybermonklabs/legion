@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -131,7 +131,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.writeAnswer(w, r, AnswerOwed, http.StatusOK, owedBy(c, position, owner, s.roleFor))
+	s.writeAnswer(w, r, AnswerOwed, http.StatusOK, owedBy(c, position, owner))
 }
 
 // owningArchitect is the architect claim that owns a phase worker on issue now (OwedResponse's
@@ -155,8 +155,9 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 	return owner, err
 }
 
-// owedBy is what claim c owes with its issue's record standing at position, roleFor naming the
-// role that works each phase (phase.RoleFor), and owner the architect that owns c
+// owedBy is what claim c owes with its issue's record standing at position, the roles that work
+// the issue's phase read from the issue (record.Issue.RunningAt of its phase: the role of each
+// running step there), and owner the architect that owns c
 // (owningArchitect), which every answer about a recorded issue names, owed or not.
 //
 // The answer reads the record one way (dispatch://INFRA-2746 R1). Every claim it tells it owes a
@@ -211,7 +212,8 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     (supervise.HoldsTask) carries no run, no entry and no look, so a claim that holds it and was
 //     left serving no run serves none, confirmed or not; and a wake's task names no phase, so a
 //     claim that holds one unconfirmed and has served no run serves none either.
-//   - The claim's role works the phase the issue stands on (roleFor), the tree does not linger,
+//   - The claim's role works the phase the issue stands on (a running step of the role there,
+//     record.Issue.RunningAt), the tree does not linger,
 //     where a completion moves nothing, and the phase is not merging with its pull request
 //     merged (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished)
 //     while a merged root stands in merging until the rest of its tree leaves. So a role whose
@@ -250,7 +252,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // ServingCheck, ServingRetro and claimServes read here. The completion route reads a phase
 // completion's run and entry through claimServes too, and the retro's run through ServingRetro
 // (servedRetroRun), and reads no ServingCheck.
-func owedBy(c supervise.Claim, position completionPosition, owner claim.Token, roleFor func(phase.Phase) claim.Role) OwedResponse {
+func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) OwedResponse {
 	issue := position.issue
 	if issue == nil {
 		return OwedResponse{}
@@ -267,7 +269,8 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token, r
 			return OwedResponse{Owes: true, Work: "the retro after the close of " + issue.Key, Architect: owner}
 		}
 	}
-	if position.lingers || roleFor(issue.Phase) != c.Role {
+	works := slices.ContainsFunc(issue.RunningAt(issue.Phase), func(step record.RunningStep) bool { return step.Role == c.Role })
+	if position.lingers || !works {
 		return nothing
 	}
 	serving, entry, _ := claimServes(c, *issue)

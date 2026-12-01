@@ -49,10 +49,18 @@ type projectionStore struct {
 	// planTasks is the task of each issue that has plan rows at its generation, as
 	// record.Store.PlanTasksOf answers them.
 	planTasks []record.PlanTask
+	// stopped is the step the stop of each issue's task ended, by key, as record.Store.StoppedStep
+	// answers it for an issue its stopped task holds.
+	stopped map[string]record.RunningStep
 }
 
 func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.PlanTask, error) {
 	return s.planTasks, nil
+}
+
+func (s projectionStore) StoppedStep(_ context.Context, _ pgx.Tx, issue record.Issue) (record.RunningStep, bool, error) {
+	step, ok := s.stopped[issue.Key]
+	return step, ok && record.HeldFor(issue, record.HoldTaskStopped), nil
 }
 
 func (s projectionStore) Assignments(context.Context, pgx.Tx, string) (map[string][]record.Assignment, error) {

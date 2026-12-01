@@ -88,7 +88,8 @@ type ObservedInputs struct {
 
 // Project joins durable issue facts to current supervision claims for GET /legion/v1/state. The
 // role whose phase entry and given entry each issue's view carries is the role that works its
-// current phase (phase.RoleFor), and the two handshake times beside them are that role's claim's,
+// current phase (its running step there, record.Issue.RunningAt, or phase.RoleFor where none runs),
+// and the two handshake times beside them are that role's claim's,
 // but for a tree's own root, whose times are its architect's claim's in every phase
 // (supervise.Claim.Handshake).
 func Project(ctx context.Context, in Inputs) (api.State, error) {
@@ -317,15 +318,21 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its row names from one the daemon has
-		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). A root carries them as
-		// a child does, since phase.RoleFor answers the architect for admitted and accepting and a
-		// phase role for each phase after; a phase no role works carries neither, where no row
-		// would be read and a difference written for one would never close. No row of a role the
-		// issue has moved past is read either, since that role keeps its entry and is sent nothing.
+		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). The role is the one of
+		// the issue's running step at its phase (record.Issue.RunningAt), the first in task id
+		// order, and of the phase itself where no step runs at it (phase.RoleFor): so a root carries
+		// them as a child does, the architect at admitted and accepting, a phase role for each phase
+		// of Legion's after, and at step the role of the running step; a phase no role works carries
+		// neither, where no row would be read and a difference written for one would never close. No
+		// row of a role the issue has moved past is read either, since that role keeps its entry and
+		// is sent nothing.
 		// The entry is 0 where the rows hold none of that role (record.PhaseRowOf), a role no
 		// transition has ever handed work on, which is the number admit's owedEntryRoles weighs
 		// the same role's claim against, so the state shows what the admission pass weighs.
 		role := phase.RoleFor(issue.Phase)
+		if at := issue.RunningAt(issue.Phase); len(at) > 0 {
+			role = at[0].Role
+		}
 		if role != "" {
 			view.PhaseEntry, view.GivenEntry = record.PhaseRowOf(rows, role).Entry, entries[issueRole{issue: issue.Key, role: role}].given
 		}

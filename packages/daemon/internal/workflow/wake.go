@@ -559,8 +559,9 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // skills/legion-worker/references/results.md says, even where its line is the one told already
 // and checks tells no role of it.
 //
-// The settlement wakes the role whose business it is (settlementWaker): the worker of the issue's
-// open phase, or, while the issue stands in accepting, which no worker holds, the architect that
+// The settlement wakes the roles whose business it is (settlementWakeRoles): the worker of each
+// of the issue's steps that take work (OpenStepsOf), or, while the issue stands in accepting,
+// which no worker holds, the architect that
 // owns its acceptance, which reads the settlement as the evidence its sign_off or its move back
 // weighs. Without that wake an approved issue whose checks settle after its architect's pod was
 // released waits until something else wakes the architect, since the outbox ends a role message
@@ -568,6 +569,8 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // 2026-11-28 from its checks going green at 22:07Z until another agent woke its sub-architect at
 // 23:05Z. A head that settles again as each of its checks finishes wakes the pod no second time,
 // because the role's resume is still open.
+// It answers each role it woke, in the steps' order, none where it woke none: each such role's
+// task names the settlement, so the settlement's role messages leave it out (tellChecks).
 //
 // Asking the apply step also keeps a settlement delivered late, or replayed from a message the
 // intake gave up on, however late, from waking anyone where the record will not take it for the
@@ -577,37 +580,27 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // remembers for the head when its fence was reset, so it is stale exactly where it is with the
 // fence standing, and the woken worker's task would otherwise name a verdict that is no longer
 // the head's.
-func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks) (claim.Role, error) {
+func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks) ([]claim.Role, error) {
 	if e.cfg.Pods == nil || fact.HeadSHA == "" {
-		return "", nil
+		return nil, nil
 	}
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil {
-		return "", err
+		return nil, err
 	}
 	if settled, applied := classify.ApplyCheckSettlement(*pr, settlementCandidate(fact)); !applied ||
 		settled.CheckedHead != fact.HeadSHA || settled.HeadSHA != fact.HeadSHA ||
 		settledViewOf(settled).changesOnlySkippedRuns(settledViewOf(*pr)) {
-		return "", nil
+		return nil, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
-		return "", err
+		return nil, err
 	}
-	role := settlementWakeRole(*issue)
-	if role == "" {
-		return "", nil
+	roles := settlementWakeRoles(*issue)
+	if len(roles) == 0 {
+		return nil, nil
 	}
-	// Workers must serve the current run. Acceptance belongs to the issue's own
-	// architect, whose claim need not serve the accepting task's generation.
-	released, found, err := e.cfg.Pods.ReleasedClaimOfRole(ctx, tx, issue.Key, role)
-	if err != nil || !found || (role != claim.RoleArchitect && released.ServingGeneration != issue.Generation) {
-		return "", err
-	}
-	// The role is the settlement's to tell only when this call is what woke it: a wake another
-	// pass took is already bringing the pod back with a task of its own, and a claim this
-	// settlement did not wake is told as any live role is (tellChecks).
-	//
 	// A list of commit statuses the decoder could not read names none, and the pull request keeps
 	// the statuses it holds for the head when the settlement is applied, since a context a
 	// settlement leaves out stays as it is kept (classify.ApplySettlement), so the task names the
@@ -615,24 +608,43 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if fact.StatusesUnread {
 		fact.Statuses = keptStatuses(*pr, fact.HeadSHA)
 	}
-	detail := settlementDetail(fact)
-	if role == claim.RoleArchitect {
-		detail = acceptanceSettled(fact, pr.Number, issue.Key)
+	var woke []claim.Role
+	for _, role := range roles {
+		// Workers must serve the current run. Acceptance belongs to the issue's own
+		// architect, whose claim need not serve the accepting task's generation.
+		released, found, err := e.cfg.Pods.ReleasedClaimOfRole(ctx, tx, issue.Key, role)
+		if err != nil {
+			return nil, err
+		}
+		if !found || (role != claim.RoleArchitect && released.ServingGeneration != issue.Generation) {
+			continue
+		}
+		// The role is the settlement's to tell only when this call is what woke it: a wake another
+		// pass took is already bringing the pod back with a task of its own, and a claim this
+		// settlement did not wake is told as any live role is (tellChecks).
+		detail := settlementDetail(fact)
+		if role == claim.RoleArchitect {
+			detail = acceptanceSettled(fact, pr.Number, issue.Key)
+		}
+		woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail)
+		if err != nil {
+			return nil, err
+		}
+		if woken {
+			woke = append(woke, role)
+		}
 	}
-	woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail)
-	if err != nil || !woken {
-		return "", err
-	}
-	return role, nil
+	return woke, nil
 }
 
-// settlementWakeRole names the issue's own role to wake on a CI settlement.
-// An accepting issue never falls back to an ancestor's architect.
-func settlementWakeRole(issue record.Issue) claim.Role {
+// settlementWakeRoles names the issue's own roles to wake on a CI settlement: the architect of an
+// issue in accepting, which never falls back to an ancestor's architect, and otherwise the worker
+// of each of its steps that take work (OpenWorkers).
+func settlementWakeRoles(issue record.Issue) []claim.Role {
 	if issue.Phase == phase.Accepting && record.InWorkflow(issue) {
-		return claim.RoleArchitect
+		return []claim.Role{claim.RoleArchitect}
 	}
-	return OpenPhaseRole(issue.Phase)
+	return OpenWorkers(issue)
 }
 
 // acceptanceHead distinguishes an architect's wake detail, which names the
@@ -971,6 +983,64 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	return true, e.enqueue(ctx, tx, issue.Key, row)
 }
 
+// OpenWorkers is the role of the worker of each of issue's steps that take work (OpenStepsOf),
+// each role once, in the steps' order, and none where no step takes work. It answers which roles
+// a pause's stop, a release and a cancel of a release while the project is paused arm a backstop
+// for — an architect gets none, because nothing of its own is due and a sub-architect woken for
+// nothing would hold a pod open for the backstop period.
+func OpenWorkers(issue record.Issue) []claim.Role {
+	var workers []claim.Role
+	for _, step := range OpenStepsOf(issue) {
+		if !slices.Contains(workers, step.Role) {
+			workers = append(workers, step.Role)
+		}
+	}
+	return workers
+}
+
+// OpenStepsOf is each running step of issue that takes work (record.Issue.Running), in task id
+// order: each that is not held, whose role is not the architect, whose steps (the owner's
+// acceptance) are the architect's own turn rather than a worker's. An issue that stands at no step
+// has none (record.RunningOf: admitted, awaiting_person, awaiting_children and done), a stopped
+// task's step is no running step, and a held issue's steps are each held, so none of those is among
+// them until a release of the hold gives its steps back. For an issue of one task it answers the
+// one step whose role works the phase it stands in, and none where no worker does. It is the one
+// statement of "the steps that take work" each path that brings a worker back to its work reads:
+// each loops over every step it answers — which ready claim is sent its step's task (readyStep),
+// which suspended claims the boot resumes (suspendedPhaseOwners), which claim the silence repair
+// prompts (unpromptedPhaseWorker), which roles a CI settlement wakes (settlementWakeRoles, which
+// wakes the issue's own architect in accepting, where no step takes work), which roles a
+// release and a pause's stop may arm a backstop for (OpenWorkers), which claims an idle
+// release keeps (idleOpenSteps), and which roles the promotion brings back on their work
+// (PromotedOwners) — and which role's start the pod start gate puts first, the first open step's
+// (internal/daemon's workflowRuntime.phaseRole).
+func OpenStepsOf(issue record.Issue) []record.RunningStep {
+	var open []record.RunningStep
+	for _, step := range issue.Running {
+		if !step.Held && step.Role != claim.RoleArchitect {
+			open = append(open, step)
+		}
+	}
+	return open
+}
+
+// IssueAtStep is issue as a reader that gives step its work reads it: the issue standing at the
+// phase step runs as, so what the reader queues for the step names that phase, and two steps of
+// one issue at two phases are two starts rather than one start of the issue's phase. For an
+// issue whose one task runs, that is the issue's own phase.
+func IssueAtStep(issue record.Issue, step record.RunningStep) record.Issue {
+	issue.Phase = step.Phase
+	return issue
+}
+
+// PromotedOwners is the roles a promotion brings back on a member's own work (admit's
+// startMidPhaseMembers): the role of each of its steps that take work (OpenStepsOf), in task id
+// order, each once. A held member and one at an architect's step (accepting) have none, and so
+// has one that stands at no step.
+func PromotedOwners(member record.Issue) []claim.Role {
+	return OpenWorkers(member)
+}
+
 // RetroWakeOf is the retro after a close that a wake of issue's claim token is for, at now: run is
 // the run of the issue's open retro after its close where token is that retro's agent, and
 // architect is true where issue is its tree's root, token is that root's own architect and the tree
@@ -999,21 +1069,4 @@ func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 	}
 	architect, err = records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
 	return 0, architect, err
-}
-
-// OpenPhaseRole is the phase worker of an open phase, and "" where there is none: a phase no role
-// works, and the architect, whose phases (admitted and accepting) are the architect's own turn
-// rather than a worker's. It is the one statement of "the worker of the open phase" the release
-// reads: the role a release may arm a backstop for, which armBackstops then asks getsBackstop
-// about (internal/daemon) — an architect gets none, because nothing of its own is due and a
-// sub-architect woken for nothing would hold a pod open for the backstop period — which worker a
-// CI settlement wakes (settlementWaker, which wakes the architect that owns an acceptance in
-// accepting beside it), and which live claim's phase reminder holds a pod (idlePhaseOpen). The
-// agent of a retro after a close arms a reminder too, but its issue is done, so this names no role
-// for it and its reminder holds no pod.
-func OpenPhaseRole(p phase.Phase) claim.Role {
-	if role := phase.RoleFor(p); role != claim.RoleArchitect {
-		return role
-	}
-	return ""
 }

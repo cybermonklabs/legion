@@ -1,0 +1,327 @@
+package textcheck
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io/fs"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"golang.org/x/tools/go/packages"
+)
+
+// runningStepsReaders is every non-test reader of an issue's running steps in the daemon: each
+// function that reads record.Issue's Running, or calls its RunningAt or StepOfAgent, or
+// internal/workflow's OpenStepsOf, with how many times it does and the behaviour tests that hold
+// what it does with what it reads. An issue of several tasks has several running steps, so each
+// reader decides which of them it reads: all of them (a resume path reaches each running step's
+// claim, OpenStepsOf), the ones at one phase (RunningAt), or the one of one agent (StepOfAgent).
+// The base's one running role, record.Issue.StepRole, its record.Issue.RoleAt and
+// internal/workflow's OpenPhaseRole, each of which read one role for the issue, are gone, and a
+// read of any of them fails the test.
+//
+// A reader this list does not hold fails the test, so a new one is decided, and named with the test
+// that holds it, rather than reading one step of several by chance.
+var runningStepsReaders = map[roleForSite]inventoryReader{
+	{file: "internal/admit/admit.go", fn: "Admission.phaseWorkersOf"}: {calls: 1, tests: []string{"TestControllerTickNamesTheSilentIssues"}},
+	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:      {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
+	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}: {calls: 1, tests: []string{
+		"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"}},
+	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}: {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
+	{file: "internal/api/owed.go", fn: "owedBy"}: {calls: 1, tests: []string{
+		"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
+	{file: "internal/daemon/design_news_holders.go", fn: "phaseHolder"}: {calls: 1, tests: []string{"TestOnlyAPhaseWorkerHoldsAMembersPhase"}},
+	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{
+		"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
+	{file: "internal/daemon/workflow.go", fn: "workflowRuntime.phaseRole"}: {calls: 1, tests: []string{"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
+	{file: "internal/intake/facts.go", fn: "EntryFence"}: {calls: 1, tests: []string{
+		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},
+	{file: "internal/projection/project.go", fn: "Project"}: {calls: 1, tests: []string{"TestProjectShowsARootsArchitectHandshake"}},
+	{file: "internal/record/design_news.go", fn: "untold"}: {calls: 1, tests: []string{
+		"TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"}},
+	{file: "internal/record/record.go", fn: "IssueStanding"}:     {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},
+	{file: "internal/record/record.go", fn: "Issue.RunningAt"}:   {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
+	{file: "internal/record/record.go", fn: "Issue.StepOfAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
+	{file: "internal/record/store.go", fn: "scanIssue"}: {calls: 1, tests: []string{
+		"TestAnIssueReadsEachOfItsRunningSteps", "TestTheRunningStepOfAnIssueOfOneTaskIsTheBasesOpenRoleInEveryPhase"}},
+	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}: {calls: 1, tests: []string{"TestTheArchitectTaskOfEachShape"}},
+	{file: "internal/workflow/catch_up.go", fn: "readyStep"}: {calls: 1, tests: []string{
+		"TestEachResumePathReachesEachRunningStep", "TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted"}},
+	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}: {calls: 1, tests: []string{
+		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"}},
+	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 2, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
+	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 1, tests: []string{
+		"TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened"}},
+	{file: "internal/workflow/idle.go", fn: "idleOpenSteps"}:   {calls: 1, tests: []string{"TestTheIdleReleaseTakesNoClaimOfARunningStep"}},
+	{file: "internal/workflow/line.go", fn: "Engine.moveTask"}: {calls: 2, tests: []string{"TestAMoveOfTheTaskSetsTheRoleOfItsStep"}},
+	{file: "internal/workflow/plan_stop.go", fn: "rolesAt"}: {calls: 1, tests: []string{
+		"TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice", "TestArchitectUnchangedByAWorkersCompletionAtAdmitted",
+		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"}},
+	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 1, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep"}},
+	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
+		"TestEachResumePathReachesEachRunningStep", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting"}},
+	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{"TestASettlementMovesNothingAndTellsTheThreeRoles"}},
+	{file: "internal/workflow/steps.go", fn: "workerAt"}: {calls: 1, tests: []string{
+		"TestAnIssueAtAdmittedRunsNoStep", "TestParentWaitsHoldsEveryPhaseStart",
+		"TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"}},
+	{file: "internal/workflow/stranded.go", fn: "strandedStep"}: {calls: 2, tests: []string{
+		"TestEachResumePathReachesEachRunningStep", "TestStrandedNamesTheClaimsNothingWillWake"}},
+	{file: "internal/workflow/wake.go", fn: "OpenStepsOf"}: {calls: 1, tests: []string{
+		"TestEachResumePathReachesEachRunningStep", "TestAnArchitectGetsNoBackstop"}},
+	{file: "internal/workflow/wake.go", fn: "OpenWorkers"}: {calls: 1, tests: []string{
+		"TestEachResumePathReachesEachRunningStep", "TestAnArchitectGetsNoBackstop"}},
+}
+
+// goneRunningReaders is the base's readers of the one running role of an issue, by the package
+// that declared each: a read of any of them fails the test.
+var goneRunningReaders = map[string][]string{
+	modulePath + "/internal/record":   {"StepRole", "RoleAt"},
+	modulePath + "/internal/workflow": {"OpenPhaseRole"},
+}
+
+// loadedDaemonModule caches one packages.Load of the daemon's non-test packages and its declared
+// test names across all typed reader inventory tests in this package.
+type loadedDaemonModule struct {
+	once         sync.Once
+	loaded       []*packages.Package
+	absoluteRoot string
+	declared     map[string]bool
+	err          error
+}
+
+var sharedDaemonModule loadedDaemonModule
+
+// loadDaemonModule loads the daemon's non-test packages with full type info and its declared top-level
+// test names once per test binary, shared by every typed reader inventory in this package.
+func loadDaemonModule(t *testing.T) ([]*packages.Package, string, map[string]bool) {
+	t.Helper()
+	sharedDaemonModule.once.Do(func() {
+		root := filepath.Join("..", "..")
+		loaded, err := packages.Load(&packages.Config{
+			Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+			Dir:  root,
+		}, "./...")
+		if err != nil {
+			sharedDaemonModule.err = fmt.Errorf("UNKNOWN: load the daemon's packages: %w", err)
+			return
+		}
+		for _, pkg := range loaded {
+			for _, loadErr := range pkg.Errors {
+				sharedDaemonModule.err = fmt.Errorf("UNKNOWN: load %s: %w", pkg.PkgPath, loadErr)
+				return
+			}
+		}
+		absoluteRoot, err := filepath.Abs(root)
+		if err != nil {
+			sharedDaemonModule.err = err
+			return
+		}
+		declared, err := readDeclaredTests(root)
+		if err != nil {
+			sharedDaemonModule.err = fmt.Errorf("read the daemon's test files: %w", err)
+			return
+		}
+		sharedDaemonModule.loaded = loaded
+		sharedDaemonModule.absoluteRoot = absoluteRoot
+		sharedDaemonModule.declared = declared
+	})
+	if sharedDaemonModule.err != nil {
+		t.Fatal(sharedDaemonModule.err)
+	}
+	return sharedDaemonModule.loaded, sharedDaemonModule.absoluteRoot, sharedDaemonModule.declared
+}
+
+// inventoryWording names the error templates a typed reader inventory reports when a table row is
+// missing from source, its count drifts, its test list is empty, or an unlisted site is found.
+type inventoryWording struct {
+	missing  string
+	count    string
+	noTest   string
+	unlisted string
+}
+
+// inventoryReader is what a typed reader inventory pins for one site (checkReaderInventory): how
+// many times the function reads, and the behaviour tests that hold what the site does with it.
+type inventoryReader struct {
+	calls int
+	tests []string
+}
+
+// checkReaderInventory walks the daemon's non-test packages once, counts matching AST nodes per
+// declaration (package-level declarations too when includePackageLevel is true), and checks the
+// counts and named tests against table.
+func checkReaderInventory(t *testing.T, table map[roleForSite]inventoryReader, includePackageLevel bool,
+	inspect func(site roleForSite, info *types.Info, node ast.Node) bool, wording inventoryWording) {
+	t.Helper()
+	loaded, absoluteRoot, declared := loadDaemonModule(t)
+	found := map[roleForSite]int{}
+	for _, pkg := range loaded {
+		for _, file := range pkg.Syntax {
+			relative, err := filepath.Rel(absoluteRoot, pkg.Fset.Position(file.Pos()).Filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, decl := range file.Decls {
+				site := roleForSite{file: filepath.ToSlash(relative), fn: "(package level)"}
+				node := ast.Node(decl)
+				if fn, ok := decl.(*ast.FuncDecl); ok {
+					if fn.Body == nil {
+						continue
+					}
+					site.fn, node = functionName(fn), fn.Body
+				} else if !includePackageLevel {
+					continue
+				}
+				ast.Inspect(node, func(node ast.Node) bool {
+					if inspect(site, pkg.TypesInfo, node) {
+						found[site]++
+					}
+					return true
+				})
+			}
+		}
+	}
+
+	for _, site := range sortedSites(table) {
+		pinned := table[site]
+		calls, reads := found[site]
+		switch {
+		case !reads:
+			t.Errorf(wording.missing, site.file, site.fn)
+		case calls != pinned.calls:
+			t.Errorf(wording.count, site.file, site.fn, calls, pinned.calls)
+		}
+		if len(pinned.tests) == 0 {
+			t.Errorf(wording.noTest, site.file, site.fn)
+		}
+		for _, test := range pinned.tests {
+			if !declared[test] {
+				t.Errorf("%s's %s names the behaviour test %s, which no test file of the daemon declares", site.file, site.fn, test)
+			}
+		}
+	}
+	for _, site := range sortedSites(found) {
+		if _, pinned := table[site]; !pinned {
+			t.Errorf(wording.unlisted, site.file, site.fn, found[site])
+		}
+	}
+}
+
+// The reader list of the running steps is complete, and nothing reads the base's one running role.
+// The daemon's non-test packages are loaded with their types from the module root, so a read is
+// told by what it reads (record.Issue's field or method, workflow's function) and not by its name
+// alone: pods.IdleView and api.RegisteredTask carry a Running of their own, which are no readers
+// here. The test files are parsed for the test names the list points at.
+func TestEveryReaderOfTheRunningStepsNamesItsTest(t *testing.T) {
+	t.Parallel()
+	checkReaderInventory(t, runningStepsReaders, true, func(site roleForSite, info *types.Info, node ast.Node) bool {
+		switch read := readOfRunningSteps(info, node); read {
+		case "":
+			return false
+		case "running":
+			return true
+		default:
+			t.Errorf("%s's %s reads %s, the base's one running role of an issue: read the running steps (record.Issue.Running, RunningAt, workflow.OpenStepsOf) and name the test that holds the read here",
+				site.file, site.fn, read)
+			return false
+		}
+	}, inventoryWording{
+		missing:  "%s's %s reads the running steps in this test's table and not in the source: remove the entry, or name the function that reads them now",
+		count:    "%s's %s reads the running steps %d times, want the %d this test's table pins: decide which steps each new read takes",
+		noTest:   "%s's %s names no behaviour test: name the test that holds which running steps it reads",
+		unlisted: "%s's %s reads the running steps %d times and is in no entry of this test's table: decide which of an issue's running steps it reads, and write the site and the test that holds it here",
+	})
+}
+
+// readOfRunningSteps is what node reads of an issue's running steps: "running" for a selection of
+// record.Issue's Running, RunningAt or StepOfAgent, or a use of internal/workflow's OpenStepsOf;
+// the name of a gone reader (goneRunningReaders) for a selection or a use of one of those; and ""
+// for anything else.
+func readOfRunningSteps(info *types.Info, node ast.Node) string {
+	switch read := node.(type) {
+	case *ast.SelectorExpr:
+		selection := info.Selections[read]
+		if selection == nil || !isRecordIssue(selection.Recv()) {
+			return ""
+		}
+		switch name := read.Sel.Name; name {
+		case "Running", "RunningAt", "StepOfAgent":
+			return "running"
+		default:
+			if isGoneReader(modulePath+"/internal/record", name) {
+				return "record.Issue." + name
+			}
+		}
+	case *ast.Ident:
+		used, ok := info.Uses[read].(*types.Func)
+		if !ok || used.Pkg() == nil || used.Type().(*types.Signature).Recv() != nil {
+			return ""
+		}
+		if used.Pkg().Path() == modulePath+"/internal/workflow" && used.Name() == "OpenStepsOf" {
+			return "running"
+		}
+		if isGoneReader(used.Pkg().Path(), used.Name()) {
+			return "workflow." + used.Name()
+		}
+	}
+	return ""
+}
+
+// isRecordIssue is whether t is record.Issue or a pointer to it.
+func isRecordIssue(t types.Type) bool {
+	if pointer, ok := t.(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	named, ok := t.(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == modulePath+"/internal/record" && named.Obj().Name() == "Issue"
+}
+
+// isGoneReader is whether name, declared in the package of path, is one of the base's readers of
+// the one running role.
+func isGoneReader(path, name string) bool {
+	for _, gone := range goneRunningReaders[path] {
+		if gone == name {
+			return true
+		}
+	}
+	return false
+}
+
+// readDeclaredTests is every top-level Test function the test files under root declare, whatever
+// build tag a file carries.
+func readDeclaredTests(root string) (map[string]bool, error) {
+	declared := map[string]bool{}
+	fset := token.NewFileSet()
+	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path != root && strings.HasPrefix(entry.Name(), ".") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && strings.HasPrefix(fn.Name.Name, "Test") {
+				declared[fn.Name.Name] = true
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return declared, nil
+}

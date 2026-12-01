@@ -446,7 +446,7 @@ func untold(member Issue, merged, heldBack, owes, other bool) UntoldReason {
 		return UntoldHeld
 	case member.Phase == phase.AwaitingChildren:
 		return UntoldAwaitingChildren
-	case heldBack || phase.RoleFor(member.Phase) == "":
+	case heldBack || (phase.RoleFor(member.Phase) == "" && len(member.RunningAt(member.Phase)) == 0):
 		return UntoldHeldBack
 	}
 	return ""

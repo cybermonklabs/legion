@@ -317,7 +317,7 @@ func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) 
 // raised, or one raised before the retro's completion that brought the issue there, the one move
 // into merging (the table's retro row), which is an earlier visit's.
 func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase) (claim.Token, time.Time, error) {
-	worker := phase.RoleFor(at)
+	worker := workerAt(issue, at)
 	if worker == claim.RoleArchitect {
 		agent, err := e.startAgent(ctx, tx, issue, at)
 		return agent, time.Time{}, err
@@ -363,7 +363,17 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return "", err
 		}
 	}
-	return stepClaim(issue, issue.Key, phase.RoleFor(at))
+	return stepClaim(issue, issue.Key, workerAt(issue, at))
+}
+
+// workerAt is the role that works the step issue stands in at at: its running step there
+// (record.Issue.RunningAt), the first in task id order, held or not, which is the architect at
+// accepting and at step the role the plan names; "" where no step runs at at.
+func workerAt(issue record.Issue, at phase.Phase) claim.Role {
+	if running := issue.RunningAt(at); len(running) > 0 {
+		return running[0].Role
+	}
+	return ""
 }
 
 // startNamedStep writes the start of step, the step issue stands in (standingStep), under the agent

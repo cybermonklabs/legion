@@ -232,8 +232,9 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // (dispatch://INFRA-714 R7).
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
-// one claim: the issue is recorded and in the workflow, its phase's role (RoleFor) is this claim's,
-// its tree does not linger, and its phase's own terminating fact has not arrived (PhaseFinished) —
+// one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
+// work is this claim's (readyStep), its tree does not linger, and its phase's own terminating fact
+// has not arrived (PhaseFinished) —
 // a merged root stands in merging for as long as the rest of its tree runs, and its merger must
 // not be handed merging again at every launch. A claim of another project's issue finds no record
 // here, as a claim of an issue nobody records finds none: the daemon's store reads no record of
@@ -299,10 +300,12 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
-	role := RoleFor(issue.Phase)
-	if role == "" || role == claim.RoleArchitect || role != fact.Role {
+	step, ok := readyStep(issue, fact.Role)
+	if !ok {
 		return nil
 	}
+	role := step.Role
+	issue = IssueAtStep(issue, step)
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil || root.Lingers() {
 		return err
@@ -362,6 +365,23 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",
 		"issue", issue.Key, "role", role, "phase", issue.Phase, "launch", fact.Launch)
 	return nil
+}
+
+// readyStep is the first open step of issue whose role is role (OpenStepsOf, in task id order),
+// and false where none is: the step whose worker the ready of a claim of role gives its task
+// (readyWorkerTask), and the one each other reader of a role's open step takes. Each running
+// step's worker is given its own, at the phase its step runs as (IssueAtStep), whichever phase
+// the issue stands in.
+func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
+	return openStepIn(OpenStepsOf(issue), role)
+}
+
+// openStepIn is the first step of open whose role is role, and false where none is.
+func openStepIn(open []record.RunningStep, role claim.Role) (record.RunningStep, bool) {
+	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
+		return open[at], true
+	}
+	return record.RunningStep{}, false
 }
 
 // heldLookEnded says whether pending, the task a phase worker's claim holds, is the task of a

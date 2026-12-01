@@ -722,9 +722,11 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 	})
 }
 
-// R5: an architect gets no backstop. OpenPhaseRole is the one statement of "the worker of the
-// open phase" — which role a release arms a backstop for, which worker a CI settlement wakes, and
-// which live claim has a phase reminder armed in it — and it answers none for a phase the
+// R5: an architect gets no backstop. OpenStepsOf is each running step of an issue that takes work,
+// read here of an issue at a phase with no plan rows, as the idle view reads it
+// (record.IssueStanding). Its roles (OpenWorkers) are the one statement of "the workers of the
+// open steps" — which roles a release arms a backstop for, which workers a CI settlement wakes,
+// and which live claim has a phase reminder armed in it — and it answers none for a phase the
 // architect works and none for a phase no role works. Admitted and accepting are the two the
 // architect works (phase.RoleFor); a settlement of an issue in accepting wakes the architect that
 // owns its acceptance (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
@@ -744,8 +746,12 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 		{name: "done", p: phase.Done},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := OpenPhaseRole(tc.p); got != tc.want {
-				t.Fatalf("OpenPhaseRole(%s) = %q, want %q", tc.p, got, tc.want)
+			var got claim.Role
+			if open := OpenWorkers(record.IssueStanding("LEGION-208", tc.p, "", false, nil)); len(open) > 0 {
+				got = open[0]
+			}
+			if got != tc.want {
+				t.Fatalf("the worker of the open step of an issue at %s = %q, want %q", tc.p, got, tc.want)
 			}
 		})
 	}
