@@ -24,8 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var _ supervise.Specs = specs{}
@@ -92,6 +94,9 @@ type specs struct {
 	// before it asks identity; nil for a daemon with no workflow and in a test whose specs literal
 	// leaves it out, whose launches read every identity through identity.
 	knownIdentity func(role claim.Role) (runtime.GitIdentity, bool)
+	// deployed is plan.deploymentApps, which a launch's role identities read the claim's own App
+	// over (roleIdentities).
+	deployed appauth.DeploymentApps
 	// log is where a launch says what it carries less of than it would (roleIdentities); nil logs
 	// to slog.Default, as a test's specs literal does.
 	log *slog.Logger
@@ -147,6 +152,18 @@ type specs struct {
 	// workflow, whose launches work no repository.
 	hostWorkspaces  bool
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
+	// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings
+	// the one there to head, at every reviewer launch (outbox.ensureReviewClone, through the
+	// workflow), once ensureWorkspace has made sure of the shared clone it is cloned from: the
+	// directory a tmux reviewer works in (reviewerGit). nil for a daemon with no workflow, whose
+	// launches work no repository.
+	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error
+	// reviewHead is the head of an issue's pull request as the store records it at the launch, ""
+	// for an issue it records none for (workflowRuntime.reviewHead): the commit a reviewer's launch
+	// is given to review (runtime.SpawnSpec.ReviewHead), at which its own clone stands or its
+	// start is refused (workspace.ProvisionReviewClone), on the daemon's host (ensureReviewClone)
+	// and in a pod's role-init alike. nil for a daemon with no workflow.
+	reviewHead func(ctx context.Context, issue string) (string, error)
 }
 
 // rolePromptPath is where a claim's role prompt is kept for every launch of it.
@@ -252,13 +269,25 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
+	if c.Role == claim.RoleReviewer && s.reviewHead != nil && !spec.Repository.IsZero() {
+		if spec.ReviewHead, err = s.reviewHead(ctx, c.Issue); err != nil {
+			return runtime.SpawnSpec{}, fmt.Errorf("the head %s reviews: %w", c.Token, err)
+		}
+	}
 	// Every launch, not only a claim's first: a claim resumed, relaunched or recovered on this host
 	// may have no workspace here — its issue ran in another runtime's pods before, or its tree's
 	// linger removed it — and a pane cannot start without one. Provisioning checks out the issue's
-	// branch legion/<KEY> when GitHub has it, so whatever the claim pushed is there.
+	// branch legion/<KEY> when GitHub has it, so whatever the claim pushed is there. A reviewer
+	// works in a clone of its own, made from that workspace's shared clone (reviewerGit).
+	var reviewerEnv map[string]string
 	if s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {
 		if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the workspace of %s: %w", c.Token, err)
+		}
+		if c.Role == claim.RoleReviewer {
+			if reviewerEnv, err = s.reviewerGit(ctx, c, spec.Repository, spec.DefaultBranch, spec.ReviewHead); err != nil {
+				return runtime.SpawnSpec{}, err
+			}
 		}
 	}
 	architect, err := s.ownerOf(ctx, c)
@@ -315,11 +344,56 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Env = id.Env()
 		spec.Env[runtime.RoleIdentitiesVariable] = runtime.RoleIdentities(identities)
 	}
-	// After the git identity, which replaces spec.Env rather than merging into it: the refusal
-	// cooldowns are merged into whatever map the launch holds by then. The stall limits are
-	// merged after the fork, onto every launch (SpawnSpec).
+	// After the git identity, which replaces spec.Env rather than merging into it: the reviewer's
+	// git and the refusal cooldowns are merged into whatever map the launch holds by then. The
+	// stall limits are merged after the fork, onto every launch (SpawnSpec).
+	maps.Copy(spec.Env, reviewerEnv)
 	passthrough(spec.Env, refusalCooldownVariables...)
 	return spec, nil
+}
+
+// reviewerGit is a tmux reviewer's own clone and git (workspace/reviewgit.go): its clone of the
+// issue's repository, made or brought to the head the launch gives it (ensureReviewClone), at the
+// directory the tmux runtime starts its pane in (workspace.ReviewLocation), and the environment
+// its git runs under. That is the shim InstallReviewGit writes at each reviewer launch, first on a
+// PATH that is otherwise the daemon's own — the PATH every pane inherits, which the runtime then
+// puts its launcher directory in front of, so the launcher's git wrapper hands each command on to
+// the shim — no global or system configuration, and the GIT_CONFIG pairs every pod's role carries
+// (sandbox.GitConfigPairs), then the fsmonitor off and the hooks at /dev/null
+// (workspace.ReviewGitConfig), which git reads last and so takes. The pod's pairs are there for
+// `legion gh`, which hands the git gh runs only a caller's pairs that are one of those
+// (cmd/legion's ghChildGitConfig): they hold that git's fsmonitor off and its hooks at /dev/null
+// too. A pod's reviewer is told its own by the Sandbox runtime (mainEnvironment), which refuses
+// these names in a spec.
+func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, defaultBranch, head string) (map[string]string, error) {
+	if s.ensureReviewClone != nil {
+		if err := s.ensureReviewClone(ctx, c.Issue, repo, defaultBranch, head); err != nil {
+			return nil, fmt.Errorf("the review clone of %s: %w", c.Token, err)
+		}
+	}
+	git, err := workspace.InstallReviewGit(workspace.ReviewGitDir(s.stateDir))
+	if err != nil {
+		return nil, fmt.Errorf("the reviewer's git of %s: %w", c.Token, err)
+	}
+	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
+}
+
+// reviewHead is specs.reviewHead: the head of issue's pull request as the store records it now
+// (record.PullRequest's HeadSHA), "" where it records no pull request of the issue, read in a
+// read-only transaction of its own at each reviewer launch, as owningArchitect reads.
+func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string, error) {
+	var head string
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := w.records.PullRequest(ctx, tx, issue)
+		if err != nil || pr == nil {
+			return err
+		}
+		head = pr.HeadSHA
+		return nil
+	}); err != nil {
+		return "", fmt.Errorf("read the pull request head of %s: %w", issue, err)
+	}
+	return head, nil
 }
 
 // roleIdentities is the table of every role's identity a launch of c carries
@@ -332,11 +406,20 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 // failed once ctx had ended is the launch's own end rather than the other App's failure: it is
 // the error, and nothing is logged.
 func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository ghrepo.Repository, own runtime.GitIdentity) (map[claim.Role]runtime.GitIdentity, error) {
-	app := appauth.AppRoleFor(c.Role)
+	app, err := appauth.AppRoleFor(c.Role, s.deployed)
+	if err != nil {
+		return nil, err
+	}
 	identities := make(map[claim.Role]runtime.GitIdentity, len(claim.Roles))
 	var others []claim.Role
+	otherApp := appauth.Implement
+	if app == appauth.Implement {
+		otherApp = appauth.Review
+	}
 	for _, role := range claim.Roles {
-		if appauth.AppRoleFor(role) == app {
+		// claim.Roles are Legion's, each of which AppRoleFor answers whatever the deployment
+		// defines.
+		if roleApp, _ := appauth.AppRoleFor(role, s.deployed); roleApp == app {
 			identities[role] = own
 		} else {
 			others = append(others, role)
@@ -352,14 +435,14 @@ func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository
 			identities[role] = other
 		}
 	case ctx.Err() != nil:
-		return nil, fmt.Errorf("the git identity of the %s App: %w", appauth.AppRoleFor(others[0]), err)
+		return nil, fmt.Errorf("the git identity of the %s App: %w", otherApp, err)
 	default:
 		log := s.log
 		if log == nil {
 			log = slog.Default()
 		}
 		log.Warn("legion launch carries no identity of the other App's roles: its role identities hold its own App's roles alone",
-			"claim", c.Token, "app", appauth.AppRoleFor(others[0]), "error", err)
+			"claim", c.Token, "app", otherApp, "error", err)
 	}
 	return identities, nil
 }

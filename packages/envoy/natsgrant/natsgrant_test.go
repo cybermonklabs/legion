@@ -142,20 +142,20 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 	}
 }
 
-// Measure is the measurement user's grant as the deployment renders it once its stream calls and
-// envoy-measure.> are removed and its cutover inbox is added, which is not yet deployed: eight
-// JetStream reads and its own cutover inbox, under the job's inbox before the move. To it this test
-// adds the transitional entries of the job's inbox under the reply root, the subscribe and the
-// cutover inbox there, which the deployment repository's copy adds in its own change while the
-// job's inbox moves (TestMeasureSubscribesItsInboxUnderBothRoots). The copy there goes when the job
-// moves to the auth service, and this test with it.
+// Measure() is the grant of the static user envoy-measure (the fixture, as the deployment
+// repository's clustered hub renders it at the commit its source names) with one publish entry
+// more: _INBOX_envoy._measure.cutover.>, the cutover inbox under the reply root, on which the job's
+// probe publishes once its inbox moves there (TestMeasureSubscribesItsInboxUnderBothRoots). The
+// static user lacks that entry because its probe publishes under the legacy inbox alone (the hub's
+// hubMeasureProbeSubject). The static user goes when the job moves to the auth service, and this
+// test with it.
 func TestMeasureMatchesTheDeployedList(t *testing.T) {
+	const movedCutover = "_INBOX_envoy._measure.cutover.>"
 	var deployed set
 	readJSON(t, "testdata/deployment-measure-grant.json", &deployed)
-	require.Equal(t, []string{"_INBOX_envoy_measure.>"}, deployed.Subscribe,
-		"the fixture is the list before the move, to which this test adds the moved inbox")
-	deployed.Subscribe = append(deployed.Subscribe, "_INBOX_envoy._measure.>")
-	deployed.Publish = append(deployed.Publish, "_INBOX_envoy._measure.cutover.>")
+	require.NotContains(t, deployed.Publish, movedCutover,
+		"the deployed list publishes %s now: drop the difference this test adds", movedCutover)
+	deployed.Publish = append(deployed.Publish, movedCutover)
 	requireSet(t, deployed, natsgrant.Measure(), "Measure()")
 }
 
@@ -190,8 +190,8 @@ func admits(entries []string, subject string) bool {
 // nuid and *, whose answers come on the prefix, the nuid and a token (protocol.js, the mux's
 // SubscriptionImpl; muxsubscription.js, init). The grant admits no other client's replies:
 // nats.go's _INBOX., another prefix under the root, or another token directly under it. The
-// control is the grant before this change, which refuses the moved inbox, and a deny entry over the
-// moved inbox, which the helper must read as a refusal.
+// controls are a grant of the legacy inbox alone, _INBOX_envoy_measure.>, which refuses the moved
+// inbox, and a deny entry over the moved inbox, which the helper must read as a refusal.
 func TestMeasureSubscribesItsInboxUnderBothRoots(t *testing.T) {
 	rows := []struct {
 		name, subscription string
@@ -209,10 +209,10 @@ func TestMeasureSubscribesItsInboxUnderBothRoots(t *testing.T) {
 				"Measure() admits a subscription to %q", row.subscription)
 		})
 	}
-	t.Run("control: the grant before this change refuses the moved inbox", func(t *testing.T) {
-		before := natsgrant.Permissions{Subscribe: []string{"_INBOX_envoy_measure.>"}}
-		require.True(t, subscribes(t, before, "_INBOX_envoy_measure.Fq3kZ.*"))
-		require.False(t, subscribes(t, before, "_INBOX_envoy._measure.Fq3kZ.*"))
+	t.Run("control: a grant of the legacy inbox alone refuses the moved inbox", func(t *testing.T) {
+		legacyOnly := natsgrant.Permissions{Subscribe: []string{"_INBOX_envoy_measure.>"}}
+		require.True(t, subscribes(t, legacyOnly, "_INBOX_envoy_measure.Fq3kZ.*"))
+		require.False(t, subscribes(t, legacyOnly, "_INBOX_envoy._measure.Fq3kZ.*"))
 	})
 	t.Run("control: a deny entry over the moved inbox refuses it", func(t *testing.T) {
 		denied := natsgrant.Measure()
@@ -398,7 +398,7 @@ func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
 // (outsideTheRoot). Each row is one kind's grant, its inbox prefix under the root once its client
 // moved, and the inboxes it still subscribes outside the root while its client moves
 // (transitional), each named: nats.go's _INBOX.> for the listener's kinds, Dispatch and the daemon,
-// the edge listener's own machine's prefix (#4807), the measurement job's prefix before its move,
+// the edge listener's own machine's prefix, the measurement job's prefix before its move,
 // the JetStream reader's prefix (JSReadInbox) and the leader step-down service's prefix
 // (StepDownInbox). For each row, every reply inbox of the grant is under the root or one the row
 // names; each one the row names is one the grant subscribes and one the root's export does not
