@@ -89,7 +89,7 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 	awaitAcked(t, rig.consumers, sessionID, resume)
 
 	awaitSessionConsumerStored(t, client.Conn, sessionID)
-	rig.deregister(t, sessionID, "")
+	rig.deregisterWithoutWaiting(t, sessionID, "")
 	rig.awaitNoConsumer(t, sessionID)
 	// The deregistration deletes the consumer off its own goroutine (deleteAfterAnswer), which
 	// holds the session's lock until the delete's reply comes. The server can drop the consumer

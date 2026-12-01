@@ -1200,8 +1200,7 @@ func (kv stalledReadKV) NewestFromLeader(ctx context.Context, key string) (nats.
 // while it reads the field (SessionRegistry.following): stopping the watcher first does not wait
 // for an apply already past its generation check, and that apply still reads the field after
 // the swap (review 5911599468 of cybermonklabs/legion#4087 made that interleaving with a delay).
-// delivery is the session delivery of the listener sessions belongs to, whose consumer deletes
-// the swap waits for (swapSessionHandle).
+// delivery is as swapSessionHandle takes it.
 func swapSessionBucket(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, wrap func(nats.KeyValue) nats.KeyValue) {
 	t.Helper()
 	swapSessionHandle(t, delivery, sessions, func(old bus.KeyValue) bus.KeyValue {
@@ -1218,9 +1217,7 @@ func swapSessionBucket(t *testing.T, delivery *sessionDelivery, sessions *sessio
 // takes (deleteConsumer's leader read, registeredTarget's read of the record), and a stop the test
 // made earlier answered before its delete ended. delivery is the session delivery of the listener
 // whose routes read sessions, nil for a test that holds a registry and no listener; one with no
-// session consumers starts no delete, and the wait returns at once. A test that swaps while it
-// holds such a delete on purpose would wait here until the shared give-up and fail, so it passes
-// nil and orders the swap after the delete itself.
+// session consumers starts no delete, and the wait returns at once.
 func swapSessionHandle(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, swap func(bus.KeyValue) bus.KeyValue) {
 	t.Helper()
 	awaitConsumerDeletes(t, delivery, "the session registry's bucket handle is swapped")
@@ -1245,8 +1242,7 @@ func swapSessionHandle(t *testing.T, delivery *sessionDelivery, sessions *sessio
 // the reads of keys, or every read when keys names none. A read that does not answer must take
 // nothing from a role holder. It returns each read it stalls as that read begins (stalledRead),
 // for a test that moves its clock past a read's bound only once the read is under way. delivery
-// is the session delivery of the listener sessions belongs to, whose consumer deletes the swap of
-// its handle waits for (swapSessionHandle).
+// is as swapSessionHandle takes it.
 func stallSessionReads(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, keys ...string) *testwait.Stream[stalledRead] {
 	t.Helper()
 	return stallSessionReadsWhen(t, delivery, sessions, func(read stalledRead) bool { return len(keys) == 0 || slices.Contains(keys, read.key) })

@@ -39,9 +39,7 @@ func (kv sessionReadFault) NewestFromLeader(ctx context.Context, key string) (na
 }
 
 // faultSessionReads has every read sessions makes of the session bucket from here on ask fault
-// first (sessionReadFault, swapSessionHandle). delivery is the session delivery of the listener
-// sessions belongs to, whose consumer deletes the swap waits for, and nil for a registry with no
-// listener (swapSessionHandle).
+// first (sessionReadFault, swapSessionHandle). delivery is as swapSessionHandle takes it.
 func faultSessionReads(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, fault func(key string) error) {
 	t.Helper()
 	swapSessionHandle(t, delivery, sessions, func(old bus.KeyValue) bus.KeyValue {

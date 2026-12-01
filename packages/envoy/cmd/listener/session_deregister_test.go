@@ -36,8 +36,8 @@ func (rig *sessionConsumerRig) deregister(t *testing.T, sessionID, query string)
 }
 
 // deregisterWithoutWaiting is deregister answering the moment the route does, the consumer delete
-// it started still running, for a row that holds that delete on the session's lock: such a row
-// orders its own writes after the delete once it has let the delete go. Every outcome of this
+// it started still running, for a row that holds that delete on the session's lock, or that waits
+// for that delete itself: such a row orders its own writes after the delete. Every outcome of this
 // route is a 200, so any other status is the row's failure.
 func (rig *sessionConsumerRig) deregisterWithoutWaiting(t *testing.T, sessionID, query string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -179,7 +179,7 @@ func TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry(t *testing.T) 
 	awaitCreateFailure(t, failed)
 	fake.AwaitArmedAt(t, "the relay's retry after its failed create", pause.Add(relayRetryFirst))
 
-	rig.deregister(t, sessionID, "")
+	rig.deregisterWithoutWaiting(t, sessionID, "")
 	ctx := testwait.Context(t)
 	if !rig.deps.consumers.deletes.wait(ctx) {
 		t.Fatal("the consumer delete did not finish")
