@@ -19,22 +19,26 @@ const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptan
 
 // ownerStepRuns says whether the run of issue's acceptance an owner-step names still runs: the
 // issue stands unheld, and the place's latest run is open at the count of starts the notice names.
-// A run that ended, one a later start replaced, and a hold of the issue make the notice stale.
-func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (bool, error) {
+// A run that ended, one a later start replaced, and a hold of the issue make the notice stale. It
+// answers too the generation of the issue as it read it, which the notice's text is read at
+// (withTextInForce).
+func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (bool, uint64, error) {
 	var runs bool
+	var generation uint64
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.records.Issue(ctx, tx, issue)
 		if err != nil || stored == nil || stored.Hold != nil {
 			return err
 		}
+		generation = stored.Generation
 		start, err := r.records.StepStarts(ctx, tx, issue, step.StepPlace())
 		runs = err == nil && start.Run == record.RunOpen && start.Starts == step.Starts
 		return err
 	})
 	if err != nil {
-		return false, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
+		return false, 0, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
 	}
-	return runs, nil
+	return runs, generation, nil
 }
 
 // ownerStepTold records on the run step names whom its owner-step reached

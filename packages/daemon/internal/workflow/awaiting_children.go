@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -710,7 +711,7 @@ func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.Children
 	if !rebuilt {
 		work := held.Task
 		if merged != "" {
-			work += " " + merged + "."
+			work = withMergedChildren(work, merged)
 		}
 		return work, nil
 	}
@@ -795,14 +796,53 @@ const (
 // children of parent that merged during the wait, in their order: `These Dispatch children of
 // <parent> merged during the wait: <KEY> (pull request #<n>)`, with `, ` before each child after
 // the first, and with no full stop, since its two places in a task end it each in their own way
-// (returnTask). It is the one writer of the sentence, and ownersPart reads it back off a task's
-// end by it (cutMergedChildren).
+// (returnTask, withMergedChildren). It is the one writer of the sentence, and ownersPart reads it
+// back off a task's end by it (cutMergedChildren).
 func mergedChildrenSentence(parent string, merged []mergedChild) string {
 	named := make([]string, len(merged))
 	for i, child := range merged {
 		named[i] = fmt.Sprintf("%s%s%d)", child.key, mergedPullRequest, child.pullRequest)
 	}
 	return mergedChildrenOpening + parent + mergedChildrenList + strings.Join(named, ", ")
+}
+
+// withMergedChildren is work, the task a held start goes back on, with merged, the sentence that
+// names the children that merged during the wait (mergedChildrenSentence), added at its end after
+// a space and closed by a full stop: the one form a return adds the sentence in (returnTask), and
+// the one form the send-time rewrite of a task's text cuts off the task's end to find its owners
+// part (cutMergedChildren, ownersPart).
+func withMergedChildren(work, merged string) string {
+	return work + " " + merged + "."
+}
+
+// cutMergedChildren is body cut before the sentence that names the children that merged during a
+// wait, where body ends with that sentence as a return adds it (withMergedChildren). From the last
+// opening of the sentence (mergedChildrenOpening) it reads a parent and, by the sentence's words,
+// each child's key and the number of its pull request; body ends with the sentence only where the
+// parent and every child are issue keys (claim.IsIssueKey), every number is above 0, and the
+// sentence mergedChildrenSentence writes of them, added as withMergedChildren adds it, is body's
+// end. So a number with a sign or a leading zero, a line break, and any other words are no such
+// sentence, and any other body answers body whole and false.
+func cutMergedChildren(body string) (string, bool) {
+	at := strings.LastIndex(body, mergedChildrenOpening)
+	if at < 0 {
+		return body, false
+	}
+	parent, list, _ := strings.Cut(body[at+len(mergedChildrenOpening):], mergedChildrenList)
+	if !claim.IsIssueKey(parent) {
+		return body, false
+	}
+	var merged []mergedChild
+	for _, item := range strings.Split(list, ", ") {
+		key, number, _ := strings.Cut(item, mergedPullRequest)
+		number, _, _ = strings.Cut(number, ")")
+		pullRequest, err := strconv.Atoi(number)
+		if err != nil || pullRequest <= 0 || !claim.IsIssueKey(key) {
+			return body, false
+		}
+		merged = append(merged, mergedChild{key: key, pullRequest: pullRequest})
+	}
+	return strings.CutSuffix(body, withMergedChildren("", mergedChildrenSentence(parent, merged)))
 }
 
 // KeepWaitChildren adds to the children issue's wait was on (record.ChildrenWait.Children) each of

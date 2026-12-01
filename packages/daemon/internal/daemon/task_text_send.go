@@ -24,7 +24,7 @@ import (
 // round sentences). The version writes no stored start task, and the send of a stored one (an owed
 // entry's, record.PhaseRow.EntryTask) is a start the claim's machine sends through here as well.
 // The other send of a task that takes the text is the outbox's publish of an owner-step notice
-// (deliverNotice), which reads it by the same read (textInForce).
+// (deliverNotice), which takes it by the same read and rewrite (withTextInForce).
 //
 // A task that carries news of the approved design is sent as its start's own text
 // (record.DeliveryNews.Task) followed by the news, rendered again at each send (designNews), so the
@@ -35,7 +35,7 @@ import (
 // (supervise.Delivery.Generation) is not the issue's, or of an issue the record does not hold.
 //
 // It is the machine that asks, because the machine owns the pending delivery, in a short read-only
-// transaction of its own (textInForce), as rootHears and designNews are asked.
+// transaction of its own (withTextInForce), as rootHears and designNews are asked.
 func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error) {
 	own := d.Task
 	var carried record.DeliveryNews
@@ -45,17 +45,10 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 		}
 		own = carried.Task
 	}
-	if !workflow.HoldsTaskText(own) {
-		return d.Task, d.News, nil
-	}
-	text, found, err := textInForce(ctx, w.pool, w.records, c.Issue, &d.Generation)
+	rewritten, err := withTextInForce(ctx, w.pool, w.records, c.Issue, d.Generation, own)
 	if err != nil {
 		return "", nil, fmt.Errorf("read the text of the task of %s's held task: %w", c.Token, err)
 	}
-	if !found {
-		return d.Task, d.News, nil
-	}
-	rewritten := workflow.WithTaskText(own, text)
 	if len(d.News) == 0 {
 		return rewritten, d.News, nil
 	}
@@ -70,40 +63,49 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	return d.Task, news, nil
 }
 
-// textInForce is the text of the block of issue's task as the plan in force gives it now
-// (record.PlanTask.BlockText), the text a send of a task puts into the task's owners part
-// (workflow.WithTaskText). It is the one read of that text, for the two sends that take it:
-// supervise's send of a held task (taskText) and the outbox's publish of an owner-step notice
-// (deliverNotice). found is false where the record holds no such text: issue is not recorded, its
-// generation is not generation, or it has no plan at its generation.
+// withTextInForce is task, a task a send is about to send, with the text of the block of issue's
+// task as the plan in force gives it now (record.PlanTask.BlockText) in its owners part
+// (workflow.WithTaskText). It is the one read and rewrite of that text, for the two sends that
+// take it: supervise's send of a held task (taskText) and the outbox's publish of an owner-step
+// notice (deliverNotice). A task that holds no owners part (workflow.HoldsTaskText) is answered as
+// it is, with no read of the record, and so is a task the record holds no such text for: issue is
+// not recorded, its generation is not generation, or it has no plan at its generation.
 //
-// generation is the generation the caller's task is of. A held task carries its issue's
-// (supervise.Delivery.Generation), so a task of a generation the issue has left takes no text of a
-// later one. An owner-step notice carries none (record.Notice), so its caller passes nil, which
-// reads the plan at the issue's generation as this read finds it: the executor has judged the
-// notice's run current already (ownerStepRuns).
+// generation is the generation of issue the task is of, so a task of a generation the issue has
+// left takes no text of a later one. A held task carries its own (supervise.Delivery.Generation).
+// An owner-step notice carries none (record.Notice), so its caller passes the issue's generation
+// as it read it when it judged the notice's run current (ownerStepRuns), and a notice whose issue
+// has moved to another generation since is answered as it is.
 //
 // The issue and its plan are separate reads, so they are made in one read-only transaction that
 // reads one snapshot (repeatable read): a version taken between them is read whole or not at all.
 // The error is the transaction's, which each caller names with the task it reads for.
-func textInForce(ctx context.Context, pool *store.Pool, records record.Store, issue string, generation *uint64) (string, bool, error) {
+func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store, issue string, generation uint64, task string) (string, error) {
+	if !workflow.HoldsTaskText(task) {
+		return task, nil
+	}
 	var text string
 	var found bool
-	err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := records.Issue(ctx, tx, issue)
-		if err != nil || stored == nil || generation != nil && stored.Generation != *generation {
+		if err != nil || stored == nil || stored.Generation != generation {
 			return err
 		}
 		plan, err := records.Plan(ctx, tx, stored.Key, stored.Generation)
 		if err != nil || plan == nil {
 			return err
 		}
-		task, err := plan.Task()
+		planned, err := plan.Task()
 		if err != nil {
 			return err
 		}
-		text, found = task.BlockText, true
+		text, found = planned.BlockText, true
 		return nil
-	})
-	return text, found, err
+	}); err != nil {
+		return "", err
+	}
+	if !found {
+		return task, nil
+	}
+	return workflow.WithTaskText(task, text), nil
 }

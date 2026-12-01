@@ -335,10 +335,11 @@ func (r *ownerStepsRig) waitsForTheSlot(holder, after string) {
 // with "Text one". A Dispatch child released under A moves A to awaiting_children holding
 // accepting, on the task of the acceptance. During the wait A's own pull request merges, the owner
 // gives version 2, whose one change is the text "Text two", and the child's pull request opens and
-// merges and a person sets the child done. A goes back to accepting, and the owner-step notice the
-// return publishes to the owner's role topic holds "Text two" in its owner's part, followed by the
-// sentence that names the child that merged with its pull request, and no "Text one". On main the
-// outbox publishes the notice's reason as the return composed it, with "Text one".
+// merges and a person sets the child done. A goes back to accepting, and the first owner-step
+// notice published to the owner's role topic after version 2 is taken, the return's, holds "Text
+// two" in its owner's part, followed by the sentence that names the child that merged with its pull
+// request, and no owner-step published after version 2 holds "Text one". On main the outbox
+// publishes the notice's reason as the return composed it, with "Text one".
 func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
@@ -356,14 +357,21 @@ func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing
 	}
 	r.waitPhase(phase.AwaitingChildren)
 	r.textVersion(plan, one, two, 2)
+	// The owner-steps told by now are no return's, so the return's is the first one after them.
+	told := len(r.architectNotices(r.key, string(record.OwnerStepNotice)))
 	number := r.number + 1
 	r.childPullRequestMerges(child, number)
 	r.personMovesChild(child, "done")
 	r.waitPhase(phase.Accepting)
-	var told []listenerPublish
+	var after []listenerPublish
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the owner-step of "+r.key+"'s return", func() bool {
-		told = r.architectNotices(r.key, string(record.OwnerStepNotice))
-		return len(told) > 1
+		after = r.architectNotices(r.key, string(record.OwnerStepNotice))[told:]
+		return len(after) > 0
 	})
-	holdsTextThen(t, "returned owner-step", told[1].Payload, two, " "+mergedDuringTheWait(r.key, child, number), one)
+	holdsTextThen(t, "returned owner-step", after[0].Payload, two, " "+mergedDuringTheWait(r.key, child, number), one)
+	for i, step := range after {
+		if strings.Contains(step.Payload, one) {
+			t.Fatalf("owner-step %d after version 2 = %q, want no %q", i+1, step.Payload, one)
+		}
+	}
 }

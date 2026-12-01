@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -312,7 +311,7 @@ func HoldsTaskText(task string) bool {
 // sentence already: a worker stopped in its phase twice is held on the task its first return gave
 // it (entryWork), with that return's sentence, and its second return adds one more. So the part is
 // read from the end: the round's sentences where they end the task (reviewround.Split), then every
-// base-merge sentence (` ` + baseMergeRun) and every merged-children sentence (cutMergedChildren),
+// base-merge sentence (baseMergeSentence) and every merged-children sentence (cutMergedChildren),
 // in whatever order and number they stand, each in the one form its writer writes, are cut off,
 // and what is left must end with the part. That is read by its fence and its label alone and never
 // by the words of its opening sentence, which a release may change: the closing fence is the last
@@ -328,7 +327,7 @@ func HoldsTaskText(task string) bool {
 func ownersPart(task string) (before, text, after string, ok bool) {
 	body, _, _ := reviewround.Split(task)
 	for {
-		if rest, cut := strings.CutSuffix(body, " "+baseMergeRun); cut {
+		if rest, cut := strings.CutSuffix(body, baseMergeSentence); cut {
 			body = rest
 			continue
 		}
@@ -362,48 +361,15 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 	return body[:line+label], text, task[len(body):], true
 }
 
-// cutMergedChildren is body cut before the sentence that names the children that merged during a
-// wait, where that sentence ends body as a return adds it (returnTask): a space, the sentence as
-// mergedChildrenSentence writes it, and a full stop, with no line break in it. It reads only that
-// form: a parent and children that are issue keys (claim.IsIssueKey), each child's pull request a
-// number above 0, and the words exactly the ones mergedChildrenSentence writes from what was read,
-// so a number with a sign or a leading zero is not read. Any other body answers body whole and
-// false.
-func cutMergedChildren(body string) (string, bool) {
-	opening := " " + mergedChildrenOpening
-	at := strings.LastIndex(body, opening)
-	if at < 0 || strings.Contains(body[at:], "\n") {
-		return body, false
-	}
-	parent, list, listed := strings.Cut(body[at+len(opening):], mergedChildrenList)
-	list, ended := strings.CutSuffix(list, ".")
-	if !listed || !ended || !claim.IsIssueKey(parent) {
-		return body, false
-	}
-	var merged []mergedChild
-	for _, item := range strings.Split(list, ", ") {
-		key, number, named := strings.Cut(item, mergedPullRequest)
-		number, closed := strings.CutSuffix(number, ")")
-		pullRequest, err := strconv.Atoi(number)
-		if !named || !closed || err != nil || pullRequest <= 0 || !claim.IsIssueKey(key) {
-			return body, false
-		}
-		merged = append(merged, mergedChild{key: key, pullRequest: pullRequest})
-	}
-	if " "+mergedChildrenSentence(parent, merged)+"." != body[at:] {
-		return body, false
-	}
-	return body[:at], true
-}
-
 // standingPart is where the work of a worker started in issue's phase stands (Standing): the
 // working copy line its task opens with and the part of its task after the continue line. Every
 // start names its working copy (WorkingCopy). An issue with no plan rows names nothing else, so it
 // is told today's task with that one line, and the prompts read a task with no `Task:` line as
 // such an issue's. An issue with plan rows names its one task: a step's worker is told
 // ` Task: <id>. Step <i> of <n>: <role>.`, the task's steps (stepsLine) and the report of each step
-// before its own (reportsBefore), and, last of its task, the text of the task's block inside a
-// fence (ownersText). The retro and the merge run no step of the task, so their worker is told
+// before its own (reportsBefore), and, last of what the task composes, before the daemon's
+// sentences a send or a return adds after it, the text of the task's block inside a fence
+// (ownersText). The retro and the merge run no step of the task, so their worker is told
 // ` Task: <id>.` and the task's steps: the merger reads from them whether the task has a review
 // step, and each reads the runs of the steps and their reports from Dispatch (`dispatch steps`),
 // which keeps every run, the failed ones too. The retro is the last start of the task that acts on
