@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -267,15 +268,8 @@ func TestIntakeCommandsReplayAndDiscardRecordedGiveUps(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: project, Repositories: resolvedRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, quiet)
 	// The fake Dispatch each give-up's event is read back from by its replay
 	// (intake.ConsumerSpec.ReadDispatchEvent): given stores the event as it gives it up.
-	var storedMu sync.Mutex
-	stored := map[string]json.RawMessage{}
-	readBack := func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
-		storedMu.Lock()
-		defer storedMu.Unlock()
-		event, ok := stored[fmt.Sprintf("%s/%d", key, id)]
-		return event, ok, nil
-	}
-	giveUps, err := intake.NewGiveUps(intake.Records{Pool: st.Pool(), Spec: intake.ConsumerSpec{Project: project, Logger: quiet, ReadDispatchEvent: readBack},
+	var stored dispatchtest.Feed
+	giveUps, err := intake.NewGiveUps(intake.Records{Pool: st.Pool(), Spec: intake.ConsumerSpec{Project: project, Logger: quiet, ReadDispatchEvent: stored.Read},
 		Repositories: func() []ghrepo.Repository { return nil }},
 		blockers.NewMirror(records, project), engine, admit.New(records, engine, 2, project, quiet))
 	if err != nil {
@@ -289,9 +283,7 @@ func TestIntakeCommandsReplayAndDiscardRecordedGiveUps(t *testing.T) {
 		t.Helper()
 		event := fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":3,"type":"issue.updated","notify":true,"actor":{"kind":"user","id":"a-person"},`+
 			`"payload":{"key":%q,"status":"backlog","title":"an event given up","rank":"A","parent":null,"labels":[],"resolved_repo":"acme/widgets"}}`, id, key, key)
-		storedMu.Lock()
-		stored[fmt.Sprintf("%s/%d", key, id)] = json.RawMessage(event)
-		storedMu.Unlock()
+		stored.Store(key, id, json.RawMessage(event))
 		eventID := fmt.Sprintf("dispatch-%d", id)
 		envelope := fmt.Sprintf(`{"event_id":%q,"source":"dispatch","source_event_id":"%d","topic":"issue","dedupe_key":%q,`+
 			`"issued_at":1,"payload_summary":"%s issue updated","payload":%s,"trace_id":%q}`, eventID, id, eventID, key, strconv.Quote(event), eventID)

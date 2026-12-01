@@ -363,6 +363,19 @@ func ByPerson(actor Actor, kind *string) bool {
 	return actor.Kind == "user" && actor.ID != "" && (kind == nil || *kind == "person")
 }
 
+// ReviewKindNamed is a review's kind as a message names it: the kind Dispatch records, `person`
+// for a record that holds no `kind` key (which ByPerson reads as `person`), and `none` for a
+// present kind that is empty.
+func ReviewKindNamed(kind *string) string {
+	switch {
+	case kind == nil:
+		return "person"
+	case *kind == "":
+		return "none"
+	}
+	return *kind
+}
+
 // Name is the actor as `<kind>:<id>`, the form a claim's holder takes and Legion's notices name a
 // decision's author in (record.Notice.Actor), or empty for no actor.
 func (a Actor) Name() string {
@@ -507,7 +520,7 @@ func equalPointed[T comparable](a, b *T) bool {
 // scan visits, whatever its version: from the review after the carry down to the review the scan
 // takes, or to the end of the list where it takes none.
 func CarryOpens(approval Approval, reviews []Review, version int) (opens bool, passed []Review) {
-	if !approval.Stands() || approval.CarriesVersion == nil || !approval.ByPerson() || approval.Version == nil || *approval.Version <= version {
+	if !personsCarryAbove(approval, version) {
 		return false, nil
 	}
 	origin := *approval.CarriesVersion
@@ -534,6 +547,20 @@ func CarryOpens(approval Approval, reviews []Review, version int) (opens bool, p
 		}
 	}
 	return false, passed
+}
+
+// personsCarryAbove says whether approval is one CarryOpens looks at: it stands (Stands), is a
+// carry (CarriesVersion set) and is a person's (ByPerson), at a version above version.
+func personsCarryAbove(approval Approval, version int) bool {
+	return approval.Stands() && approval.CarriesVersion != nil && approval.ByPerson() && approval.Version != nil && *approval.Version > version
+}
+
+// CarryReadsReviews says whether CarryOpens needs the document's reviews to decide on approval for
+// a step that waits on version: approval is a person's standing carry at a version above version
+// (personsCarryAbove) that carries a version below it. A carry of version or above it, a carry
+// that is no person's, and one that does not stand are decided with none.
+func CarryReadsReviews(approval Approval, version int) bool {
+	return personsCarryAbove(approval, version) && *approval.CarriesVersion < version
 }
 
 // OwesDigest says whether Dispatch sends digest_owed and still owes the digest of the latest

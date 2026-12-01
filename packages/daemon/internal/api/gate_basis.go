@@ -252,7 +252,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		return failed(&readFailure{what: "the reviews of " + document, err: err})
 	}
 	if len(reviews) > 0 {
-		s.logNotAPersons("reviews", root.Key, document, reviews[0])
+		intake.LogRefusedReview(s.log, root.Key, document, reviews[0], "read", "reviews")
 	}
 	if len(reviews) > 0 && reviews[0].State == "changes_requested" {
 		return refuse("ROOT_CHANGES_REQUESTED", "the newest review of %s's %s (%s) is a changes request on version %d by %s, whatever its approval shows now; a root follows that request, so request a person's approval of the issue's own document rather than registering on a basis",
@@ -268,7 +268,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	case err != nil:
 		return failed(&readFailure{what: basisID, err: err})
 	}
-	s.logRefusedApproval("ancestor", basisID, shown)
+	intake.LogRefusedApproval(s.log, basisID, shown, "read", "ancestor")
 	var chain []dispatch.Issue
 	var ancestor *dispatch.Issue
 	if shown.IssueKey != "" && shown.IssueKey != root.Key {
@@ -307,7 +307,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		if err != nil {
 			return failed(&readFailure{what: id, err: err})
 		}
-		s.logRefusedApproval("nearer", id, approval)
+		intake.LogRefusedApproval(s.log, id, approval, "read", "nearer")
 		if reviewed(approval) {
 			return refuse("BASIS_NOT_NEAREST", "%s stands between %s and %s on the child_of chain, and Dispatch shows on its %s (%s) %s; the basis is the nearest ancestor whose %s has a review or an open approval request, so register on %s's document or request a person's approval of the issue's own",
 				nearer.Key, root.Key, ancestor.Key, step.Document(), id, approvalShown(approval), step.Document(), nearer.Key)
@@ -378,7 +378,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 			return failed(&readFailure{what: "the reviews of " + basisID, err: err})
 		}
 		for _, review := range basisReviews {
-			s.logNotAPersons("ancestor_reviews", ancestor.Key, basisID, review)
+			intake.LogRefusedReview(s.log, ancestor.Key, basisID, review, "read", "ancestor_reviews")
 			if review.Version == shown.LatestVersion {
 				return refuse("BASIS_REQUEST_NOT_OPEN", "version %d of %s's %s (%s) already holds a review (%s by %s), so the request open on it no longer waits for the person's answer to that version",
 					shown.LatestVersion, ancestor.Key, step.Document(), basisID, review.State, actorNamed(review.Actor))
@@ -426,28 +426,12 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	return basis, true
 }
 
-// logRefusedApproval logs approval, the read named read of artifact's approval, where it shows an
-// approval Dispatch does not record as a person's (intake.RefusedApproval).
-func (s *server) logRefusedApproval(read, artifact string, approval dispatch.Approval) {
-	if intake.RefusedApproval(approval) {
-		s.log.Info(intake.NotAPersonsApprovalLine, append(intake.ApprovalAttrs(artifact, approval), "read", read)...)
-	}
-}
-
-// logNotAPersons logs review, one of the reviews of artifact on issue that the read named read
-// visited, where it is an approval Dispatch does not record as a person's (Review.ByPerson).
-func (s *server) logNotAPersons(read, issue, artifact string, review dispatch.Review) {
-	if review.State == "approved" && !review.ByPerson() {
-		s.log.Info(intake.NotAPersonsApprovalLine, append(append([]any{"issue", issue, "artifact", artifact}, intake.ReviewAttrs(review)...), "read", read)...)
-	}
-}
-
 // makerNamed is who made a review as a refusal names them: the actor (actorNamed), and, where the
 // actor is a person and the review's kind is the cause it is no person's (a plan review), that
 // kind as well.
 func makerNamed(by dispatch.Actor, kind *string) string {
 	if dispatch.ByPerson(by, nil) && !dispatch.ByPerson(by, kind) {
-		return fmt.Sprintf("%s in a review of kind %s", actorNamed(by), cmp.Or(*kind, "none"))
+		return fmt.Sprintf("%s in a review of kind %s", actorNamed(by), dispatch.ReviewKindNamed(kind))
 	}
 	return actorNamed(by)
 }

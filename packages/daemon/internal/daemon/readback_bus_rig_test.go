@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -355,35 +356,35 @@ func (r *busRig) publishEnvelope(subject string, envelope map[string]any) uint64
 }
 
 // handled waits until the daemon's Dispatch consumer has finished the delivery of the stream's
-// message seq: its acknowledgement floor is at or past it (hold_release_test.go reads the same
-// floor). An acknowledged message and a terminated one both move it.
+// message seq (dispatchHandled).
 func (r *busRig) handled(seq uint64) {
 	r.t.Helper()
-	ctx := context.Background()
-	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	dispatchHandled(r.t, r.js, r.cfg.Project, seq)
+}
+
+// dispatchHandled waits until the Dispatch consumer of project's daemon has finished the delivery
+// of the notification stream's message seq: its acknowledgement floor is at or past it
+// (hold_release_test.go reads the same floor). An acknowledged message and a terminated one both
+// move it. Each poll is one request of the consumer's info, the one stream.Consumer makes, whose
+// answer CachedInfo holds.
+func dispatchHandled(t *testing.T, js jetstream.JetStream, project string, seq uint64) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
 	if err != nil {
-		r.t.Fatalf("open the notification stream: %v", err)
+		t.Fatalf("open the notification stream: %v", err)
 	}
-	name := "legion-go-" + r.cfg.Project + "-dispatch"
-	testwait.Eventually(r.t, fmt.Sprintf("the acknowledgement floor of %s to reach stream message %d", name, seq), func() bool {
+	name := "legion-go-" + project + "-dispatch"
+	testwait.Eventually(t, fmt.Sprintf("the acknowledgement floor of %s to reach stream message %d", name, seq), func() bool {
 		consumer, err := stream.Consumer(ctx, name)
-		if err != nil {
-			return false
-		}
-		info, err := consumer.Info(ctx)
-		return err == nil && info.AckFloor.Stream >= seq
+		return err == nil && consumer.CachedInfo().AckFloor.Stream >= seq
 	})
 }
 
 // processed says whether the daemon recorded Dispatch's event id as applied.
 func (r *busRig) processed(id int64) bool {
 	r.t.Helper()
-	var taken bool
-	if err := r.st.Pool().QueryRow(context.Background(),
-		"select exists(select 1 from processed_events where source = 'dispatch' and event_id = $1)", fmt.Sprintf("dispatch-%d", id)).Scan(&taken); err != nil {
-		r.t.Fatalf("read the processed event dispatch-%d: %v", id, err)
-	}
-	return taken
+	return r.processedAs("dispatch", intake.DispatchEventID(id))
 }
 
 // waitProcessed waits for the processed_events row of Dispatch's event id.

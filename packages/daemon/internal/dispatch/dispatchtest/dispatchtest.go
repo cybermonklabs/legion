@@ -2,8 +2,10 @@
 package dispatchtest
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"testing"
 )
 
@@ -19,4 +21,47 @@ func NoStoredEvents(t testing.TB, standIn, key string, id int64) (json.RawMessag
 		t.Errorf("%v", err)
 	}
 	return nil, false, err
+}
+
+// NoStoredEventsReader is the reader of Dispatch's events (intake.ConsumerSpec.ReadDispatchEvent)
+// of standIn, consumers or a spec that hears no Dispatch event: each read-back is NoStoredEvents,
+// which fails t where it is not nil and answers a failed read.
+func NoStoredEventsReader(t testing.TB, standIn string) func(context.Context, string, int64) (json.RawMessage, bool, error) {
+	return func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+		return NoStoredEvents(t, standIn, key, id)
+	}
+}
+
+// Feed is the events a stand-in of Dispatch stores, by issue key and id, which a test fills
+// before it publishes each one, as Dispatch stores an event before it publishes it. Read is the
+// reader of Dispatch's events (intake.ConsumerSpec.ReadDispatchEvent, dispatch.Client.IssueEvent):
+// the event stored under the key and id asked, and false for none. The zero Feed stores none, and
+// its methods may be called from any goroutine.
+type Feed struct {
+	mu     sync.Mutex
+	events map[feedKey]json.RawMessage
+}
+
+// feedKey is the issue key and the id an event of a Feed is stored under.
+type feedKey struct {
+	key string
+	id  int64
+}
+
+// Store has the feed hold event as event id of issue key.
+func (f *Feed) Store(key string, id int64, event json.RawMessage) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.events == nil {
+		f.events = map[feedKey]json.RawMessage{}
+	}
+	f.events[feedKey{key, id}] = event
+}
+
+// Read answers the event stored as event id of issue key, and whether the feed stores one.
+func (f *Feed) Read(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	event, ok := f.events[feedKey{key, id}]
+	return event, ok, nil
 }

@@ -421,7 +421,7 @@ func (w *workflowRuntime) bindGateRequest(ctx context.Context, root catchUpRoot,
 		}
 		fact := intake.GateRequestFound{Issue: root.issue.Key, Generation: root.issue.Generation, ArtifactID: gate.ArtifactID,
 			RequestAsk: approval.AskID, WaitsOnAgent: approval.WaitingOn == "agent", Since: since}
-		if err := w.applyCatchUp(ctx, fmt.Sprintf("gate-request:%s:%d:%s:%d", root.issue.Key, root.issue.Generation, approval.AskID, since), fact, 0); err != nil {
+		if err := w.applyCatchUp(ctx, fmt.Sprintf("gate-request:%s:%d:%s:%d", root.issue.Key, root.issue.Generation, approval.AskID, since), fact); err != nil {
 			return err
 		}
 	}
@@ -465,7 +465,7 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		kind string
 		id   string
 		// dispatchID is the event's id in Dispatch's feed, which its live delivery names as
-		// dispatch-<id> (applyCatchUp).
+		// dispatch-<id> (intake.WithDispatchMark).
 		dispatchID int64
 	}
 	var window []windowEvent
@@ -509,7 +509,22 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		if fact == nil {
 			continue
 		}
-		if err := w.applyCatchUp(ctx, event.id, fact, event.dispatchID); err != nil {
+		// A fact of an event the live path applies with no preparation is applied as its live
+		// delivery would be, so its transaction marks the event's Dispatch id as well
+		// (intake.WithDispatchMark), and that delivery, when it comes, is a duplicate with no
+		// read-back. A fact the live path prepares is never marked: the catch-up applies every fact
+		// unprepared, so its application is not the live one, and the live delivery must still take
+		// its read and its preparation. A person's approval is such a fact
+		// (DispatchArtifact.PersonApproval: its preparation reads the parked listing, so its live
+		// delivery can queue a handover the catch-up cannot), and so is an issue fact
+		// (PrepareRepository), which the catch-up does not apply today; a fact that gains a live
+		// preparation later joins them here (preparedLive). The decoder answers a fact only for an
+		// event whose id is 1 or more (intake.DecodeDispatchEvent), and header read that same id.
+		apply := ctx
+		if !preparedLive(fact) {
+			apply = intake.WithDispatchMark(ctx, event.dispatchID)
+		}
+		if err := w.applyCatchUp(apply, event.id, fact); err != nil {
 			if ctx.Err() != nil {
 				return 0, 0, err
 			}
@@ -528,7 +543,7 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 func (w *workflowRuntime) finishCatchUp(ctx context.Context, root catchUpRoot, through int64) error {
 	w.admission.ReleaseCatchUp(root.issue.Key)
 	fact := intake.CatchUpApplied{Issue: root.issue.Key, Through: through}
-	if err := w.applyCatchUp(ctx, fmt.Sprintf("caught-up:%s:%d:%d:%s", root.issue.Key, root.issue.Generation, through, w.bootID), fact, 0); err != nil {
+	if err := w.applyCatchUp(ctx, fmt.Sprintf("caught-up:%s:%d:%d:%s", root.issue.Key, root.issue.Generation, through, w.bootID), fact); err != nil {
 		w.admission.HoldForCatchUp(root.issue.Key)
 		return err
 	}
@@ -541,23 +556,9 @@ const catchUpSource = "daemon"
 
 func catchUpEventID(eventID string) string { return "awaiting-catch-up:" + eventID }
 
-// applyCatchUp applies fact under the catch-up's own id of eventID. dispatchID is the id in
-// Dispatch's feed of the event the fact was decoded from, 0 for a fact the catch-up built from
-// another read.
-//
-// A fact of an event the live path applies with no preparation is applied as its live delivery
-// would be, so its transaction marks the event's Dispatch id as well (intake.WithDispatchMark),
-// and that delivery, when it comes, is a duplicate with no read-back. A fact the live path
-// prepares is never marked: the catch-up applies every fact unprepared, so its application is
-// not the live one, and the live delivery must still take its read and its preparation. A person's
-// approval is such a fact (DispatchArtifact.PersonApproval: its preparation reads the parked
-// listing, so its live delivery can queue a handover the catch-up cannot), and so is an issue
-// fact (PrepareRepository), which the catch-up does not apply today (catchUpWindow); a fact that
-// gains a live preparation later joins them here (preparedLive).
-func (w *workflowRuntime) applyCatchUp(ctx context.Context, eventID string, fact intake.Fact, dispatchID int64) error {
-	if dispatchID > 0 && !preparedLive(fact) {
-		ctx = intake.WithDispatchMark(ctx, fmt.Sprintf("dispatch-%d", dispatchID))
-	}
+// applyCatchUp applies fact under the catch-up's own id of eventID, with the Dispatch mark ctx
+// carries, where it carries one (catchUpWindow).
+func (w *workflowRuntime) applyCatchUp(ctx context.Context, eventID string, fact intake.Fact) error {
 	if _, err := intake.ApplyFact(ctx, w.pool, catchUpSource, catchUpEventID(eventID), fact, w.handlers...); err != nil {
 		return fmt.Errorf("apply %s: %w", eventID, err)
 	}

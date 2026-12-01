@@ -938,6 +938,12 @@ const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no
 // troubleshooting page match its text.
 const DispatchEventNotStoredLine = "intake: a Dispatch event that Dispatch does not store was dropped"
 
+// unreadFieldLine is the warning that names a field of a decoded event the decoder could not read
+// and took as absent, one line for each such field: the consumer writes it for the delivered
+// payload of a message that is no Dispatch fact (consumeMessage), and for the event Dispatch
+// stores of one that is (readDispatchFact).
+const unreadFieldLine = "unreadable field taken as absent"
+
 // SettlementIdentity is a checks settlement as the lines that name its drop key it: its pull
 // request, and the head, generation and snapshot the listener's line that published it names.
 type SettlementIdentity struct {
@@ -1109,7 +1115,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// readDispatchFact names those and none of these.
 	if decoded.Source != "dispatch" || decoded.Fact == nil {
 		for _, field := range decoded.Unread {
-			logMessage(spec.Logger, slog.LevelWarn, "unreadable field taken as absent", message, "event_id", decoded.EventID, "field", field)
+			logMessage(spec.Logger, slog.LevelWarn, unreadFieldLine, message, "event_id", decoded.EventID, "field", field)
 		}
 	}
 	// A checks settlement the decoder refused decodes to no fact and is acknowledged below as every
@@ -1206,12 +1212,10 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	switch outcome.kind {
 	case outcomeNak:
 		return run.failed(ctx, message, metadata, decoded, outcome)
-	case outcomeApplied:
+	case outcomeApplied, outcomeNotStored:
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	case outcomeDuplicate:
 		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
-		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
-	case outcomeNotStored:
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	default: // outcomeAcked
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
@@ -1432,16 +1436,16 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 		// is not the one event asked is a failed read.
 		return decoded, dropNotStored(work, log, position, pool, decoded, "dispatch_answer", "[]"), true
 	}
-	stored, err := decodeDispatchIssueEvent(decoded.IssueKey, spec.Project, string(event))
+	stored, err := decodeDispatchIssueEvent(decoded.IssueKey, spec.Project, event)
 	if err != nil {
 		return decoded, nakOutcome("decode the Dispatch event read back", "nak the Dispatch event read back", err), true
 	}
 	if stored.fact == nil {
 		return decoded, ackOutcome(), true
 	}
-	decoded.Fact, decoded.Unread, decoded.EventID = stored.fact, stored.unread, fmt.Sprintf("dispatch-%d", stored.id)
+	decoded.Fact, decoded.Unread, decoded.EventID = stored.fact, stored.unread, DispatchEventID(stored.id)
 	for _, field := range decoded.Unread {
-		log(slog.LevelWarn, "unreadable field taken as absent", "event_id", decoded.EventID, "field", field)
+		log(slog.LevelWarn, unreadFieldLine, "event_id", decoded.EventID, "field", field)
 	}
 	return decoded, messageOutcome{}, false
 }
@@ -1467,10 +1471,9 @@ func dropNotStored(work context.Context, log messageLog, position *streamPositio
 
 // dispatchEventNumber is the id of the event in Dispatch's feed that eventID, an envelope's
 // event_id, names, and whether it names one (D-3 of dispatch://INFRA-6845): eventID is exactly the
-// form Dispatch's publisher writes, dispatch-<id> (fmt.Sprintf("dispatch-%d", event.ID)), with an
-// id from 1 to the largest int64, the bound Dispatch reads ids= with and its events.id bigserial
-// holds, written with no sign and no leading zero. Any other event_id names no event Dispatch
-// stores.
+// form Dispatch's publisher writes, dispatch-<id> (DispatchEventID), with an id from 1 to the
+// largest int64, the bound Dispatch reads ids= with and its events.id bigserial holds, written
+// with no sign and no leading zero. Any other event_id names no event Dispatch stores.
 func dispatchEventNumber(eventID string) (int64, bool) {
 	digits, ok := strings.CutPrefix(eventID, "dispatch-")
 	if !ok {
@@ -1481,6 +1484,14 @@ func dispatchEventNumber(eventID string) (int64, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+// DispatchEventID is the event_id that Dispatch's publisher writes for the event id of its feed,
+// dispatch-<id> (fmt.Sprintf("dispatch-%d", event.ID)), the form dispatchEventNumber reads back:
+// the id a delivered Dispatch fact is recorded under, and the one the boot's catch-up marks
+// (WithDispatchMark).
+func DispatchEventID(id int64) string {
+	return "dispatch-" + strconv.FormatInt(id, 10)
 }
 
 // logDuplicate writes the duplicate line, at info, for a fact ApplyFact answered

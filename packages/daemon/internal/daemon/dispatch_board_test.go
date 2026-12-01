@@ -119,13 +119,8 @@ type shownApprovals struct {
 // (liveApprover): it stands only where approved is latest (dispatch.Approval.Stands), and it opens
 // a gate, since an approval that names nobody, or no person, opens nothing.
 func (s *shownApprovals) approve(artifact string, approved, latest int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.bodies == nil {
-		s.bodies = map[string]string{}
-	}
-	s.bodies[artifact] = fmt.Sprintf(`{"approval":{"state":"approved","version":%d,"latest_version":%d,"by":{"kind":"user","id":%q}}}`,
-		approved, latest, liveApprover)
+	s.showBody(artifact, fmt.Sprintf(`{"approval":{"state":"approved","version":%d,"latest_version":%d,"by":{"kind":"user","id":%q}}}`,
+		approved, latest, liveApprover))
 }
 
 // liveApprover is the person whose approval shownApprovals.approve shows.

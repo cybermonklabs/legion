@@ -358,12 +358,16 @@ type dispatchDecoded struct {
 // decodeDispatchFact decodes one Dispatch issue event of project from its name in either form
 // (subjectforms.IssueEventKey), answering the issue key the name carries and whether the name was
 // the old one. A name that carries its key in neither form is poison (errIssueNameInNeitherForm).
+// Another project's event is answered with no fact before its payload is read or copied.
 func decodeDispatchFact(subject, project, payload string) (string, bool, dispatchDecoded, error) {
 	key, legacy, ok := subjectforms.IssueEventKey(subject)
 	if !ok {
 		return "", false, dispatchDecoded{}, fmt.Errorf("%w: %s", errIssueNameInNeitherForm, subject)
 	}
-	decoded, err := decodeDispatchIssueEvent(key, project, payload)
+	if !projectIssueKey(key, project) {
+		return key, legacy, dispatchDecoded{}, nil
+	}
+	decoded, err := decodeDispatchIssueEvent(key, project, []byte(payload))
 	return key, legacy, decoded, err
 }
 
@@ -373,12 +377,12 @@ func decodeDispatchFact(subject, project, payload string) (string, bool, dispatc
 // (an issue's claim, an ask's kind) that cannot be read is taken as unknown and named in unread,
 // rather than making the event poison: an event the workflow acts on is never lost to a field it
 // does not act on.
-func decodeDispatchIssueEvent(key, project, payload string) (dispatchDecoded, error) {
+func decodeDispatchIssueEvent(key, project string, payload []byte) (dispatchDecoded, error) {
 	if !projectIssueKey(key, project) {
 		return dispatchDecoded{}, nil
 	}
 	var event dispatchEvent
-	if err := json.Unmarshal([]byte(payload), &event); err != nil {
+	if err := json.Unmarshal(payload, &event); err != nil {
 		return dispatchDecoded{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
 	if event.ID <= 0 || event.Seq <= 0 || event.Notify == nil || !claim.IsIssueKey(event.IssueKey) || event.Type == "" || !isJSONObject(event.Payload) {
@@ -408,7 +412,7 @@ func projectIssueKey(key, project string) bool {
 // becomes the fact its live delivery would have been. It returns the fields it took as unknown,
 // as the live decoder logs them.
 func DecodeDispatchEvent(project, key string, event []byte) (Fact, []string, error) {
-	decoded, err := decodeDispatchIssueEvent(key, project, string(event))
+	decoded, err := decodeDispatchIssueEvent(key, project, event)
 	return decoded.fact, decoded.unread, err
 }
 

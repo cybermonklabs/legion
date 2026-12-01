@@ -1775,14 +1775,6 @@ func capturedFeed(t *testing.T) *dispatchFeed {
 	return feed
 }
 
-// noDispatchEvents is the reader of Dispatch's events of a spec whose test delivers no Dispatch
-// fact, named rig: a read-back fails t (dispatchtest.NoStoredEvents) and answers a failed read.
-func noDispatchEvents(t testing.TB, rig string) func(context.Context, string, int64) (json.RawMessage, bool, error) {
-	return func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
-		return dispatchtest.NoStoredEvents(t, rig, key, id)
-	}
-}
-
 func startConsume(t *testing.T, js jetstream.JetStream, spec ConsumerSpec, pool *pgxpool.Pool, handlers ...Handler) func() {
 	t.Helper()
 	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
@@ -2334,7 +2326,7 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 	review := PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: "a-writer", CommitID: "head"}
 	var asked []string
 	answering := func(canWrite bool, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: noDispatchEvents(t, "the review permission's spec"), ReviewPermission: func(_ context.Context, review PullRequestReview) (bool, error) {
+		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review permission's spec"), ReviewPermission: func(_ context.Context, review PullRequestReview) (bool, error) {
 			asked = append(asked, fmt.Sprintf("%s#%d %s", review.Repo, review.Number, review.Author))
 			return canWrite, err
 		}}
@@ -2361,7 +2353,7 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 		{name: "a comment, which decides nothing whoever writes it", fact: withState(review, "commented"), spec: answering(true, nil),
 			wantAsks: nil},
 		{name: "an approval with no author", fact: withAuthor(review, ""), spec: answering(true, nil), wantAsks: nil},
-		{name: "a daemon with no reader", fact: review, spec: ConsumerSpec{ReadDispatchEvent: noDispatchEvents(t, "the review permission's spec")}, wantAsks: nil},
+		{name: "a daemon with no reader", fact: review, spec: ConsumerSpec{ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review permission's spec")}, wantAsks: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			asked = nil
@@ -2399,7 +2391,7 @@ func TestResolveReviewBodyRestoresATruncatedReviewsBody(t *testing.T) {
 		Body: "a capped body", BodyTruncated: true}
 	var asked []PullRequestReview
 	answering := func(body string, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: noDispatchEvents(t, "the review body's spec"), ReviewBody: func(_ context.Context, review PullRequestReview) (string, error) {
+		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec"), ReviewBody: func(_ context.Context, review PullRequestReview) (string, error) {
 			asked = append(asked, review)
 			return body, err
 		}}
@@ -2445,7 +2437,7 @@ func TestResolveReviewBodyRestoresATruncatedReviewsBody(t *testing.T) {
 		}
 	})
 	t.Run("a daemon with no reader leaves the capped body", func(t *testing.T) {
-		got, err := resolveReviewBody(context.Background(), ConsumerSpec{ReadDispatchEvent: noDispatchEvents(t, "the review body's spec")}, truncated)
+		got, err := resolveReviewBody(context.Background(), ConsumerSpec{ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec")}, truncated)
 		if err != nil {
 			t.Fatalf("resolve the review's body: %v", err)
 		}
@@ -2477,7 +2469,7 @@ func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
 	view := dispatch.Issue{Key: "LEGION-755", Status: "backlog", HandedOver: true, PrimaryArtifactID: "art-1"}
 	var asked []DispatchArtifact
 	answering := func(issue *dispatch.Issue, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: noDispatchEvents(t, "the artifact preparation's spec"), PrepareArtifact: func(_ context.Context, artifact DispatchArtifact) (DispatchArtifact, error) {
+		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the artifact preparation's spec"), PrepareArtifact: func(_ context.Context, artifact DispatchArtifact) (DispatchArtifact, error) {
 			asked = append(asked, artifact)
 			artifact.Issue = issue
 			return artifact, err
@@ -2498,7 +2490,7 @@ func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
 		}
 	})
 	t.Run("a daemon with no preparer applies the review as decoded", func(t *testing.T) {
-		got, err := prepareArtifact(context.Background(), ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: noDispatchEvents(t, "the artifact preparation's spec")}, approval)
+		got, err := prepareArtifact(context.Background(), ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the artifact preparation's spec")}, approval)
 		if err != nil || !reflect.DeepEqual(got, Fact(approval)) {
 			t.Fatalf("with no preparer = %#v, %v; want the review unchanged", got, err)
 		}

@@ -5087,11 +5087,9 @@ func (r *outbox) seedGateDocument(ctx context.Context, row record.OutboxRow, pay
 	read := intake.ReadApproval(approval, since, readAt, carried)
 	// An approval Dispatch does not record as a person's reads as none (R2 of
 	// dispatch://INFRA-6845): the seed logs it, once for this read, before it decides anything.
-	if read.Refused {
-		shown := approval
-		shown.IssueKey = cmp.Or(approval.IssueKey, row.Issue)
-		r.log.Info(intake.NotAPersonsApprovalLine, intake.ApprovalAttrs(payload.ArtifactID, shown)...)
-	}
+	shown := approval
+	shown.IssueKey = cmp.Or(approval.IssueKey, row.Issue)
+	intake.LogRefusedApproval(r.log, payload.ArtifactID, shown)
 	verdict := approval.DigestOwed != nil
 	if read.Kind == intake.DispatchArtifactVersion && !verdict && approval.LatestVersion == payload.Version {
 		return nil
@@ -5221,14 +5219,14 @@ func (r *outbox) seedPendingBasis(ctx context.Context, row record.OutboxRow, pay
 	if r.dispatch == nil {
 		return errors.New("pending-basis seed executor has no Dispatch client")
 	}
-	read, err := readBasis(ctx, r.dispatch, payload, r.log)
+	read, opens, err := readBasis(ctx, r.dispatch, payload, r.log)
 	if err != nil {
 		return err
 	}
 	fact := intake.PendingBasisRead{Issue: row.Issue, Step: payload.Step, Generation: payload.Generation, RegisteredAt: payload.RegisteredAt,
 		ArtifactID: payload.ArtifactID, BasisArtifactID: payload.BasisArtifactID, BasisVersion: payload.BasisVersion, Ask: payload.Ask, Read: read}
 	id := fmt.Sprintf("pending-basis:%s:%d:%s:%s:%d:%s:%d:%s", row.Issue, payload.Generation, payload.Step, payload.Ask, payload.RegisteredAt.UnixMicro(),
-		payload.BasisArtifactID, payload.BasisVersion, basisReadFound(read)) + carryFound(read, payload.BasisVersion)
+		payload.BasisArtifactID, payload.BasisVersion, basisReadFound(read)) + carryFound(opens, payload.BasisVersion)
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...); err != nil {
 		return fmt.Errorf("apply the pending-basis seed of %s: %w", row.Issue, err)
 	}
@@ -5250,70 +5248,59 @@ func (r *outbox) seedPendingBasis(ctx context.Context, row record.OutboxRow, pay
 // (intake.RefusedApproval) is logged with log right after the approval read, before the next read
 // (intake.NotAPersonsApprovalLine), so the line is written whatever follows: a later read that
 // fails, or a fact the workflow drops. Where the approval is a person's standing carry at a
-// version above the basis version that carries a version below it, it reads the document's
-// reviews once (intake.BasisRead.Reviews), for dispatch.CarryOpens to find whether Dispatch
-// carried the same approval onto the basis version (D-18). The two reads are two requests, so a
-// review committed between them can stand before the carry: where the list's newest review is not
-// the approval read's carry (dispatch.Approval.Shows, D-24), that newest review is logged where it
-// is an approval that is no person's, and the read is an error, so the seed applies nothing and its
-// next run reads again. Otherwise each approval that is no person's which the scan passes over is
-// logged, naming that review.
-func readBasis(ctx context.Context, client dispatch.Client, seed record.PendingBasisSeed, log *slog.Logger) (intake.BasisRead, error) {
+// version above the basis version that carries a version below it (dispatch.CarryReadsReviews),
+// it reads the document's reviews once (intake.BasisRead.Reviews), for dispatch.CarryOpens to find
+// whether Dispatch carried the same approval onto the basis version (D-18). The two reads are two
+// requests, so a review committed between them can stand before the carry: where the list's
+// newest review is not the approval read's carry (dispatch.Approval.Shows, D-24), that newest
+// review is logged where it is an approval that is no person's, and the read is an error, so the
+// seed applies nothing and its next run reads again. Otherwise each approval that is no person's
+// which the scan passes over is logged, naming that review. It answers, beside the read, whether
+// the carry opens the step (dispatch.CarryOpens, asked once of the read), for the fact's id
+// (carryFound).
+func readBasis(ctx context.Context, client dispatch.Client, seed record.PendingBasisSeed, log *slog.Logger) (intake.BasisRead, bool, error) {
 	approval, err := client.Approval(ctx, seed.BasisArtifactID)
 	if err != nil {
-		return intake.BasisRead{}, fmt.Errorf("read Dispatch approval %s: %w", seed.BasisArtifactID, err)
+		return intake.BasisRead{}, false, fmt.Errorf("read Dispatch approval %s: %w", seed.BasisArtifactID, err)
 	}
-	if intake.RefusedApproval(approval) {
-		log.Info(intake.NotAPersonsApprovalLine, intake.ApprovalAttrs(seed.BasisArtifactID, approval)...)
-	}
+	intake.LogRefusedApproval(log, seed.BasisArtifactID, approval)
 	var reviews []dispatch.Review
-	if carryBelowBasis(approval, seed.BasisVersion) {
+	if dispatch.CarryReadsReviews(approval, seed.BasisVersion) {
 		if reviews, err = client.Reviews(ctx, seed.BasisArtifactID); err != nil {
-			return intake.BasisRead{}, fmt.Errorf("read Dispatch reviews of %s, below its carry to version %d: %w", seed.BasisArtifactID, *approval.Version, err)
-		}
-		notAPersons := func(review dispatch.Review) {
-			log.Info(intake.NotAPersonsApprovalLine, append([]any{"issue", approval.IssueKey, "artifact", seed.BasisArtifactID}, intake.ReviewAttrs(review)...)...)
+			return intake.BasisRead{}, false, fmt.Errorf("read Dispatch reviews of %s, below its carry to version %d: %w", seed.BasisArtifactID, *approval.Version, err)
 		}
 		if len(reviews) == 0 || !approval.Shows(reviews[0]) {
-			if len(reviews) > 0 && reviews[0].State == "approved" && !reviews[0].ByPerson() {
-				notAPersons(reviews[0])
+			if len(reviews) > 0 {
+				intake.LogRefusedReview(log, approval.IssueKey, seed.BasisArtifactID, reviews[0])
 			}
-			return intake.BasisRead{}, fmt.Errorf("Dispatch's reviews of %s moved since its approval read: the newest review is not the carry to version %d that read showed",
+			return intake.BasisRead{}, false, fmt.Errorf("Dispatch's reviews of %s moved since its approval read: the newest review is not the carry to version %d that read showed",
 				seed.BasisArtifactID, *approval.Version)
 		}
-		_, passed := dispatch.CarryOpens(approval, reviews, seed.BasisVersion)
-		for _, review := range passed {
-			notAPersons(review)
-		}
+	}
+	// A read with no reviews is decided by the approval alone, and its scan passes over nothing.
+	opens, passed := dispatch.CarryOpens(approval, reviews, seed.BasisVersion)
+	for _, review := range passed {
+		intake.LogRefusedReview(log, approval.IssueKey, seed.BasisArtifactID, review)
 	}
 	ancestor, err := client.GetIssue(ctx, approval.IssueKey)
 	if err != nil {
-		return intake.BasisRead{}, fmt.Errorf("read Dispatch issue %s, the ancestor whose document %s is: %w", approval.IssueKey, seed.BasisArtifactID, err)
+		return intake.BasisRead{}, false, fmt.Errorf("read Dispatch issue %s, the ancestor whose document %s is: %w", approval.IssueKey, seed.BasisArtifactID, err)
 	}
 	read := intake.BasisRead{Approval: approval, Ancestor: intake.AncestorRead{Status: ancestor.Status, HandedOver: ancestor.HandedOver}, Reviews: reviews}
 	if !workflow.RequestClosed(approval, seed.BasisVersion, seed.Ask) {
-		return read, nil
+		return read, opens, nil
 	}
 	ask, err := client.Ask(ctx, seed.Ask)
 	if err != nil {
-		return intake.BasisRead{}, fmt.Errorf("read Dispatch ask %s, the approval request of version %d of %s that its approval shows closed: %w",
+		return intake.BasisRead{}, false, fmt.Errorf("read Dispatch ask %s, the approval request of version %d of %s that its approval shows closed: %w",
 			seed.Ask, seed.BasisVersion, seed.BasisArtifactID, err)
 	}
 	if ask.State == "open" {
-		return intake.BasisRead{}, fmt.Errorf("Dispatch shows approval request %s of version %d of %s open, though the document's approval shows it closed",
+		return intake.BasisRead{}, false, fmt.Errorf("Dispatch shows approval request %s of version %d of %s open, though the document's approval shows it closed",
 			seed.Ask, seed.BasisVersion, seed.BasisArtifactID)
 	}
 	read.Closed = &intake.BasisClose{Actor: ask.ClosedBy, State: ask.State}
-	return read, nil
-}
-
-// carryBelowBasis says whether approval is a person's carry that stands at a version above
-// version, the basis version, and carries a version below it: the one read for which
-// dispatch.CarryOpens needs the document's reviews. A carry of the basis version or above it, a
-// carry that is no person's, and one that does not stand are decided with none.
-func carryBelowBasis(approval dispatch.Approval, version int) bool {
-	return approval.Stands() && approval.ByPerson() && approval.CarriesVersion != nil && *approval.CarriesVersion < version &&
-		approval.Version != nil && *approval.Version > version
+	return read, opens, nil
 }
 
 // basisReadFound names what read found, for the id of the fact that carries it: the document's
@@ -5336,13 +5323,13 @@ func basisReadFound(read intake.BasisRead) string {
 		approval.By.Name(), approval.AskID, read.Ancestor.Status, read.Ancestor.HandedOver, closer, closed) + approval.DigestFound()
 }
 
-// carryFound names, for the id of the fact that carries read, the version Dispatch's carry of a
-// person's approval opens (dispatch.CarryOpens): `:carry-opens:<version>` where the carry opens the
-// step waiting on version, and nothing where it does not, so two reads that agree in everything
-// basisReadFound names and decide differently on the carry are two facts, and a read that shows no
-// such carry keeps the id it always had.
-func carryFound(read intake.BasisRead, version int) string {
-	if opens, _ := dispatch.CarryOpens(read.Approval, read.Reviews, version); opens {
+// carryFound names, for the id of the fact that carries a read, the version Dispatch's carry of a
+// person's approval opens: `:carry-opens:<version>` where the read's carry opens the step waiting
+// on version (opens, readBasis's dispatch.CarryOpens), and nothing where it does not, so two reads
+// that agree in everything basisReadFound names and decide differently on the carry are two facts,
+// and a read that shows no such carry keeps the id it always had.
+func carryFound(opens bool, version int) string {
+	if opens {
 		return fmt.Sprintf(":carry-opens:%d", version)
 	}
 	return ""
@@ -5392,11 +5379,12 @@ func (r *outbox) reparentBasisVersion(ctx context.Context, parent string) (int, 
 	if err != nil {
 		return 0, fmt.Errorf("read Dispatch approval %s, the primary document of %s: %w", issue.PrimaryArtifactID, parent, err)
 	}
-	if intake.RefusedApproval(approval) {
-		r.log.Info(intake.NotAPersonsApprovalLine, intake.ApprovalAttrs(issue.PrimaryArtifactID, approval)...)
+	if intake.LogRefusedApproval(r.log, issue.PrimaryArtifactID, approval) {
 		return 0, nil
 	}
-	if !approval.Stands() || !approval.ByPerson() {
+	// An approval that stands is approved, in either mode (dispatch.Approval.Stands), and an
+	// approved one that is no person's returned above, so one that stands here is a person's.
+	if !approval.Stands() {
 		return 0, nil
 	}
 	version := approval.LatestVersion

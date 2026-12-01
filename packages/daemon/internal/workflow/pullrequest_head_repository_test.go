@@ -96,11 +96,9 @@ func headRepositoryPublisher(t *testing.T, pool *pgxpool.Pool, repo string, rena
 	if partner, paired := renames.Partner("sjawhar/legion"); paired {
 		heard = append(heard, partner)
 	}
-	// It publishes no Dispatch event, so a read-back fails t (dispatchtest.NoStoredEvents).
+	// It publishes no Dispatch event, so a read-back fails t (dispatchtest.NoStoredEventsReader).
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard, Renames: renames, AckWait: testwait.Remaining(t), Logger: slog.Default(),
-		ReadDispatchEvent: func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
-			return dispatchtest.NoStoredEvents(t, "headRepositoryPublisher", key, id)
-		}}
+		ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "headRepositoryPublisher")}
 	consumers, err := intake.OpenConsumers(t.Context(), js, pool, spec)
 	if err != nil {
 		t.Fatal(err)

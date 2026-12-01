@@ -24,4 +24,4 @@ body: |-
     labelled root.
 time: 2026-12-01T19:17:06Z
 custom:
-    Issue: dispatch-read-back
+    Issue: INFRA-6845

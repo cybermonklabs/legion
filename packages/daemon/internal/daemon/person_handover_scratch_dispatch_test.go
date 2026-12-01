@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -1547,10 +1548,8 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := "notifications.dispatch.issue." + forged.Key + ".artifact.approved"
-	envelope, err := json.Marshal(map[string]any{"event_id": "dispatch-" + forgedID, "source": "dispatch", "source_event_id": forgedID, "topic": subject,
-		"dedupe_key": "dispatch-" + forgedID, "issued_at": time.Now().UnixMilli(), "payload_summary": forged.Key + " artifact approved",
-		"payload": string(event), "trace_id": "dispatch-" + forgedID})
+	subject := dispatchSubject(forged.Key, "artifact.approved")
+	envelope, err := json.Marshal(dispatchEnvelope(subject, math.MaxInt64, event))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1564,18 +1563,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	}
 	// The read-back writes its warning before it acknowledges the message, so once the Dispatch
 	// consumer's acknowledgement floor passes the copy, the warning is in the log or never comes.
-	stream, err := js.Stream(testwait.Context(t), "ENVOY_NOTIFICATIONS")
-	if err != nil {
-		t.Fatalf("open the notification stream: %v", err)
-	}
-	testwait.Eventually(t, "the Dispatch consumer's acknowledgement floor to pass the forged copy", func() bool {
-		consumer, err := stream.Consumer(testwait.Context(t), "legion-go-"+r.cfg.Project+"-dispatch")
-		if err != nil {
-			return false
-		}
-		info, err := consumer.Info(testwait.Context(t))
-		return err == nil && info.AckFloor.Stream >= ack.Sequence
-	})
+	dispatchHandled(t, js, r.cfg.Project, ack.Sequence)
 	dropped := slices.DeleteFunc(loggedMessages(t, r.logs.String(), intake.DispatchEventNotStoredLine), func(line map[string]any) bool {
 		return line["issue"] != forged.Key || line["event_id"] != "dispatch-"+forgedID || fmt.Sprint(line["dispatch_answer"]) != "[]"
 	})

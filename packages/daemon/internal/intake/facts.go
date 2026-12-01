@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -534,7 +535,9 @@ func ReadApproval(approval dispatch.Approval, since int64, readAt time.Time, car
 // one message text, whichever reader passes over such an approval, so the constant lives here,
 // beside ReadApproval: the workflow, the outbox and api all write it, and api does not import
 // the workflow. Each reader that decides on who approved writes it once for each such approval a
-// read of its own showed, right after that read, with the review's fields (ReviewAttrs).
+// read of its own showed, right after that read, with the review's fields (ReviewAttrs):
+// LogRefusedApproval for a read of a document's approval, LogRefusedReview for a review of the
+// document's list.
 const NotAPersonsApprovalLine = "intake: an approval Dispatch does not record as a person's opens nothing"
 
 // RefusedApproval says whether approval, a read of a document's approval, shows an approval that
@@ -548,6 +551,29 @@ func RefusedApproval(approval dispatch.Approval) bool {
 	return (approval.State == "approved" || approval.State == "stale") && !approval.ByPerson()
 }
 
+// LogRefusedApproval logs with log the review that approval, a read of artifact's approval,
+// shows, where it is an approval Dispatch does not record as a person's (RefusedApproval): the
+// info line NotAPersonsApprovalLine with the review's fields (ApprovalAttrs) and then attributes,
+// the caller's own. It says whether it logged.
+func LogRefusedApproval(log *slog.Logger, artifact string, approval dispatch.Approval, attributes ...any) bool {
+	if !RefusedApproval(approval) {
+		return false
+	}
+	log.Info(NotAPersonsApprovalLine, append(ApprovalAttrs(artifact, approval), attributes...)...)
+	return true
+}
+
+// LogRefusedReview logs with log review, one of Dispatch's list of the reviews of artifact on
+// issue, where it is an approval Dispatch does not record as a person's: its state is approved
+// and it is no person's (dispatch.Review.ByPerson). The line is NotAPersonsApprovalLine with the
+// issue, the document, the review's fields (ReviewAttrs) and then attributes, the caller's own; a
+// review of the list carries no sequence, so it has no `seq`.
+func LogRefusedReview(log *slog.Logger, issue, artifact string, review dispatch.Review, attributes ...any) {
+	if review.State == "approved" && !review.ByPerson() {
+		log.Info(NotAPersonsApprovalLine, append(reviewOnAttrs(issue, artifact, review), attributes...)...)
+	}
+}
+
 // ReviewAttrs is the fields by which NotAPersonsApprovalLine names review, beside the issue and the
 // document its caller names: its version, its actor as `<kind>:<id>` ("" for nobody), its kind and
 // the version it carries as Dispatch records them (`review_kind` and `carries_version` null where
@@ -555,6 +581,12 @@ func RefusedApproval(approval dispatch.Approval) bool {
 func ReviewAttrs(review dispatch.Review) []any {
 	return []any{"version", review.Version, "actor", review.Actor.Name(), "review_kind", pointedValue(review.Kind),
 		"carries_version", pointedValue(review.CarriesVersion), "carry_known", review.CarryKnown}
+}
+
+// reviewOnAttrs is the fields by which NotAPersonsApprovalLine names review of artifact on issue:
+// the issue, the document and the review's fields (ReviewAttrs), in that order.
+func reviewOnAttrs(issue, artifact string, review dispatch.Review) []any {
+	return append([]any{"issue", issue, "artifact", artifact}, ReviewAttrs(review)...)
 }
 
 // ApprovalAttrs is the fields by which NotAPersonsApprovalLine names the review a read of artifact's
@@ -566,14 +598,14 @@ func ApprovalAttrs(artifact string, approval dispatch.Approval) []any {
 		version = *approval.Version
 	}
 	shown := dispatch.Review{Version: version, Actor: approval.By, Kind: approval.Kind, CarriesVersion: approval.CarriesVersion, CarryKnown: approval.CarryKnown}
-	return append(append([]any{"issue", approval.IssueKey, "artifact", artifact}, ReviewAttrs(shown)...), "seq", approval.Seq)
+	return append(reviewOnAttrs(approval.IssueKey, artifact, shown), "seq", approval.Seq)
 }
 
 // NotAPersonsAttrs is the fields by which NotAPersonsApprovalLine names the review the fact is:
 // its issue, its document, its fields (ReviewAttrs) and the sequence of its event (`seq`).
 func (a DispatchArtifact) NotAPersonsAttrs() []any {
 	shown := dispatch.Review{Version: a.Version, Actor: a.Actor, Kind: a.ReviewKind, CarriesVersion: a.CarriesVersion, CarryKnown: a.CarryKnown}
-	return append(append([]any{"issue", a.Key, "artifact", a.ArtifactID}, ReviewAttrs(shown)...), "seq", a.Mark.Seq)
+	return append(reviewOnAttrs(a.Key, a.ArtifactID, shown), "seq", a.Mark.Seq)
 }
 
 // pointedValue is the value p points to, nil for a nil p, so a log line names an absent value as

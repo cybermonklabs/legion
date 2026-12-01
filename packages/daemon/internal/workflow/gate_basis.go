@@ -944,21 +944,9 @@ func judgeBasisRead(gate record.DesignGate, read intake.BasisRead, accepted func
 		return basisVerdict{text: "an approval of the ancestor's version that names nobody opens and ends no step waiting on it"}, nil
 	case approved:
 		return basisVerdict{text: fmt.Sprintf("an approval of the ancestor's version by %s that Dispatch does not record as a person's (of kind %s) opens and ends no step waiting on it",
-			approval.By.Name(), reviewKindNamed(approval.Kind))}, nil
+			approval.By.Name(), dispatch.ReviewKindNamed(approval.Kind))}, nil
 	}
 	return basisVerdict{text: "Dispatch shows the ancestor's request still open on its version, so the step waiting on it neither opens nor ends"}, nil
-}
-
-// reviewKindNamed is a review's kind as a verdict names it: the kind Dispatch records, `person`
-// for a record that holds no `kind` key, and "none" for a present kind that is empty.
-func reviewKindNamed(kind *string) string {
-	switch {
-	case kind == nil:
-		return "person"
-	case *kind == "":
-		return "none"
-	}
-	return *kind
 }
 
 // RequestClosed says whether approval, Dispatch's approval of an ancestor's document, shows ask,

@@ -8,7 +8,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +16,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 
@@ -255,31 +253,11 @@ func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 				t.Errorf("attempt %d was %v, want GET /api/v1/issues/ACME-1/events?ids=4 with no body", i+1, request)
 			}
 		}
-		if got := proofNonce(t, sent[0].proof); got != "" {
+		if got, _ := proofClaims(t, sent[0].proof)["nonce"].(string); got != "" {
 			t.Errorf("the first attempt's proof names the nonce %q, want none: the server had sent none", got)
 		}
-		if got := proofNonce(t, sent[1].proof); got != nonce {
+		if got, _ := proofClaims(t, sent[1].proof)["nonce"].(string); got != nonce {
 			t.Errorf("the retry's proof names the nonce %q, want the challenge's %q", got, nonce)
 		}
 	})
-}
-
-// proofNonce is the nonce claim of a DPoP proof, a compact JWS, empty for a proof that names none.
-func proofNonce(t *testing.T, proof string) string {
-	t.Helper()
-	parts := strings.Split(proof, ".")
-	if len(parts) != 3 {
-		t.Fatalf("the DPoP proof %q is no compact JWS", proof)
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		t.Fatalf("read the DPoP proof's payload: %v", err)
-	}
-	var claims struct {
-		Nonce string `json:"nonce"`
-	}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		t.Fatalf("read the DPoP proof's claims %s: %v", payload, err)
-	}
-	return claims.Nonce
 }

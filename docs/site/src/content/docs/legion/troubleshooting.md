@@ -553,8 +553,10 @@ has these fields:
 - `actor`: the reviewer as Dispatch records it, as `<kind>:<id>`. `session:<id>` is an agent
   session that approved with its own credential, `github_app:<slug>` is a GitHub App, and an empty
   value names nobody.
-- `review_kind`: `plan_review` for a plan review's approval, or null where Dispatch's record holds
-  no kind.
+- `review_kind`: the review's kind as Dispatch records it. It is `person` on an approval made
+  through Dispatch's review route, whoever made it, so on a line with `person` the actor is the
+  cause. It is `plan_review` on a plan review's approval, an empty string where Dispatch's record
+  holds `kind` as null or as a value that is no string, and null where the record holds no `kind`.
 - `carries_version`: the version of the approval that the review is Dispatch's carry of, or null
   for a review that is no carry. `carry_known` says whether Dispatch sent the `carries_version` key
   at all: it is `false` from a Dispatch that does not serve it.

@@ -635,8 +635,8 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 		return dispatch.Approval{}, false
 	}
 	approval, err := s.dispatch.Approval(r.Context(), artifactID)
-	if err == nil && operation == "register_gate" && intake.RefusedApproval(approval) {
-		s.log.Info(intake.NotAPersonsApprovalLine, append(intake.ApprovalAttrs(artifactID, approval), "read", "approval")...)
+	if err == nil && operation == "register_gate" {
+		intake.LogRefusedApproval(s.log, artifactID, approval, "read", "approval")
 	}
 	switch {
 	case dispatch.Missing(err), err == nil && approval.IssueKey != issue:

@@ -63,15 +63,6 @@ const (
 	lagMessage = "intake: a durable consumer is behind its stream; every event it has not reached yet waits for it"
 )
 
-// noStoredEvents is the reader of Dispatch's events (intake.ConsumerSpec.ReadDispatchEvent) of the
-// consumers of a row that publishes no Dispatch event, named rig: a read-back fails t
-// (dispatchtest.NoStoredEvents) and answers a failed read.
-func noStoredEvents(t testing.TB, rig string) func(context.Context, string, int64) (json.RawMessage, bool, error) {
-	return func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
-		return dispatchtest.NoStoredEvents(t, rig, key, id)
-	}
-}
-
 // lagFields are the fields of lagWatch's warn line beside slog's own time, level and msg, in order.
 var lagFields = []string{"behindSeconds", "consumer", "delivered", "pending", "published_at", "stream_seq", "subject"}
 
@@ -157,7 +148,7 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
 		Project: drainProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log,
-		ReadDispatchEvent: noStoredEvents(t, "the drain's consumers"),
+		ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the drain's consumers"),
 		ReviewPermission: func(context.Context, intake.PullRequestReview) (bool, error) {
 			asked.Add(1)
 			return true, nil
