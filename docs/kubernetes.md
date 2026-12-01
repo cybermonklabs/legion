@@ -2022,7 +2022,7 @@ The daemon does not detect a pool.
 #### Clearing a hold a vanished daemon left
 
 A hold lasts as long as its server session.
-A session can outlive its daemon where the server sets no idle bound (below PostgreSQL 14) and TCP has not ended it yet, and every boot of the project then waits its 90 seconds and is refused, naming that holder.
+A session can outlive its daemon where the server sets no idle bound (below PostgreSQL 14) and TCP has not ended it yet, and every boot of the project then waits at least 90 seconds and is refused, naming that holder.
 To end such a session, run `psql` as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) says, as the daemon's own login, which sees that session's columns in `pg_stat_activity` and may end it:
 
 1. Read the holder, with `<PROJECT>` replaced by the project's key:
