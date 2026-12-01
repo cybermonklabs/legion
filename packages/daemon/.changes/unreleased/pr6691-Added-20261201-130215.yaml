@@ -8,3 +8,5 @@ body: |-
   under `dispatch_token_broker` with no `dispatch_token_transition_file`, answers 201 with the
   claim launching, and keeps its task.
 time: 2026-12-01T13:02:15Z
+custom:
+    Issue: pr6691
