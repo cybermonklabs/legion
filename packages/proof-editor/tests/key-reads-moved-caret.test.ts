@@ -30,16 +30,16 @@ test("a key pressed after the caret moved, before the page reported the move, ac
       state: EditorState.create({ doc, plugins: [keymap(baseKeymap)] }),
     });
     // The page's report of the caret's move is held, as a busy page holds it behind the key.
-    const held = (event: Event) => event.stopImmediatePropagation();
+    const held = (event: { stopImmediatePropagation(): void }) => event.stopImmediatePropagation();
     try {
       view.focus();
       // The line's words selected, in the editor and on the page.
       view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, 14)));
       window.document.addEventListener("selectionchange", held, { capture: true });
-      const words = view.dom.querySelector("p")?.firstChild;
+      const words = mount.querySelector("p")?.firstChild;
       if (words == null) throw new Error("the editor drew no line");
       // The caret moved to the line's end on the page.
-      window.getSelection()?.collapse(words as unknown as Node, 13);
+      window.getSelection()?.collapse(words, 13);
       view.dom.dispatchEvent(
         new window.KeyboardEvent("keydown", {
           bubbles: true,
@@ -53,7 +53,7 @@ test("a key pressed after the caret moved, before the page reported the move, ac
         "Nothing waits"
       );
     } finally {
-      window.document.removeEventListener("selectionchange", held, { capture: true });
+      window.document.removeEventListener("selectionchange", held);
       view.destroy();
     }
   });
