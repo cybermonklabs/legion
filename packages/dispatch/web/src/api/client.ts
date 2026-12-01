@@ -7,20 +7,6 @@ import type {
   MessageThreadPage,
 } from "@legion/contracts";
 import {
-  GOING_EVENT_BLOCK,
-  GOING_EVENT_CHANGED,
-  GOING_EVENT_CUT,
-  GOING_EVENT_DECISION,
-  GOING_EVENT_END,
-  GOING_EVENT_ERROR,
-  GOING_EVENT_ITEM,
-  GOING_EVENT_NONE,
-  GOING_EVENT_REPLACE,
-  GOING_EVENT_ROSTER,
-  GOING_EVENT_TEXT,
-  type GoingEvent,
-} from "@legion/contracts/going";
-import {
   AUTH_NO_IDENTITY,
   answerNotKept,
   DISPATCH_LOGIN_HEADER,
@@ -42,6 +28,20 @@ import {
   DISPATCH_ASKS_HEADER,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import {
+  GOING_EVENT_BLOCK,
+  GOING_EVENT_CHANGED,
+  GOING_EVENT_CUT,
+  GOING_EVENT_DECISION,
+  GOING_EVENT_END,
+  GOING_EVENT_ERROR,
+  GOING_EVENT_ITEM,
+  GOING_EVENT_NONE,
+  GOING_EVENT_REPLACE,
+  GOING_EVENT_ROSTER,
+  GOING_EVENT_TEXT,
+  type GoingEvent,
+} from "@legion/contracts/going";
 
 import { runningBuild } from "./build";
 import { readEventStream } from "./event-stream";

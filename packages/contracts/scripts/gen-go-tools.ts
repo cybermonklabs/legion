@@ -166,9 +166,7 @@ export function renderDispatchTools() {
   const specs: readonly DispatchToolSpec[] = [...dispatchToolSpecs, ...personToolSpecs];
   const tools = specs
     .map((spec) => {
-      const recorded = recordedFields(
-        spec.arguments(recordingApi) as Record<string, RecordedNode>
-      );
+      const recorded = recordedFields(spec.arguments(recordingApi) as Record<string, RecordedNode>);
       const narrows: Readonly<Record<string, DispatchToolNarrowing>> = spec.narrows ?? {};
       for (const name of Object.keys(narrows)) {
         const field = recorded.find(([key]) => key === name)?.[1];
