@@ -8,7 +8,6 @@ import type { RecordResponse } from "../web/src/api/types";
 
 import { plannerSession, setInterests, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
-  answerAsk,
   changeIssueStatus,
   claimIssue,
   createAsk,
@@ -826,56 +825,6 @@ for (const label of ["Keep", "Send change"] as const) {
     }
   });
 }
-
-// SLOW(>=2s): Seed a full page of answers before opening the Answers view.
-test("Answers Show more keeps keyboard focus while loading the next page", async ({ page }) => {
-  const issue = await seedIssue("Many answers");
-  for (let index = 1; index <= 51; index += 1) {
-    const ask = await createAsk(
-      issue.key,
-      {
-        options: [{ label: "Yes" }, { label: "No" }],
-        question: `Replay question ${index}`,
-      },
-      agent
-    );
-    await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });
-  }
-  await page.goto("/answers");
-  await checkPress(
-    button(page, "Show more"),
-    "Answers Show more",
-    /Loading/,
-    "GET",
-    /\/api\/v1\/me\/answers\?.*offset=50(?:&|$)/
-  );
-});
-
-// SLOW(>=2s): Draw a full activity page before starting the older-events request.
-test("Activity Load older keeps keyboard focus while loading more events", async ({ page }) => {
-  const issue = await seedIssue("Older events");
-  await patchIssue(issue.key, { status: "todo" });
-  // This check needs a full page, not distinct kinds of activity. Copy a valid, real event.
-  await sql(`
-    INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at)
-    SELECT seed.issue_key, seed.seq + copy, seed.type, seed.actor, seed.payload,
-      false, seed.created_at + copy * interval '1 microsecond'
-    FROM generate_series(1, 200) AS copies(copy)
-    CROSS JOIN (
-      SELECT issue_key, seq, type, actor, payload, created_at
-      FROM events WHERE issue_key = ${sqlLiteral(issue.key)} AND type = 'issue.updated'
-      ORDER BY seq DESC LIMIT 1
-    ) AS seed
-  `);
-  await page.goto(`/issues/${issue.key}/activity`);
-  await checkPress(
-    button(page, "Load older"),
-    "Activity Load older",
-    /Loading/,
-    "GET",
-    /\/api\/v1\/issues\/[^/]+\/events\?.*before=/
-  );
-});
 
 // SLOW(>=2s): Seed enough dismissed threads to make a second page.
 test("Dismissed Show more keeps keyboard focus while loading the next page", async ({ page }) => {

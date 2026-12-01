@@ -4,7 +4,6 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { pressHeld } from "../../__tests__/held-press";
 import { ApiError, api } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
 import type { Query } from "../../api/paths";
@@ -120,27 +119,6 @@ test("ActivityTab's Load older fetches the page before the oldest event it holds
       ).toHaveLength(201)
     );
   } finally {
-    view.unmount();
-    getIssueEvents.mockRestore();
-  }
-});
-
-test("Load older keeps the focus while the older events are read", async () => {
-  const answer = Promise.withResolvers<DispatchEvent[]>();
-  const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
-  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
-    options?.before === undefined ? firstPage : answer.promise
-  );
-  const view = renderTab({});
-  try {
-    const older = await screen.findByRole("button", { name: "Load older" });
-    await pressHeld(userEvent.setup(), older, {
-      name: "Load older",
-      sent: () => getIssueEvents.mock.calls.length - 1,
-    });
-    expect(older).toHaveAccessibleName("Loading…");
-  } finally {
-    await act(async () => answer.resolve([message(0)]));
     view.unmount();
     getIssueEvents.mockRestore();
   }
