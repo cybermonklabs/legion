@@ -489,7 +489,7 @@ jobs:
           sudo systemctl start postgresql.service
           for _ in $(seq 1 30); do pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 1; done
           pg_isready -h 127.0.0.1 -U postgres
-          (cd / && sudo -u postgres psql -q -c "alter user postgres password 'ci'")
+          sudo -u postgres env -C / psql -q -c "alter user postgres password 'ci'"
           python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test
         working-directory: scripts/search-measure
 
