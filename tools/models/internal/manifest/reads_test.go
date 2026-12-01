@@ -112,6 +112,30 @@ func TestFamilyShardTemplateAddsNoCIRead(t *testing.T) {
 	}
 }
 
+// Validation reads a Go test module's go.mod through the walk, which reads a
+// linked pin at its target, so the target is a read too, and so is each link
+// on the way.
+func TestLinkedGoModIsReadAtItsTarget(t *testing.T) {
+	f := newFixture(t)
+	test := f.addGo(f.model, "replay")
+	test["module"], test["package"] = "packages/example", "."
+	addComparison(f.model, "goAgrees", "replay")
+	f.write("pins/example.mod", "module example.com/example\ngo 1.23\n")
+	f.write("packages/example/example_test.go", "package example\n")
+	for link, target := range map[string]string{"packages/example/go.mod": "../../pins/mid.mod", "pins/mid.mod": "example.mod"} {
+		if err := os.Symlink(target, filepath.Join(f.root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.save()
+	reads := readGlobs(t, f.root)
+	for _, want := range []string{"packages/example/go.mod", "pins/mid.mod", "pins/example.mod"} {
+		if !slices.ContainsFunc(reads, func(r validationRead) bool { return r.glob == want }) {
+			t.Errorf("reads %v lack %s", reads, want)
+		}
+	}
+}
+
 func readGlobs(t *testing.T, root string) []validationRead {
 	t.Helper()
 	found, err := manifestReads(t.Context(), root)

@@ -2,8 +2,10 @@ package selection
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -109,18 +111,31 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 					noteUnknown(stderr, model.ID, err)
 					return true
 				}
-				if slices.ContainsFunc(workspace.Inputs, func(input string) bool { return paths[input] }) {
-					return true
-				}
 				// The go.mod and go.sum of every module of the workspace, the
 				// test's own, each one the root go.work uses and each local
 				// replacement, are part of the test's build list. They are read
 				// where the kernel reads them, so a module under a linked
-				// directory selects the model there too, as its package does.
+				// directory selects the model there too, as its package does,
+				// and so does the target of a pin that is itself a link, with
+				// each link on the way, which Resolve adds to the inputs.
 				module := workspace.Directories[0]
 				pins := []string{filepath.Join(module, test.Package)}
 				for _, directory := range workspace.Directories {
-					pins = append(pins, filepath.Join(directory, "go.mod"), filepath.Join(directory, "go.sum"))
+					for _, name := range []string{"go.mod", "go.sum"} {
+						pin := filepath.Join(directory, name)
+						read, err := workspace.Resolve(pin)
+						if err != nil && !errors.Is(err, fs.ErrNotExist) {
+							noteUnknown(stderr, model.ID, err)
+							return true
+						}
+						pins = append(pins, pin)
+						if err == nil && read != pin {
+							pins = append(pins, read)
+						}
+					}
+				}
+				if slices.ContainsFunc(workspace.Inputs, func(input string) bool { return paths[input] }) {
+					return true
 				}
 				if slices.ContainsFunc(changed, func(p string) bool {
 					return slices.ContainsFunc(pins, func(key string) bool { return manifest.Within(key, p) || manifest.Within(p, key) })

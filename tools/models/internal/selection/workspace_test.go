@@ -92,3 +92,50 @@ func TestUsedModulePinsSelectModel(t *testing.T) {
 		}
 	}
 }
+
+// A pin that is a link, other/go.mod -> ../pins/mid.mod -> other.mod, is read
+// by Go at its target, so a change there or to the link on the way selects the
+// model as a change to the pin does; the test's own module's pin is held to
+// the same rule.
+func TestLinkedPinSelectsModelWhereGoReadsIt(t *testing.T) {
+	root := t.TempDir()
+	for name, text := range map[string]string{
+		"go.work":                  "go 1.23\n\nuse (\n\t./app\n\t./other\n)\n",
+		"pins/app.mod":             "module example.com/app\ngo 1.23\n",
+		"pins/other.mod":           "module example.com/other\ngo 1.23\n",
+		"pins/README.md":           "",
+		"app/checks/check_test.go": "package checks\nimport \"testing\"\nfunc TestApp(t *testing.T){}\n",
+		"other/other.go":           "package other\n",
+	} {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{"app/go.mod": "../pins/app.mod", "other/go.mod": "../pins/mid.mod", "pins/mid.mod": "other.mod"} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	model := Model{Model: manifest.Model{ID: "example", Dir: "models/example", GoTests: []manifest.GoTest{{Module: "app", Package: "checks"}}}}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"app/checks/check_test.go", 1}, // compiled package control
+		{"other/go.mod", 1},
+		{"pins/mid.mod", 1},
+		{"pins/other.mod", 1},
+		{"pins/app.mod", 1},
+		{"pins/README.md", 0}, // read by no build
+	} {
+		packages := &Packages{Root: root, Run: checker.Capture}
+		var stderr bytes.Buffer
+		if got := Changed(t.Context(), root, []Model{model}, []string{tc.path}, packages.List, &stderr); len(got) != tc.want || stderr.Len() != 0 {
+			t.Errorf("a change to %s selected %d models, want %d; stderr=%s", tc.path, len(got), tc.want, &stderr)
+		}
+	}
+}

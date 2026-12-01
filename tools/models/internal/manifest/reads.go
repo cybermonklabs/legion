@@ -209,6 +209,19 @@ func validationPaths(ctx context.Context, m object, root string) ([]readPath, er
 			for _, local := range workspace.Directories[1:] {
 				paths = append(paths, readPath{local, "Go replacement module"})
 			}
+			// The walk reads each go.mod where Go does: a linked one at its
+			// target, which Resolve names, with each link on the way added to
+			// the inputs.
+			for _, local := range workspace.Directories {
+				pin := filepath.Join(local, "go.mod")
+				read, err := workspace.Resolve(pin)
+				if err != nil {
+					return nil, err
+				}
+				if read != pin {
+					paths = append(paths, readPath{read, "Go module file"})
+				}
+			}
 			for _, input := range workspace.Inputs {
 				paths = append(paths, readPath{input, "Go replacement path"})
 			}
