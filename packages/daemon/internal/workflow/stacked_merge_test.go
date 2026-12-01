@@ -249,14 +249,12 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 		path                  stackedCheckPath
 		factWithout, factWith bool
 		hasCheck              bool
-		wantNumber            int
 	}{
-		{"unmerged", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnmerged, waitFor: waitingBase}, false, false, true, 0},
-		{"older", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitOlder, waitFor: waitingBase}, true, true, true, 0},
-		{"unordered", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnordered, waitFor: waitingBase,
-			into: record.Merge{Number: 44, Base: waitingBase}}, true, true, true, 44},
-		{"open", stackedCheckPath{kind: stackedCheckOpen, merge: record.Merge{Number: 44, Base: issue.DefaultBranch}}, true, false, true, 0},
-		{"unknown", stackedCheckPath{kind: stackedCheckUnknown}, true, true, false, 0},
+		{"unmerged", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnmerged, waitFor: waitingBase}, false, false, true},
+		{"older", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitOlder, waitFor: waitingBase}, true, true, true},
+		{"unordered", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnordered, waitFor: waitingBase, intoNumber: 44}, true, true, true},
+		{"open", stackedCheckPath{kind: stackedCheckOpen, merge: record.Merge{Number: 44, Base: issue.DefaultBranch}}, true, false, true},
+		{"unknown", stackedCheckPath{kind: stackedCheckUnknown}, true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -267,7 +265,7 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 				t.Run(mode.name, func(t *testing.T) {
 					t.Parallel()
 					notice := mergedIntoOtherBase(issue, &pr, tc.path, mode.checks)
-					if n := tc.wantNumber; n != 0 && !strings.Contains(notice, fmt.Sprintf("#%d", n)) {
+					if n := tc.path.intoNumber; n != 0 && !strings.Contains(notice, fmt.Sprintf("#%d", n)) {
 						t.Errorf("notice must name pull request #%d: %q", n, notice)
 					}
 					base := stackedBaseMergeClause(issue.DefaultBranch, pr.Base)
@@ -424,9 +422,8 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				pr := recordedPR(t, pool, child)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					path, err := engine.stackedMergePath(t.Context(), tx, issue, &pr)
-					wantInto := mergeOfPullRequest(&pr)
-					if err == nil && (path.kind != stackedCheckWait || path.cause != wantCause || path.into != wantInto) {
-						t.Errorf("stacked path = %+v, want kind %v, cause %v, and merge into the waiting branch %+v", path, stackedCheckWait, wantCause, wantInto)
+					if err == nil && (path.kind != stackedCheckWait || path.cause != wantCause || path.intoNumber != pr.Number) {
+						t.Errorf("stacked path = %+v, want kind %v, cause %v, and merge into the waiting branch from PR #%d", path, stackedCheckWait, wantCause, pr.Number)
 					}
 					return err
 				})
@@ -457,10 +454,25 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				seedPull(root, base, "main", carrier.Number)
 			}
 			if intermediate {
-				apply("middle-merged", intake.PullRequestMerged{Repo: repo, Number: 44, HeadSHA: "head", MergeSHA: "merge-44",
-					Base: base, MergedAt: childAt.Add(time.Minute)})
+				middleMerge := intake.PullRequestMerged{Repo: repo, Number: 44, HeadSHA: "head", MergeSHA: "merge-44",
+					Base: base, MergedAt: childAt.Add(time.Minute)}
+				apply("middle-merged", middleMerge)
 				noCheck("after the intermediate base merged into another base")
 				assertStackedWait(t, pool, child, base, childAt.Add(time.Minute))
+				wantCause := stackedWaitUnmerged
+				if baseMergedEarly {
+					wantCause = stackedWaitOlder
+				}
+				pr := recordedPR(t, pool, child)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					path, err := engine.stackedMergePath(t.Context(), tx, issue, &pr)
+					if err == nil && (path.kind != stackedCheckWait || path.cause != wantCause ||
+						path.merge.Number != childMerge.Number || path.intoNumber != middleMerge.Number) {
+						t.Errorf("stacked path after intermediate merge: kind %v, cause %v, start PR #%d, into PR #%d; want kind %v, cause %v, start PR #%d, into PR #%d",
+							path.kind, path.cause, path.merge.Number, path.intoNumber, stackedCheckWait, wantCause, childMerge.Number, middleMerge.Number)
+					}
+					return err
+				})
 			}
 			if baseAlreadyMerged {
 				seedPull(root, base, "main", carrier.Number)

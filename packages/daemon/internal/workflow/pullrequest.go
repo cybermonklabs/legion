@@ -540,8 +540,8 @@ type stackedCheckPath struct {
 	cause   stackedWaitCause
 	waitFor string
 	after   time.Time
-	// into is the merge that brought the change into waitFor.
-	into record.Merge
+	// intoNumber is the pull request whose merge brought the change into waitFor.
+	intoNumber int
 }
 
 // stackedMergePath follows consecutive, later merges until one reaches the default branch or
@@ -558,7 +558,7 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, issue record.I
 		if err != nil {
 			return stackedCheckPath{}, err
 		}
-		wait := stackedCheckPath{kind: stackedCheckWait, merge: start, waitFor: pr.Base, after: pr.MergedAt, into: mergeOfPullRequest(pr)}
+		wait := stackedCheckPath{kind: stackedCheckWait, merge: start, waitFor: pr.Base, after: pr.MergedAt, intoNumber: pr.Number}
 		if next == nil || next.State != record.PullRequestMerged {
 			wait.cause = stackedWaitUnmerged
 			return wait, nil
@@ -659,7 +659,7 @@ func stackedMergePathFact(defaultBranch string, path stackedCheckPath, checksPro
 			return fmt.Sprintf(" The recorded merge of `%s` will not carry the change: that branch merged before it received the change.", path.waitFor)
 		case stackedWaitUnordered:
 			return fmt.Sprintf(" Legion cannot tell whether the recorded merge of `%s` came before or after pull request #%d's merge into `%s`, the merge that brought the change into it (both merged in the same second or no merge time was recorded)."+
-				" Legion counts only a later merge of `%s` as carrying the change.", path.waitFor, path.into.Number, path.waitFor, path.waitFor)
+				" Legion counts only a later merge of `%s` as carrying the change.", path.waitFor, path.intoNumber, path.waitFor, path.waitFor)
 		}
 	}
 	return ""
