@@ -236,6 +236,13 @@ type heldDurable struct {
 	// the ack floor each check reads of it (bus.AckFloor). 0 is no start known, while this intake
 	// has bound nothing or created the durable with none.
 	resumeAt uint64
+	// subscribing, when not nil, is the owner's callback for each subscription subscribe makes: it
+	// runs before the subscription is sent, so before the server can deliver it a message, and the
+	// owner starts again there what it keeps for one subscription. The subscription before it was
+	// stopped by then, and handed back or dropped what still waited on its keys (StopDelivering).
+	// The two intakes of this package set none; a held durable outside it names one
+	// (NewHeldDurable).
+	subscribing func()
 	// bound, when not nil, is the owner's take-over callback: it runs on the run loop once each
 	// take-over has bound the durable, with the subject recorded and the subscription delivering,
 	// so work it queues on a key (HeldDurable.Queue) runs on that subscription's keyed runner. The
