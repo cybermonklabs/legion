@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The daemon's store holds one database-wide slot for a request of the merge read to GitHub or
+  Dispatch: `TakeMergeReadSlot` takes the session advisory lock `legion.merge_read` on a
+  connection of its own, outside any transaction, or answers that another holder has it and waits
+  for nothing, and `Release` gives it back. So at most one such request of any project stands at
+  a time on one database, and a holder of the slot gets no second pooled connection.
+time: 2026-12-01T06:43:04Z
+custom:
+    Issue: pr0000
