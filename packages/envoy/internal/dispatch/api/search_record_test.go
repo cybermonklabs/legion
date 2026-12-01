@@ -155,7 +155,7 @@ func requireStepsWithinTotal(t *testing.T, what string, record storedSearchRecor
 }
 
 // requireSearchRecordFields fails t, naming what and each wrong field, unless got, a search's
-// stored record, holds every field of RA2-1 as want, what the search sent and answered, gives it:
+// stored record, holds every field below as want, what the search sent and answered, gives it:
 // the words and words_cut; the filters, compared whole as JSON; keyword-only; the source; the
 // caller's kind and id, and the client, the id and the client each cut as the access log cuts
 // them (accesslog.Clip); each result the search answered, its kind and its id in rank order, none
@@ -438,9 +438,7 @@ var searchEntryPoints = map[string][]string{
 // Each search runSearch handles stores exactly one record, whatever its entry point: a search of
 // each route searchAnswer serves stores one, under that route's source and the id its answer
 // carries, and an answer run's goingSearch stores one for each search the run makes, source
-// answerer - three for a run whose answerer searches three times. Each route search is sent with
-// a User-Agent of its own, and each record holds every field of RA2-1 as its search sent and
-// answered it (requireSearchRecordFields).
+// answerer - three for a run whose answerer searches three times.
 func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 	t.Parallel()
 	const question, asker = "when do the pelicans arrive?", "Mozilla/5.0 (X11; Linux x86_64)"
@@ -895,12 +893,11 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 // Each field of a search's record that the search sends is stored as the request sent it: the
 // words, the filters, keyword-only, the page, the source, the caller's kind and id as the access
 // log names them, the client (the User-Agent), and the time, between the request's start and its
-// answer; and the results it answered, each as its kind and id in rank order. One rule compares
-// them, the one each record test compares by (requireSearchRecordFields). One row for each kind of
-// caller - a person at the browser, a personal token, the deployment's shared agent token and a
-// broker token - each with its own User-Agent; a keyword-only search with every filter /api/v1
-// takes and a full one; one at a cut; and one through GET /api/v2/search-results naming 12
-// projects, which keeps the first 10 and the count.
+// answer; and the results it answered, each as its kind and id in rank order. One row for each
+// kind of caller - a person at the browser, a personal token, the deployment's shared agent token
+// and a broker token - each with its own User-Agent; a keyword-only search with every filter
+// /api/v1 takes and a full one; one at a cut; and one through GET /api/v2/search-results naming
+// 12 projects, which keeps the first 10 and the count.
 func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1074,9 +1071,7 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 
 // Each search of an answer run is the answerer's: source answerer, with the caller and the client
 // of the request that asked the question, whichever version of the route asked it, each question
-// asked with a User-Agent of its own. Each record holds every field of RA2-1 as the run's search
-// sent and answered it (requireSearchRecordFields): the project the question named as its filter,
-// and the hits that search answered (scriptedAnswerer.wantRecord).
+// asked with a User-Agent of its own.
 func TestAnAnswerersSearchRecordsTheClientOfTheQuestion(t *testing.T) {
 	t.Parallel()
 	answerer := &scriptedAnswerer{searches: map[string][]string{
@@ -1105,9 +1100,7 @@ func TestAnAnswerersSearchRecordsTheClientOfTheQuestion(t *testing.T) {
 
 // The record holds the results the search answered, each as its kind and id in rank order, and
 // the page's offset, and no other text of a hit: a page read at offset 2 of three hits is stored
-// as those three, page_offset 2, and the row's text holds no title and no snippet of them. The
-// search is sent with a User-Agent of its own, and its record holds every field of RA2-1 as it
-// sent and answered it (requireSearchRecordFields).
+// as those three, page_offset 2, and the row's text holds no title and no snippet of them.
 func TestASearchRecordHoldsTheRankedResultsAndTheOffsetWithNoText(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -1185,9 +1178,7 @@ func TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers(t *testing.T) {
 // errs; embed_timeout where it answers only after the 3 s bound (searchEmbedTimeout, in real
 // time); embed_cancelled, status canceled, where the test cancels the request while the embedder
 // runs, and where an answer run's deadline passes while it runs; and embed_failed, status failed,
-// where the embedder errs and the keyword statement then fails. Each search is sent, or its
-// question asked, with a User-Agent of its own, and each record holds every field of RA2-1 as its
-// search sent and answered it (requireSearchRecordFields).
+// where the embedder errs and the keyword statement then fails.
 func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 	t.Parallel()
 	t.Run("no embedder", func(t *testing.T) {
@@ -1369,9 +1360,7 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 // answers 503 SEARCH_TIMEOUT, and the record's status is timed_out. Each search runs while
 // embeddings is held (holdMeaningStatements) under a shortened bound (endSearchStatementsAt), so
 // its meaning statement is ended rather than answered, and the keyword read, which reads no
-// embedding, answers. Each search is sent with a User-Agent of its own, and each record holds
-// every field of RA2-1 as its search sent and answered it (requireSearchRecordFields): the hit the
-// 200 answered, and none for the 503, which answered no page.
+// embedding, answers.
 func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testing.T) {
 	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
@@ -1498,8 +1487,7 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 // A search names its vector set, the embedder's identity and the version of the embedded text, on
 // a meaning search alone: a full search that did not fall back names fakeEmbedder's identity and
 // refs.EmbeddedTextVersion, and a keyword-only search, one that fell back and a query of no lexeme
-// name none. Each search is sent with a User-Agent of its own, and each record holds every field
-// of RA2-1 as its search sent and answered it (requireSearchRecordFields).
+// name none.
 func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 	t.Parallel()
 	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){
@@ -1544,8 +1532,6 @@ func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 // no embedding; a query the words as typed match nothing of is run again over its rarest words; a
 // search at a cut reads what it leaves out of its asks; and a query of no lexeme runs the key and
 // numnode reads alone, and nothing for display. In each, the steps take no more than total_us.
-// Each search is sent with a User-Agent of its own, and each record holds every field of RA2-1 as
-// its search sent and answered it (requireSearchRecordFields).
 func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
@@ -1611,10 +1597,8 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 // away, which the request's line names 500, since the failure is not the client's cancel, and so
 // does the record (canceled, 500); a statement its bound ended, as endSearchStatementsAt makes it
 // end (timed_out, 503 SEARCH_TIMEOUT); and a search whose client went away while its statement
-// waited (canceled, 499, the access log's status for it). Each search is sent with a User-Agent of
-// its own, and each record holds every field of RA2-1 as its search sent and answered it
-// (requireSearchRecordFields): a search that failed after runSearch answered keeps what runSearch
-// answered, though its own answer, a 500, is no page.
+// waited (canceled, 499, the access log's status for it). A search that failed after runSearch
+// answered keeps in its record what runSearch answered, though its own answer, a 500, is no page.
 func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -1756,10 +1740,8 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 // An answerer's search stores its record when runSearch returns, with runSearch's own time and
 // status and no HTTP status: an answered one (ok); one whose statement the 15 s bound ends, as
 // endSearchStatementsAt makes it end (timed_out, the status a route's search records with its 503
-// SEARCH_TIMEOUT); and one whose statement fails (failed). Each question is asked with a
-// User-Agent of its own, and each record holds every field of RA2-1 as the run's search sent and
-// answered it (requireSearchRecordFields): the hits the answered one found, and none for the two
-// whose statement ended or failed (scriptedAnswerer.wantRecord).
+// SEARCH_TIMEOUT); and one whose statement fails (failed). The two whose statement ended or failed
+// answered no hits, and their records hold none.
 func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
 	answerer := &scriptedAnswerer{searches: map[string][]string{
