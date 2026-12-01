@@ -13,6 +13,6 @@ body: |-
   a run that stops short resumes from the progress file. `--github-api` is GitHub's REST root the
   reads ask, `https://api.github.com` by default. Without `--read-candidates` the command counts
   the record alone.
-time: 2026-12-01T07:06:51Z
+time: 2026-12-01T07:15:27Z
 custom:
-  Issue: pr0000
+  Issue: pr6653
