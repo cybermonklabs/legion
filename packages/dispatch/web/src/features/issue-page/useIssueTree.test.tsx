@@ -181,7 +181,10 @@ type TreeRead =
  *  the `results`. The `held` read stays out until its `until` settles, and then answers as it
  *  would have. */
 function stubTreeReads(
-  answerNames: (refs: readonly string[]) => Promise<{
+  answerNames: (
+    refs: readonly string[],
+    options?: { readonly cites?: boolean }
+  ) => Promise<{
     targets: ReferenceTarget[];
   }>,
   {
@@ -607,8 +610,10 @@ test("the names do not wait on the results read, and read what a result cites on
 test("what a block's words cite is read no more where the batched read answered it", async () => {
   const cited = "dispatch://CORE-5";
   const asked: string[][] = [];
-  const stubs = stubTreeReads(async (refs) => {
+  const askedWith: ({ readonly cites?: boolean } | undefined)[] = [];
+  const stubs = stubTreeReads(async (refs, options) => {
     asked.push([...refs]);
+    askedWith.push(options);
     return {
       targets: [
         ...namedTargets(refs).targets.map((target) =>
@@ -635,6 +640,8 @@ test("what a block's words cite is read no more where the batched read answered 
     });
     expect(asked, "one names read, which answered what the task's words cite").toHaveLength(1);
     expect(asked[0]).not.toContain(cited);
+    // The batched read asks the server for what a block's words cite (`cites=1`).
+    expect(askedWith[0]).toEqual({ cites: true });
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();

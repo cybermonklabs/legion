@@ -200,6 +200,8 @@ test("a cold landing has Dashboard ask for the names its items cite before any o
     await waitFor(() => expect(asked).toHaveLength(1));
     expect(asked[0]).toContain(ASKED);
     expect(asked[0]).toContain(REPLIED);
+    // Asked for what a block's words cite too (`cites=1`), as the outline asks.
+    expect(getReferenceTargets).toHaveBeenCalledWith(expect.any(Array), { cites: true });
     // The thread's own read still goes out, beside the names read, and nothing waits on it.
     expect(reads.getComment).toHaveBeenCalledWith(THREAD);
     expect(reads.listIssueAsks).not.toHaveBeenCalled();

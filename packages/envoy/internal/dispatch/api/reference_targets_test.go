@@ -37,6 +37,17 @@ func referenceTargets(t *testing.T, handler http.Handler, references []string) (
 	return decodeBody[model.ReferenceTargets](t, response).Targets, etag
 }
 
+// citingReferenceTargets is referenceTargets asking for the members a block's words cite too
+// (`cites=1`), as the new issue page's names reads ask.
+func citingReferenceTargets(t *testing.T, handler http.Handler, references []string) []model.ReferenceTarget {
+	t.Helper()
+	response := listRead(t, handler, referenceTargetsOf(references...)+"&cites=1", listReadOptions{})
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %d references with cites=1: status=%d body=%s", len(references), response.Code, response.Body.String())
+	}
+	return decodeBody[model.ReferenceTargets](t, response).Targets
+}
+
 // One request resolves a whole set: a block that exists, a block a later version deleted, an
 // issue of its own, and that same issue written with whitespace around it. Each member carries
 // the kind its reference names, the words a reader is shown for its target, and whether that
@@ -430,7 +441,13 @@ func TestReferenceTargetsAnswerWhatABlocksWordsCiteAfterTheRequestsMembers(t *te
 	}
 	block := "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(id)
 
-	targets, _ := referenceTargets(t, handler, []string{block, "dispatch://" + named.Key})
+	// Asked without cites=1, as every client built before these members asks, the read answers one
+	// member per ref and nothing more.
+	plain, _ := referenceTargets(t, handler, []string{block, "dispatch://" + named.Key})
+	if len(plain) != 2 || plain[0].Ref != block || plain[1].Ref != "dispatch://"+named.Key {
+		t.Fatalf("the read without cites answered %#v, want one member per ref", plain)
+	}
+	targets := citingReferenceTargets(t, handler, []string{block, "dispatch://" + named.Key})
 	answered := make([]string, len(targets))
 	for index, target := range targets {
 		answered[index] = target.Ref
@@ -493,7 +510,7 @@ func TestReferenceTargetsAnswerWhatABlocksWordsCitePastItsExcerpt(t *testing.T) 
 	}
 	block := citingBlock(t, handler, words)
 
-	targets, _ := referenceTargets(t, handler, []string{block})
+	targets := citingReferenceTargets(t, handler, []string{block})
 	if len(targets) == 0 || strings.Contains(targets[0].Name, cited.Key) {
 		t.Fatalf("the block answered %#v, want a name cut before the citation", targets)
 	}
@@ -520,7 +537,7 @@ func TestReferenceTargetsAnswerADashboardURLABlockCitesInThePagesForm(t *testing
 		testServerURL + "/issues/" + document.Key + "/artifacts/notes-md?v=2 together."
 	block := citingBlock(t, handler, words)
 
-	targets, _ := referenceTargets(t, handler, []string{block})
+	targets := citingReferenceTargets(t, handler, []string{block})
 	answered := make([]string, len(targets))
 	for index, target := range targets {
 		answered[index] = target.Ref

@@ -81,26 +81,39 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // A caller that sent `Dispatch-Trees: 1` is given each block's whole text as its text_tree
 // (blockTrees). The trees are resolved before the ETag is made, because the ETag hashes them: a
 // block's name stops at its stored excerpt, so a change past it moves the tree and not the name.
+//
+// A request that sends `cites=1` is answered, after the members it names, what the words of a
+// block among them cite (citedTargets), which the new issue page's names reads ask for. One that
+// sends no `cites` is answered one member per ?ref= and nothing more, as every client built before
+// those members reads this route; any other value is refused 400 INVALID_QUERY, as a value this
+// read does not know would be read as no answer it asked for.
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
+	cites := r.URL.Query().Get("cites")
+	if cites != "" && cites != "1" {
+		writeError(w, r, apicode.InvalidQuery, "cites must be 1 or absent")
+		return
+	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, wholes, err := s.readReferenceTargets(r.Context(), who, r.URL.Query()["ref"], trees, true)
+	targets, wholes, err := s.readReferenceTargets(r.Context(), who, r.URL.Query()["ref"], trees, cites == "1")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees.resolve()
-	// After the trees: what they registered is a pointer into each member the request named,
-	// which a slice that grows past them would leave behind.
-	cited, err := s.citedTargets(r.Context(), who, r.URL.Query()["ref"], targets, wholes)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if cites == "1" {
+		// After the trees: what they registered is a pointer into each member the request
+		// named, which a slice that grows past them would leave behind.
+		cited, err := s.citedTargets(r.Context(), who, r.URL.Query()["ref"], targets, wholes)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		targets = append(targets, cited...)
 	}
-	targets = append(targets, cited...)
 	etag := referenceTargetsETag(targets)
 	if answerNotModified(w, r, etag) {
 		return
@@ -108,8 +121,9 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, model.ReferenceTargets{Targets: targets})
 }
 
-// citedTargets is the members GET /api/v1/reference-targets adds after the ones its request named:
-// one for each address that the words of a block it answered cite and that the request names
+// citedTargets is the members GET /api/v1/reference-targets adds after the ones its request named,
+// where the request asks for them (`cites=1`, getReferenceTargets): one for each address that the
+// words of a block it answered cite and that the request names
 // nowhere, each read as the request's own members are (referenceTargets), with no tree. A plan
 // task's and a callout's words are the name this read answers for the block itself, and their
 // whole text the tree it answers, so a page that draws them from its answer could otherwise ask
@@ -131,9 +145,9 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // `dispatch://<KEY>`, whether or not an issue holds the key, as the page asks for every bare key.
 // An address that names a party, that the request already names, or that this read refuses to
 // name is left out, and at most referenceTargetsMax are added. The members the request named keep
-// their places and their order, so a caller that reads the answer by index, or one built before
-// these members, reads them as it did; it is GET /api/v1's alone, and GET /api/v2's answer holds
-// one member per ?ref= as it did.
+// their places and their order, so a caller that reads the answer by index reads them as it did.
+// A request that does not ask for them, as no client built before them does, is answered one
+// member per ?ref=, and GET /api/v2's answer holds one member per ?ref= whatever it asks.
 func (s *server) citedTargets(ctx context.Context, who model.Actor, raw []string, answered []model.ReferenceTarget, wholes []string) ([]model.ReferenceTarget, error) {
 	asked := map[string]struct{}{}
 	for _, value := range raw {

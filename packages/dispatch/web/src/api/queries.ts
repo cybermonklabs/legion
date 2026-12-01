@@ -461,7 +461,8 @@ function referenceTargetBatches(named: readonly string[]): string[][] {
   return batches;
 }
 
-/** What a names read (`referenceTargetsQuery`) holds: one member per address it names. */
+/** What a names read (`referenceTargetsQuery`) holds: one member per address it names, and with
+ *  `cites` one more for each address the words of a block among them cite. */
 export interface ReferenceTargetsAnswer {
   readonly targets: readonly ReferenceTarget[];
 }
@@ -480,15 +481,27 @@ export interface ReferenceTargetsAnswer {
  *  for the request line (`REFERENCE_TARGETS_MAX_QUERY_CHARS`), which a full batch of comment or
  *  message addresses passes. A set inside both bounds is one request. The batches are built
  *  when the query runs, not when its options are made.
+ *
+ *  `cites` asks each batch for what the words of a block it names cite too (`cites=1`), after the
+ *  members it names: the new issue page's outline and Dashboard draw a plan task's words from this
+ *  answer, and read the names of what those words cite in the same read. Its key is the set's
+ *  with `"cites"` after it, since its answer holds more, so it shares no answer with a read of
+ *  the same set that does not ask; the event feed's rules read the set at the key's second place
+ *  either way (`api/event-refresh.ts`).
  */
-export const referenceTargetsQuery = (refs: readonly string[]) => {
+export const referenceTargetsQuery = (
+  refs: readonly string[],
+  { cites = false }: { readonly cites?: boolean } = {}
+) => {
   const named = [...new Set(refs)].sort();
   return queryOptions({
     enabled: named.length > 0,
-    queryKey: ["reference-targets", named],
+    queryKey: cites ? ["reference-targets", named, "cites"] : ["reference-targets", named],
     queryFn: async (): Promise<ReferenceTargetsAnswer> => {
       const answers = await Promise.all(
-        referenceTargetBatches(named).map((batch) => api.getReferenceTargets(batch))
+        referenceTargetBatches(named).map((batch) =>
+          cites ? api.getReferenceTargets(batch, { cites }) : api.getReferenceTargets(batch)
+        )
       );
       return { targets: answers.flatMap((answer) => answer.targets ?? []) };
     },

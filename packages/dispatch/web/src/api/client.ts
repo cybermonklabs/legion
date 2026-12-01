@@ -2074,9 +2074,15 @@ export class DispatchApiClient {
    *  all their names through this, in as few requests as both bounds allow
    *  (`referenceTargetsQuery`), rather than one `getReferences` per reference, so a page's first
    *  load makes no request for each reference. At most `REFERENCE_TARGETS_MAX` references:
-   *  past that the server answers `400 CAP_EXCEEDED`. */
-  getReferenceTargets(refs: readonly string[]) {
-    return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
+   *  past that the server answers `400 CAP_EXCEEDED`. `cites` asks for one more member, after
+   *  those, for each address the words of a block among them cite that no `ref` names
+   *  (`cites=1`), which a page that draws a block's words from this answer reads them by. */
+  getReferenceTargets(refs: readonly string[], options: { readonly cites?: boolean } = {}) {
+    return this.read(
+      "/api/v1/reference-targets",
+      {},
+      { ref: [...refs], ...(options.cites === true ? { cites: "1" as const } : {}) }
+    );
   }
 
   /** The edges at a node; `kind` keeps those of one kind - `part_of` lists a document's blocks,

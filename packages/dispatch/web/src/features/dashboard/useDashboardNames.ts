@@ -64,8 +64,10 @@ export function useDashboardNames(
   // render, so the read's key changes only with what the settled reads hold.
   const asked = useRef<readonly string[]>(NO_REFERENCES);
   if (settled) asked.current = cited;
+  // With `cites`, as the new page's outline asks it: a check's words, which a tile names it by,
+  // are answered with the names of what they cite in the same read.
   const targets = useQuery({
-    ...referenceTargetsQuery(asked.current),
+    ...referenceTargetsQuery(asked.current, { cites: true }),
     ...EVENT_FRESH,
     placeholderData: keepPreviousData,
   }).data?.targets;

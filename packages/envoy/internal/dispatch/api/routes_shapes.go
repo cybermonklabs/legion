@@ -336,7 +336,8 @@ type issueReferencesQuery struct {
 	Versions string `query:"versions"`
 }
 
-// referenceTargetsQuery is GET /api/v1/reference-targets's query: the references to resolve.
+// referenceTargetsQuery is GET /api/v1/reference-targets's query: the references to resolve, and
+// whether to answer what the words of a block among them cite too.
 type referenceTargetsQuery struct {
 	// Ref is one reference to resolve, given once per reference, at most
 	// referenceTargetsMax of them; naming none is 400 INVALID_REFERENCE and naming more
@@ -344,6 +345,10 @@ type referenceTargetsQuery struct {
 	// resolved in the scope the reference names, and a prefix two or more items carry
 	// answers that member gone with ambiguous: true, and every other member is answered.
 	Ref []string `query:"ref"`
+	// Cites, `1`, asks for one more member, after the members ref names, for each address the
+	// words of a block member cite that no ref names (citedTargets); absent, the answer is one
+	// member per ref. It is the literal `1` or absent: any other value is 400 INVALID_QUERY.
+	Cites string `query:"cites" enum:"1"`
 }
 
 // referencesQuery is GET /api/v1/references's query: the edges of one node.

@@ -381,13 +381,16 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // on a new set, and the line stays while the read under it is out, with the same alert and the
   // focus its Retry holds (`useLineRefusals`). Until the gate first opens the set is none.
   const askedFor = useLastAnswer(treeRead ? refs : undefined) ?? NO_REFS;
-  const targetsQuery = useMemo(() => referenceTargetsQuery(askedFor), [askedFor]);
+  // The batched read asks for what a typed block's words cite too (`cites`), which the server
+  // answers in the same answer after the members it was asked for, so the one more read below is
+  // asked only for what that answer does not hold. Its held answer is read under the same key.
+  const targetsQuery = useMemo(() => referenceTargetsQuery(askedFor, { cites: true }), [askedFor]);
   const targetsHash = useMemo(() => hashKey(targetsQuery.queryKey), [targetsQuery]);
   const targets = useQuery({ ...targetsQuery, ...EVENT_FRESH });
   const targetsAnswered = targets.data !== undefined;
   const firstAnsweredSet = useLastAnswered(askedFor, targetsAnswered);
   const firstHeld = useQuery({
-    ...referenceTargetsQuery(firstAnsweredSet),
+    ...referenceTargetsQuery(firstAnsweredSet, { cites: true }),
     ...EVENT_FRESH,
     enabled: false,
   });
