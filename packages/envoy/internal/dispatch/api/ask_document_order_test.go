@@ -199,13 +199,10 @@ func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 //
 // The walk of the issue's tree at that cut (docs.WalkIssueTree), which a version's record and its
 // render are built from, and the decisions record at that cut (docs.ReadQueryRecord) answer each
-// pair's first block's ask first, as the blocks stood in the spec at that version. Else the test
-// fails, printing `<read> at version <n> of <spec> of <key> answers the ask <id> of the second
-// block <block> before the ask <id> of the first block <block>, both made at <time> by one edit
-// and moved by the issue's conversion since: want them in the order their blocks stood in at that
-// version, not of their ids`. A place climbed from the block each row names after the conversion,
-// which held no text_rank at that cut, is no place for either ask, and the read then orders the
-// top-level pair by its ids and fails, naming both asks.
+// pair's first block's ask first, as the blocks stood in the spec at that version. A place climbed
+// from the block each row names after the conversion, which held no text_rank at that cut, is no
+// place for either ask, and the read then orders the top-level pair by its ids and fails, naming
+// both asks.
 func requireTheAsksOfAVersionWhereTheyStoodThen(t *testing.T, handler http.Handler, database *store.Store, deps Deps, key string, asked map[string]string, pairs [][2]string, madeAt time.Time) {
 	t.Helper()
 	ctx := context.Background()
