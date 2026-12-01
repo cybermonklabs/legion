@@ -186,14 +186,15 @@ func (f *fakeGitHub) newTestClient(options ...githubapp.Option) *githubapp.Clien
 	return newAppClient(f.t, githubtest.Spec{Handle: f.mux.ServeHTTP}, options...)
 }
 
-// newHoldingClient is newTestClient for a row whose fake holds a call while the row takes its next
-// step: each call the client sends ends only at the test's give-up
-// (githubapptest.RequestDeadlineAtTheGiveUp), or at the row's release or the caller's own end. At
-// githubapp.RequestTimeout (20 s), the client's own bound on a call, it would give a held call up on
-// its own, and ask again or fail it, while the row stages a step that needs the call held.
-func (f *fakeGitHub) newHoldingClient() *githubapp.Client {
+// newHoldingClient is newTestClient, with options given before the deadline it adds, for a row
+// whose fake holds a call while the row takes its next step: each call the client sends ends only
+// at the test's give-up (githubapptest.RequestDeadlineAtTheGiveUp), or at the row's release or the
+// caller's own end. At githubapp.RequestTimeout (20 s), the client's own bound on a call, it would
+// give a held call up on its own, and ask again or fail it, while the row stages a step that needs
+// the call held.
+func (f *fakeGitHub) newHoldingClient(options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
-	return f.newTestClient(githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(f.t)))
+	return f.newTestClient(append(options, githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(f.t)))...)
 }
 
 // fixtureAppKey is the one App key every App client of this package's tests signs with

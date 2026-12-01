@@ -416,6 +416,17 @@ func (c *Fake) AwaitArmedCountAt(t testing.TB, what string, at time.Time, n int)
 	})
 }
 
+// AwaitArmedWhere waits until holds reports true of the deadline of every pending timer, earliest
+// first, and returns the reading that held. It is for a row whose condition no count or deadline
+// names alone. It reads again at each change of what is armed and at each move of the fake, as
+// AwaitArmed does, so it returns at the change that makes holds true. holds runs outside the
+// fake's lock, so it may read the fake (Now, Armed). what names what the test waits for; a failure
+// prints it with what the last reading saw (armedReading).
+func (c *Fake) AwaitArmedWhere(t testing.TB, what string, holds func(armed []time.Time) bool) []time.Time {
+	t.Helper()
+	return c.awaitArmed(t, what, holds)
+}
+
 // awaitArmed is the wait of AwaitArmed, AwaitArmedAt and AwaitArmedCountAt: it waits until holds
 // reports true of the deadline of every pending timer, earliest first, and returns the reading
 // that held. It reads them again at each change of what is armed (testwait.UntilChanged), and a

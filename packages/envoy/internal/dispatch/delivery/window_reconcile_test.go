@@ -124,13 +124,13 @@ var windowTestSecondDue = windowTestStart.Add(WindowReconcileInterval)
 // wait of zero, and no deadline of a pass or a refresh passes until the row moves the fake.
 func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
-	return newWindowTestReconcileWith(t, ci, repos)
+	return newWindowTestReconcileWith(t, ci, repos, false)
 }
 
-// newWindowTestReconcileWith is newWindowTestReconcile whose GitHub client also takes options,
-// after its own shared rate limit (githubapp.WithLimits): the call deadline at the give-up for a
-// row whose fake holds each call (windowPace).
-func newWindowTestReconcileWith(t *testing.T, ci CIRecords, repos []string, options ...githubapp.Option) (*WindowReconcile, *windowTestGitHub) {
+// newWindowTestReconcileWith is newWindowTestReconcile whose GitHub client, when holding, ends each
+// call only at the test's give-up (newHoldingClient), for a row whose fake holds each call
+// (windowPace).
+func newWindowTestReconcileWith(t *testing.T, ci CIRecords, repos []string, holding bool) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
 	if len(repos) == 0 {
 		repos = []string{"acme/widgets"}
@@ -266,7 +266,12 @@ func newWindowTestReconcileWith(t *testing.T, ci CIRecords, repos []string, opti
 	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})
-	r := NewWindowReconcile(pool, fake.newTestClient(append([]githubapp.Option{githubapp.WithLimits(ratelimit.New(pool))}, options...)...), ci, repos, nil)
+	limits := githubapp.WithLimits(ratelimit.New(pool))
+	client := fake.newTestClient
+	if holding {
+		client = fake.newHoldingClient
+	}
+	r := NewWindowReconcile(pool, client(limits), ci, repos, nil)
 	r.clock = clocktest.New(windowTestStart)
 	return r, state
 }
