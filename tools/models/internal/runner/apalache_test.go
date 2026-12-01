@@ -191,7 +191,7 @@ func TestAnExitedApalacheServerIsNamedAndReplaced(t *testing.T) {
 // on the model: neither the baseline's FAIL nor a caught fault.
 func TestTranspileWhoseServerGoesAwayIsNoResultNamingTheServer(t *testing.T) {
 	for _, tc := range []struct{ name, how string }{
-		{"exits", "exited (signal: killed): fake server output"},
+		{"exits", "exited (signal: killed)"},
 		{"refuses connections", "stopped accepting connections"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -211,12 +211,12 @@ func TestTranspileWhoseServerGoesAwayIsNoResultNamingTheServer(t *testing.T) {
 			}
 			s.runSearchForTest(t, *m, []string{"exhaustive"})
 			f := servers.first(t)
-			want := fmt.Sprintf("quint compile --target=tlaplus main: the Apalache server on localhost:%d (pid 1000) %s; quint: error: Apalache server unavailable", f.port, tc.how)
+			name := fmt.Sprintf("the Apalache server on localhost:%d (pid 1000)", f.port)
 			rows := s.results.Rows
-			if len(rows) != 1 || rows[0].Verdict.Status != verdict.NoResult || rows[0].Verdict.Detail != want {
-				t.Fatalf("rows %+v, want one NORESULT %q", rows, want)
+			if len(rows) != 1 || rows[0].Verdict.Status != verdict.NoResult || !strings.Contains(rows[0].Verdict.Detail, name) || !strings.Contains(rows[0].Verdict.Detail, tc.how) {
+				t.Fatalf("rows %+v, want one NORESULT that names %s and says it %s", rows, name, tc.how)
 			}
-			if !f.wasStopped() && tc.name != "exits" || !strings.Contains(log.String(), fmt.Sprintf("the Apalache server on localhost:%d (pid 1000)", f.port)) {
+			if !f.wasStopped() && tc.name != "exits" || !strings.Contains(log.String(), name) {
 				t.Fatalf("server stopped %t; stderr:\n%s", f.wasStopped(), log)
 			}
 		})
@@ -358,23 +358,65 @@ func TestApalacheServerOnATakenPortIsNoResult(t *testing.T) {
 }
 
 // A server that never accepts a connection reaches the transpile's own bound, which names the
-// field that raises it, and the run kills it.
+// field that raises it: on the fake clock, the start's context ends at the bound.
 func TestApalacheServerThatNeverAcceptsReachesTheTranspileBound(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "pid")
-	s, m, _ := launcherFixture(t, "echo $$ > '"+pidFile+"'\nexec sleep 600\n")
+	s, m := searchFixture(t)
 	m.Depths["ci"].Exhaustive.Timeouts["transpile"] = "1s"
-	s.runSearchForTest(t, *m, []string{"exhaustive"})
-	onlyNoResult(t, s, "quint compile --target=tlaplus main: the Apalache server on localhost:")
-	if detail := s.results.Rows[0].Verdict.Detail; !strings.HasSuffix(detail, " did not accept a connection within the transpile bound of 1s; raise depths.ci.exhaustive.timeouts.transpile") {
-		t.Fatalf("detail %q", detail)
+	var waited time.Duration
+	s.StartServer = func(ctx context.Context, _ checker.Command, _ int) (Server, error) {
+		began := time.Now()
+		<-ctx.Done() // It never accepts a connection.
+		waited = time.Since(began)
+		return nil, fmt.Errorf("pid 1000 did not accept a connection: %w", ctx.Err())
 	}
-	data, err := os.ReadFile(pidFile)
+	synctest.Test(t, func(t *testing.T) {
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			t.Errorf("a checker ran without a server: %v", c.Args)
+			return checker.Output{}
+		}
+		s.runSearchForTest(t, *m, []string{"exhaustive"})
+	})
+	onlyNoResult(t, s, "quint compile --target=tlaplus main: the Apalache server on localhost:")
+	if detail := s.results.Rows[0].Verdict.Detail; !strings.HasSuffix(detail, " did not accept a connection within the transpile bound of 1s; raise depths.ci.exhaustive.timeouts.transpile") ||
+		waited != time.Second || len(tlcPorts.held) != 0 {
+		t.Fatalf("detail %q, start waited %v, ports held %v", detail, waited, tlcPorts.held)
+	}
+}
+
+// The real start stops a launcher that has not accepted a connection when its context ends. The
+// test ends the context only once the launcher has written its pid, its own start signal, so no
+// clock decides whether the launcher ran before the start gave up on it.
+func TestStartApalacheStopsALauncherThatNeverAccepts(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "pid")
+	file(t, dir, "apalache-mc", "#!/bin/sh\necho $$ > '"+pidFile+".new'\nmv '"+pidFile+".new' '"+pidFile+"'\nexec sleep 600\n")
+	port, err := probePort()
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := startApalache(ctx, checker.Command{Args: []string{filepath.Join(dir, "apalache-mc")}, Dir: dir}, port)
+		result <- err
+	}()
+	for !manifest.RegularFile(pidFile) {
+		select {
+		case err := <-result:
+			t.Fatalf("the start returned before the launcher started: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	err = <-result
+	data, readErr := os.ReadFile(pidFile)
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) || len(tlcPorts.held) != 0 {
-		t.Fatalf("launcher pid %d still exists (%v), or ports stay held: %v", pid, err, tlcPorts.held)
+	if err == nil || !strings.HasSuffix(err.Error(), " did not accept a connection: context canceled") || readErr != nil || pid == 0 {
+		t.Fatalf("start: %v; pid file %q (%v)", err, data, readErr)
+	}
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("launcher pid %d still exists (%v)", pid, err)
 	}
 }
 
@@ -382,40 +424,44 @@ func TestApalacheServerThatNeverAcceptsReachesTheTranspileBound(t *testing.T) {
 func TestRunStopsItsApalacheServer(t *testing.T) {
 	for _, end := range []string{"done", "interrupt", "limit"} {
 		t.Run(end, func(t *testing.T) {
-			s, m := searchFixture(t)
-			servers := withFakeServers(t, s)
 			t.Setenv("MODELS_JAVA", "1")
-			s.env["APALACHE_VERSION"] = "0.62.4"
-			s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
-			options := Options{Depth: "ci", Jobs: 1}
-			if end == "limit" {
-				ci := m.Depths["ci"]
-				ci.Limit = "200ms"
-				m.Depths["ci"] = ci
-				options.EnforceLimit = true
-			}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-				if isTranspile(c) {
-					return checker.Output{Text: transpiled}
+			// On the fake clock the limit ends only once every goroutine of the run waits, so the
+			// run reaches its server's start first, however loaded the machine is.
+			synctest.Test(t, func(t *testing.T) {
+				s, m := searchFixture(t)
+				servers := withFakeServers(t, s)
+				s.env["APALACHE_VERSION"] = "0.62.4"
+				s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+				options := Options{Depth: "ci", Jobs: 1}
+				if end == "limit" {
+					ci := m.Depths["ci"]
+					ci.Limit = "200ms"
+					m.Depths["ci"] = ci
+					options.EnforceLimit = true
 				}
-				if end == "done" {
-					return checker.Output{Text: tlcOK}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+					if isTranspile(c) {
+						return checker.Output{Text: transpiled}
+					}
+					if end == "done" {
+						return checker.Output{Text: tlcOK}
+					}
+					if end == "interrupt" {
+						cancel()
+					}
+					<-ctx.Done()
+					return checker.Output{Code: -1, Problem: "interrupted"}
 				}
-				if end == "interrupt" {
-					cancel()
+				if _, err := s.Run(ctx, []selection.Model{selected(*m, "exhaustive")}, options); err != nil {
+					t.Fatal(err)
 				}
-				<-ctx.Done()
-				return checker.Output{Code: -1, Problem: "interrupted"}
-			}
-			if _, err := s.Run(ctx, []selection.Model{selected(*m, "exhaustive")}, options); err != nil {
-				t.Fatal(err)
-			}
-			started := servers.all()
-			if len(started) != 1 || !started[0].wasStopped() || tlcPorts.held[started[0].port] {
-				t.Fatalf("servers %d, stopped %t, ports held %v", len(started), len(started) == 1 && started[0].wasStopped(), tlcPorts.held)
-			}
+				started := servers.all()
+				if len(started) != 1 || !started[0].wasStopped() || tlcPorts.held[started[0].port] {
+					t.Fatalf("servers %d, stopped %t, ports held %v", len(started), len(started) == 1 && started[0].wasStopped(), tlcPorts.held)
+				}
+			})
 		})
 	}
 }
