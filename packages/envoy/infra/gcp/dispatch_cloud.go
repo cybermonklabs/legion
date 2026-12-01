@@ -179,13 +179,13 @@ func newDispatchNetwork(ctx *pulumi.Context, comp *Dispatch, s dispatchSettings,
 			if err != nil {
 				return nil, err
 			}
-			// Dynamic port allocation gives each node 1,024 ports at least and doubles a node's
-			// ports on demand up to 65,536. Google refuses it while endpoint-independent mapping
-			// is on, so the NAT turns that off. Under Google's default static allocation, which
-			// Google raises to 1,024 ports for a VM with alias IP ranges such as a GKE node, the
-			// busy nodes of the cluster dispatch used all of their ports and the NAT dropped their
-			// new connections (INFRA-7252). agent-infra's other NATs (bootstrap/cloudnat.go) set
-			// the same four values.
+			// minPortsPerVm keeps each node at 1,024 ports at least, and dynamic port allocation
+			// doubles a node's ports on demand up to 65,536. Google refuses dynamic port allocation
+			// while endpoint-independent mapping is on, so the NAT turns that off. Under Google's
+			// default static allocation, which Google raises to 1,024 ports for a VM with alias IP
+			// ranges such as a GKE node, the busy nodes of the cluster dispatch used all of their
+			// ports and the NAT dropped their new connections (INFRA-7252). The NATs of
+			// theorem-labs/agent-infra's bootstrap/cloudnat.go set the same four values.
 			_, err = compute.NewRouterNat(ctx, s.hostname, &compute.RouterNatArgs{
 				Router: router.Name, Region: pulumi.String(s.region), NatIpAllocateOption: pulumi.String("AUTO_ONLY"), SourceSubnetworkIpRangesToNat: pulumi.String("ALL_SUBNETWORKS_ALL_IP_RANGES"),
 				MinPortsPerVm: pulumi.Int(1024), EnableDynamicPortAllocation: pulumi.Bool(true), MaxPortsPerVm: pulumi.Int(65536), EnableEndpointIndependentMapping: pulumi.Bool(false),
