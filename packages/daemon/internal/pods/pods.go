@@ -203,9 +203,9 @@ type IdleRoot struct {
 	Answered       bool
 }
 
-// StartWaitsForPodPrefix begins the last error of a start row that waits because the issue's
-// pod was built before the deployment defined its role (the outbox's roleWaitsForItsPod). The
-// text is for the people who read the row.
+// StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
+// because the issue's pod was built before the deployment defined its role (the outbox's
+// roleWaitsForItsPod), and operators read it there.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // StartWaitsForPodSQL is the predicate of a start that waits because the issue's pod was built

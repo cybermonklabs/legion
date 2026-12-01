@@ -218,12 +218,13 @@ func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingTheP
 	}
 }
 
-// A pod whose stored template names no role, as a template no launcher of this layout wrote, is
-// judged by no role (lackedRoles): read by the issue for Legion's roles and a role the deployment
-// defined since, it drifts on no kind, and it lacks none of those roles. Before its template's
-// roles are dropped, the same pod lacks the checker. The control is rolesDrift as it stood, which
-// read every role as one such a template lacks and named `roles , without …`.
-func TestAPodWhoseTemplateNamesNoRoleLacksNone(t *testing.T) {
+// A pod built from a template no launcher of this layout wrote, whose stored template and live
+// spec both name no role, is judged by no role (lackedRoles): read by the issue for Legion's roles
+// and a role the deployment defined since, it drifts on no kind, and it lacks none of those roles.
+// Before its role flags are dropped, the same pod lacks the checker. The control is lackedRoles
+// without its rule for a pod that names no role, which reads every role as one such a pod lacks,
+// so that rolesDrift names `roles , without …`.
+func TestAPodWhoseTemplateNoLauncherWroteNamesNoRoleAndLacksNone(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	loc := podBuiltBeforeChecker(t, g)
@@ -231,7 +232,7 @@ func TestAPodWhoseTemplateNamesNoRoleLacksNone(t *testing.T) {
 	if uid, lacks := g.r.PodLacksRole(testTree, "checker"); !lacks || uid != loc.Sandbox.PodUID {
 		t.Fatalf("PodLacksRole(checker) of the pod as it was built = %q, %v; want %q, true", uid, lacks, loc.Sandbox.PodUID)
 	}
-	forgetTemplateRoles(t, g, g.r, loc.Sandbox.Name)
+	forgetRoleFlags(t, g, g.r, loc.Sandbox.Name)
 
 	readFor := append(slices.Clone(claim.Roles), "checker")
 	drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, readFor)
@@ -239,11 +240,11 @@ func TestAPodWhoseTemplateNamesNoRoleLacksNone(t *testing.T) {
 		t.Fatalf("IssuePodDrift: %v", err)
 	}
 	if len(drifted) > 0 {
-		t.Errorf("IssuePodDrift of a pod whose template names no role, read for %v = %+v, want no reason", readFor, drifted)
+		t.Errorf("IssuePodDrift of a pod that names no role, read for %v = %+v, want no reason", readFor, drifted)
 	}
 	for _, role := range readFor {
 		if uid, lacks := g.r.PodLacksRole(testTree, role); lacks {
-			t.Errorf("PodLacksRole(%s) of a pod whose template names no role = %q, true; want false: it lacks none", role, uid)
+			t.Errorf("PodLacksRole(%s) of a pod that names no role = %q, true; want false: it lacks none", role, uid)
 		}
 	}
 }
@@ -285,17 +286,37 @@ func storesHold(t *testing.T, g *rig, loc runtime.Locator) {
 	})
 }
 
-// forgetTemplateRoles drops each role flag from the commands of the stored Sandbox's pod template,
-// leaving a template no launcher of this layout wrote (templateRoles names none), and waits for
-// the store r reads to hold it. The live pod keeps its own commands.
-func forgetTemplateRoles(t *testing.T, g *rig, r *Runtime, name string) {
+// forgetRoleFlags drops each role flag from the commands of the stored Sandbox's pod template and
+// of its live pod, leaving both as a template no launcher of this layout wrote would build them
+// (builtRoles names no role in either), and waits for the stores r reads to hold both.
+func forgetRoleFlags(t *testing.T, g *rig, r *Runtime, name string) {
 	t.Helper()
-	s := g.sandbox(name)
-	if s == nil {
-		t.Fatalf("sandbox %s is absent", name)
+	s, pod := g.sandbox(name), g.pod(name)
+	if s == nil || pod == nil {
+		t.Fatalf("sandbox %s or its pod is absent", name)
 	}
-	containers := make([]corev1.Container, 0, len(s.Spec.PodTemplate.Spec.Containers))
-	for _, c := range s.Spec.PodTemplate.Spec.Containers {
+	s.Spec.PodTemplate.Spec.Containers = withoutRoleFlags(s.Spec.PodTemplate.Spec.Containers)
+	u, err := encodeSandbox(*s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.dyn.Tracker().Update(sandboxGVR, u, testNamespace); err != nil {
+		t.Fatal(err)
+	}
+	g.update(pod, func(pod *corev1.Pod) { pod.Spec.Containers = withoutRoleFlags(pod.Spec.Containers) })
+	g.eventually("the stores to see "+name+" with a template and a pod that name no role", func() bool {
+		stored, err := r.storedSandbox(name)
+		live := r.storedPod(name)
+		return err == nil && stored != nil && len(builtRoles(stored.Spec.PodTemplate.Spec)) == 0 &&
+			live != nil && len(builtRoles(live.Spec)) == 0
+	})
+}
+
+// withoutRoleFlags are containers, each with every role flag and its value dropped from its
+// command.
+func withoutRoleFlags(containers []corev1.Container) []corev1.Container {
+	kept := make([]corev1.Container, 0, len(containers))
+	for _, c := range containers {
 		var command []string
 		for i := 0; i < len(c.Command); i++ {
 			if c.Command[i] == roleFlag && i+1 < len(c.Command) {
@@ -305,20 +326,9 @@ func forgetTemplateRoles(t *testing.T, g *rig, r *Runtime, name string) {
 			command = append(command, c.Command[i])
 		}
 		c.Command = command
-		containers = append(containers, c)
+		kept = append(kept, c)
 	}
-	s.Spec.PodTemplate.Spec.Containers = containers
-	u, err := encodeSandbox(*s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := g.dyn.Tracker().Update(sandboxGVR, u, testNamespace); err != nil {
-		t.Fatal(err)
-	}
-	g.eventually("the sandbox store to see "+name+" with a template that names no role", func() bool {
-		stored, err := r.storedSandbox(name)
-		return err == nil && stored != nil && len(templateRoles(stored)) == 0
-	})
+	return kept
 }
 
 // The gh refresh of a pod built before a role of the deployment reads the Secrets of the roles the

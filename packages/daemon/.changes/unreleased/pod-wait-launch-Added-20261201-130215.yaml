@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  A launch, a resume or a workflow start of a role of `roles` that the issue's live pod was built
-  without writes nothing to the pod and waits, uncharged, rather than replacing the pod. The
-  claim's last start failure names the pod it waits on. A workflow start that waits makes no
-  claim, and its start row's last error begins `the start waits for its issue's pod: `.
-time: 2026-12-01T13:02:15Z

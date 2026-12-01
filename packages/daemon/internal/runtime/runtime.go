@@ -488,11 +488,11 @@ type IssuePodRoles interface {
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
 // as PodDrift reads it of a claim's pod: one reason per facet with its kind, nil when nothing
 // differs, and ErrPodGone where the Sandbox holds no pod podUID or none at all. roles are the
-// roles whose own facets are read (a role's overlays and its gh directories are its own). It
-// exists beside PodDrift for an update round whose claims record no pod (internal/daemon's
-// podlessRound): a round still open at a daemon's boot ends with no replacement where its pod's
-// drift only drains, and such a round has no claim to ask PodDrift through. A runtime whose
-// processes run in no pod implements nothing here.
+// roles the pod is read for, and a role the pod was built without adds a reason of the kind
+// DriftRoles. It exists beside PodDrift for an update round whose claims record no pod
+// (internal/daemon's podlessRound): a round still open at a daemon's boot ends with no replacement
+// where its pod's drift only drains, and such a round has no claim to ask PodDrift through. A
+// runtime whose processes run in no pod implements nothing here.
 type IssuePodDriftReader interface {
 	IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (DriftReasons, error)
 }

@@ -199,9 +199,8 @@ func sandboxBlock(kind SandboxType, canaries ...string) func(*Options) {
 // value as the operator wrote it: the image, the kind's own reservation, the operator's volumes and
 // mounts, the disk, and, for a microVM pod alone, where it runs — the microVM RuntimeClass and the
 // microvm block's ComputeClass, StorageClass, keep_volume where it is on, and metadata endpoint,
-// which a block naming none leaves out. The recorded shape of an issue pod of a deployment that
-// defines roles also holds those roles by name (podShapeRecord.Roles). The controller's microVM
-// pod records no StorageClass and no keep_volume: its disk stays on
+// which a block naming none leaves out. The controller's microVM pod records no StorageClass and
+// no keep_volume: its disk stays on
 // runtime.kubernetes.storage_class (diskSpec), and it keeps the volume its Sandbox owns whatever
 // keep_volume says (keptVolume), so neither key is in its shape. A gVisor pod records no sandbox
 // at all, beside a microvm block or without one, keep_volume on or off, so its shape is the one
@@ -260,7 +259,9 @@ func TestPodShapeRecordsTheConfigurationAPodIsBuiltFrom(t *testing.T) {
 // encode the same, since Go sorts a map's keys; a quantity the operator spelled 8192Mi encodes as
 // the 8Gi another deployment wrote, since a resource.Quantity carries its own canonical spelling;
 // and one configuration encodes the same every time it is asked. Equal shapes are read as no
-// drift, whichever spelling each side was written in.
+// drift, whichever spelling each side was written in. A role the deployment defines is no part of
+// the shape: a runtime that defines one encodes what the release before the roles of a deployment
+// did.
 func TestPodShapeEncodesEqualConfigurationsIdentically(t *testing.T) {
 	t.Parallel()
 	spelled := func(cpu, memory, storage, disk string, keys ...corev1.ResourceName) *Runtime {
@@ -313,21 +314,39 @@ func TestPodShapeEncodesEqualConfigurationsIdentically(t *testing.T) {
 		t.Errorf("podShapeDrift = %q, want nothing: the same amounts spelled otherwise are the same configuration", drifted)
 	}
 
-	// A runtime whose deployment defines no role of its own records no roles at all: its
-	// annotation is byte for byte the one the release before the roles of a deployment wrote, so
-	// no pod of the fleet drifts at that release.
+	// A runtime whose deployment defines a role of its own records the shape the release before
+	// the roles of a deployment wrote, byte for byte: a role added to the deployment moves no pod's
+	// recorded shape, so it has no Sandbox decoded and no shape drift read, and the roles a pod was
+	// built with are read off the live pod alone (rolesDrift).
+	opts := testOptions()
+	withChecker(&opts)
+	deployed, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
 	before, err := json.Marshal(struct {
 		Image     string                      `json:"image"`
 		Resources corev1.ResourceRequirements `json:"resources"`
 		Volumes   []corev1.Volume             `json:"volumes,omitempty"`
 		Mounts    []corev1.VolumeMount        `json:"mounts,omitempty"`
 		Disk      string                      `json:"disk"`
-	}{first.image, first.resources.Issue, first.pod.Volumes, first.pod.VolumeMounts, first.volumeSize.String()})
+	}{deployed.image, deployed.resources.Issue, deployed.pod.Volumes, deployed.pod.VolumeMounts, deployed.volumeSize.String()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := podShape(first, issuePod{}, nil); got != string(before) || strings.Contains(got, `"roles"`) {
-		t.Errorf("the shape of a runtime with no deployment role = %s, want the release before's %s, with no roles key", got, before)
+	if got := podShape(deployed, issuePod{}, nil); got != string(before) {
+		t.Errorf("the shape of a runtime whose deployment defines the checker = %s, want the release before's %s", got, before)
+	}
+	// A recorded shape that holds a key no field of podShapeRecord reads, such as `roles`, decodes,
+	// and reads as no drift: neither one that breaks nor a shape that cannot be read.
+	withRoles := &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{Metadata: podMetadata{Annotations: map[string]string{
+		podShapeAnnotation: strings.TrimSuffix(string(before), "}") + `,"roles":["checker"]}`,
+	}}}}}
+	if drifted := podShapeDrift(withRoles, podShape(deployed, issuePod{}, nil)); len(drifted) > 0 {
+		t.Errorf("podShapeDrift of a shape that still records the checker = %+v, want no reason", drifted)
+	}
+	if podImageDrift(withRoles, podShape(deployed, issuePod{}, nil)) {
+		t.Error("podImageDrift of a shape that still records the checker = true, want false: its image is the configured one")
 	}
 }
 
