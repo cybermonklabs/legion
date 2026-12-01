@@ -278,7 +278,10 @@ func sendSearch(t *testing.T, handler http.Handler, logged *logBuffer, path stri
 		request.Header.Set(displayTreesHeader, "1")
 	}
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
+	// The shared wait bounds the search. Where a row holds the server's clock, the embedding's
+	// bound never ends, and where a row sets the fallback's budget past the run, the fallback's
+	// never does, so a search that stalls there fails here by name, before the binary's deadline.
+	testwait.Returns(t, "the search of "+path+" to answer", func() { handler.ServeHTTP(response, request) })
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s?%s = %d: %s", path, query.Encode(), response.Code, response.Body.String())
 	}
