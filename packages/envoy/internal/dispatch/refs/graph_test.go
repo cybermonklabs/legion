@@ -600,8 +600,8 @@ var edgesBlockArms = []edgesBlockArm{
 			"WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET " +
 			"0)) WHEN 'block_ref'::text THEN (EXISTS ( SELECT 1 FROM block_refs projected WHERE " +
 			"projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id AND " +
-			"projected.kind = edge.stated AND projected.to_kind = edge.to_kind AND projected.to_id = " +
-			"edge.to_id OFFSET 0)) WHEN 'comment'::text THEN (EXISTS ( SELECT 1 FROM comments projected " +
+			"projected.kind = edge.stated AND projected.to_kind = edge.to_kind AND (projected.to_id || " +
+			"''::text) = edge.to_id OFFSET 0)) WHEN 'comment'::text THEN (EXISTS ( SELECT 1 FROM comments projected " +
 			"WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET " +
 			"0)) ELSE NULL::boolean END",
 	},

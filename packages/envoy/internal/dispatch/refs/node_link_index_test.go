@@ -38,13 +38,14 @@ var nodeLinkPlanSettings = []string{"set local jit = off"}
 // Through block_refs_to_source, which keys every block link into the issue, and
 // block_refs_node_address, which keys none of the link's columns, production read that probe as a
 // BitmapAnd of both and read every block link into the issue once for each of them.
-// block_refs_node_link (20261130175202) keys all five, so the probe reads the one row it asks for.
+// block_refs_node_link (20261130175202) keys all five. Since 20261201004700 the view tests to_id
+// as its concatenation with the empty text, which no index keys, so the probe is keyed by the
+// other four, the few rows of the one block, and keeps the row it asks for by its to_id.
 //
 // On an issue that nodeLinkIssueLinks blocks link, analyzed, the plan of readEdgeRows' in read of
-// the issue reads each probe of block_refs (alias projected) as an index scan of
-// block_refs_node_link whose Index Cond names all five columns, and builds no BitmapAnd over
-// block_refs_to_source: the plan Postgres builds for the statement's values, run, and the generic
-// plan, which a connection keeps for the statement once it has run it five times.
+// the issue reads each probe of block_refs (alias projected) as tupleArmProbe says, and builds no
+// BitmapAnd over block_refs_to_source: the plan Postgres builds for the statement's values, run,
+// and the generic plan, which a connection keeps for the statement once it has run it five times.
 //
 // The count's tuple arm makes the same test (blockRefCarries), but as a semi-join whose inner
 // side Postgres keys on the block's node alone, the link's kind joined as a filter: under both
@@ -87,7 +88,7 @@ func TestTheTupleArmReadsItsBlockRefsRowThroughTheNodeLinkIndex(t *testing.T) {
 	}{
 		{name: "readEdgeRows' in read of the issue", prepared: "node_link_edges", statement: edges.sql, args: edges.args,
 			types: []string{"text", "jsonb"}, literals: []string{quoted, "null"},
-			probe: nodeLinkProbe{indexes: []string{"block_refs_node_link"}, keyed: []string{"node_kind", "node_address", "kind", "to_kind", "to_id"}}},
+			probe: tupleArmProbe},
 		{name: "BacklinkCounts' count of the issue", prepared: "node_link_count", statement: count, args: countArgs,
 			types: []string{"text", "text[]", "jsonb"}, literals: []string{quoted, textArrayLiteral(nodeKinds), "null"},
 			probe: nodeLinkProbe{indexes: []string{"block_refs_node_link", "block_refs_node_address"}, keyed: []string{"node_kind", "node_address"}}},
@@ -100,16 +101,26 @@ func TestTheTupleArmReadsItsBlockRefsRowThroughTheNodeLinkIndex(t *testing.T) {
 }
 
 // nodeLinkProbe is how a statement's plan must read block_refs as the tuple arm's probe: through
-// one of indexes, with an Index Cond that names each of keyed.
+// one of indexes, with an Index Cond that names each of keyed and a Filter that tests each of
+// filtered as its concatenation with the empty text, as the view states its to_id test.
 type nodeLinkProbe struct {
-	indexes, keyed []string
+	indexes, keyed, filtered []string
+}
+
+// tupleArmProbe is how graph_edges' tuple arm must read its probe of block_refs: through
+// block_refs_node_link, keyed by the block's node, the link's kind and its target's kind, with
+// to_id tested in the Filter (20261201004700), so no read of it is keyed by the link's target.
+var tupleArmProbe = nodeLinkProbe{
+	indexes:  []string{"block_refs_node_link"},
+	keyed:    []string{"node_kind", "node_address", "kind", "to_kind"},
+	filtered: []string{"to_id"},
 }
 
 // require holds plan's reads of block_refs as the tuple arm's probe (alias projected, which the
 // planner numbers where the statement names it more than once, as the view does) to the probe:
-// each is an index scan of one of its indexes whose Index Cond names each of its keyed columns, at
-// least one of them is in the plan, each ran where the plan was run (ran), and no BitmapAnd of the
-// plan reads block_refs_to_source.
+// each is an index scan of one of its indexes whose Index Cond names each of its keyed columns and
+// whose Filter tests each of its filtered ones, at least one of them is in the plan, each ran
+// where the plan was run (ran), and no BitmapAnd of the plan reads block_refs_to_source.
 func (p nodeLinkProbe) require(t *testing.T, plan json.RawMessage, subject string, ran bool) {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
@@ -123,9 +134,12 @@ func (p nodeLinkProbe) require(t *testing.T, plan json.RawMessage, subject strin
 		for _, column := range p.keyed {
 			keyed = keyed && regexp.MustCompile(`\(`+column+` = `).MatchString(node.IndexCond)
 		}
+		for _, column := range p.filtered {
+			keyed = keyed && regexp.MustCompile(`\(`+column+` \|\| ''::text\) = `).MatchString(node.Filter)
+		}
 		if !keyed || !slices.Contains(p.indexes, node.Index) {
-			t.Errorf("%s reads the tuple arm's block_refs row by %s (Index Cond %s, Filter %s); want an index scan of one of %v keyed on %v:\n%s",
-				subject, node, node.IndexCond, node.Filter, p.indexes, p.keyed, explaintest.Outline(t, plan))
+			t.Errorf("%s reads the tuple arm's block_refs row by %s (Index Cond %s, Filter %s); want an index scan of one of %v keyed on %v and filtered on %v:\n%s",
+				subject, node, node.IndexCond, node.Filter, p.indexes, p.keyed, p.filtered, explaintest.Outline(t, plan))
 		}
 		if ran && node.Loops == 0 {
 			t.Errorf("%s never ran its probe %s, so the plan says nothing of it:\n%s", subject, node, explaintest.Outline(t, plan))
@@ -235,23 +249,25 @@ const manyTargetsOtherIssues = 8000
 // bytes, as wide as production's block nodes, which average 63.
 const manyTargetsBlockID = `'b' || b || '-' || md5(a.slug || '#' || b)`
 
-// The tuple arm's probe of block_refs binds each of its five equalities from the tuple, a value
-// the planner does not know when it plans the probe, and it estimates the rows an index's
-// equalities find as block_refs' rows over the distinct values of the columns they test. Where
-// nearly every block link points at one issue (the seed of
+// The tuple arm's probe of block_refs binds each of its equalities from the tuple, a value the
+// planner does not know when it plans the probe, and it estimates the rows an index's equalities
+// find as block_refs' rows over the distinct values of the columns they test. Where nearly every
+// block link points at one issue (the seed of
 // TestTheTupleArmReadsItsBlockRefsRowThroughTheNodeLinkIndex), that is many rows for
 // block_refs_to_source (to_kind, to_id, ...), and the planner reads block_refs_node_link. Where
-// block_refs links thousands of targets once or twice each beside the issue's links, it is about
-// one row for either index, and a preview holding a copy of production's largest issue read the
-// probe through block_refs_to_source: each of 3,158 probes read the issue's 1,579 block links and
-// kept one, 802 ms of the count's 851 ms.
+// block_refs links thousands of targets once or twice each beside the issue's links, it is one row
+// for either index, and the planner reads the shallower B-tree: block_refs_node_link, whose
+// entries hold a block's address as wide as production's, is a level deeper than
+// block_refs_to_source. A preview holding a copy of production's largest issue read the probe
+// through block_refs_to_source that way: each of 3,158 probes read the issue's 1,578 block links
+// and kept one, 802 ms of the count's 851 ms. Since 20261201004700 the view tests to_id through an
+// expression no index keys, so no index can key the probe by its target.
 //
 // On an issue that manyTargetsIssueLinks blocks link beside manyTargetsOtherIssues other issues,
 // analyzed, the plan of readEdgeRows' in read of the issue and of ReferencedByCount's count of
 // the issue's list on the details surface each read every probe of block_refs (alias projected)
-// as an index scan of block_refs_node_link whose Index Cond names all five columns, and build no
-// BitmapAnd over block_refs_to_source: the plan Postgres builds for the statement's values, run,
-// and the generic plan.
+// as tupleArmProbe says, and build no BitmapAnd over block_refs_to_source: the plan Postgres
+// builds for the statement's values, run, and the generic plan.
 func TestTheTupleArmsProbeReadsTheNodeLinkIndexWhereTheTargetsAreMany(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -276,7 +292,6 @@ func TestTheTupleArmsProbeReadsTheNodeLinkIndexWhereTheTargetsAreMany(t *testing
 	}
 	defer connection.Release()
 	quoted := `'` + issue + `'::text`
-	probe := nodeLinkProbe{indexes: []string{"block_refs_node_link"}, keyed: []string{"node_kind", "node_address", "kind", "to_kind", "to_id"}}
 	for at, read := range []struct {
 		name, prepared  string
 		types, literals []string
@@ -288,9 +303,9 @@ func TestTheTupleArmsProbeReadsTheNodeLinkIndexWhereTheTargetsAreMany(t *testing
 	} {
 		statement := recorder.statements[at]
 		custom := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, nodeLinkPlanSettings, statement.args...)
-		probe.require(t, custom, read.name+" under its custom plan", true)
+		tupleArmProbe.require(t, custom, read.name+" under its custom plan", true)
 		generic := explaintest.GenericPlan(t, ctx, connection, read.prepared, statement.sql, read.types, read.literals, nodeLinkPlanSettings...)
-		probe.require(t, generic, read.name+" under its generic plan", false)
+		tupleArmProbe.require(t, generic, read.name+" under its generic plan", false)
 	}
 }
 
