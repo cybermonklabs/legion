@@ -330,10 +330,11 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // the rows the release before cannot decode and keeps every other. Block B leaves the store exactly
 // as the release before migrated it, which is the store that release boots on: each column,
 // constraint, function, index and version recorded. The release before applies every embedded
-// migration but this one and the two above it, whose way back runs first and which
-// changes this migration's table of defects. So the check the release before leaves on the outbox
-// is the removal of the merge holds' of 20261129041016, which block B puts back whole, and a
-// difference is what the block leaves of this migration, or what it takes of the release before.
+// migration but this one and the two above it, whose way back runs first and of which only
+// 20261130081102_merged_new_work changes this migration's table of defects. So the check the
+// release before leaves on the outbox is the removal of the merge holds' of 20261129041016, which
+// block B puts back whole, and a difference is what the block leaves of this migration, or what it
+// takes of the release before.
 //
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
 // then holds that column besides the release before's.

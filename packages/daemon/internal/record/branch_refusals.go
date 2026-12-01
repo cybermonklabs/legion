@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -48,7 +49,7 @@ func (s *Postgres) RefuseBranch(ctx context.Context, tx pgx.Tx, refusal BranchRe
 		return false, fmt.Errorf("record a refused branch of %s: generation %d is no generation a row serves", refusal.Issue, refusal.Generation)
 	case refusal.Write != BranchWriteCreate && refusal.Write != BranchWriteMove:
 		return false, fmt.Errorf("record a refused branch of %s: write %q is neither %s nor %s", refusal.Issue, refusal.Write, BranchWriteCreate, BranchWriteMove)
-	case refusal.Kind == "" || refusal.RefusedAt.IsZero():
+	case strings.TrimSpace(refusal.Kind) == "" || refusal.RefusedAt.IsZero():
 		return false, fmt.Errorf("record a refused branch of %s: it names the refusal's kind and when it came", refusal.Issue)
 	}
 	tag, err := tx.Exec(ctx, `insert into branch_refusals (issue, generation, row_id, branch_write, kind, reason, refused_at)
