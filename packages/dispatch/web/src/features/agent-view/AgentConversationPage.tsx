@@ -1,7 +1,7 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { agentMessageRequest, apiErrorMessage } from "../../api/client";
@@ -223,6 +223,14 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
   return advertised.length === 0 ? ["aside"] : advertised;
 }
 
+/** What the composer's placeholder says the `/` list holds. It always holds the delivery modes
+ *  (`deliveryModes` answers with at least one, so there is no list without them), and they lead
+ *  it, so a session that published commands of its own has those below them
+ *  (`AgentThread.tsx`'s `matchingModes` and the adapter that joins the two lists). */
+function slashHint(hasCommands: boolean): string {
+  return hasCommands ? ", / for commands" : ", / for send modes";
+}
+
 /**
  * One session's live view: its thread, its message box, and the one row under the message box
  * (R6), which says what a message is delivered as, where the session runs, what it runs on, how
@@ -300,8 +308,13 @@ export function AgentConversationPage({
   // assistant turn's own model (LEGION-548), nothing guessed for a client that never sends one.
   const settings = sessionSettingsView(conversation, responding, replays);
   // Only a current list says what the session takes: while it is refilling or unreachable every
-  // mode is offered, as unknown, rather than narrowed to what an empty or earlier list says.
-  const modes = deliveryModes(current ? (agent?.capabilities ?? []) : DELIVERY_CAPABILITIES);
+  // mode is offered, as unknown, rather than narrowed to what an empty or earlier list says. One
+  // list until either changes: the page renders at every frame of the stream, and the `/` list
+  // would put its highlight back on its first row for a new one (`AgentThread`'s `NO_COMMANDS`).
+  const modes = useMemo(
+    () => deliveryModes(current ? (agent?.capabilities ?? []) : DELIVERY_CAPABILITIES),
+    [agent?.capabilities, current]
+  );
   // The human's pick holds only while the session still offers it: the session list loads after
   // the page, and a pick the session does not advertise would be refused.
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
@@ -508,14 +521,16 @@ export function AgentConversationPage({
           conversation={conversation}
           empty={texts?.empty ?? NOTHING_YET_TEXT}
           front={front}
+          modes={modes}
           notice={texts?.notice}
+          onPickMode={setPicked}
           onSend={onSend}
           ownSendCount={ownSendCount}
           sends={sends}
           placeholder={
             switchPending
               ? "Waiting for the session to answer the switch…"
-              : `Message ${label} — delivered as ${MODE_LABELS[mode]}${commands === undefined ? "" : ", / for commands"}…`
+              : `Message ${label} — delivered as ${MODE_LABELS[mode]}${slashHint(commands !== undefined)}…`
           }
           replayCount={replays}
           resetKey={sessionId}

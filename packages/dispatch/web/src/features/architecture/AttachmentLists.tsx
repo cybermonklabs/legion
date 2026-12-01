@@ -10,6 +10,7 @@ import type {
 } from "../../api/types";
 import { StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { badgeHigh, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -308,6 +309,7 @@ function UnassignedRow({
             label={`Why ${issue.key} is not architectural`}
             labelClassName={`grid flex-1 gap-1 text-xs font-medium ${textSecondaryOnSurface}`}
             onChange={(change) => setReason(change.body)}
+            onKeyDown={(event) => submitOnModifiedEnter(event)}
             project={project}
             rows={2}
             writing={dispatchWritingBox("architecture-reason", "architecture-reason")}

@@ -14,6 +14,7 @@ import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import type { Artifact } from "../../api/types";
+import { addressPath } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { INBOX_ROW_TYPES } from "../inbox/list-row";
 import { EVERYONE_FILTER_VALUE } from "../inbox/sections";
@@ -43,6 +44,8 @@ import {
 import { partyReference, roleTokenOnlyPattern } from "./party-mention";
 import { countReferenceRead } from "./reference-reads";
 import { pageInBound, routeInBound } from "./target-id";
+
+export type DocumentItem = { kind: "ask" | "comment"; id: string };
 
 /** An artifact of an agent's conversation - a picture sent in a direct message on the Agents
  *  page - named by the agent's session id as written, at `/agents/<session id>/artifacts/<slug>`. */
@@ -670,13 +673,24 @@ export function itemRoute(
  *  fragment, which is how a decision block is focused, rather than by the ask's id. */
 export function documentItemPath(
   artifact: Pick<Artifact, "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug">,
-  item: { blockID?: string; id: string; kind: "ask" | "comment" }
+  item: DocumentItem & { blockID?: string }
 ): string {
-  const path = buildReferencePath(documentRoute(artifact));
+  const route = documentRoute(artifact);
   if (item.blockID !== undefined) {
-    return `${path}${blockFragment(item.blockID)}`;
+    return `${buildReferencePath(route)}${blockFragment(item.blockID)}`;
   }
-  return `${path}?${item.kind}=${encodeURIComponent(item.id)}`;
+  return addressPath(buildReferencePath(route), new URLSearchParams({ [item.kind]: item.id }));
+}
+
+/** The path to an ask or comment on an issue artifact at the version it was anchored to. */
+export function issueArtifactItemPath(
+  key: string,
+  slug: string,
+  version: number,
+  item: DocumentItem
+): string {
+  const path = buildIssuePath({ key, kind: "artifact", slug });
+  return addressPath(path, new URLSearchParams({ v: String(version), [item.kind]: item.id }));
 }
 
 /** A reference's compact plain-text form: what its link shows until the target's title
@@ -813,9 +827,9 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
   switch (route.kind) {
     case "agent-artifact": {
       const artifact = `/agents/${encodeURIComponent(route.session)}/artifacts/${encodeURIComponent(route.slug)}`;
-      // The version a document opens at is the document's own parameter, which R5 leaves as it
-      // is rather than moving into `lib/page-address.ts`.
-      return route.version === undefined ? artifact : `${artifact}?v=${route.version}`;
+      return route.version === undefined
+        ? artifact
+        : addressPath(artifact, new URLSearchParams({ v: String(route.version) }));
     }
     case "agent-session":
       return `/agents/${encodeURIComponent(route.session)}/live`;
@@ -827,11 +841,11 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
       // because `agentsAddress` answers `null` for a list it cannot carry.
       return agentsAddress({ roles: [route.role] }) ?? "/agents";
     case "component": {
-      // The Architecture page is outside the directories whose addresses move into
-      // `lib/page-address.ts` (`ADDRESS_FEATURES` in `components/one-definition.test.ts`), so its
-      // `?component=` is built here as that page reads it.
       const architecture = buildProjectPath({ kind: "architecture", project: route.project });
-      return `${architecture}?${ARCHITECTURE_COMPONENT_PARAM}=${encodeURIComponent(route.id)}`;
+      return addressPath(
+        architecture,
+        new URLSearchParams({ [ARCHITECTURE_COMPONENT_PARAM]: route.id })
+      );
     }
   }
   const path = isProjectRoute(route) ? buildProjectPath(route) : buildIssuePath(route);
@@ -849,12 +863,15 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
       project: route.project,
       slug: route.slug,
     });
-    return `${document}?version=${target.pin}`;
+    return addressPath(document, new URLSearchParams({ version: target.pin }));
   }
   const slug = route.kind === "artifact" ? route.slug : specSlug;
   return slug === undefined
     ? live
-    : `${buildIssuePath({ key: route.key, kind: "artifact", slug })}?v=${target.pin}`;
+    : addressPath(
+        buildIssuePath({ key: route.key, kind: "artifact", slug }),
+        new URLSearchParams({ v: target.pin })
+      );
 }
 
 /**

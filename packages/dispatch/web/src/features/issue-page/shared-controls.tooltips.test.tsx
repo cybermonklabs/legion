@@ -28,6 +28,7 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { withoutEllipsis } from "../../components/tooltips";
 import * as classes from "../../theme/classes";
 import { PAGE_COLORS, pageStateText, pageWaitingChip } from "../../theme/classes";
+import { isRawColorUtility } from "../../theme/raw-color-pattern";
 import * as shellClasses from "../../theme/shell-classes";
 import {
   calloutWarningBg,
@@ -86,7 +87,6 @@ import {
   openAsk,
   priorities,
   proofDocument,
-  RAW_COLOR_PATTERN,
   SPEC_ID,
   STALLED_SESSION,
   type Surface,
@@ -2330,7 +2330,7 @@ function pageLook(className: string): PageLook | undefined {
   for (const token of tokens(className)) {
     const { utility, variants } = splitToken(token);
     if (variants.some((variant) => FOCUS_VARIANTS.includes(variant))) continue;
-    if (RAW_COLOR_PATTERN.test(utility)) return undefined;
+    if (isRawColorUtility(utility)) return undefined;
     const colour = /^(bg|text)-(.+)$/.exec(utility);
     if (colour?.[2] === undefined || !Object.hasOwn(PAGE_COLORS, colour[2])) continue;
     (colour[1] === "bg" ? bg : text).set(variants.join(":"), colour[2]);

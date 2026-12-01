@@ -6,8 +6,9 @@
  * WHY A MODULE OF ITS OWN. The shell reads these addresses before it draws anything: the router,
  * the rail, the margin's column and the recent items. The grammar of `dispatch://` references and
  * the other addresses are in `routes.ts`, which imports this module, so a module that reads a
- * page's address imports these alone. This module reads two Inbox types from `routes.ts`
- * (`InboxGroupBy`, `InboxSort`), as types only, so it imports no code of `routes.ts`.
+ * page's address imports these alone. This module reads three types from `routes.ts`
+ * (`DocumentItem`, `InboxGroupBy`, `InboxSort`), as types only, so it imports no code of
+ * `routes.ts`.
  */
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import { PLAIN_ISSUE_TABS } from "@legion/contracts/dispatch-issue-tabs";
@@ -18,7 +19,7 @@ import { issueProject } from "../../lib/issue-key";
 import { addressPath } from "../../lib/page-address";
 import { EVERYONE_FILTER_VALUE } from "../inbox/sections";
 import type { BlockTarget } from "./block-reference";
-import type { InboxGroupBy, InboxSort } from "./routes";
+import type { DocumentItem, InboxGroupBy, InboxSort } from "./routes";
 
 export type IssueRoute =
   | { key: string; kind: "issue" }
@@ -35,7 +36,12 @@ export type IssueRoute =
   | { key: string; kind: "handoff"; handoffId: string }
   | { key: string; kind: "dashboard" }
   | { key: string; kind: "threads"; record?: string }
-  | ({ key: string; kind: "artifact"; slug: string; version?: number } & BlockTarget)
+  | ({
+      key: string;
+      kind: "artifact";
+      slug: string;
+      version?: number;
+    } & BlockTarget)
   | ({ key: string; kind: "ask"; id: string } & BlockTarget)
   | ({ key: string; kind: "comment"; id: string } & BlockTarget)
   | ({ key: string; kind: "message"; id: string } & BlockTarget);
@@ -53,7 +59,7 @@ export type ProjectRoute =
       project: string;
       slug: string;
       version?: number;
-      item?: { kind: "ask" | "comment"; id: string };
+      item?: DocumentItem;
     } & BlockTarget);
 
 export type DispatchRoute = IssueRoute | ProjectRoute;
@@ -427,7 +433,9 @@ export function buildIssuePath(route: IssueRoute): string {
   }
   if (route.kind === "artifact") {
     const artifact = `${issue}/artifacts/${encodeURIComponent(route.slug)}`;
-    return route.version === undefined ? artifact : `${artifact}?v=${route.version}`;
+    return route.version === undefined
+      ? artifact
+      : addressPath(artifact, new URLSearchParams({ v: String(route.version) }));
   }
   const segment =
     route.kind === "ask" ? "asks" : route.kind === "comment" ? "comments" : "messages";
@@ -499,8 +507,7 @@ export function buildInboxPath(route: InboxRoute = {}): string {
     const chosen = route.filters?.[field];
     if (chosen !== undefined && chosen.length > 0) query.set(field, chosen.join(","));
   }
-  const search = query.toString();
-  return search === "" ? "/" : `/?${search}`;
+  return addressPath("/", query);
 }
 
 /**

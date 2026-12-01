@@ -30,12 +30,18 @@ import * as Y from "yjs";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
-import { issueCoverageQuery, issueResultsQuery, referenceTargetsQuery } from "../../api/queries";
+import {
+  issueAsksQuery,
+  issueCoverageQuery,
+  issueResultsQuery,
+  referenceTargetsQuery,
+} from "../../api/queries";
 import type {
   Artifact,
   Comment,
@@ -116,7 +122,6 @@ import { FAILED_READ_RETRY } from "./slots/failed-read-line";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
 import { TAB_STOP_ROW } from "./tree-focus";
-import { issueAsksQuery } from "./useIssueTree";
 import type { OnEditing, OnEditor } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
 
@@ -1753,12 +1758,7 @@ test("Escape leaves the caret for the placement it was taken from, not the node'
 /** An Escape that ends an input-method composition, as the browser sends it to `target`. */
 function composingEscape(target: Element): void {
   target.dispatchEvent(
-    new KeyboardEvent("keydown", {
-      bubbles: true,
-      cancelable: true,
-      isComposing: true,
-      key: "Escape",
-    })
+    new KeyboardEvent("keydown", { ...COMPOSING, bubbles: true, cancelable: true, key: "Escape" })
   );
 }
 
@@ -1766,8 +1766,9 @@ function composingEscape(target: Element): void {
 // composition acts on nothing: a reader typing in Japanese, Chinese or Korean in a row's editor
 // presses Escape to drop the candidate the input method shows, and that Escape is the input
 // method's. At 2ff6850a the editor's own Escape (`useNodeEditing.ts`'s `leave`) reads the key
-// alone, so it ends the editing and takes the caret out mid-word.
-test("an Escape that ends an input-method composition in a row's editor leaves the editing as it was", async () => {
+// alone, so it ends the editing and takes the caret out mid-word. A plain Escape after it ends the
+// editing, with the focus back on the row.
+test("an Escape that ends an input-method composition in a row's editor leaves the editing as it was, and a plain Escape ends it", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const root = node({
@@ -1796,18 +1797,25 @@ test("an Escape that ends an input-method composition in a row's editor leaves t
   expect(document.activeElement, "an Escape that ended a composition moved the focus").toBe(
     focused
   );
+  await user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(view.edited.at(-1), "a plain Escape did not end the editing").toBeUndefined()
+  );
+  expect(document.activeElement === row, "a plain Escape left the focus off the row").toBe(true);
 });
 
 // Safari sends the Escape that ends a composition after the composition's end, unmarked -
 // `isComposing` false - with keyCode 229 (WebKit bug 165004), as the title's editor reads it
 // (`IssueTitleRow.tsx`): that Escape is the input method's as well, and leaves the editing and
-// the focus as they were.
-test("an Escape that ends an input-method composition in a row's editor, sent unmarked with keyCode 229, leaves the editing as it was", async () => {
+// the focus as they were. A plain Escape after it ends the editing, with the focus on the row.
+test("an Escape that ends an input-method composition in a row's editor, sent unmarked with keyCode 229, leaves the editing as it was, and a plain Escape ends it", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await caretInStatement(user);
+  const row = editable.closest<HTMLElement>("[data-node-row]");
+  if (row === null) throw new Error("the statement's row does not hold the editor");
   await act(async () => {
-    pressIn(editable, "Escape", { isComposing: false, keyCode: 229 });
+    pressIn(editable, "Escape", KEY_CODE_229);
   });
   await nextFrame();
   expect(view.edited.at(-1), "an Escape that ended a composition ended the editing").toBe(
@@ -1817,6 +1825,11 @@ test("an Escape that ends an input-method composition in a row's editor, sent un
     document.activeElement === editable,
     "an Escape that ended a composition moved the focus"
   ).toBe(true);
+  await user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(view.edited.at(-1), "a plain Escape did not end the editing").toBeUndefined()
+  );
+  expect(document.activeElement === row, "a plain Escape left the focus off the row").toBe(true);
 });
 
 // A press on another row while a row is edited ends the editing once the press is over, as Tab
@@ -4092,11 +4105,11 @@ test("Ctrl+B right after Shift+ArrowRight in the node's paragraph bolds the lett
 
 // While the reader composes with an input method, the input method holds the caret, and
 // ProseMirror reads the page itself as the composition starts and as it ends: the row has the
-// editor read no caret for a key pressed in a composition - the `Process` a browser sends for a key
-// the input method takes, or any key with `isComposing` - and reads it first for a key pressed
-// after, as for Backspace. The case makes the move and the delete the browser would, as the
-// Backspace case above does.
-test("a key pressed in a composition has the row's editor read no caret, and Backspace after it does", async () => {
+// editor read no caret for an input method's key (`inputMethodKey`) - any key with `isComposing`,
+// or one sent unmarked with keyCode 229, as Safari sends the key that ends a composition (WebKit
+// bug 165004) - and reads it first for a plain key pressed after, as for Backspace. The case makes
+// the move and the delete the browser would, as the Backspace case above does.
+test("an input method's key has the row's editor read no caret, and a plain Backspace after it does", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await editLive(user, liveBlocks(heading("r1", 2, "YA heading")));
@@ -4118,8 +4131,10 @@ test("a key pressed in a composition has the row's editor read no caret, and Bac
     window.getSelection()?.collapse(words, 1);
     expect(ownOffset(), "the editor read the move before the browser reported it").toBe(0);
     for (const [key, modifiers] of [
-      ["Process", { keyCode: 229 }],
-      ["a", { isComposing: true }],
+      ["Process", KEY_CODE_229],
+      ["a", COMPOSING],
+      ["Backspace", COMPOSING],
+      ["Backspace", KEY_CODE_229],
     ] as const) {
       reports = 0;
       pressIn(editable, key, modifiers);
@@ -4415,17 +4430,18 @@ test("Shift+Tab from the row's editor goes to the row past a control another blo
 
 // A Tab pressed in an input method's composition is the input method's - marked `isComposing`,
 // or unmarked with keyCode 229 as Safari sends the key that ends one - and ends no editing: the
-// focus stays in the row's editor, and the row keeps its editing.
+// focus stays in the row's editor, and the row keeps its editing. A plain Tab after it leaves the
+// editor's box for the first tab stop after it, and ends the editing.
 test.each([
-  ["isComposing", { isComposing: true }],
-  ["keyCode 229", { isComposing: false, keyCode: 229 }],
+  ["isComposing", COMPOSING],
+  ["keyCode 229", KEY_CODE_229],
 ] as const)(
-  "a Tab pressed in an input-method composition in the row's editor, marked by %s, leaves the editing and the focus as they were",
+  "a Tab pressed in an input-method composition in the row's editor, marked by %s, leaves the editing and the focus as they were, and a plain Tab ends the editing",
   async (_mark, modifiers) => {
     setViewport(1440);
     const user = userEvent.setup();
     const { editable, view } = await caretInStatement(user);
-    controlOutside();
+    const outside = controlOutside();
     await act(async () => {
       pressIn(editable, "Tab", modifiers);
     });
@@ -4436,6 +4452,16 @@ test.each([
     ).toBe(true);
     expect(view.edited.at(-1), "a Tab pressed in a composition ended the editing").toBe(
       "artifact-spec"
+    );
+    await act(async () => {
+      pressIn(editable, "Tab");
+    });
+    expect(
+      document.activeElement === outside.control,
+      "a plain Tab did not leave the row's editor for the first tab stop after its box"
+    ).toBe(true);
+    await waitFor(() =>
+      expect(view.edited.at(-1), "a plain Tab did not end the editing").toBeUndefined()
     );
   }
 );

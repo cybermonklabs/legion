@@ -1,7 +1,12 @@
+import {
+  DASHBOARD_ENTRY_CHUNK_PATTERN,
+  DISPATCH_WEB_BUILD_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
-import { subscribeEventReload } from "../../api/event-compatibility";
+import { subscribeReload } from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderStrong,
@@ -13,6 +18,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import * as markdownEngine from "../refs/markdown-engine";
+import { writeStorage } from "../writes/write-storage";
 
 // The tab's recovery reloads, as a JSON array of the epoch-millisecond times they started: a chunk
 // that failed to download reloads the page while fewer than CHUNK_RELOAD_BUDGET of them fall in the
@@ -26,12 +32,9 @@ const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
 const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
 const VERSION_CHECK_INTERVAL_MS = 60_000;
-const INDEX_ASSET_PATH = /^\/assets\/index-[^/]+\.js$/;
 // GET /api/v1/dashboard/builds answers `{serving, live}`: the entry chunk of the build the
 // answering process serves, and the entry chunks of the builds every live server process serves.
 const DASHBOARD_BUILDS_PATH = "/api/v1/dashboard/builds";
-
-declare const __DISPATCH_BUILD__: string;
 
 // The Navigation API, as much of it as this module uses: TypeScript's DOM library does not declare
 // it yet, and a browser without it leaves `window.navigation` undefined.
@@ -51,26 +54,6 @@ declare global {
   }
 }
 
-function indexAssetPath(source: string): string | undefined {
-  const pathname = source.startsWith("/") ? source.split(/[?#]/, 1)[0] : new URL(source).pathname;
-  return INDEX_ASSET_PATH.test(pathname) ? pathname : undefined;
-}
-
-function runningIndexAsset(): string {
-  const scripts = document.querySelectorAll<HTMLScriptElement>("script[src]");
-  for (const script of scripts) {
-    const asset = indexAssetPath(script.src);
-    if (asset !== undefined) {
-      return asset;
-    }
-  }
-  // The build ID keeps Vite's entry chunk distinct for every deployment, including a rebuild with
-  // no source change: vite.config.ts defines it, and this is the reference that writes it into the
-  // entry chunk, so it stays. It is not an entry path, and deploymentChanged compares nothing with
-  // it: a page that names no entry chunk (Vite's dev server loads /src/main.tsx) offers no reload.
-  return __DISPATCH_BUILD__;
-}
-
 // Whether to offer the reload notice: only when every live server process serves one build, and it
 // is not this tab's. One request answers it, from whichever process the load balancer picks, since
 // every process reads the same registry; asking `/` instead named the build of that one process,
@@ -78,14 +61,17 @@ function runningIndexAsset(): string {
 // into a page the next request could replace with its own build again. Anything but a 200 offers
 // nothing: a 404 from a process older than the route (one of the two during a roll), a 401, a 5xx,
 // and a network failure, which rejects and which the caller swallows. A page that names no entry
-// chunk offers nothing either: the build ID it falls back to is never a live entry path, so under
-// `bun run dev` every focus would offer a reload.
+// chunk offers nothing either: the build ID it falls back to (`runningBuild`) is never a live entry
+// path, so under `bun run dev` every focus would offer a reload. The check names the page's build,
+// as every request of the page does (`DispatchApiClient.answered`).
 //
 // The request is held to the read deadline, its body included, so a check Dispatch never answers
 // gives up rather than holding one of the browser's few connections to it for good (INFRA-258).
 async function deploymentChanged(): Promise<boolean> {
+  const running = runningBuild();
   const response = await fetch(DASHBOARD_BUILDS_PATH, {
     cache: "no-store",
+    ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
     signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
   });
   if (response.status !== 200) {
@@ -96,8 +82,9 @@ async function deploymentChanged(): Promise<boolean> {
     return false;
   }
   const [newest] = live;
-  const running = runningIndexAsset();
-  return typeof newest === "string" && INDEX_ASSET_PATH.test(running) && newest !== running;
+  return (
+    typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
+  );
 }
 
 // Set from the start of a navigation away from this page (`beforeunload`, or the Navigation API's
@@ -176,7 +163,9 @@ function recentChunkReloads(now: number): number[] {
 /**
  * Spends one of the tab's recovery reloads at `now` and says whether one was left: true records
  * `now` (dropping the times that have left the window) and the caller reloads; false records
- * nothing. The same rule as `web/index.html`'s inline script, which shares the key.
+ * nothing, and so does a write the browser refuses (a full quota, a storage it denies the page),
+ * since a reload no record counts could repeat for ever. The same rule as `web/index.html`'s
+ * inline script, which shares the key and stops its own reload when the write fails.
  */
 export function spendChunkReload(now: number): boolean {
   const recent = recentChunkReloads(now);
@@ -184,7 +173,11 @@ export function spendChunkReload(now: number): boolean {
     return false;
   }
   recent.push(now);
-  window.sessionStorage.setItem(CHUNK_RELOADS_STORAGE_KEY, JSON.stringify(recent));
+  try {
+    window.sessionStorage.setItem(CHUNK_RELOADS_STORAGE_KEY, JSON.stringify(recent));
+  } catch {
+    return false;
+  }
   return true;
 }
 
@@ -201,11 +194,8 @@ function spendAskedChunkReload(): void {
     return;
   }
   chunkReloadAskedAt = undefined;
-  try {
-    spendChunkReload(askedAt);
-  } catch {
-    // A storage the browser refuses the page keeps no record; the reload still happens.
-  }
+  // A storage the browser refuses the page keeps no record; the reload still happens.
+  spendChunkReload(askedAt);
 }
 
 // Reloads the page for a chunk that failed to download while online, from the tab's budget.
@@ -284,9 +274,59 @@ export async function importWhenOnline<T>(load: () => Promise<T>): Promise<T> {
   }
 }
 
+// The input types a reader types text into: a field of another type (a checkbox, a date, a
+// colour) holds a choice the page's own state can show again, not words the reader would lose.
+const TEXT_INPUT_TYPES: Readonly<Record<string, true>> = {
+  email: true,
+  number: true,
+  password: true,
+  search: true,
+  tel: true,
+  text: true,
+  url: true,
+};
+
+// The editable regions a reader types into besides a field: `contenteditable` set to anything but
+// "false", as the document editor sets it.
+const EDITABLE_REGION = '[contenteditable]:not([contenteditable="false"])';
+
+// An open dialog, which holds what the reader was doing even where no field in it holds text yet.
+const OPEN_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+
+/**
+ * Whether the page holds something a reload would throw away that no store keeps: an open dialog
+ * (the create-issue dialog keeps its title and spec in its own fields), a text field that is not
+ * empty, or an editable region with text in it. The draft stores keep only the composers' text
+ * (`draft-store.ts`) and the write store only what the reader pressed (`write-storage.ts`), so a
+ * page that reloads by itself (a retired build, below) does so only where this is false.
+ */
+function holdsUnkeptInput(): boolean {
+  if (document.querySelector(OPEN_DIALOG) !== null) {
+    return true;
+  }
+  for (const field of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    "input, textarea"
+  )) {
+    const typed = field instanceof HTMLTextAreaElement || TEXT_INPUT_TYPES[field.type] === true;
+    if (typed && !field.disabled && !field.readOnly && field.value !== "") {
+      return true;
+    }
+  }
+  for (const region of document.querySelectorAll(EDITABLE_REGION)) {
+    if ((region.textContent ?? "").trim() !== "") {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Keeps long-lived Dispatch tabs able to render Markdown after a SPA deployment, and offers a
- * deliberate reload once every live server process serves one build other than the page's.
+ * deliberate reload once every live server process serves one build other than the page's. A page
+ * whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`) reloads by itself while it is
+ * hidden, holds no write still out and nothing typed or open that a reload would lose
+ * (`holdsUnkeptInput`), and has a recovery reload left; any other retired page offers Reload, even
+ * where the reader dismissed the notice before, since its live updates have stopped.
  */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -308,8 +348,19 @@ export function DeploymentResilience(): ReactNode {
 
   useEffect(
     () =>
-      subscribeEventReload(() => {
-        if (!dismissed.current) setUpdateAvailable(true);
+      subscribeReload((reason) => {
+        const retired = reason === "build-retired";
+        if (
+          retired &&
+          document.visibilityState === "hidden" &&
+          !writeStorage().holdsUnconfirmed() &&
+          !holdsUnkeptInput() &&
+          spendChunkReload(Date.now())
+        ) {
+          window.location.reload();
+          return;
+        }
+        if (retired || !dismissed.current) setUpdateAvailable(true);
       }),
     []
   );

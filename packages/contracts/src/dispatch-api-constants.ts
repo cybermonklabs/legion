@@ -1,22 +1,23 @@
 /**
  * Constants and plain functions of Dispatch's HTTP and WebSocket contract that a reader may need
  * without the schemas: header names, idempotency codes, limits, the event types, the search
- * operators and the small rules over them. Each constant of the contract that the dashboard reads
- * is here. Not every constant of the contract is here: some that the dashboard does not read stay
- * in the area modules, most of those in `dispatch-api-limits.ts` (among them the codes and header
- * names of a read at a past time and the bounds of a spec check's observed text) and
+ * operators and the small rules over them. Most constants of the contract that the dashboard
+ * reads are here; the five it reads of `dispatch-api-limits.ts` stay there, a module that builds
+ * no schema either, and the dashboard reads them through that module's own subpath. Not every
+ * constant of the contract is here: others that the dashboard does not read stay in the area
+ * modules, most of those in `dispatch-api-limits.ts` (among them the codes and header names of a
+ * read at a past time and the bounds of a spec check's observed text) and
  * `BROKER_REQUEST_REASON_MAX` in `dispatch-api-core.ts`.
  *
  * Why they are a module of their own rather than beside the schemas of their area. The area
  * modules `dispatch-api.ts` re-exports build about two hundred zod schemas at their top level,
  * and a bundler may drop none of them: a value is used, so its module is kept, and the schemas
  * are kept with it. A reader who only needs a header's name would therefore be given zod as well,
- * on a page that validates nothing. A constant a reader
- * needs must not drag a schema builder into a browser, so each one the dashboard reads lives
- * here, an area module that reads one imports it from here, and `dispatch-api.ts` re-exports
+ * on a page that validates nothing. A constant a reader needs must not drag a schema builder into
+ * a browser, so each one the dashboard reads lives here or in `dispatch-api-limits.ts`. An area
+ * module that reads one of this module's imports it from here, and `dispatch-api.ts` re-exports
  * every one of them, so that module and the package index answer each of them beside the names
- * of the area modules. A new constant of the contract goes here too, rather than beside the schemas,
- * whether or not a browser reads it.
+ * of the area modules.
  *
  * The dashboard takes a value of this module through its own subpath,
  * `@legion/contracts/dispatch-api-constants`, never through `@legion/contracts/dispatch-api` or
@@ -961,6 +962,7 @@ const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "settings.architecture_source.updated": true,
   "settings.project_default_assignee.updated": true,
   "settings.repo_project.updated": true,
+  "settings.spec_source.updated": true,
   "subscription.remove_requested": true,
   "subscription.removed": true,
   "suggestion.accepted": true,

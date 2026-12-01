@@ -2,6 +2,7 @@ import * as bunTest from "bun:test";
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
+import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -12,7 +13,9 @@ import {
   type FakeLiveSockets,
   installFakeLiveSockets,
 } from "../__tests__/live-socket-harness";
+import { runningPage } from "../__tests__/running-page";
 import { ApiError, isDeliveryNotConfigured } from "./client";
+import { type ReloadReason, subscribeReload } from "./event-compatibility";
 import {
   type AgentHandlers,
   createLiveSocket,
@@ -979,6 +982,92 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
   } finally {
     random.mockRestore();
     stop();
+  }
+});
+
+// A browser sets no header on a websocket, so the socket names the page's build in its address,
+// which is how Dispatch tells a socket of one build from another's.
+test("the socket names the page's entry chunk in its address", async () => {
+  const script = runningPage("/assets/index-current.js");
+  const stop = live.subscribeEvents(eventFeed().handlers);
+  try {
+    const address = new URL(sockets.latest().url);
+    expect(address.pathname).toBe("/ws/live");
+    expect(address.searchParams.get("web_build")).toBe("/assets/index-current.js");
+  } finally {
+    stop();
+    script.remove();
+  }
+});
+
+// Dispatch closes the socket of a retired build with 4002. Another socket would be closed the same
+// way, so the page stops: no reconnect on any timer, on the network coming back or on a new
+// subscription, and the shell is told to offer Reload.
+test("a 4002 stops reconnecting and asks the shell for a reload", () => {
+  jest.useFakeTimers();
+  const reasons: ReloadReason[] = [];
+  const stopReload = subscribeReload((reason) => {
+    reasons.push(reason);
+  });
+  const stop = live.subscribeEvents(eventFeed().handlers);
+  let stopLater: (() => void) | undefined;
+  try {
+    sockets.latest().open();
+    sockets.latest().drop(LIVE_SOCKET_BUILD_RETIRED_CLOSE);
+    expect(reasons).toEqual(["build-retired"]);
+    expect(live.state()).toMatchObject({ state: "closed", since: null, stuck: false });
+
+    jest.advanceTimersByTime(5 * 60_000);
+    window.dispatchEvent(new Event("online"));
+    stopLater = live.subscribeEvents(eventFeed().handlers);
+    expect(sockets.sockets).toHaveLength(1);
+    expect(live.state().state).toBe("closed");
+  } finally {
+    stopLater?.();
+    stop();
+    stopReload();
+  }
+});
+
+// No socket carries a subscription of a retired page again, so each one fails as Dispatch's
+// refusal of it would, and its view draws its failed line rather than waiting for ever: a delivery
+// view still loading rejects, one already drawn keeps its data and reads as a failed refetch, an
+// agent view hears it is unavailable, and a view the page subscribes after fails at once.
+test("a 4002 fails every subscription the page holds and every one it makes after", async () => {
+  const answered = observe();
+  const agent = agentView();
+  const stops: (() => void)[] = [answered.unsubscribe];
+  try {
+    const { socket, sub } = await opened();
+    socket.receive(snapshot(sub));
+    const loading = { ...view, window: { preset: 7 } } satisfies DeliveryLiveView;
+    const pending = observe(loading, ["delivery", "timeline", loading]);
+    stops.push(pending.unsubscribe, live.subscribeAgent(SESSION_A, agent.handlers));
+    await settle();
+
+    socket.drop(LIVE_SOCKET_BUILD_RETIRED_CLOSE);
+    await settle();
+    const later = { ...view, window: { preset: 14 } } satisfies DeliveryLiveView;
+    const afterwards = observe(later, ["delivery", "timeline", later]);
+    stops.push(afterwards.unsubscribe);
+    await settle();
+
+    const retired = { error: { code: "BUILD_RETIRED" }, status: "error" };
+    expect({
+      answered: answered.observer.getCurrentResult(),
+      pending: pending.observer.getCurrentResult(),
+      afterwards: afterwards.observer.getCurrentResult(),
+    }).toMatchObject({
+      answered: { ...retired, data: body },
+      pending: retired,
+      afterwards: retired,
+    });
+    expect(agent.seen).toEqual([
+      ["unavailable", expect.objectContaining({ code: "BUILD_RETIRED" })],
+    ]);
+    expect(sockets.sockets).toHaveLength(1);
+  } finally {
+    for (const stop of stops) stop();
   }
 });
 
