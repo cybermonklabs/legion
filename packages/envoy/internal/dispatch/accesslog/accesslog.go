@@ -407,8 +407,9 @@ func ClientGone(ctx context.Context) {
 
 // ClientLeft reports whether ctx, a request's context, ended the way net/http ends it when its
 // client leaves: with the plain context.Canceled and no cause of its own. A context the server
-// ended with a cause of its own - a refusal of the units a request asked back, a busy pool's
-// error - is no client gone: that client is still there and is owed an answer.
+// ended with a cause of its own - the expired credential a socket's context is cancelled with
+// (api's whileCallerResolves), or a read's deadline admission.WithDeadline set - is no client
+// gone: that client is still there and is owed an answer.
 func ClientLeft(ctx context.Context) bool {
 	return context.Cause(ctx) == context.Canceled
 }

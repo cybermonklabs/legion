@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // A record's retry (retryRecord) is work its request leaves behind: it runs after that request
@@ -100,7 +101,7 @@ func TestARecordRetryTakesNoRequestPoolConnection(t *testing.T) {
 				var waiting bool
 				if err := activity(`
 					select exists (select from pg_stat_activity
-					 where datname = current_database() and state = 'active' and wait_event_type = 'Lock'
+					 where datname = current_database() and state = 'active' and `+lockwaittest.Waiting+`
 					   and application_name = $1 and query like '%insert into ' || $2::text || '%')
 				`, "dispatch-"+store.BackgroundPool, record.table).Scan(&waiting); err != nil {
 					t.Fatalf("read the waiting inserts: %v", err)

@@ -37,11 +37,11 @@ const redeliveryPace = time.Second
 // behind one of them for a connection. The operator command below has the one pool it opened for
 // itself, which serves nothing else. The client counts no call for the rate reading: every call the
 // sweep makes is the App's JWT's, which GitHub charges to no installation.
-func webhookSweeper(natsClient *bus.Client, background *store.Store, app *auth.AppConfig, apiBase string, replicas int) (*redeliver.Sweeper, error) {
+func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
-	limits := ratelimit.New(background.Pool)
+	limits := ratelimit.New(database.Pool)
 	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits))
 	if err != nil || github == nil {
 		return nil, err

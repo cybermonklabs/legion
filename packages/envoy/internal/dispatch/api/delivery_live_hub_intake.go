@@ -96,8 +96,8 @@ type hubEventFeed struct {
 // goroutine: the hub's ready, its delivery changes and its views' answers do not wait for the
 // event horizon. The open P0 issues are read after the subscription stands, so they hold every
 // event at or below its head, none of which arrives on the feed. Both reads go through the live
-// pool (liveRead), as every other read of the hub and of the relay does, so a generation seeds
-// while the requests hold every connection of theirs.
+// pool (liveRead), as every other read of a generation does and as the relay reads the event log,
+// so a generation seeds while the requests hold every connection of theirs.
 //
 // A subscribe or a read that fails is tried again after the listener's redial backoff. The hand
 // over waits for the intake to take the feed (g.feeds has no slot) and gives up when g ends,

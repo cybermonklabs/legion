@@ -404,12 +404,13 @@ func (r *displayTreeReader) storeOf(missing []int) {
 //
 // At most limit run at once: half the background pool's connections, three of its six
 // (store.Pool.Background), read off the pool itself as the delivery sweep's resume workers read
-// their half of it (resumeWorkers). Each store holds one connection at a time, so the stores
-// together hold at most that half and every other loop sharing the pool - the sweep's workers, the
-// mention sender's claims, the background loops - keeps the other. A store that finds limit
-// running is skipped rather than queued: the tree it would store is a saving for the next reader,
-// who reads the text again where it is missing, and a queue of them would be an unbounded wait
-// for that pool.
+// theirs (halfThePool). Each store holds one connection at a time, so the stores together hold at
+// most that half. The cap is the stores' own and keeps no share for anyone else: the sweep's
+// workers, the record retries, the mention sender's claims and the background loops draw on the
+// same pool, together they can want more connections than it has, and a store that finds it busy
+// waits for one. A store that finds limit running is skipped rather than queued: the tree it would
+// store is a saving for the next reader, who reads the text again where it is missing, and a queue
+// of them would be an unbounded wait for that pool.
 //
 // One store runs for each set of texts at a time, keyed by the mode they were read in and the
 // sorted sums of the texts (treeStoreKeyOf): readers of the same answer at once - a list a page
@@ -418,7 +419,8 @@ func (r *displayTreeReader) storeOf(missing []int) {
 // trees are being stored. The zero value is ready to use.
 type treeStores struct {
 	mu sync.Mutex
-	// limit is half the background pool's connections, read off the pool on the first store.
+	// limit is half the background pool's connections (halfThePool), read off the pool on the first
+	// store.
 	limit    int
 	running  int
 	inFlight map[treeStoreKey]struct{}
@@ -453,7 +455,7 @@ func (t *treeStores) begin(key treeStoreKey, background *store.Pool, skips *Tree
 		return false
 	}
 	if t.limit == 0 {
-		t.limit = max(1, int(background.Stat().MaxConns())/2)
+		t.limit = halfThePool(background)
 	}
 	if t.running >= t.limit {
 		skips.noteSkip()

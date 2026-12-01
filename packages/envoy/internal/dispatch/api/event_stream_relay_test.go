@@ -399,7 +399,7 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
 // the live pool once the horizon has moved past the generation's cursor, so a gap a long
 // transaction holds open takes no connection a request or an open page needs. The reset check, a
 // live-pool query, runs on the reads a notification wakes.
-func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *testing.T) {
+func TestARelayGapRereadTakesNoRequestOrLiveConnectionWhileTheHorizonStandsStill(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	// The relay reads through a pool of its own, so its acquires are its alone.
@@ -415,8 +415,9 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	low, high, commitLow := appendOutOfOrder(t, database, deps.Events, issue.Key, other.Key)
 	// The higher id's commit notifies: that read checks for a reset, takes the horizon and leaves
 	// the gap open, publishing nothing, and the re-read it asks for at once finds the lower id's
-	// write still running and holds the gap. The shared pool's connections are counted only once
-	// the gap is held, so that read's reset check is not among them.
+	// write still running and holds the gap. The request and live pools' connections are counted
+	// only once the gap is held, so that read's reset check is not among them; the horizon's own
+	// pool, which a re-read does take, is not counted.
 	waitUntil(t, "the relay's reads of the higher id to hold the gap below it", func() bool {
 		return relay.server.horizon().Gap() == events.GapHeld
 	})
@@ -425,9 +426,9 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 		t.Fatalf("the relay published event %d while the lower id %d was still open", event.Event.ID, low)
 	case <-time.After(time.Second):
 	}
-	before := readAcquires(deps.Store)
+	before := poolAcquires(deps.Store, store.RequestsPool, store.LivePool)
 	time.Sleep(time.Second)
-	if got := readAcquires(deps.Store); got != before {
+	if got := poolAcquires(deps.Store, store.RequestsPool, store.LivePool); got != before {
 		t.Fatalf("the relay's gap re-reads took %d request- or live-pool connections while %d stayed open, want none", got-before, low)
 	}
 	if len(reads) != 0 {

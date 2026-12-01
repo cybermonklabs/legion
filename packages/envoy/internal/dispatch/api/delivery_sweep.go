@@ -168,7 +168,7 @@ type owedDelivery struct {
 //
 // The pass is background work - the maintenance loop runs it (RunMaintenanceSweep), and no client
 // waits on it - so every statement of it runs on the background pool, named here at its entry
-// (withWorkStore) for the whole send path below: the reads, the claims, the settles and the
+// (onBackgroundPool) for the whole send path below: the reads, the claims, the settles and the
 // display trees of the receipts it publishes. This server answers the requests too, so its own
 // store stays the request pool's. A pass that cannot open the background pool sends nothing and
 // fails, rather than reading on through the request pool.
@@ -176,14 +176,10 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 	if s.deps.Envoy == nil {
 		return nil
 	}
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return errors.New("resume owed deliveries: database unavailable")
-	}
-	background, err := s.deps.Store.Pool.Background()
+	ctx, background, err := s.onBackgroundPool(ctx)
 	if err != nil {
-		return fmt.Errorf("resume owed deliveries: open the background pool: %w", err)
+		return fmt.Errorf("resume owed deliveries: %w", err)
 	}
-	ctx = withWorkStore(ctx, &store.Store{Pool: background})
 	s.detached.start()
 	defer s.detached.done()
 	if err := s.settleUndeliverable(ctx); err != nil {
@@ -228,13 +224,22 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 }
 
 // resumeWorkers is how many owed attempts a pass sends at once: half the background pool's
-// connections, three of its six, and never more than a broadcast's workers. Each worker holds one
-// connection at a time (its own mark, store.ForConcurrentRead) and none across a listener call,
-// so the pass holds at most half the pool and every other loop that shares it keeps the other
-// half. A worker that finds the pool busy waits for a connection, as every caller of the pool
-// does: no pool bounds that wait yet.
+// connections (halfThePool), three of its six, and never more than a broadcast's workers. Each
+// worker holds one connection at a time (its own mark, store.ForConcurrentRead) and none across a
+// listener call, so the pass holds at most half the pool. The cap is the pass's own and keeps no
+// share for anyone else: the display-tree stores take up to half the pool too (treeStores), the
+// record retries up to relatedRecordRetryLimit (retryRecord), and with the background loops they
+// can want more connections than the pool has. A worker that finds the pool busy waits for a
+// connection, as every caller of the pool does: no pool bounds that wait yet.
 func resumeWorkers(background *store.Pool) int {
-	return max(1, min(broadcastDeliveryWorkers, int(background.Stat().MaxConns())/2))
+	return min(broadcastDeliveryWorkers, halfThePool(background))
+}
+
+// halfThePool is half of pool's connections, and one for a pool of fewer than two: the most of
+// the background pool that one kind of work beside the rest takes at once (resumeWorkers,
+// treeStores).
+func halfThePool(pool *store.Pool) int {
+	return max(1, int(pool.Stat().MaxConns())/2)
 }
 
 // resumeOwedDelivery sends one owed attempt, as a repeat under its write's key sends it, bound to

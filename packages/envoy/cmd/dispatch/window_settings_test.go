@@ -2,15 +2,11 @@ package main
 
 import (
 	"context"
-	"io"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -57,7 +53,7 @@ const windowBaseReadStatement = "select base_sha from merge_window_repositories 
 // The merge window reconcile (delivery.NewWindowReconcile) is background work: a woken loop under a
 // lease, whose first complete pass runs as it starts. Its statements belong on the background pool,
 // where every other loop's are, and take no connection of the request pool, which the requests are
-// served from. Main started it on database.Pool, the request pool.
+// served from.
 //
 // This reads the running process, as the Legion state intake's row does: merge_window_repositories
 // is held under an access exclusive lock from before the process starts, so the first pass's read
@@ -67,11 +63,8 @@ const windowBaseReadStatement = "select base_sha from merge_window_repositories 
 func TestTheMergeWindowReconcileTakesNoRequestPoolConnection(t *testing.T) {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-	}})
-	gate := holdTableExclusively(t, database, "merge_window_repositories")
+	github := notFoundGitHub(t)
+	gate := coverageHold(t, database, "merge_window_repositories")
 	env := githubAppEnv(t, github)
 	env["DISPATCH_MERGE_WINDOW_REPOS"] = "acme/widgets"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
@@ -80,7 +73,7 @@ func TestTheMergeWindowReconcileTakesNoRequestPoolConnection(t *testing.T) {
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release merge_window_repositories: %v", err)
 	}
-	if want := "dispatch-" + store.BackgroundPool; application != want {
+	if want := backgroundApplication; application != want {
 		t.Fatalf("the merge window reconcile read its repository's base on a %s connection, want %s: a loop's statements belong on the background pool, not on the connections requests are served from", application, want)
 	}
 }

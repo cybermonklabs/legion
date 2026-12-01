@@ -320,8 +320,6 @@ func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubs
 		r.starting = starting
 		r.mu.Unlock()
 
-		// Every read the relay makes goes through the live pool, the first cursor's included, so
-		// a commit reaches the open streams while the requests hold every connection of theirs.
 		live, err := r.server.deps.Store.Pool.Live()
 		var cursor int64
 		var cursorAt time.Time

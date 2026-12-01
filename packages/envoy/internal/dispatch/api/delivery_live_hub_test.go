@@ -75,8 +75,8 @@ func newClockedHubRig(t *testing.T, clock *fakeHubClock) *hubRig {
 }
 
 // newMeasuredHubRig is newClockedHubRig with the hub reading through a pool of its own on the same
-// database, which hubAcquires counts: the relay reads the event log on the shared pool, as the
-// rest of the process does, and its reads are none of the hub's. So a test that measures what an
+// database, which hubAcquires counts: the relay reads the event log through the live pool of deps'
+// store, not of the hub's, so its reads are none of the hub's. So a test that measures what an
 // answer costs the database counts the hub's own reads and waits for no other reader.
 func newMeasuredHubRig(t *testing.T, clock *fakeHubClock) *hubRig {
 	t.Helper()
@@ -286,9 +286,9 @@ func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 }
 
 // hubAcquires is how many connections the pools of the hub's store have handed out so far, every
-// pool it has opened counted (acquires): the hub reads through the live pool, so the request
+// pool it has opened counted (poolAcquires): the hub reads through the live pool, so the request
 // pool's count alone would stand still however much it read.
-func (r *hubRig) hubAcquires() int64 { return acquires(r.hubStore) }
+func (r *hubRig) hubAcquires() int64 { return poolAcquires(r.hubStore) }
 
 // changeCursor is where the running generation stands in the delivery change log.
 func (r *hubRig) changeCursor() int64 {
@@ -2104,14 +2104,14 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 		if hubRunning || relayRunning {
 			t.Fatalf("a generation runs %s: the hub's = %t, the relay's = %t, want neither", when, hubRunning, relayRunning)
 		}
-		before := acquires(deps.Store)
+		before := poolAcquires(deps.Store)
 		patchHubIssue(t, handler, key, map[string]any{"title": "Retitled " + when})
 		merges++
 		upsertPR(t, database, hubPR(merges, rig.clock.Now().Add(-2*time.Hour)))
 		// Longer than the relay's coalescing window and the hub's quiet, either of which a reader
 		// that heard the commits would have waited out before its read.
 		time.Sleep(time.Second)
-		if got := acquires(deps.Store); got != before {
+		if got := poolAcquires(deps.Store); got != before {
 			t.Fatalf("the hub and its relay took %d connections %s, want none", got-before, when)
 		}
 		if got := len(allDials()); got != dialed {
@@ -2282,31 +2282,15 @@ func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
-// acquires is how many connections the store's pools have handed out so far, every pool it has
-// opened counted: the hub reads through the live pool, a route through the request pool.
-func acquires(database *store.Store) int64 {
-	use := database.Pool.Use()
-	return int64(use.InUse) + use.Returned
-}
-
-// readAcquires is how many connections the pools the hub's event reads run through - the request
-// pool and the live pool - have handed out. The event log's safe horizon observes on a pool of its
-// own (store.Pool.Horizon), which a gap re-read does take, and which is the whole point of it:
-// while the horizon stands still it observes and reads nothing else.
-func readAcquires(database *store.Store) int64 {
-	use := database.Pool.Use(store.RequestsPool, store.LivePool)
-	return int64(use.InUse) + use.Returned
-}
-
 // waitConnected waits for the hub's listener to have connected and caught the change log up, for
-// the hub to hold the relay's feed, and then for the shared pool to stand still for 300 ms: the
-// generation's start, its reads of the change log and the relay's reset check all take a
-// connection, and a measurement of what one change costs is taken after them.
+// the hub to hold the relay's feed, and then for every pool of deps' store to stand still for
+// 300 ms: the generation's start, its reads of the change log and the relay's reset check all
+// take a connection, and a measurement of what one change costs is taken after them.
 func (r *hubRig) waitConnected(t *testing.T) {
 	t.Helper()
 	r.waitFor(t, 0, "the listener's connection", func(note deliveryHubNote) bool { return note.what == "connected" })
 	r.waitForEvent(t, 0, "the hub's event feed", func(note deliveryHubNote) bool { return note.what == "events seeded" })
-	awaitStill(t, "the shared pool's acquires", 300*time.Millisecond, func() int64 { return acquires(r.deps.Store) })
+	awaitStill(t, "the store's acquires", 300*time.Millisecond, func() int64 { return poolAcquires(r.deps.Store) })
 }
 
 // freshness is the next frame conn is sent, which must be a freshness frame.

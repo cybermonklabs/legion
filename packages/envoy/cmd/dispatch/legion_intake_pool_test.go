@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -25,8 +24,7 @@ const legionIntakePoolWindow = time.Minute
 // The Legion state intake is background work: a held durable that records each daemon's state
 // events and reads a daemon whole where the events cannot carry the state (legion.Intake). Its
 // statements belong on the background pool, where the delivery intakes' and every other loop's
-// are, and take no connection of the request pool, which the requests are served from. Main
-// started it on database.Pool, the request pool.
+// are, and take no connection of the request pool, which the requests are served from.
 //
 // This reads the running process, as the webhook sweep's row does: legion_settings is held under
 // an access exclusive lock from before the process starts, so the intake's read of the settings
@@ -35,14 +33,14 @@ const legionIntakePoolWindow = time.Minute
 func TestTheLegionStateIntakeTakesNoRequestPoolConnection(t *testing.T) {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	gate := holdTableExclusively(t, database, "legion_settings")
+	gate := coverageHold(t, database, "legion_settings")
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL})
 	application := applicationBehind(t, database, gate, process, legionSettingsListStatement, legionIntakePoolWindow)
 	// Released as soon as the name is read, so the take-over runs on and the process stops in order.
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release legion_settings: %v", err)
 	}
-	if want := "dispatch-" + store.BackgroundPool; application != want {
+	if want := backgroundApplication; application != want {
 		t.Fatalf("the Legion state intake read its settings on a %s connection, want %s: an intake's statements belong on the background pool, not on the connections requests are served from", application, want)
 	}
 }

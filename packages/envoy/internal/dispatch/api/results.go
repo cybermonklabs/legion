@@ -378,9 +378,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// Verification document, which for a document no room holds is a cold read bounded by a
 	// minute (docs/read_cache.go), and no issue's owner lock is held across a read that long:
 	// four writers parked on one issue's lock already cost a read of an unrelated issue the
-	// whole seventeen seconds the lock was held (store/pool.go). Nothing the lock protects is
-	// settled here — the check's words and its `when` are the document's, not the issue's — and
-	// what it does protect, the block's indexed version and digest, is read again under it
+	// whole seventeen seconds the lock was held (store.SharedPoolSize). Nothing the lock protects
+	// is settled here — the check's words and its `when` are the document's, not the issue's —
+	// and what it does protect, the block's indexed version and digest, is read again under it
 	// below. A credential scoped to one project does not see a check of a private project that it
 	// does not name, which resolveCheck leaves out before it counts the matches: a private check
 	// alone is 400 UNKNOWN_CHECK there, the answer of a check that does not exist.

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // outsideWaiter is one Take of an Outside run on a goroutine of its own, whose answer arrives on
@@ -62,9 +60,6 @@ func outsideRefusalReason(err error) Reason {
 // while it is held, and carried on a context to the call that gives it back (WithPlace); a
 // Limiter's places are its own, and a nil Outside limits nothing.
 func TestTheWorkOutsideAdmissionHoldsTheShareAdmissionLeaves(t *testing.T) {
-	if OutsideLimit != store.SharedPoolSize-MaxAdmittedUnits {
-		t.Fatalf("OutsideLimit = %d, want the request pool's %d less admission's %d", OutsideLimit, store.SharedPoolSize, MaxAdmittedUnits)
-	}
 	if OutsideLimit != 8 || OutsideQueueLimit != 176 {
 		t.Fatalf("OutsideLimit = %d and OutsideQueueLimit = %d, want 8 and 176", OutsideLimit, OutsideQueueLimit)
 	}

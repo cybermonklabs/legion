@@ -36,8 +36,9 @@ const maintenanceLease = "suggestion-outcomes"
 // by the clock alone, an answer run passes its ends_at by the clock too, and a delivery is owed
 // because the process that claimed it died, which commits nothing for a notification to carry.
 // They share one loop rather than taking one each: a loop of its own would need a lease
-// connection of its own (store.LeasePoolSize, whose headroom is zero) for statements that cost
-// milliseconds.
+// connection reserved for it (one more of the lease pool's callers, which
+// store.LeaseCallers.Complete counts; store.LeasePoolSize's two spare connections are no caller's)
+// for statements that cost milliseconds.
 //
 // Each pass runs under maintenanceLease for one interval, so one process sweeps per interval
 // however many serve the database and a second process's tick, which falls between the first's

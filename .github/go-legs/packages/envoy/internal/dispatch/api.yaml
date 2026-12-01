@@ -2065,7 +2065,7 @@
   - TestARefusedFileUploadLeavesNoObjectInTheFileStore  # 3.2 s
   - TestARefusedRequestIsLoggedWithNoCaller  # 0.1 s
   - TestARelayDropEndsTheSubscriptionAsDropped  # 0.6 s
-  - TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill  # 4.7 s
+  - TestARelayGapRereadTakesNoRequestOrLiveConnectionWhileTheHorizonStandsStill  # 4.7 s
   - TestAReopenCarriesAnApprovalOnlyOverTheAsksTheCloseWithdrew  # 4.4 s
   - TestAReopenKeepsTheRequestWithThePersonWhenAClosedSettlementWroteBackItsText  # 1.3 s
   - TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSettle  # 2.3 s

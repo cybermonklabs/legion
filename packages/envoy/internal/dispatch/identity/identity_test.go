@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/admission"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -291,17 +292,19 @@ func TestWriteErrorMapsNoIdentityToUnauthorized(t *testing.T) {
 	}
 }
 
-// busySessionStore answers every generation read as a request pool with no connection free within
-// its acquire bound answers it.
+// busySessionStore answers every generation read as a request pool refuses an acquire as busy
+// (store.ErrPoolBusy), which a pool does only once no connection came free within an acquire
+// bound: no pool has one in production yet, and a test that wants the refusal sets one
+// (store.BoundAcquires) or, as here, stands in for the pool.
 type busySessionStore struct{ testSessionStore }
 
 func (*busySessionStore) CurrentSessionGeneration(context.Context, string) (int64, bool, error) {
 	return 0, false, fmt.Errorf("read session generation: requests pool: %w: %w", store.ErrPoolBusy, context.DeadlineExceeded)
 }
 
-// A sign-in that could not be checked because the database had no connection free is the
-// server's to retry, not a failure of the identity service: 503 DATABASE_BUSY with Retry-After,
-// never 500 IDENTITY_ERROR.
+// A sign-in that could not be checked because the request pool refused it as busy is the server's
+// to retry, not a failure of the identity service: 503 DATABASE_BUSY with Retry-After, never 500
+// IDENTITY_ERROR.
 func TestWriteErrorAnswersABusyPoolDatabaseBusy(t *testing.T) {
 	request := cookieRequest(t, "sami@example.com", 0)
 	_, err := (CookieIdentity{SigningKey: testSigningKey, Sessions: &busySessionStore{}}).Login(request)
@@ -313,8 +316,8 @@ func TestWriteErrorAnswersABusyPoolDatabaseBusy(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"`+apicode.DatabaseBusy.V1Name()+`"`) {
 		t.Fatalf("busy pool: status %d body %s, want 503 DATABASE_BUSY", w.Code, w.Body.String())
 	}
-	if w.Header().Get("Retry-After") != "1" || w.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("busy pool headers %v, want Retry-After: 1 and Cache-Control: no-store", w.Header())
+	if w.Header().Get("Retry-After") != admission.RetryAfter || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("busy pool headers %v, want Retry-After: %s and Cache-Control: no-store", w.Header(), admission.RetryAfter)
 	}
 }
 

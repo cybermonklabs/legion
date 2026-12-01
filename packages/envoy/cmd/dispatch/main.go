@@ -981,15 +981,16 @@ func main() {
 		os.Exit(1)
 	}
 	// The background loops below - the embedding queue and its coverage pass, the block schema's
-	// reinstall, the suggestion sweep, the term-statistics refresh, the ask repair, the record of
-	// GitHub reads, the webhook redelivery sweep, the CI reconcile, the architecture importer's
-	// ticker, the delivery and merge window reconciles, the delivery intakes, the Legion state
-	// intake, the startup announcer, the maintenance sweep, the registry's prune and the search
-	// coverage counts - read and write through the background pool opened above (background,
-	// backgroundStore), so a request never queues behind a loop's statement for a connection, nor
-	// a loop behind the requests. The document service's own loops and the display tree fill
-	// keep the pools they had. Each leased loop still takes its lease on its reservation of the
-	// lease pool above.
+	// reinstall, the embeddings project_key fill, the suggestion sweep, the term-statistics
+	// refresh, the ask repair, the record of GitHub reads, the webhook redelivery sweep, the CI
+	// reconcile, the architecture importer's ticker, the delivery and merge window reconciles, the
+	// delivery intakes, the Legion state intake, the startup announcer, the maintenance sweep, the
+	// registry's prune and the search coverage counts - read and write through the background pool
+	// opened above (background, backgroundStore), so a request never queues behind a loop's
+	// statement for a connection, nor a loop behind the requests. The document service's own loops
+	// run on the request pool, and the display tree fill on the pool it opens from database.Pool
+	// (texttreefill.Run). Each leased loop takes its lease on its reservation of the lease pool
+	// above.
 
 	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
 	// process unlinks each open issue from its done parent and moves each not-started ancestor of an

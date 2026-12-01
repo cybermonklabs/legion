@@ -246,7 +246,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		}
 		through = min(through, newest)
 	}
-	events, err := s.readEventsAfterID(r.Context(), s.deps.Store.Pool, who, after, through, limit)
+	events, err := s.readEventsAfterID(r.Context(), who, after, through, limit)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -366,13 +366,13 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 }
 
 // readEventsAfterID reads one page of the global event log in id order: at most limit of the
-// events whose ids are in (after, through], read through pool - GET /api/v1/events/log through
-// the request pool it is served on, an events subscription's replay through the request pool too
-// (replayThrough). Ids are not commit order, so a reader that moves its cursor to a page's last
-// row passes a through at or below the safe horizon (events.Horizon), where every event is final:
-// no lower id the page skipped can commit later.
-func (s *server) readEventsAfterID(ctx context.Context, pool queryer, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, pool, who, eventSelect+`
+// events whose ids are in (after, through], read through the request pool, which GET
+// /api/v1/events/log is served on and an events subscription's replay reads too (replayThrough).
+// Ids are not commit order, so a reader that moves its cursor to a page's last row passes a
+// through at or below the safe horizon (events.Horizon), where every event is final: no lower id
+// the page skipped can commit later.
+func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
+	return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		order by e.id asc limit $3
 	`, after, through, limit)
@@ -386,8 +386,8 @@ func (s *server) readEventsAfterID(ctx context.Context, pool queryer, who model.
 // ACCESS SHARE lock until it ends, so the reset lands wholly before or wholly after this read. A
 // page read after a reset is therefore empty, never a page of the new log above the old cursor,
 // which the reader would take for the events after the ones it read (events.EventLogWasReset
-// tells the two cases apart). It reads through pool, as readEventsAfterID does: the relay passes
-// its generation's live pool.
+// tells the two cases apart). It reads through pool, which the relay fills with its generation's
+// live pool, where readEventsAfterID reads the request pool.
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, pool queryer, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, pool, who, eventSelect+`
 		where e.id > $1 and e.id <= $2

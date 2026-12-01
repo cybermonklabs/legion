@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -368,13 +369,7 @@ func TestAtMostHalfTheBackgroundPoolOfTreeStoresRunAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the transaction that holds the stores: %v", err)
 	}
-	rolledBack := false
-	letGo := func() {
-		if !rolledBack {
-			rolledBack = true
-			_ = held.Rollback(context.Background())
-		}
-	}
+	letGo := sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
 	testcleanup.Add(t, letGo)
 	if _, err := held.Exec(locking, `lock table text_trees in exclusive mode`); err != nil {
 		t.Fatalf("lock text_trees against inserts: %v", err)

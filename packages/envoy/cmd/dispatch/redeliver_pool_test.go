@@ -31,7 +31,7 @@ const sweepPoolWindow = redeliver.Interval + time.Minute
 // every redeliver.Interval after it. Its statements belong on the background pool, where every
 // other loop's are, so that a loop and the requests never take connections from one another - a
 // sweep listing GitHub holds its connection across a page's round trip, and a request behind it
-// waits that long for one. They ran on the request pool, which nothing said and nothing caught.
+// waits that long for one.
 //
 // This reads the running process rather than main's source. github_rate_limits is held under an
 // access exclusive lock from before the process starts, so the sweep's first statement queues
@@ -43,7 +43,7 @@ func TestTheWebhookRedeliverySweepReadsItsRateLimitsOnTheBackgroundPool(t *testi
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
 	github := startRedeliveryGitHub(t)
-	gate := holdTableExclusively(t, database, "github_rate_limits")
+	gate := coverageHold(t, database, "github_rate_limits")
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL,
 		Env:     githubAppEnv(t, github),
@@ -53,7 +53,7 @@ func TestTheWebhookRedeliverySweepReadsItsRateLimitsOnTheBackgroundPool(t *testi
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release github_rate_limits: %v", err)
 	}
-	if want := "dispatch-" + store.BackgroundPool; application != want {
+	if want := backgroundApplication; application != want {
 		t.Fatalf("the sweep read its GitHub rate limits on a %s connection, want %s: a loop's statements belong on the background pool, not on the connections requests are served from", application, want)
 	}
 }
@@ -75,20 +75,21 @@ func startRedeliveryGitHub(t *testing.T) string {
 	}})
 }
 
-// holdTableExclusively holds table in access exclusive mode - the one mode a plain select waits
-// on - until the test rolls the transaction back or ends.
-func holdTableExclusively(t *testing.T, database *store.Store, table string) pgx.Tx {
+// backgroundApplication is the application_name of a connection of the background pool: every
+// pool a Dispatch process opens stamps its connections dispatch-<pool> (store's
+// applicationNamePrefix), so this package's pool rows read a backend's pool off that name.
+const backgroundApplication = "dispatch-" + store.BackgroundPool
+
+// notFoundGitHub is a GitHub that answers GitHub's 404 for every path, for a row whose loop is
+// held at a statement of its own before it calls GitHub: DISPATCH_GITHUB_API_BASE must name an
+// origin the App JWT may be sent to, and a loop released by a failing row must find an answer
+// rather than a dead port.
+func notFoundGitHub(t *testing.T) string {
 	t.Helper()
-	ctx := context.Background()
-	gate, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("open the transaction holding %s: %v", table, err)
-	}
-	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if _, err := gate.Exec(ctx, "lock table "+table+" in access exclusive mode"); err != nil {
-		t.Fatalf("hold %s: %v", table, err)
-	}
-	return gate
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+	}})
 }
 
 // behindTheGate is one backend queued behind the lock a test holds: the pid QueuedBehind is asked
@@ -127,11 +128,7 @@ func applicationsBehind(
 		if err != nil {
 			t.Fatalf("read the sessions running a statement carrying %q: %v", fragment, err)
 		}
-		running, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (behindTheGate, error) {
-			var session behindTheGate
-			err := row.Scan(&session.PID, &session.Application)
-			return session, err
-		})
+		running, err := pgx.CollectRows(rows, pgx.RowToStructByPos[behindTheGate])
 		if err != nil {
 			t.Fatalf("read the sessions running a statement carrying %q: %v", fragment, err)
 		}

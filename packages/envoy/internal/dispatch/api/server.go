@@ -2720,10 +2720,11 @@ func (s *server) clock() clock.Clock {
 	return clock.Real()
 }
 
-// begin opens the transaction of a request: every transaction an API handler opens comes from
-// here. It opens it on the store ctx names (workStore): the request pool for every request, and
-// the background pool for the background work that runs through this server
-// (resumeOwedDeliveries, postSystemMessage).
+// begin opens a transaction on the store ctx names (workStore): the request pool for every
+// request, and the background pool for the background work that runs through this server
+// (resumeOwedDeliveries, postSystemMessage). Not every transaction an API handler opens comes from
+// here: one opened on s.deps.Store.Pool itself, as handoff_bodies.go, replies.go and search.go
+// open some, takes the request pool whatever ctx names.
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	database := s.workStore(ctx)
 	if database == nil || database.Pool == nil {
@@ -2748,6 +2749,22 @@ type workStoreKey struct{}
 // are such work.
 func withWorkStore(ctx context.Context, database *store.Store) context.Context {
 	return context.WithValue(ctx, workStoreKey{}, database)
+}
+
+// onBackgroundPool is ctx naming the background pool's store (withWorkStore), and that pool, for
+// the entry of background work that runs through this server, so the whole path below it takes no
+// connection of the request pool. A server with no database, or whose background pool does not
+// open, answers an error, which the caller names itself in; such work then runs nothing rather
+// than reading on through the request pool.
+func (s *server) onBackgroundPool(ctx context.Context) (context.Context, *store.Pool, error) {
+	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+		return nil, nil, errors.New("database unavailable")
+	}
+	background, err := s.deps.Store.Pool.Background()
+	if err != nil {
+		return nil, nil, fmt.Errorf("open the background pool: %w", err)
+	}
+	return withWorkStore(ctx, &store.Store{Pool: background}), background, nil
 }
 
 // workStore is the store a statement this server makes under ctx runs on: the one ctx names

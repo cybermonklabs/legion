@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,8 +19,8 @@ import (
 )
 
 // stalledStatement is the error one of the store's pools answers a statement it ran outside any
-// transaction that reached the database and was never answered with: the shape INFRA-592's load
-// step met, which may have committed (store.ErrStatementOutcomeUnknown, poolBusy).
+// transaction that reached the database and was never answered with, which may have committed
+// (store.ErrStatementOutcomeUnknown, poolBusy).
 func stalledStatement(what string) error {
 	return fmt.Errorf("%s: %s pool: %w: %w", what, store.RequestsPool, store.ErrStatementOutcomeUnknown,
 		errors.New("timeout: read tcp 127.0.0.1:50000->127.0.0.1:5432: i/o timeout"))
@@ -32,8 +30,7 @@ func stalledStatement(what string) error {
 // record the person, their sign-in and their session generation - so a write of theirs the
 // database stopped answering may have committed. It is answered 500 COMMIT_OUTCOME_UNKNOWN with
 // no Retry-After, as every other write whose outcome nobody knows is, rather than the retryable
-// 503 that would record a sign-in or advance a session generation twice. Before this it was a
-// 500 naming only what the server had been doing, which a client cannot act on.
+// 503 that would record a sign-in or advance a session generation twice.
 func TestASignInWriteTheDatabaseStoppedAnsweringIsNotOfferedARetry(t *testing.T) {
 	t.Parallel()
 	sessions := &memorySessionStore{generations: map[string]int64{}}
@@ -55,22 +52,26 @@ func TestASignInWriteTheDatabaseStoppedAnsweringIsNotOfferedARetry(t *testing.T)
 }
 
 // A read of theirs is the other half of the same rule: the sign-in callback's check that the
-// address still names the account it signed in (SignInRule.ConfirmCookie) commits nothing
-// whatever the database did with it, so it is refused 503 DATABASE_BUSY with Retry-After and the
-// browser may start the sign-in again. Before this it was a 500 too.
+// address still names the account it signed in (SignInRule.ConfirmCookie, which reads the
+// address's row) commits nothing whatever the database did with it, so it is refused 503
+// DATABASE_BUSY with Retry-After and no cookie, and the browser may start the sign-in again. The
+// callback runs whole, a domain sign-in whose read of that row the people store answers as a
+// stalled statement, so the row answers what the route's own call answers.
 func TestASignInReadTheDatabaseStoppedAnsweringIsRefusedDatabaseBusy(t *testing.T) {
 	t.Parallel()
-	response := httptest.NewRecorder()
-	request := devSignInRequest(t, "/auth/callback?code=c&state=s")
+	rig := newDomainSignInRig(t)
+	rig.people.membershipFails = stalledStatement("read the account the sign-in recorded")
 
-	writeUnservedOr500(response, request, stalledStatement("read the account the sign-in recorded"),
-		false, slog.LevelError, "dispatch: read the account the sign-in recorded failed", "record sign-in", codeSigninRecordFailed)
+	response := rig.signIn(t, googleClaims("google-subject-1"))
 
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"`+apicode.DatabaseBusy.V1Name()+`"`) {
+	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != apicode.DatabaseBusy.V1Name() {
 		t.Fatalf("status=%d body=%s, want 503 %s", response.Code, response.Body.String(), apicode.DatabaseBusy.V1Name())
 	}
 	if retry := response.Header().Get("Retry-After"); retry != admission.RetryAfter {
 		t.Fatalf("Retry-After = %q, want %s: the read committed nothing", retry, admission.RetryAfter)
+	}
+	if cookie := sessionCookieOf(response); cookie != nil {
+		t.Fatalf("the refused sign-in issued a cookie: %v", cookie)
 	}
 }
 

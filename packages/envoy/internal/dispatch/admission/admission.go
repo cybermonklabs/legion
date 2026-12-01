@@ -10,13 +10,13 @@
 // once where the queue already holds the cap that bounds its memory, so the requests it admits
 // finish and the rest are told to retry.
 //
-// The server runs one part of it so far: WriteUnserved, which every layer that answers a handler's
-// failure asks first (the api package's writeHandlerError, identity.WriteError, the routes
-// package's writer for a failed store call, a file version's download). No route admits through a
-// Limiter, and nothing takes a place of a Limiter's Outside, carries a ticket (WithTicket) or gives
-// a unit back for a wait on the network (GiveBack): where the comments below name the work each
-// of those is for, they say what it is built to bound, which the change that admits requests
-// wires to it.
+// The server runs two parts of it so far: WriteUnserved, which the api package's
+// writeHandlerError, identity.WriteError, a file version's download and the routes package's
+// writer for its sign-in and sign-out routes' failed store calls ask first, and Reads, by which
+// each of them tells a read from a write. No route admits through a Limiter, and nothing takes a
+// place of a Limiter's Outside, carries a ticket (WithTicket) or gives a unit back for a wait on
+// the network (GiveBack): where the comments below name the work each of those is for, they say
+// what it is built to bound, which the change that admits requests wires to it.
 package admission
 
 import (
@@ -54,12 +54,13 @@ const (
 //
 // A GET is one, and so is a HEAD: net/http's mux serves a HEAD with the route's GET handler, so
 // it runs that read's statements and writes nothing. Every other method the server serves is a
-// write. OPTIONS is not among them: no route of the table is mounted for it, and net/http
-// answers it 405 without reaching a handler, so no handler's error is ever a request of its.
+// write. OPTIONS is one of those writes: no route of the table is mounted for it, but the routes
+// package mounts its GitHub proxy with no method (githubapi.Prefix), so an OPTIONS request there
+// that fails its sign-in reaches identity.WriteError, which answers it as a write.
 //
 // A handler that writes on a read route decides for itself, rather than by its method: the
-// sign-in callback is the one of them, and the routes package names it where it answers
-// (routes.writeUnservedOr500).
+// sign-in callback and the dev sign-in (GET /auth/_dev/signin) are such handlers, and the routes
+// package names it for each where it answers (routes.writeUnservedOr500).
 func Reads(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead
 }

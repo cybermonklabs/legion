@@ -2035,13 +2035,17 @@ func TestAWriteBothTheCapAndTheReservationRefuseDoesNotHoldBackTheReads(t *testi
 
 // The server keeps ReservedReadUnits of the combined cap for the reads, and New takes a
 // reservation of zero as none and holds one past the read limit or the cap down to what the
-// reads could hold at all.
+// reads could hold at all. A default limiter keeps ReservedReadUnits where the reads can hold
+// that many, and on a box whose read limit is below it (one processor's, readLimit(1)) keeps that
+// read limit.
 func TestTheDefaultLimitsReserveReadRoom(t *testing.T) {
-	if limits := DefaultLimits(); limits.ReservedReads != ReservedReadUnits {
+	limits := DefaultLimits()
+	if limits.ReservedReads != ReservedReadUnits {
 		t.Errorf("DefaultLimits() = %+v, want %d of its units reserved for reads", limits, ReservedReadUnits)
 	}
-	if got := New(DefaultLimits()).Totals(); got.ReservedReads != ReservedReadUnits {
-		t.Errorf("totals %+v of a default limiter, want %d of its units reserved for reads", got, ReservedReadUnits)
+	want := min(ReservedReadUnits, limits.Read, limits.Total)
+	if got := New(limits).Totals(); got.ReservedReads != want {
+		t.Errorf("totals %+v of a default limiter, want %d of its units reserved for reads: %d, or the read limit %d where that is smaller", got, want, ReservedReadUnits, limits.Read)
 	}
 	for _, limits := range []struct {
 		name  string

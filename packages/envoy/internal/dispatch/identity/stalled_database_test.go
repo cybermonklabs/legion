@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/admission"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -19,13 +18,8 @@ import (
 // identity lookup turns on, as it does everywhere else (admission.Reads).
 func cookieRequestOn(t *testing.T, method, email string, generation int64) *http.Request {
 	t.Helper()
-	cookie := strings.SplitN(auth.IssueSessionCookie(email, generation, testSigningKey, true), ";", 2)[0]
-	name, value, ok := strings.Cut(cookie, "=")
-	if !ok {
-		t.Fatalf("invalid session cookie %q", cookie)
-	}
-	request := httptest.NewRequest(method, "/api/v1/issues", nil)
-	request.AddCookie(&http.Cookie{Name: name, Value: value})
+	request := cookieRequest(t, email, generation)
+	request.Method = method
 	return request
 }
 
@@ -35,8 +29,7 @@ func cookieRequestOn(t *testing.T, method, email string, generation int64) *http
 // request: the statement is a read and commits nothing. A read is answered 503 DATABASE_BUSY
 // with Retry-After, as every other read a stalled database meets is, and a write - whose
 // renewal of a lapsed membership does write the person's row outside a transaction - is
-// answered 500 COMMIT_OUTCOME_UNKNOWN with none. Before this both were 500 IDENTITY_ERROR,
-// which names no cause and offers nothing to do.
+// answered 500 COMMIT_OUTCOME_UNKNOWN with none.
 func TestAStalledIdentityLookupIsAnsweredAsEveryOtherStallIs(t *testing.T) {
 	const email = "sami@example.com"
 	for _, test := range []struct {

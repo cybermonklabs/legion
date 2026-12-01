@@ -3,17 +3,23 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -137,7 +143,6 @@ func TestASuggestionSweepPassCompletesWhileTheRequestPoolIsFullyAcquired(t *test
 		"project": "OUT5", "title": "Source issue", "force": true,
 	}, "alice"))
 	seedWriteSuggestion(t, srv, "issue", source.Key, "", "alice", "issue", target.Key, target.Key)
-	time.Sleep(10 * time.Millisecond) // the further activity must postdate the suggestion row
 	if continued := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+source.Key+"/messages", map[string]any{
 		"body": "This is in fact a separate problem; continuing here.",
 	}, "alice"); continued.Code != http.StatusCreated {
@@ -195,9 +200,9 @@ func TestAnIssueReadAnswersWhileTheBackgroundPoolIsFullyAcquired(t *testing.T) {
 }
 
 // An architecture sync route waits on its import, so the routes' importer stays on the request pool
-// (NewDeps), as on main: only the architecture ticker's importer, which no request waits on, runs
-// on the background pool (cmd/dispatch). With every connection of the background pool held - its
-// loops all mid-pass - a sync route still imports its source and answers the row it wrote.
+// (NewDeps): only the architecture ticker's importer, which no request waits on, runs on the
+// background pool (cmd/dispatch). With every connection of the background pool held - its loops
+// all mid-pass - a sync route still imports its source and answers the row it wrote.
 func TestAnArchitectureSyncRouteAnswersWhileTheBackgroundPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -225,10 +230,11 @@ func TestAnArchitectureSyncRouteAnswersWhileTheBackgroundPoolIsFullyAcquired(t *
 	}
 }
 
-// poolAcquires is how many connections the pool named has handed out since it opened, whether
-// they are still held or have come back: a pool it has never opened has handed out none.
-func poolAcquires(database *store.Store, name string) int64 {
-	use := database.Pool.Use(name)
+// poolAcquires is how many connections the pools named have handed out since each opened, every
+// pool the store has opened when none is named, whether they are still held or have come back: a
+// pool it has never opened has handed out none.
+func poolAcquires(database *store.Store, names ...string) int64 {
+	use := database.Pool.Use(names...)
 	return int64(use.InUse) + use.Returned
 }
 
@@ -241,25 +247,105 @@ func settledAcquires(t *testing.T, database *store.Store, name string) int64 {
 
 // The delivery hub seeds its events through the live pool (seedEvents): the relay subscription it
 // takes and the open P0 issues it reads with it are live-path reads, so with every connection of
-// the request pool held - the requests of a burst - a generation still takes its feed, and the
-// connections that seed takes are the live pool's.
+// the request pool held - the requests of a burst - a generation still takes its feed, and takes
+// it again once the relay's generation ends, and the connections that second seed takes are the
+// live pool's. The count is taken once the generation's start, its first seed and the timeline's
+// read have settled, and read again as the second seed hands its feed over ("feed ready"), before
+// the recompute that hand-over marks, so it grows by the seed's reads alone.
 func TestAHubSeedsItsEventsWhileTheRequestPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{
 		requestPoolSize: 4, acquireBound: partitionAcquireBound,
 	})
 	seedHubSettings(t, database)
-	rig := hubOn(t, handler, database, deps, newNoonHubClock(), nil)
-	before := poolAcquires(database, store.LivePool)
+	var seeded atomic.Int64
+	rig := hubOn(t, handler, database, deps, newNoonHubClock(), func(hub *deliveryHub) {
+		observe := hub.observe
+		hub.observe = func(note deliveryHubNote) {
+			if note.what == "feed ready" {
+				seeded.Store(poolAcquires(database, store.LivePool))
+			}
+			observe(note)
+		}
+	})
 
 	holdEveryConnection(t, database.Pool)
 	rig.hub.Subscribe(newFakeLiveConn(), subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
-	rig.waitFor(t, 0, "the hub's event feed with the request pool held", func(note deliveryHubNote) bool {
-		return note.what == "events seeded"
-	})
+	rig.waitFor(t, 0, "the hub's event feed with the request pool held", noteIs("events seeded"))
+	before := settledAcquires(t, database, store.LivePool)
 
-	if got := poolAcquires(database, store.LivePool); got <= before {
-		t.Fatalf("live-pool acquires = %d, want more than the %d before the seed: the seed read through it", got, before)
+	start := rig.mark()
+	endRelayGeneration(rig.relay)
+	rig.waitFor(t, start, "the hub's event feed taken again with the request pool held", noteIs("events seeded"))
+	if got := seeded.Load(); got <= before {
+		t.Fatalf("live-pool acquires = %d as the seed handed its feed over, want more than the %d before it: the seed read through it", got, before)
+	}
+}
+
+// A deploy run that holds none of the configured production jobs is warned of from the read that
+// judges it (productionApplies), and on the delivery hub both of the warning's statements go
+// through the pool its view reads through, the live pool: the insert that decides which process
+// logs the line (firstToWarn) and the read of every job the run holds, which the line names. So
+// with every connection of the request pool held a timeline view still gets its snapshot, the
+// warning is recorded in delivery_run_warnings, and its one line names the run's own job and no
+// read error. Pointed at the request pool instead, each statement waits out the request pool's
+// bound the test sets and fails, and the line, logged anyway, names no job of the run and the
+// read's error, while no row records it.
+func TestAHubWarnsOfARunWithNoProductionJobWhileTheRequestPoolIsFullyAcquired(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	handler, database, deps := newTestServer(t, testServerOptions{
+		requestPoolSize: 4, acquireBound: partitionAcquireBound,
+	})
+	seedHubSettings(t, database)
+	rig := hubOn(t, handler, database, deps, newNoonHubClock(), nil)
+	// A deploy run on main that concluded successfully inside the view's week, whose one job is not
+	// the configured production job (release / release).
+	const runID = int64(610)
+	ran := rig.clock.Now().Add(-3 * time.Hour)
+	success, jobSuccess := delivery.DeliveryRunConclusionSuccess, delivery.DeliveryJobConclusionSuccess
+	if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
+		Repo: "acme/widgets", RunID: runID, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha610",
+		HeadCommitAt: ran, StartedAt: ran, CompletedAt: new(ran.Add(15 * time.Minute)), Conclusion: &success,
+		URL: "https://github.com/acme/widgets/actions/runs/610", HeadBranch: new("main"), Event: new("push"),
+	}); err != nil {
+		t.Fatalf("seed the deploy run: %v", err)
+	}
+	if err := delivery.UpsertRunJobs(t.Context(), database.Pool, "acme/widgets", runID, []delivery.DeliveryRunJob{
+		{Repo: "acme/widgets", RunID: runID, Name: "prod-release / prod-release", StartedAt: &ran, CompletedAt: new(ran.Add(10 * time.Minute)), Conclusion: &jobSuccess},
+	}, true); err != nil {
+		t.Fatalf("seed the deploy run's job: %v", err)
+	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+
+	release := holdEveryConnection(t, database.Pool)
+	conn := newFakeLiveConn()
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	conn.snapshot(t, "t")
+
+	var warnings []map[string]string
+	for _, record := range records.Records() {
+		if !strings.Contains(record.Message, "no job matching the configured production_job_names") {
+			continue
+		}
+		attributes := map[string]string{}
+		record.Attrs(func(attr slog.Attr) bool {
+			attributes[attr.Key] = attr.Value.String()
+			return true
+		})
+		warnings = append(warnings, attributes)
+	}
+	if len(warnings) != 1 || warnings[0]["run_id"] != strconv.FormatInt(runID, 10) ||
+		warnings[0]["job_names_seen"] != "[prod-release / prod-release]" || warnings[0]["job_names_read_error"] != "" {
+		t.Errorf("the hub's production-job warnings = %v, want one for run %d naming its job prod-release / prod-release and no read error", warnings, runID)
+	}
+	release()
+	var recorded int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from delivery_run_warnings where run_id = $1`, runID).Scan(&recorded); err != nil {
+		t.Fatalf("read the warning's record: %v", err)
+	}
+	if recorded != 1 {
+		t.Errorf("delivery_run_warnings holds %d rows for run %d, want the one the hub's warning recorded", recorded, runID)
 	}
 }
 

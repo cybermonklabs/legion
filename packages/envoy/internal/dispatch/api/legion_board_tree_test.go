@@ -462,18 +462,9 @@ func TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork(t *testing.T) {
 func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
-	seedLegionProjects(t, rig.handler, "INFRA")
-	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.internal:13370")
-	now := time.Now().UTC()
 	// A chain whose walk climbs onto an issue the daemon reports nothing of, so the board's read
 	// reads that issue's phase work.
-	top := seedLegionIssue(t, rig.database, "INFRA", 870, "The top, which the daemon reports", "a", nil, "")
-	middle := seedLegionIssue(t, rig.database, "INFRA", 871, "The tracking issue the daemon reports nothing of", "b", nil, top)
-	bottom := seedLegionIssue(t, rig.database, "INFRA", 872, "The bottom, which the daemon reports", "c", nil, middle)
-	for _, key := range []string{top, bottom} {
-		seedLegionObservation(t, rig.database, "INFRA", key, legion.FieldPhase, `"implementing"`, now.Add(-time.Hour))
-	}
-	seedLegionRead(t, rig.database, "INFRA", now.Add(-time.Minute), "")
+	bottom := seedClimbingLegionBoard(t, rig.handler, rig.database, "INFRA", "http://legion-infra.internal:13370")
 	legionExec(t, rig.database, `alter table handoffs rename to handoffs_unreadable`)
 	if _, err := rig.hub.server.readLegionBoard(t.Context(), rig.database.Pool, "INFRA"); err == nil {
 		t.Fatal("the board's read succeeded with no handoffs table, so nothing here fails a Legion read")
@@ -487,7 +478,7 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 		rig.hub.Close(timeline)
 	})
 
-	seedSessionEvent(t, rig.database, bottom, "s-870", "A person's own session", now)
+	seedSessionEvent(t, rig.database, bottom, "s-870", "A person's own session", time.Now().UTC())
 	head := eventHead(t, rig.database)
 	notifyChannel(t, rig.database, EventsChannel, "")
 	rig.waitForEventCursor(t, head, "an event written while every Legion read fails")

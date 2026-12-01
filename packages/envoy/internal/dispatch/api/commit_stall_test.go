@@ -3,12 +3,10 @@ package api
 import (
 	"bytes"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -43,7 +41,7 @@ func TestAWriteWhoseCommitTheDatabaseStopsAnsweringIsAnOutcomeNobodyKnows(t *tes
 		t.Fatal("the socket never timed out, so the write's COMMIT was answered as any other")
 	}
 	assertOutcomeUnknown(t, response.Result())
-	if busy := logs.Lines("request found the database busy"); busy != "" || strings.Contains(response.Body.String(), apicode.DatabaseBusy.V1Name()) {
+	if busy := logs.Lines("request found the database busy"); busy != "" {
 		t.Fatalf("the commit was offered as retryable:\n%s", busy)
 	}
 }

@@ -54,7 +54,7 @@ const httpDrainBeforeDocuments = stopGrace - 5*time.Second - documentShutdownTim
 // the task.
 const silentProbes = 3
 
-// drainPools are the pools whose connections shutdown watches (store.Pool.Use): the shared,
+// drainPools are the pools whose connections shutdown watches (store.Pool.Use): the request,
 // document-rooms and room-appends pools. The health probe's pool is left out, since each probe
 // hands its own connection back and would read as work finishing.
 var drainPools = []string{store.RequestsPool, store.RoomsPool, store.RoomAppendsPool}

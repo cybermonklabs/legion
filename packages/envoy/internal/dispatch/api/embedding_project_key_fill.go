@@ -18,7 +18,7 @@ import (
 // row the first had already labelled for no row of its own.
 //
 // Lower case and hyphenated, saying what the pass does rather than which release wanted it, as
-// every other lease name is (they are listed in store.LeasePoolSize's comment).
+// every other lease name is (they are listed in the comment of store's leaseCallerConnections).
 const embeddingProjectKeyFillLease = "embeddings-project-key-fill"
 
 // embeddingProjectKeyFillRetry is how long a process waits before trying for the lease again

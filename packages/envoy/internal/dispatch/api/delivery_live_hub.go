@@ -503,13 +503,6 @@ func signal(wake chan struct{}) {
 	}
 }
 
-// readContext is a context for one of g's reads, which ends with g and is marked so the pool
-// refuses it a second connection. Every read g makes is liveRead's, which pairs this context
-// with the live pool.
-func (g *hubGeneration) readContext() context.Context {
-	return store.WithTransactionTracking(g.ctx)
-}
-
 // liveRead is a context for one of the intake's, the worker's or the seed's reads, which ends
 // with g and is marked so the pool refuses it a second connection, and the pool it reads
 // through: the live pool (store.Pool.Live), so an open page hears of a change while the requests
@@ -521,7 +514,7 @@ func (h *deliveryHub) liveRead(g *hubGeneration) (context.Context, *store.Pool, 
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the delivery live hub's pool: %w", err)
 	}
-	return g.readContext(), live, nil
+	return store.WithTransactionTracking(g.ctx), live, nil
 }
 
 func (h *deliveryHub) note(n deliveryHubNote) {

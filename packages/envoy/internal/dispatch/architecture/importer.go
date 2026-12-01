@@ -220,10 +220,11 @@ func (i *Importer) On(database *store.Store, github *githubapp.Client) *Importer
 
 // Close ends the importer's flights and push workers and waits for them:
 // architecture.Run is not among the waits shutdown takes (cmd/dispatch/shutdown.go
-// waits background.Wait and waitIntakes, then waitUntilIdle and pool.Close), and
+// waits waitBackground and waitIntakes, then waitUntilIdle and pool.Close), and
 // a flight or a push worker runs on a context the caller's cancellation no
 // longer reaches, so without this a sync still fetching when the process stops
-// would write into a closing pool. It is safe to call twice, on an importer On
+// would write into a closing pool. cmd/dispatch/main.go calls it inside the
+// waitBackground it hands shutdown. It is safe to call twice, on an importer On
 // derived, and on a nil importer.
 func (i *Importer) Close() {
 	if i == nil {

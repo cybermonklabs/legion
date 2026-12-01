@@ -558,8 +558,10 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 }
 
 // issueSession ensures the person's session generation and sets the session cookie a sign-in
-// issues, answering 500 when the generation cannot be recorded. authCallback and authDevSignIn
-// both mint through it, so a local dev sign-in carries exactly the cookie an issuer sign-in does.
+// issues, answering a generation it cannot record or a confirmation it cannot read as
+// writeUnservedOr500 does: 503 DATABASE_BUSY or 500 COMMIT_OUTCOME_UNKNOWN for a call the database
+// did not serve, else 500. authCallback and authDevSignIn both mint through it, so a local dev
+// sign-in carries exactly the cookie an issuer sign-in does.
 //
 // subject is the account a sign-in under SignInRule just recorded, empty for a rule that records
 // none. After the generation is read, SignInRule.ConfirmCookie confirms the address's row still
@@ -1302,9 +1304,12 @@ var apiV2Roots = []string{"/api/v2"}
 // could not serve as admission.WriteUnserved answers it - 503 DATABASE_BUSY with Retry-After for a
 // call the database did not serve, or 500 COMMIT_OUTCOME_UNKNOWN for a write it never answered -
 // and anything else as a 500 carrying publicMessage and code, with one line at level naming
-// message, attrs and the error. Every route of this package that answers a failed store call does
-// it this way, so each answers alike. The caller returns after it: the request is answered
-// whichever branch was taken.
+// message, attrs and the error. The sign-in and sign-out routes answer their failed calls into
+// the people and session stores this way (authCallback, authDevSignIn, issueSession, authLogout),
+// so each answers alike; the package's other failed store reads are answered by their own routes:
+// authWhoami's of the event log's head with a 503 of its own, and serveRetainedAsset's of the
+// asset store with a 502. The caller returns after it: the request is answered whichever branch
+// was taken.
 //
 // wrote is whether the call this answers writes, which the method cannot say here: these routes
 // are mounted on GET and write anyway - the sign-in callback records the person, their sign-in

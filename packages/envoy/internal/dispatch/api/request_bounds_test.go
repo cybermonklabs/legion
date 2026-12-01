@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/admission"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,8 +32,8 @@ func assertRetryable(t *testing.T, response *http.Response, status int, code str
 	if response.StatusCode != status || json.Unmarshal(data, &body) != nil || body.Code != code || body.Error == "" {
 		t.Fatalf("status=%d body=%s, want %d %s with a message", response.StatusCode, data, status, code)
 	}
-	if got := response.Header.Get("Retry-After"); got != "1" {
-		t.Fatalf("Retry-After = %q, want 1", got)
+	if got := response.Header.Get("Retry-After"); got != admission.RetryAfter {
+		t.Fatalf("Retry-After = %q, want %s", got, admission.RetryAfter)
 	}
 	if got := response.Header.Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("Cache-Control = %q, want no-store", got)
@@ -68,18 +69,13 @@ func assertOutcomeUnknown(t *testing.T, response *http.Response) {
 // bound in production yet, so the test puts one on the request pool (store.BoundAcquires).
 func TestARequestOnAFullPoolAnswersDatabaseBusy(t *testing.T) {
 	t.Parallel()
-	const bound = 300 * time.Millisecond
-	handler, database, _ := newTestServer(t, testServerOptions{requestPoolSize: 1, acquireBound: bound})
-	held, err := database.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("hold the request pool's one connection: %v", err)
-	}
-	defer held.Release()
+	handler, database, _ := newTestServer(t, testServerOptions{requestPoolSize: 1, acquireBound: partitionAcquireBound})
+	holdEveryConnection(t, database.Pool)
 
 	started := time.Now()
 	response := sessionRequest(t, handler, http.MethodGet, "/api/v1/projects", nil)
-	if answered := time.Since(started); answered > bound+200*time.Millisecond {
-		t.Fatalf("answered after %v, want within the acquire bound %v + 200ms", answered, bound)
+	if answered := time.Since(started); answered > partitionAcquireBound+200*time.Millisecond {
+		t.Fatalf("answered after %v, want within the acquire bound %v + 200ms", answered, partitionAcquireBound)
 	}
 	assertDatabaseBusy(t, response.Result())
 }
@@ -92,11 +88,7 @@ func TestARequestOnAFullPoolAnswersDatabaseBusy(t *testing.T) {
 func TestAV2ReadOnAFullPoolAnswersDatabaseBusy(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{requestPoolSize: 1, acquireBound: partitionAcquireBound})
-	held, err := database.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("hold the request pool's one connection: %v", err)
-	}
-	defer held.Release()
+	holdEveryConnection(t, database.Pool)
 
 	response := sessionRequest(t, handler, http.MethodGet, "/api/v2/projects", nil)
 	assertRetryable(t, response.Result(), apicode.DatabaseBusy.Status(), apicode.DatabaseBusy.Name())
@@ -106,16 +98,13 @@ func TestAV2ReadOnAFullPoolAnswersDatabaseBusy(t *testing.T) {
 // still live - is answered 503 DATABASE_BUSY with Retry-After, which its client may send again,
 // and the line it is logged on names what the server read it as, a call the database never
 // answered, and no value of the handler's error, whose text a caller's credential may have chosen
-// (admission's unserved). Before this it fell through every classification to 500 INTERNAL with an
-// `API handler failed` ERROR line, which told the client nothing to do and the operator nothing but
-// that a handler had failed: three requests of INFRA-592's ten-times load step were answered that
-// way, two of them on a statement-cache deallocation pgx runs before a read's first statement.
+// (admission's unserved).
 func TestAReadWhoseDatabaseStopsAnsweringIsRefusedDatabaseBusy(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	socket := storetest.NewStalledSocket(store.RequestsPool)
 	logs := captureDebugLog(t)
-	// The settlement of the seeded spec reads the same issue on a pool of its own; held off, it
-	// cannot be the statement that arms the socket.
+	// The settlement of the seeded spec reads the same issue on the request pool, whose socket
+	// this is; held off, it cannot be the statement that arms the socket.
 	handler, _, _ := newTestServer(t, testServerOptions{dialRequestPool: socket.Dial, settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "The database stops answering", "A spec")
 
@@ -234,9 +223,11 @@ func TestAWriteWhoseBeginTheDatabaseStopsAnsweringIsRefusedDatabaseBusy(t *testi
 	}
 }
 
-// lockTables takes an access exclusive lock on tables in a transaction of the test's own, so
-// every read of them waits until the returned release runs; the test's end releases it too.
-func lockTables(t *testing.T, database *store.Store, tables string) func() {
+// lockTables takes an access exclusive lock on tables in a transaction of the test's own, on a
+// connection of its own, so every read of them waits until the returned release runs; the test's
+// end releases it too. It answers that transaction as well, for a test that reads the backends
+// queued behind it (storetest.QueuedBehind).
+func lockTables(t *testing.T, database *store.Store, tables string) (locked pgx.Tx, release func()) {
 	t.Helper()
 	ctx := context.Background()
 	locker, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
@@ -244,16 +235,16 @@ func lockTables(t *testing.T, database *store.Store, tables string) func() {
 		t.Fatalf("connect the table locker: %v", err)
 	}
 	t.Cleanup(func() { _ = locker.Close(context.Background()) })
-	locked, err := locker.Begin(ctx)
+	locked, err = locker.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the table lock: %v", err)
 	}
-	release := func() { _ = locked.Rollback(context.Background()) }
+	release = func() { _ = locked.Rollback(context.Background()) }
 	t.Cleanup(release)
 	if _, err := locked.Exec(ctx, `lock table `+tables+` in access exclusive mode`); err != nil {
 		t.Fatalf("lock %s: %v", tables, err)
 	}
-	return release
+	return locked, release
 }
 
 // The delivery timeline runs its reads side by side, at most two at once (deliveryReadLimit), so
@@ -270,7 +261,7 @@ func TestTheDeliveryTimelineHoldsAtMostTwoConnections(t *testing.T) {
 	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
 		t.Fatalf("seed delivery settings: %v", err)
 	}
-	release := lockTables(t, database, "delivery_pull_requests, delivery_runs")
+	_, release := lockTables(t, database, "delivery_pull_requests, delivery_runs")
 
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() {

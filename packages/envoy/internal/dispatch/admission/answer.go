@@ -99,10 +99,12 @@ func WriteRefused(w http.ResponseWriter, refusal *Refusal) {
 //   - a call the server sent and never got an answer to, which may have committed, where wrote
 //     is true: a commit (store.ErrCommitTimeout), or a statement a pool ran outside any
 //     transaction, which commits itself (store.ErrStatementOutcomeUnknown): 500
-//     COMMIT_OUTCOME_UNKNOWN with no Retry-After (writeOutcomeUnknown). It is told first because
-//     its outcome, unlike every other failure's, is unknown, so the operator's log carries the
-//     ERROR line whatever else the request met. A request whose client went away is answered the
-//     500 too, as every failure of such a request is (below);
+//     COMMIT_OUTCOME_UNKNOWN with no Retry-After (writeOutcomeUnknown). Its ERROR line is written
+//     first, because its outcome, unlike every other failure's, is unknown, so the operator's log
+//     carries that line whatever else the request met. Its answer is not given first: a cause
+//     below that answers the request - the 429, 503 REQUEST_TIMEOUT or 503 DATABASE_BUSY - is
+//     answered in its place, and the 500 only where none of them is. A request whose client went
+//     away is answered the 500 too, as every failure of such a request is (below);
 //   - a request refused the units it asked back (Ticket.Resume, Away.TakeBack), where ctx's cause
 //     or err is that refusal: 429 OVERLOADED, as a request refused before it ran is answered. It
 //     is told before the client's leaving below because a context the caller cancelled with that
@@ -141,9 +143,10 @@ func WriteRefused(w http.ResponseWriter, refusal *Refusal) {
 // A failure of the server's own is none of these and is left to the caller. None of the
 // refusals is a fault of the server's to alarm an operator over, and under load every request
 // meets one, so each is logged at debug; only the unknown outcome is logged at error. That line
-// names the call the database never answered (unknownOutcome) and the request's class, and no
-// value of err, which can carry text a caller's credential chose (unserved says why); the access
-// line beside it names the route.
+// names the call the database never answered (unknownOutcome), and the request's class where a
+// ticket rides on ctx (TicketFrom), which none does yet since no route admits through a Limiter,
+// and no value of err, which can carry text a caller's credential chose (unserved says why); the
+// access line beside it names the route.
 func WriteUnserved(w http.ResponseWriter, ctx context.Context, err error, wrote bool) bool {
 	unanswered := unknownOutcome(err)
 	if unanswered != "" && wrote {

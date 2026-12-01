@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // insertEditBody is the body of an edit that appends a paragraph, which changes the document, so
@@ -25,8 +28,7 @@ func insertEditBody(markdown string) map[string]any {
 
 // A write whose transaction's connection is closed under it before its COMMIT committed nothing:
 // Postgres rolls back the transaction of a backend that ends. It is answered 503 DATABASE_BUSY
-// with Retry-After (store.ConnectionLost), and never 500 INTERNAL, which told the client nothing
-// to do and the operator that a handler had failed. The edit's backend is ended with
+// with Retry-After (store.ConnectionLost), and never 500 INTERNAL. The edit's backend is ended with
 // pg_terminate_backend from inside the edit's transaction, at its write advice's first query
 // (server.adviceQueryHook, which runs on a savepoint of that transaction): the advice's read
 // meets Postgres's FATAL, and pgconn refuses every later call on the connection `conn closed`
@@ -75,27 +77,9 @@ func TestAReadWhoseBackendIsTerminatedIsRefusedDatabaseBusy(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "The read's backend is terminated", "Before.")
 	ctx := context.Background()
-	locker, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
-	if err != nil {
-		t.Fatalf("connect the table locker: %v", err)
-	}
-	t.Cleanup(func() { _ = locker.Close(context.Background()) })
-	holder, err := locker.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the table lock: %v", err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, `lock table issues in access exclusive mode`); err != nil {
-		t.Fatalf("lock issues: %v", err)
-	}
+	holder, _ := lockTables(t, database, "issues")
 
-	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		answered <- response
-	}()
+	answered := serveRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
 	for _, backend := range requestBackendsBehind(t, database, holder) {
 		var ended bool
 		if err := database.Pool.QueryRow(ctx, `select pg_terminate_backend($1, 5000)`, backend).Scan(&ended); err != nil || !ended {
@@ -160,7 +144,7 @@ func TestAnEditWhoseBackendIsTerminatedDuringItsCommitIsAnOutcomeNobodyKnows(t *
 	var ended bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select pid, pg_terminate_backend(pid, 5000) from pg_stat_activity
-		where datname = current_database() and lower(query) = 'commit' and wait_event = 'advisory' and application_name = $1
+		where datname = current_database() and lower(query) = 'commit' and `+lockwaittest.WaitingOn("advisory")+` and application_name = $1
 	`, "dispatch-"+store.RequestsPool).Scan(&backend, &ended); err != nil || !ended {
 		t.Fatalf("terminate the COMMIT's backend %d: ended=%v err=%v", backend, ended, err)
 	}
@@ -181,7 +165,7 @@ func holdCommits(t *testing.T, database *store.Store) func() {
 	if _, err := database.Pool.Exec(ctx, `
 		create function hold_commit_for_test() returns trigger language plpgsql as $$
 		begin
-			perform pg_advisory_xact_lock_shared(592001);
+			perform pg_advisory_xact_lock_shared(`+strconv.Itoa(holdCommitsLockKey)+`);
 			return null;
 		end $$;
 		create constraint trigger hold_commit_for_test after insert on artifact_versions
@@ -197,13 +181,9 @@ func holdCommits(t *testing.T, database *store.Store) func() {
 	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, holdCommitsLockKey); err != nil {
 		t.Fatalf("take the commit-holding lock: %v", err)
 	}
-	released := false
-	release := func() {
-		if !released {
-			released = true
-			_, _ = holder.Exec(context.Background(), `select pg_advisory_unlock($1)`, holdCommitsLockKey)
-		}
-	}
+	release := sync.OnceFunc(func() {
+		_, _ = holder.Exec(context.Background(), `select pg_advisory_unlock($1)`, holdCommitsLockKey)
+	})
 	t.Cleanup(release)
 	return release
 }
@@ -215,7 +195,7 @@ func waitForHeldCommit(t *testing.T, database *store.Store) {
 		var waiting int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'
+			where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
 				and lower(query) = 'commit'
 		`).Scan(&waiting); err != nil {
 			t.Fatalf("look for the held commit: %v", err)

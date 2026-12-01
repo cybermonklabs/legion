@@ -369,8 +369,9 @@ type deliveryWaitingRow struct {
 // the measures read none. withWaiting is the timeline's read, the one that lists the deploy runs,
 // so it is also the one that reads the failed jobs of the runs GitHub created from `from` on
 // beside their production jobs; every other read takes their production jobs alone
-// (readDeliveryRows). Every read goes through pool: a route's through the request pool it is
-// served on, the delivery hub's through the live pool (deliveryHub.liveRead).
+// (readDeliveryRows). Every statement goes through pool, the warnings' (productionApplies) among
+// them: a route's through the request pool it is served on, the delivery hub's through the live
+// pool (deliveryHub.liveRead).
 func (s *server) readDeliveryPopulation(ctx context.Context, pool *store.Pool, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting bool) (deliveryPopulation, error) {
 	return s.readDeliveryRows(ctx, pool, settings, from, to, query, withWaiting, true)
 }
@@ -458,8 +459,8 @@ func (s *server) readDeliveryRows(ctx context.Context, pool *store.Pool, setting
 		}
 	}
 	// Warned here, once per run, rather than in the compute, which runs again on every expiry.
-	s.productionApplies(ctx, pop.applyRuns, pop.jobsByRun, settings.Production())
-	s.productionApplies(ctx, pop.windowRuns, pop.windowJobs, settings.Production())
+	s.productionApplies(ctx, pool, pop.applyRuns, pop.jobsByRun, settings.Production())
+	s.productionApplies(ctx, pool, pop.windowRuns, pop.windowJobs, settings.Production())
 
 	// The labels are the timeline's, and a selection's: the measures and the lead times answer
 	// the same without them where nothing is selected, so those reads leave them out. They cost
@@ -793,28 +794,28 @@ func deliveryProductionView(jobs []delivery.DeliveryRunJob, production delivery.
 	return &delivery.DeliveryRunProductionView{Conclusion: production.Conclusion(*job), CompletedAt: job.CompletedAt}
 }
 
-// productionApplies is delivery.ProductionApplies for a read. It warns once per run and
-// configuration across every process serving the database (firstToWarn) about each successful run
-// with no listed production job, naming every listed name and every job the run holds, and about
-// each run whose production job lists no step named the configured apply step: the timeline and
-// the measures judge the same runs on every read, on whichever process the read reached, so a line
-// would otherwise repeat on every page load. A changed list or step is a new key, so a
+// productionApplies is delivery.ProductionApplies for a read through pool. It warns once per run
+// and configuration across every process serving the database (firstToWarn) about each successful
+// run with no listed production job, naming every listed name and every job the run holds, and
+// about each run whose production job lists no step named the configured apply step: the timeline
+// and the measures judge the same runs on every read, on whichever process the read reached, so a
+// line would otherwise repeat on every page load. A changed list or step is a new key, so a
 // misconfiguration is named again under its new value.
 //
 // Most reads hand it a run's production jobs alone (readDeliveryRows), which judge the run as its
 // every job would but leave an unmatched run's own job names out, and those names are what an
-// operator fixes the setting from. So the run's every job is read here, once per process the
-// warning is logged on, for a run that is normally none. A read that fails still logs the
-// warning, with the names it was given and the error.
-func (s *server) productionApplies(ctx context.Context, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, production delivery.Production) []delivery.Apply {
+// operator fixes the setting from. So the run's every job is read here, through pool, once per
+// process the warning is logged on, for a run that is normally none. A read that fails still logs
+// the warning, with the names it was given and the error.
+func (s *server) productionApplies(ctx context.Context, pool *store.Pool, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, production delivery.Production) []delivery.Apply {
 	judged := delivery.ProductionApplies(runs, jobsByRun, production)
 	names := strings.Join(production.JobNames, "\x00")
 	for _, missing := range judged.Unmatched {
-		if !s.firstToWarn(ctx, warnedProductionRun{repo: missing.Run.Repo, runID: missing.Run.RunID, jobNames: names}, production.JobNames) {
+		if !s.firstToWarn(ctx, pool, warnedProductionRun{repo: missing.Run.Repo, runID: missing.Run.RunID, jobNames: names}, production.JobNames) {
 			continue
 		}
 		attributes := []any{"repo", missing.Run.Repo, "run_id", missing.Run.RunID, "configured_job_names", production.JobNames}
-		if jobs, err := delivery.ListRunJobs(ctx, s.deps.Store.Pool, missing.Run.Repo, missing.Run.RunID); err != nil {
+		if jobs, err := delivery.ListRunJobs(ctx, pool, missing.Run.Repo, missing.Run.RunID); err != nil {
 			attributes = append(attributes, "job_names_seen", missing.JobNames, "job_names_read_error", err)
 		} else {
 			seen := make([]string, len(jobs))
@@ -827,7 +828,7 @@ func (s *server) productionApplies(ctx context.Context, runs []delivery.Delivery
 	}
 	for _, run := range judged.StepMissing {
 		key := warnedProductionRun{repo: run.Repo, runID: run.RunID, jobNames: names, applyStep: *production.ApplyStep}
-		if !s.firstToWarn(ctx, key, production.JobNames) {
+		if !s.firstToWarn(ctx, pool, key, production.JobNames) {
 			continue
 		}
 		slog.Warn("dispatch delivery: a run's production job succeeded but lists no step named the configured production_apply_step_name -- it will never count as a deploy",
@@ -838,18 +839,18 @@ func (s *server) productionApplies(ctx context.Context, runs []delivery.Delivery
 
 // firstToWarn reports whether this process is the one to log the warning key names, jobNames
 // being key's names as a list. This process's warnedUnmatchedRuns answers first, so each process
-// asks the database once per key; then the insert into delivery_run_warnings (migration 0161)
-// decides between processes: only the one whose insert wrote the row logs, and every other finds
-// the row and stays quiet.
+// asks the database once per key; then the insert into delivery_run_warnings (migration 0161),
+// through pool, decides between processes: only the one whose insert wrote the row logs, and
+// every other finds the row and stays quiet.
 //
 // A database that cannot record the row fails open: the warning is logged anyway, with the error.
 // A repeated warning costs a log line, where a lost one hides a misconfiguration that counts no
 // deploy, ever.
-func (s *server) firstToWarn(ctx context.Context, key warnedProductionRun, jobNames []string) bool {
+func (s *server) firstToWarn(ctx context.Context, pool *store.Pool, key warnedProductionRun, jobNames []string) bool {
 	if _, warned := s.warnedUnmatchedRuns.LoadOrStore(key, struct{}{}); warned {
 		return false
 	}
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := pool.QueryRow(ctx, `
 		insert into delivery_run_warnings (repo, run_id, job_names, apply_step) values ($1, $2, $3, $4)
 		on conflict do nothing
 		returning true

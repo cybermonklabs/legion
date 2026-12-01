@@ -553,10 +553,8 @@ func TestARefreshTheRelatedCheckStartedHoldsNoRequestPoolConnection(t *testing.T
 	// The refresh the create's check started runs after it too. Wait until that refresh is waiting
 	// on the held row, read from another process's pool so the read takes nothing here.
 	waitUntil(t, "a statistics refresh the create started waiting on the held totals row", func() bool {
-		var waiting int
-		if err := other.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'
-			  and query like 'insert into search_term_totals%'`).Scan(&waiting); err != nil {
+		waiting, err := storetest.CountLockWaits(ctx, other, "insert into search_term_totals%")
+		if err != nil {
 			t.Fatal(err)
 		}
 		return waiting > 0

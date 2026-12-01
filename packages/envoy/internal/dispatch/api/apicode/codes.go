@@ -504,10 +504,12 @@ var (
 )
 
 // The codes of a request the server could not serve, and of a write whose outcome it cannot tell,
-// which admission.WriteUnserved writes, /api/v2 and /api/v1 alike: every layer that answers a
-// handler's failure asks it first (the api package's writeHandlerError, identity.WriteError, the
-// routes package's writer for a failed store call, a file version's download). Each answers by one
-// name at one status in both versions, so the body WriteUnserved writes is the same in either.
+// which admission.WriteUnserved writes, /api/v2 and /api/v1 alike. The api package's
+// writeHandlerError, identity.WriteError, a file version's download and the routes package's
+// sign-in and sign-out routes (writeUnservedOr500) ask it first; the routes' other failed store
+// reads, whoami's of the event log's head and a retained asset's, answer codes of their own. Each
+// of these codes answers by one name at one status in both versions, so the body WriteUnserved
+// writes is the same in either.
 var (
 	// DatabaseBusy is a request whose call the database did not serve and after which nothing of
 	// it can have committed: the connection its call ran on ended under it before its COMMIT

@@ -143,7 +143,7 @@ func TestALaneAndItsClassCostOneWait(t *testing.T) {
 	answered := make(chan error, 1)
 	started := time.Now()
 	go func() {
-		// The order api.admitted takes them in: the arrival, then the lane, then the units.
+		// The order EnterLane is built for: the arrival, then the lane, then the units.
 		arrival := limiter.Arrive(Read, 1)
 		leave, err := limiter.EnterLane(ctx, Search, arrival)
 		if err != nil {
@@ -233,7 +233,7 @@ func TestALaneFullForLessThanItsWaitAnswersEveryWaiter(t *testing.T) {
 	answers := make(chan error, arrivals)
 	for range arrivals {
 		go func() {
-			// The order api.admitted takes them in: the arrival, then the lane, then the units.
+			// The order EnterLane is built for: the arrival, then the lane, then the units.
 			arrival := limiter.Arrive(Read, 1)
 			leave, err := limiter.EnterLane(ctx, Search, arrival)
 			if err != nil {
@@ -461,7 +461,7 @@ func TestALaneServesTheNewestFirstWhileTheReadClassStands(t *testing.T) {
 	}
 }
 
-// enterLane takes lane for a request arriving now, in the order api.admitted takes them: the
+// enterLane takes lane for a request arriving now, in the order EnterLane is built for: the
 // arrival that stamps the request's place first, then the lane, which counts its wait against it.
 func enterLane(ctx context.Context, limiter *Limiter, lane Lane) (func(), error) {
 	return limiter.EnterLane(ctx, lane, limiter.Arrive(Read, 1))
@@ -505,7 +505,13 @@ func TestALaneIsOneRequestWideAProcessorUpToTheReadClassesShare(t *testing.T) {
 	if lanes := len(HeavyReadLanes()); lanes*MinHeavyReadLane > readLimit(1) {
 		t.Errorf("%d lanes of %d requests hold more than the %d read units one processor admits", lanes, MinHeavyReadLane, readLimit(1))
 	}
-	if lanes := len(HeavyReadLanes()); lanes*MaxHeavyReadLane > MaxReadLimit {
-		t.Errorf("%d lanes of %d hold more than the read class's %d", lanes, MaxHeavyReadLane, MaxReadLimit)
+	// The heavy reads together never exceed the reads a process admits, at any processor count:
+	// each limit grows by at least one a processor until it stands at its ceiling, so by
+	// MaxReadLimit processors both do, and no count past it gives either another value.
+	lanes := len(HeavyReadLanes())
+	for procs := 1; procs <= MaxReadLimit; procs++ {
+		if heavy, reads := lanes*heavyReadLaneLimit(procs), readLimit(procs); heavy > reads {
+			t.Errorf("at %d processors %d lanes of %d requests hold %d, more than the %d read units admitted", procs, lanes, heavyReadLaneLimit(procs), heavy, reads)
+		}
 	}
 }

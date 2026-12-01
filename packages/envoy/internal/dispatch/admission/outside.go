@@ -379,8 +379,8 @@ type OutsideRefusals struct {
 }
 
 // Stats reads the counts: the places, the queue and its longest length together, and each refusal
-// and skip count on its own, so a scrape that races a refusal may see it in one count and not yet
-// in another.
+// and skip count on its own, so a read that races a refusal may see it in one count and not yet in
+// another.
 func (o *Outside) Stats() OutsideStats {
 	used, queued, maxQueued := o.counts()
 	stats := OutsideStats{Limit: o.limit, InUse: used, Queued: queued, MaxQueued: maxQueued}

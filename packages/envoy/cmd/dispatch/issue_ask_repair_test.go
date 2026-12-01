@@ -192,10 +192,9 @@ func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T
 // The boot's repair of issues' asks and the periodic one run on the dependencies main hands both
 // (issueAskRepairDepsOf): every field of the API's own (appCtx.APIDeps), which a reopen runs on,
 // with only the store changed to the background pool's, since neither pass is a request's work. A
-// set built beside the API's, of the store, the document service and the broker alone, left out
-// every other field: the form of The Spec a restored approval request is judged by
-// (TestTheStartedServersRepairPassJudgesTheFormOfTheSpec), the identity and the GitHub clients
-// among them.
+// set of the store, the document service and the broker alone would leave out every other field,
+// among them the form of The Spec a restored approval request is judged by
+// (TestTheStartedServersRepairPassJudgesTheFormOfTheSpec), the identity and the GitHub clients.
 func TestTheAskRepairsRunOnTheAPIsDependenciesWithOnlyTheStoreChanged(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

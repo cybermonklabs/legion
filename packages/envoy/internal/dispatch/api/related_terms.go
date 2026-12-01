@@ -432,13 +432,11 @@ func (s *server) ensureSearchTermStats(project string) <-chan singleflight.Resul
 		ctx, cancel := context.WithTimeout(s.lifetime, SearchTermStatsInterval)
 		defer cancel()
 		started := time.Now()
+		var result searchTermRefresh
 		background, err := s.deps.Store.Pool.Background()
-		if err != nil {
-			slog.Warn("dispatch: refresh the search term statistics of a project the related-item check found without them",
-				"project", project, "error", err)
-			return nil, err
+		if err == nil {
+			result, err = refreshSearchTermStats(ctx, background, project)
 		}
-		result, err := refreshSearchTermStats(ctx, background, project)
 		if err != nil {
 			slog.Warn("dispatch: refresh the search term statistics of a project the related-item check found without them",
 				"project", project, "error", err)
