@@ -58,6 +58,7 @@ func (c *fakeConnStatus) set(connected bool, err error) {
 // one goroutine would be left for each generation the daemon ever dialled. The control is the
 // watchdog without its IsClosed exit, under which this row's watchdog never returns.
 func TestReconnectWatchdogEndsWhenItsConnectionCloses(t *testing.T) {
+	t.Parallel()
 	logBuf := &syncBuffer{}
 	w := &workflowRuntime{log: slog.New(slog.NewTextHandler(logBuf, nil)), reconnectPollInterval: 5 * time.Millisecond, reconnectWarnEvery: 20 * time.Millisecond}
 	conn := &fakeConnStatus{connected: true}

@@ -3586,6 +3586,7 @@ func plainStateOf(t *testing.T, served string) string {
 // lines carry are logical ones, each a fresh consumer on the stream. A daemon from before the
 // setting serves none, and names its consumers as `fixed` does, so the line says `fixed`.
 func TestPlainStateNamesTheConsumerNamingMode(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it changes the whole process's working directory (t.Chdir).
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"admission":{"cap":2,"active":[],"waiting":[]},"issues":{},"pendingStatusWrites":[],` +
 		`"consumers":[{"name":"legion-go-LEGION-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false}]`

@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -339,47 +341,34 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 // so dials as its own connection does: the dial hears the daemon's own connection and one
 // generation of each durable of its table (natsgrant.DaemonConsumers), named
 // <logical>/<generation>, the private ones among them, whose creates the grant and the server allow
-// at boot; the server admits only the daemon's nkey user and the admin, so a generation's
-// connection that presented another credential, or none, would end the boot; and when the daemon's
-// path to the server is cut, each of those connections logs its loss through the daemon's own
-// events (natsauth.LogEvents). The daemon dials through a proxy the row cuts
-// (testnats.NewCutProxy), so the server keeps running and its own leak check reads it at the row's
-// end. The control is round 2's generation dial, written apart from the daemon's with the same
-// arguments: the dial then hears the daemon's own connection alone, and the row fails naming the
-// generations it did not hear.
+// at boot; each of those names, a generation's or a probe's, ends in the daemon's build token
+// ` legion@<commit>` as its own connection's does (natsauth.ConnectionName); the server admits
+// only the daemon's nkey user and the admin, so a generation's connection that presented another
+// credential, or none, would end the boot; and when the daemon's path to the server is cut, each
+// of those connections logs its loss through the daemon's own events (natsauth.LogEvents). The
+// daemon dials through a proxy the row cuts (testnats.NewCutProxy), so the server keeps running
+// and its own leak check reads it at the row's end. The control is round 2's generation dial,
+// written apart from the daemon's with the same arguments: the dial then hears the daemon's own
+// connection alone, and the row fails naming the generations it did not hear.
 func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
+	t.Parallel()
 	daemonSeed, admin, js, _, uri := startDaemonGrantServer(t, testnatsimages.Images[0].Ref, natsgrant.Daemon())
 	defer admin.Close()
 	createDaemonNotificationStream(t, js)
 	path := testnats.NewCutProxy(t, strings.TrimPrefix(uri, "nats://"))
 	cfg := daemonGrantConfig("nats://" + path.Addr)
 	cfg.ConsumerNames = consumernames.ModeFresh
+	cfg.Revision = daemonGrantRevision
 	logs := &syncBuffer{}
 	w := grantWorkflow(t, logs)
-	var heardMu sync.Mutex
-	var heard []string
-	w.dialed = func(name string) {
-		heardMu.Lock()
-		defer heardMu.Unlock()
-		heard = append(heard, name)
-	}
+	dialled := recordDials(w)
 	writeConvertedSentinel(t, w, cfg.Project)
 	if err := w.connect(t.Context(), cfg, natsConnection{seed: daemonSeed}); err != nil {
 		t.Fatalf("connect the daemon on fresh names, on a server that admits only its own user: %v", err)
 	}
 	defer w.closeNATS()
-	heardMu.Lock()
-	dialled := slices.Clone(heard)
-	heardMu.Unlock()
-	if !slices.Contains(dialled, "legion-daemon "+cfg.Project) {
-		t.Fatalf("the one dial heard %v, want the daemon's own connection among them", dialled)
-	}
 	table := daemonGrantConsumers(t, cfg.Project)
-	for _, row := range table {
-		if !slices.ContainsFunc(dialled, func(name string) bool { return strings.HasPrefix(name, row.Name+"/") }) {
-			t.Errorf("the one dial heard %v, want a generation connection of %s: it was dialled apart from the daemon's dial", dialled, row.Name)
-		}
-	}
+	requireGenerationConnections(t, withoutOwnConnection(t, dialled(), cfg), table, cfg.Revision)
 	admin.Close()
 	path.Cut()
 	lost, want := "NATS connection lost", 1+len(table)
@@ -400,6 +389,7 @@ func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
 // here, so each warn the row reads is a generation's. The control is the code before this row,
 // which watched the daemon's own connection alone: no generation warned.
 func TestEachFreshGenerationsConnectionIsWatchedForItsReconnect(t *testing.T) {
+	t.Parallel()
 	daemonSeed, admin, js, _, uri := startDaemonGrantServer(t, testnatsimages.Images[0].Ref, natsgrant.Daemon())
 	defer admin.Close()
 	createDaemonNotificationStream(t, js)
@@ -436,6 +426,71 @@ func daemonGrantConsumers(t *testing.T, project string) []natsgrant.DaemonConsum
 		t.Fatal(err)
 	}
 	return table
+}
+
+// daemonGrantRevision is the whole commit the fresh rows' daemon was built from, whose build token
+// ` legion@<commit>` each of its connection names ends in (natsauth.ConnectionName).
+const daemonGrantRevision = "0123456789abcdef0123456789abcdef01234567"
+
+// recordDials makes w's one dial (workflowRuntime.dial) record the name of each connection it
+// opens, and returns a read of the names recorded so far, in dial order.
+func recordDials(w *workflowRuntime) func() []string {
+	var mu sync.Mutex
+	var heard []string
+	w.dialed = func(name string) {
+		mu.Lock()
+		defer mu.Unlock()
+		heard = append(heard, name)
+	}
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(heard)
+	}
+}
+
+// withoutOwnConnection is dialled without the daemon's own connection, legion-daemon <project>
+// with its build token (natsauth.ConnectionName), and fails t unless dialled names it.
+func withoutOwnConnection(t *testing.T, dialled []string, cfg config.Config) []string {
+	t.Helper()
+	own := natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision)
+	if !slices.Contains(dialled, own) {
+		t.Fatalf("the one dial heard %v, want the daemon's own connection %q among them", dialled, own)
+	}
+	return slices.DeleteFunc(slices.Clone(dialled), func(name string) bool { return name == own })
+}
+
+// requireGenerationConnections fails t unless each of names is the connection of one generation
+// of a durable of table or of a Dispatch durable's probe (natsgrant.DaemonGenerationConnection),
+// <logical>/<consumernames.FreshSuffixLength letters and digits>, followed by the daemon's build
+// token ` legion@<revision>` (natsauth.ConnectionName), and unless names hold a generation of each
+// durable of table.
+func requireGenerationConnections(t *testing.T, names []string, table []natsgrant.DaemonConsumer, revision string) {
+	t.Helper()
+	logical := map[string]bool{}
+	for _, row := range table {
+		logical[row.Name] = true
+		if row.Probe != "" {
+			logical[row.Probe] = true
+		}
+	}
+	build := " legion@" + revision
+	generation := regexp.MustCompile("^[0-9A-Za-z]{" + strconv.Itoa(consumernames.FreshSuffixLength) + "}$")
+	opened := map[string]bool{}
+	for _, name := range names {
+		connection, built := strings.CutSuffix(name, build)
+		cut := strings.LastIndexByte(connection, '/')
+		if !built || cut < 0 || !logical[connection[:cut]] || !generation.MatchString(connection[cut+1:]) {
+			t.Errorf("the daemon dialled %q, want <logical>/<%d letters and digits>%s for a durable or a probe of its table", name, consumernames.FreshSuffixLength, build)
+			continue
+		}
+		opened[connection[:cut]] = true
+	}
+	for _, row := range table {
+		if !opened[row.Name] {
+			t.Errorf("the one dial heard %v, want a generation connection of %s named so among them", names, row.Name)
+		}
+	}
 }
 
 // publicGrantConsumer is the public consumer of table whose name ends in -<kind>: its dispatch,

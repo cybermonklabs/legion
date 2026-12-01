@@ -1577,7 +1577,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		WakeOutbox: w.wakeOutbox,
 		Names:      cfg.ConsumerNames,
 		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
-			generation, err := w.dial(cfg, nc, name)
+			// A generation's or a probe's connection name ends in the daemon's build token, as the
+			// daemon's own does (natsauth.ConnectionName); its watchdog names it by intake's name.
+			generation, err := w.dial(cfg, nc, natsauth.ConnectionName(name, cfg.Revision))
 			if err == nil {
 				// The generation's connection is closed by the consumers, never by the runtime, so
 				// its watch ends when the connection does rather than with a context.

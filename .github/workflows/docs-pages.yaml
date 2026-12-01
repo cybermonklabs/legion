@@ -147,7 +147,7 @@ on:
       - 'packages/envoy/cmd/cipher-refgen/**'
       - 'packages/envoy/cmd/cipherd/*'
       - 'packages/envoy/cmd/dispatch/*'
-      - 'packages/envoy/consumernames/*'
+      - 'packages/envoy/consumernames/**'
       - 'packages/envoy/dispatchblocks/**'
       - 'packages/envoy/dispatchbody/**'
       - 'packages/envoy/fileerr/**'

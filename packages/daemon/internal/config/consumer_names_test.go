@@ -7,12 +7,12 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 )
 
-// `consumer_names` in legion.yaml says how the daemon names its durable consumers, read as every
-// creator reads its mode (consumernames.ParseMode): absent or empty is the fixed names the daemon
-// has always used, `fixed` is the same, and `fresh` is the selection records' fresh names. The
-// listener's and Dispatch's ENVOY_CONSUMER_NAMES is no setting of the daemon's: set in the
-// daemon's environment with no key in the file, it leaves the daemon on the fixed names, as every
-// other daemon setting is the file's.
+// `consumer_names` in legion.yaml says how the daemon names its durable consumers: absent is the
+// default, the fixed names the daemon has always used, `fixed` is the same, and `fresh` is the
+// selection records' fresh names. An empty value is refused
+// (TestAnUnknownConsumerNamingModeIsRefused). ENVOY_CONSUMER_NAMES is the listener's setting,
+// which the daemon does not read: set in the daemon's environment with no key in the file, it
+// leaves the daemon on the fixed names, as every other daemon setting is the file's.
 func TestTheConsumerNamingModeIsTheFilesConsumerNames(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -21,7 +21,6 @@ func TestTheConsumerNamingModeIsTheFilesConsumerNames(t *testing.T) {
 		want  consumernames.Mode
 	}{
 		{name: "absent, the default", want: consumernames.ModeFixed},
-		{name: "empty, as an unset ENVOY_CONSUMER_NAMES reads", block: "consumer_names: \"\"\n", want: consumernames.ModeFixed},
 		{name: "fixed", block: "consumer_names: fixed\n", want: consumernames.ModeFixed},
 		{name: "fresh", block: "consumer_names: fresh\n", want: consumernames.ModeFresh},
 		{name: "the environment's variable, which the daemon does not read", env: map[string]string{"ENVOY_CONSUMER_NAMES": "fresh"}, want: consumernames.ModeFixed},

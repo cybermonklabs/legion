@@ -911,6 +911,7 @@ func TestRunLogsTheLeakCheckLineAtBoot(t *testing.T) {
 // mode all the same, for the operator's check to read. The boot here fails on its port, which it
 // takes before it connects to NATS. The default is fixed.
 func TestRunLogsItsConsumerNamingModeBeforeAnyNATSConnect(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		mode consumernames.Mode
