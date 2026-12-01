@@ -86,7 +86,7 @@ type visibilityReadCase struct {
 	says     string
 }
 
-// curlNotFound is a stand-in curl to which GitHub answered 404 (testdata/fork-read/not-found.http).
+// curlNotFound serves GitHub's 404 from ../../internal/leakguard/testdata/fork-read/not-found.http.
 func curlNotFound(t *testing.T) string { return printsAnswer(forkReadFixture(t, "not-found.http"), 0) }
 
 // visibilityReadCases are the rows both tests read the visibility through, what being the write
