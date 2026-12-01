@@ -463,7 +463,11 @@ test("a machine login approved on the page joins the list", async () => {
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockImplementation(
     async () => {
       live = [devbox];
-      return { credential_id: "cred-devbox", state: "approved" };
+      return {
+        ...pending,
+        decided: { at: "2026-10-03T12:05:00Z", credential_id: "cred-devbox", event: "approved" },
+        state: "approved",
+      };
     }
   );
 

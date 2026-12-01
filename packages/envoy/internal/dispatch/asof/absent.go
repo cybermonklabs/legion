@@ -113,10 +113,10 @@ const (
 // for their deletion, each at its pointer into the /api/v2 answer and with its reason: a list's
 // rows are its items, the one row of a single read is the answer itself, the reach of an issue's
 // route and its claim's liveness are its read's reach (include=reach), and an ask's thread is its
-// thread (include=thread). Two members of those rows have no /api/v2 member at a cut: the pull
-// request of an issue read, which GET /api/v2/issues/{key} does not answer, and the snooze of an
-// inbox row, which is the caller's mark (include=mark), a form a cut refuses. Each member such an
-// entry names is optional in the /api/v2 document, and is in each present answer that holds it now.
+// thread (include=thread). One member of those rows has no /api/v2 member at a cut: the snooze of
+// an inbox row, which is the caller's mark (include=mark), a form a cut refuses. Each member such
+// an entry names is optional in the /api/v2 document, and is in each present answer that holds it
+// now.
 var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/issues/{key}": slices.Concat([]AbsentField{
 		{"/route_status", reasonLiveness},
@@ -217,7 +217,7 @@ var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/search/results": searchFields("/results/*"),
 
 	// GET /api/v1/issues/{key}, with the reach of the issue's route and its claim's liveness under
-	// reach (include=reach). GET /api/v2/issues/{key} answers no pull request.
+	// reach (include=reach).
 	"GET /api/v2/issues/{key}": slices.Concat([]AbsentField{
 		{"/reach/route_status", reasonLiveness},
 		{"/reach/route_holder", reasonLiveness},
@@ -226,6 +226,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/reach/last_seen", reasonLiveness},
 		{"/reach/takeable_at", reasonLiveness},
 		{"/design_gates", reasonNoEvent},
+		{"/pull_request", reasonPullRequest},
 		{"/referenced_by_count", reasonGraph},
 		{"/open_asks/*/referenced_by_count", reasonGraph},
 		{"/components/ids", reasonComponents},

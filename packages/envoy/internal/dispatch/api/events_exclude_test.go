@@ -232,6 +232,8 @@ func TestBothEventFeedsRefuseABadExcludeTypes(t *testing.T) {
 	for _, feed := range []string{
 		"/api/v1/issues/" + issue.Key + "/events",
 		"/api/v1/artifacts/" + document.Artifact.ID + "/events",
+		"/api/v2/issues/" + issue.Key + "/events",
+		"/api/v2/artifacts/" + document.Artifact.ID + "/events",
 	} {
 		for _, value := range []string{
 			"not.a.kind",
@@ -314,4 +316,182 @@ func TestTheEventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 			t.Errorf("GET %s holding the whole feed's ETag answers a comment.created event: %+v", target, event)
 		}
 	}
+}
+
+// pagedEventListV2 is the /api/v2 event page envelope read by the tests below.
+type pagedEventListV2 struct {
+	Items  []pagedEvent `json:"items"`
+	Total  int          `json:"total"`
+	Limit  int          `json:"limit"`
+	Offset int          `json:"offset"`
+}
+
+func readFeedV2(t *testing.T, handler http.Handler, target string) pagedEventListV2 {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
+	}
+	return decodeBody[pagedEventListV2](t, response)
+}
+
+// On both an issue and a project document, GET /api/v2/.../events with exclude_types answers the
+// same events as /api/v1 with the same key, and total counts only the kept events; the same holds
+// at a past-time cut (R3 of dispatch://INFRA-4771/spec).
+func TestTheV2EventFeedsLeaveOutTheExcludedTypesAsV1Does(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "EXV2", "V2 excluded types", "A spec")
+	createAdviceProject(t, handler, "EXV2D")
+	document := uploadDocument(t, handler, "/api/v1/projects/EXV2D", "notes.md", "# Notes\n\nOne.\n")
+
+	seed := []string{"comment.created", "message.created", "test.seeded", "comment.created", "test.seeded"}
+	appendFeedEvents(t, database, model.Event{IssueKey: new(issue.Key)}, seed...)
+	appendFeedEvents(t, database, model.Event{ArtifactID: new(document.Artifact.ID)}, seed...)
+	settleServed(t, served)
+	cut := databaseCut(t, database)
+	// Write one more kept event after the cut so a cut read proves it stops at the cut.
+	appendFeedEvents(t, database, model.Event{IssueKey: new(issue.Key)}, "test.seeded")
+	appendFeedEvents(t, database, model.Event{ArtifactID: new(document.Artifact.ID)}, "test.seeded")
+
+	const exclude = "exclude_types=comment.created,message.created"
+	owners := []struct {
+		name string
+		v1   string
+		v2   string
+	}{
+		{"issue", "/api/v1/issues/" + issue.Key + "/events", "/api/v2/issues/" + issue.Key + "/events"},
+		{"document", "/api/v1/artifacts/" + document.Artifact.ID + "/events", "/api/v2/artifacts/" + document.Artifact.ID + "/events"},
+	}
+	for _, owner := range owners {
+		t.Run(owner.name, func(t *testing.T) {
+			v1 := readFeed(t, handler, owner.v1+"?"+exclude)
+			v2 := readFeedV2(t, handler, owner.v2+"?"+exclude)
+			if !slices.Equal(v2.Items, v1) {
+				t.Errorf("GET %s?%s items =\n\t%+v\nwant /api/v1's:\n\t%+v", owner.v2, exclude, v2.Items, v1)
+			}
+			if v2.Total != len(v1) {
+				t.Errorf("GET %s?%s total = %d, want %d (the kept events alone)", owner.v2, exclude, v2.Total, len(v1))
+			}
+			// Paging with limit < total keeps total at the full kept count.
+			paged := readFeedV2(t, handler, owner.v2+"?"+exclude+"&limit=2")
+			if len(paged.Items) != 2 || !slices.Equal(paged.Items, v1[:2]) || paged.Total != len(v1) {
+				t.Errorf("GET %s?%s&limit=2 = %+v, want first 2 of %+v with total %d", owner.v2, exclude, paged, v1, len(v1))
+			}
+			// Blank exclude_types leaves out none.
+			whole := readFeedV2(t, handler, owner.v2)
+			blank := readFeedV2(t, handler, owner.v2+"?exclude_types=")
+			if !slices.Equal(blank.Items, whole.Items) || blank.Total != whole.Total {
+				t.Errorf("GET %s?exclude_types= = %+v, want unfiltered %+v", owner.v2, blank, whole)
+			}
+		})
+		t.Run(owner.name+" at a cut", func(t *testing.T) {
+			v1Target := withAsOf(t, owner.v1+"?"+exclude, cut)
+			v2Target := withAsOf(t, owner.v2+"?"+exclude, cut)
+			v1Resp := dispatchRequest(t, handler, http.MethodGet, v1Target, nil, "alice")
+			if v1Resp.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s, want 200", v1Target, v1Resp.Code, v1Resp.Body.String())
+			}
+			v2Resp := dispatchRequest(t, handler, http.MethodGet, v2Target, nil, "alice")
+			if v2Resp.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s, want 200", v2Target, v2Resp.Code, v2Resp.Body.String())
+			}
+			if got := v2Resp.Header().Get(contracts.DispatchAsOfHeader); got != cut.String() {
+				t.Errorf("GET %s: %s = %q, want %s", v2Target, contracts.DispatchAsOfHeader, got, cut)
+			}
+			v1 := decodeBody[[]pagedEvent](t, v1Resp)
+			v2 := decodeBody[pagedEventListV2](t, v2Resp)
+			if !slices.Equal(v2.Items, v1) {
+				t.Errorf("GET %s items =\n\t%+v\nwant /api/v1's:\n\t%+v", v2Target, v2.Items, v1)
+			}
+			if v2.Total != len(v1) {
+				t.Errorf("GET %s total = %d, want %d", v2Target, v2.Total, len(v1))
+			}
+			// The post-cut kept event is absent at the cut, proving the cut took effect.
+			present := readFeedV2(t, handler, owner.v2+"?"+exclude)
+			if v2.Total >= present.Total {
+				t.Errorf("at the cut total = %d, present total = %d; expected the post-cut event to be absent at the cut", v2.Total, present.Total)
+			}
+		})
+	}
+}
+
+// On /api/v2 the issue event feed's ETag hashes the sorted exclude_types set as /api/v1's does:
+// another order or a repeat gives the same ETag (and 304 on If-None-Match), and another set gives
+// a different ETag. The document event feed answers no ETag on either version, with or without the
+// key (R3 of dispatch://INFRA-4771/spec).
+func TestTheV2EventFeedsETagCoversItsExcludedTypes(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issueKey, _, _ := listTargets(t, handler, "EXEV2", 3)
+	feed := "/api/v2/issues/" + issueKey + "/events"
+	etagOf := func(query string) string {
+		t.Helper()
+		return listETagOf(t, listRead(t, handler, feed+query, listReadOptions{trees: true}), "GET "+feed+query)
+	}
+
+	distinct := map[string]string{}
+	for _, query := range []string{
+		"",
+		"?exclude_types=comment.created",
+		"?exclude_types=issue.created",
+		"?exclude_types=comment.created,issue.created",
+	} {
+		etag := etagOf(query)
+		for earlier, held := range distinct {
+			if held == etag {
+				t.Errorf("GET %s%s answers the ETag of GET %s%s (%s): exclude_types is not in the validator",
+					feed, query, feed, earlier, etag)
+			}
+		}
+		distinct[query] = etag
+	}
+
+	set := distinct["?exclude_types=comment.created,issue.created"]
+	for _, query := range []string{
+		"?exclude_types=issue.created,comment.created",
+		"?exclude_types=comment.created,comment.created,issue.created",
+		"?exclude_types=%20issue.created%20,comment.created",
+	} {
+		if etag := etagOf(query); etag != set {
+			t.Errorf("GET %s%s answers the ETag %s, want %s, the ETag of the same set spelled comment.created,issue.created",
+				feed, query, etag, set)
+		}
+		target := feed + query
+		requireNotModified(t, listRead(t, handler, target, listReadOptions{trees: true, etag: set}), set,
+			"GET "+target+" holding the ETag of the same set")
+	}
+	if etag := etagOf("?exclude_types="); etag != distinct[""] {
+		t.Errorf("GET %s?exclude_types= answers the ETag %s, want the whole feed's %s", feed, etag, distinct[""])
+	}
+
+	target := feed + "?exclude_types=comment.created"
+	crossed := listRead(t, handler, target, listReadOptions{trees: true, etag: distinct[""]})
+	if crossed.Code != http.StatusOK {
+		t.Fatalf("GET %s holding the whole feed's ETag: status=%d, want 200", target, crossed.Code)
+	}
+	for _, event := range decodeBody[pagedEventListV2](t, crossed).Items {
+		if event.Type == "comment.created" {
+			t.Errorf("GET %s holding the whole feed's ETag answers a comment.created event: %+v", target, event)
+		}
+	}
+
+	t.Run("the document route answers no ETag with or without exclude_types", func(t *testing.T) {
+		createAdviceProject(t, handler, "EXEV2D")
+		document := uploadDocument(t, handler, "/api/v1/projects/EXEV2D", "notes.md", "# Notes\n\nOne.\n")
+		for _, base := range []string{
+			"/api/v1/artifacts/" + document.Artifact.ID + "/events",
+			"/api/v2/artifacts/" + document.Artifact.ID + "/events",
+		} {
+			for _, query := range []string{"", "?exclude_types=comment.created"} {
+				response := dispatchRequest(t, handler, http.MethodGet, base+query, nil, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s%s: status=%d body=%s, want 200", base, query, response.Code, response.Body.String())
+				}
+				if etag := response.Header().Get("ETag"); etag != "" {
+					t.Errorf("GET %s%s answered ETag %q, want none", base, query, etag)
+				}
+			}
+		}
+	})
 }

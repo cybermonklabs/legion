@@ -1,4 +1,4 @@
-import { type DecisionResponse, signInScopes } from "@legion/contracts";
+import { signInScopes } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -129,8 +129,8 @@ export function MachineLoginPage(): ReactNode {
   // Each is typed by its answer, which its callbacks read.
   // An approval carries the record, the code and the scopes as they were when Approve was pressed
   // (`ApprovalPress`), so its request and the view of its answer are the press's own.
-  const approve = useKeyedWrite<DecisionResponse, ApprovalPress>({
-    method: "POST",
+  const approve = useKeyedWrite<RecordResponse, ApprovalPress>({
+    method: "PUT",
     write: (press, bounds) =>
       api.approveCredentialRecord(
         press.recordId,
@@ -162,7 +162,7 @@ export function MachineLoginPage(): ReactNode {
       }),
   };
   const deny = useKeyedWrite<RecordResponse>({
-    method: "POST",
+    method: "PUT",
     write: (_variables, bounds) =>
       api.denyCredentialRecord(record?.record_id ?? "", lookedUpCode, bounds),
     inline: true,
@@ -184,8 +184,8 @@ export function MachineLoginPage(): ReactNode {
       lookup.mutate(code);
     });
   };
-  // What a decision made on this page left: an approval names the launcher credential it minted,
-  // and a denial answers the record as it left it, decided with none.
+  // What a decision made on this page left: the route answers the record as the broker left it,
+  // decided with the launcher credential an approval minted or none for a denial.
   const approved = approve.data ?? undefined;
   const denied = deny.data ?? undefined;
   // The looked-up record and its decision as the page now knows them: a decision made here leaves
@@ -194,10 +194,7 @@ export function MachineLoginPage(): ReactNode {
     record === undefined
       ? undefined
       : approved !== undefined
-        ? {
-            decided: { credential_id: approved.credential_id, event: approved.state },
-            record: { ...record, state: approved.state },
-          }
+        ? { decided: approved.decided, record: approved }
         : denied !== undefined
           ? { decided: denied.decided, record: denied }
           : { decided: record.decided, record };

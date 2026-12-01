@@ -261,8 +261,12 @@ type issueReadV2 struct {
 	// CommentCount is how many comments GET /api/v2/issues/{key}/comments lists with no artifact=,
 	// with include=comment_count (issueCommentCountStatement). It comes before the lists below, as
 	// Blocks does.
-	CommentCount *int         `json:"comment_count,omitempty"`
-	Artifacts    []artifactV2 `json:"artifacts"`
+	CommentCount *int `json:"comment_count,omitempty"`
+	// PullRequest is the pull request pull_request_heads attributes to the issue
+	// (issuePullRequestStatement), read on every read whatever include names, absent where none is
+	// attributed or at a past-time cut.
+	PullRequest *issuePullRequest `json:"pull_request,omitempty"`
+	Artifacts   []artifactV2      `json:"artifacts"`
 	// Progress is the spec's task-list items and the direct children, with include=progress.
 	Progress *model.IssueProgress `json:"progress,omitempty"`
 	// OpenAsks are the issue's open asks, oldest first, with include=open_asks.
@@ -744,6 +748,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
 		blocks: wants("blocks"), children: wants("children"), commentCount: wants("comment_count"),
 		designGates: wants("design_gates"), referencedByCount: wants("referenced_by_count"),
+		pullRequest: true,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
@@ -758,7 +763,10 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := issueReadV2{Issue: parts.issue, Components: newComponentsV2(parts.issue.Components), Artifacts: artifacts}
+	answer := issueReadV2{
+		Issue: parts.issue, Components: newComponentsV2(parts.issue.Components),
+		PullRequest: parts.pullRequest, Artifacts: artifacts,
+	}
 	if wants("blocks") {
 		answer.Blocks = &parts.blocks
 	}

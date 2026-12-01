@@ -561,6 +561,17 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
     const mergedUrl = `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/102`;
     /** The header's links to a pull request: the one link the line draws, none where absent. */
     const link = () => propertiesLine(page).getByRole("link");
+    const issueReads: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "GET") return;
+      const { pathname } = new URL(request.url());
+      if (
+        pathname === `/api/v2/issues/${seeded.key}` ||
+        pathname === `/api/v1/issues/${seeded.key}`
+      ) {
+        issueReads.push(pathname);
+      }
+    });
     const loadAt = async (width: number) => {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seeded.key}`);
@@ -669,7 +680,11 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
       expectHeaderWithinItsLimit(reading, width, seededIssue, false);
       expectLinkAddsNothing(reading, bare, width, seededIssue);
     });
-
+    expect(issueReads.length, "no issue read was observed").toBeGreaterThan(0);
+    expect(
+      issueReads.every((pathname) => pathname === `/api/v2/issues/${seeded.key}`),
+      `expected every issue read to be GET /api/v2/issues/${seeded.key}, saw ${issueReads.join(", ")}`
+    ).toBe(true);
     // The pull requests gone, the field and the link go with them.
     await sql(`DELETE FROM pull_request_heads WHERE issue_key = '${seeded.key}'`);
     expect(

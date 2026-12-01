@@ -178,18 +178,25 @@ func TestListCredentialPendingWithAndWithoutABroker(t *testing.T) {
 // fakeBrokerRig is a fake broker recording the last request it served, answering canned
 // status/body pairs keyed by "METHOD path".
 type fakeBrokerRig struct {
-	server        *httptest.Server
-	lastAuth      string
-	lastQuery     string
-	lastBody      string
-	calls         int
-	statusByRoute map[string]int
-	bodyByRoute   map[string]string
+	server          *httptest.Server
+	lastAuth        string
+	lastQuery       string
+	lastBody        string
+	calls           int
+	callsByRoute    map[string]int
+	lastBodyByRoute map[string]string
+	statusByRoute   map[string]int
+	bodyByRoute     map[string]string
 }
 
 func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 	t.Helper()
-	rig := &fakeBrokerRig{statusByRoute: map[string]int{}, bodyByRoute: map[string]string{}}
+	rig := &fakeBrokerRig{
+		callsByRoute:    map[string]int{},
+		lastBodyByRoute: map[string]string{},
+		statusByRoute:   map[string]int{},
+		bodyByRoute:     map[string]string{},
+	}
 	rig.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rig.calls++
 		rig.lastAuth = r.Header.Get("Authorization")
@@ -197,6 +204,8 @@ func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 		body, _ := io.ReadAll(r.Body)
 		rig.lastBody = string(body)
 		key := r.Method + " " + r.URL.Path
+		rig.callsByRoute[key]++
+		rig.lastBodyByRoute[key] = string(body)
 		status, ok := rig.statusByRoute[key]
 		if !ok {
 			status = http.StatusOK
@@ -595,4 +604,232 @@ func TestCredentialCapabilitiesFollowTheBrokersMetadata(t *testing.T) {
 			t.Fatalf("agent bearer = %d %s, want 403", response.Code, response.Body.String())
 		}
 	})
+}
+
+// Both API versions build the broker's decision through the same code (R2 of
+// dispatch://INFRA-4771/spec): an approval relays the caller's scopes identically on /api/v1 and
+// /api/v2; a denial ignores scopes on both; a Dispatch sign-in's approval without scopes answers
+// 400 SCOPES_REQUIRED on both; on /api/v2 a repeat of a decided approval with scopes goes to the
+// broker (since the lookup names only the asked scopes, not the granted ones), while a repeat of a
+// decided denial with scopes is the same no-op as one with no scopes.
+func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
+	t.Parallel()
+	const (
+		recordID     = "rec1"
+		code         = "ABCD-1234"
+		lookupRoute  = "POST /v1/machine-logins/lookup"
+		approveRoute = "POST /v1/credential-requests/" + recordID + "/approve"
+		denyRoute    = "POST /v1/credential-requests/" + recordID + "/deny"
+	)
+	lookupRecord := func(state string) string {
+		return `{"record_id":"` + recordID + `","kind":"launcher_credential","state":"` + state + `","approver":"alice","dispatch_scopes":["person"]}`
+	}
+	type decisionCase struct {
+		name         string
+		version      string
+		method       string
+		path         string
+		body         map[string]any
+		lookupState  string
+		brokerRoute  string
+		brokerStatus int
+		brokerBody   string
+		wantStatus   int
+		wantCode     string
+		wantCalls    int
+		wantSent     string
+	}
+	cases := []decisionCase{
+		{
+			name:        "approval with scopes /api/v1",
+			version:     "v1",
+			method:      http.MethodPost,
+			path:        "/api/v1/credential-requests/" + recordID + "/approve",
+			body:        map[string]any{"code": code, "scopes": []string{"person"}},
+			lookupState: "pending",
+			brokerRoute: approveRoute,
+			wantStatus:  http.StatusOK,
+			wantCalls:   1,
+			wantSent:    `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`,
+		},
+		{
+			name:        "approval with scopes /api/v2",
+			version:     "v2",
+			method:      http.MethodPut,
+			path:        "/api/v2/credential-requests/" + recordID + "/state",
+			body:        map[string]any{"state": "approved", "code": code, "scopes": []string{"person"}},
+			lookupState: "pending",
+			brokerRoute: approveRoute,
+			wantStatus:  http.StatusOK,
+			wantCalls:   1,
+			wantSent:    `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`,
+		},
+		{
+			name:        "denial with scopes /api/v1",
+			version:     "v1",
+			method:      http.MethodPost,
+			path:        "/api/v1/credential-requests/" + recordID + "/deny",
+			body:        map[string]any{"code": code, "scopes": []string{"person"}},
+			lookupState: "pending",
+			brokerRoute: denyRoute,
+			wantStatus:  http.StatusOK,
+			wantCalls:   1,
+			wantSent:    `{"approver":"alice","code":"ABCD-1234"}`,
+		},
+		{
+			name:        "denial with scopes /api/v2",
+			version:     "v2",
+			method:      http.MethodPut,
+			path:        "/api/v2/credential-requests/" + recordID + "/state",
+			body:        map[string]any{"state": "denied", "code": code, "scopes": []string{"person"}},
+			lookupState: "pending",
+			brokerRoute: denyRoute,
+			wantStatus:  http.StatusOK,
+			wantCalls:   1,
+			wantSent:    `{"approver":"alice","code":"ABCD-1234"}`,
+		},
+		{
+			name:         "sign-in approval without scopes /api/v1",
+			version:      "v1",
+			method:       http.MethodPost,
+			path:         "/api/v1/credential-requests/" + recordID + "/approve",
+			body:         map[string]any{"code": code},
+			lookupState:  "pending",
+			brokerRoute:  approveRoute,
+			brokerStatus: http.StatusBadRequest,
+			brokerBody:   `{"code":"SCOPES_REQUIRED","error":"scopes are required for a Dispatch sign-in"}`,
+			wantStatus:   http.StatusBadRequest,
+			wantCode:     "SCOPES_REQUIRED",
+			wantCalls:    1,
+			wantSent:     `{"approver":"alice","code":"ABCD-1234"}`,
+		},
+		{
+			name:         "sign-in approval without scopes /api/v2",
+			version:      "v2",
+			method:       http.MethodPut,
+			path:         "/api/v2/credential-requests/" + recordID + "/state",
+			body:         map[string]any{"state": "approved", "code": code},
+			lookupState:  "pending",
+			brokerRoute:  approveRoute,
+			brokerStatus: http.StatusBadRequest,
+			brokerBody:   `{"code":"SCOPES_REQUIRED","error":"scopes are required for a Dispatch sign-in"}`,
+			wantStatus:   http.StatusBadRequest,
+			wantCode:     "SCOPES_REQUIRED",
+			wantCalls:    1,
+			wantSent:     `{"approver":"alice","code":"ABCD-1234"}`,
+		},
+		{
+			name:         "repeat of decided approval with scopes /api/v1",
+			version:      "v1",
+			method:       http.MethodPost,
+			path:         "/api/v1/credential-requests/" + recordID + "/approve",
+			body:         map[string]any{"code": code, "scopes": []string{"person"}},
+			lookupState:  "approved",
+			brokerRoute:  approveRoute,
+			brokerStatus: http.StatusConflict,
+			brokerBody:   `{"code":"RECORD_TERMINAL","error":"record is already approved"}`,
+			wantStatus:   http.StatusConflict,
+			wantCode:     "RECORD_TERMINAL",
+			wantCalls:    1,
+			wantSent:     `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`,
+		},
+		{
+			name:         "repeat of decided approval with scopes /api/v2",
+			version:      "v2",
+			method:       http.MethodPut,
+			path:         "/api/v2/credential-requests/" + recordID + "/state",
+			body:         map[string]any{"state": "approved", "code": code, "scopes": []string{"person"}},
+			lookupState:  "approved",
+			brokerRoute:  approveRoute,
+			brokerStatus: http.StatusConflict,
+			brokerBody:   `{"code":"RECORD_TERMINAL","error":"record is already approved"}`,
+			wantStatus:   http.StatusConflict,
+			wantCode:     "RECORD_TERMINAL",
+			wantCalls:    1,
+			wantSent:     `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`,
+		},
+		{
+			name:         "repeat of decided denial with scopes /api/v1",
+			version:      "v1",
+			method:       http.MethodPost,
+			path:         "/api/v1/credential-requests/" + recordID + "/deny",
+			body:         map[string]any{"code": code, "scopes": []string{"person"}},
+			lookupState:  "denied",
+			brokerRoute:  denyRoute,
+			brokerStatus: http.StatusConflict,
+			brokerBody:   `{"code":"RECORD_TERMINAL","error":"record is already denied"}`,
+			wantStatus:   http.StatusConflict,
+			wantCode:     "RECORD_TERMINAL",
+			wantCalls:    1,
+			wantSent:     `{"approver":"alice","code":"ABCD-1234"}`,
+		},
+		{
+			name:         "repeat of decided denial with scopes /api/v2",
+			version:      "v2",
+			method:       http.MethodPut,
+			path:         "/api/v2/credential-requests/" + recordID + "/state",
+			body:         map[string]any{"state": "denied", "code": code, "scopes": []string{"person"}},
+			lookupState:  "denied",
+			brokerRoute:  denyRoute,
+			brokerStatus: http.StatusConflict,
+			brokerBody:   `{"code":"RECORD_TERMINAL","error":"record is already denied"}`,
+			wantStatus:   http.StatusOK,
+			wantCalls:    0,
+		},
+		{
+			name:         "repeat of decided denial without scopes /api/v2",
+			version:      "v2",
+			method:       http.MethodPut,
+			path:         "/api/v2/credential-requests/" + recordID + "/state",
+			body:         map[string]any{"state": "denied", "code": code},
+			lookupState:  "denied",
+			brokerRoute:  denyRoute,
+			brokerStatus: http.StatusConflict,
+			brokerBody:   `{"code":"RECORD_TERMINAL","error":"record is already denied"}`,
+			wantStatus:   http.StatusOK,
+			wantCalls:    0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newFakeBrokerRig(t)
+			rig.bodyByRoute[lookupRoute] = lookupRecord(tc.lookupState)
+			if tc.brokerStatus != 0 {
+				rig.statusByRoute[tc.brokerRoute] = tc.brokerStatus
+			}
+			if tc.brokerBody != "" {
+				rig.bodyByRoute[tc.brokerRoute] = tc.brokerBody
+			}
+			handler := newCredentialTestHandler(t, rig.server.URL)
+
+			response := dispatchRequest(t, handler, tc.method, tc.path, tc.body, "Alice")
+			if response.Code != tc.wantStatus {
+				t.Fatalf("%s %s: status = %d body = %s, want %d", tc.method, tc.path, response.Code, response.Body.String(), tc.wantStatus)
+			}
+			if tc.wantCode != "" {
+				got := decodeBody[struct {
+					Code string `json:"code"`
+				}](t, response)
+				if got.Code != tc.wantCode {
+					t.Fatalf("%s %s: code = %q, want %q (body %s)", tc.method, tc.path, got.Code, tc.wantCode, response.Body.String())
+				}
+			}
+			if calls := rig.callsByRoute[tc.brokerRoute]; calls != tc.wantCalls {
+				t.Fatalf("%s %s: broker route %s called %d times, want %d", tc.method, tc.path, tc.brokerRoute, calls, tc.wantCalls)
+			}
+			if tc.wantCalls > 0 && rig.lastBodyByRoute[tc.brokerRoute] != tc.wantSent {
+				t.Fatalf("%s %s: broker route %s saw body %s, want %s", tc.method, tc.path, tc.brokerRoute, rig.lastBodyByRoute[tc.brokerRoute], tc.wantSent)
+			}
+			if tc.wantCalls == 0 {
+				got := decodeBody[struct {
+					RecordID string `json:"record_id"`
+					State    string `json:"state"`
+				}](t, response)
+				if got.RecordID != recordID || got.State != tc.lookupState {
+					t.Fatalf("%s %s: no-op body = %s, want record %s in state %s", tc.method, tc.path, response.Body.String(), recordID, tc.lookupState)
+				}
+			}
+		})
+	}
 }

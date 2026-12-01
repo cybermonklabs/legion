@@ -53,7 +53,7 @@ var theInventorysV2Cuts = map[string]map[string]bool{
 	},
 	"GET /api/v2/artifacts/{id}/comments": {"limit": true, "offset": true, "as_of": true},
 	"GET /api/v2/artifacts/{id}/events": {
-		"limit": true, "offset": true, "after": true, "before": true, "ids": true, "sort": true, "as_of": true,
+		"limit": true, "offset": true, "after": true, "before": true, "ids": true, "exclude_types": true, "sort": true, "as_of": true,
 	},
 	"GET /api/v2/artifacts/{id}/versions/{number}": {"download": true, "include=blocks": true, "as_of": true},
 	"GET /api/v2/asks": {
@@ -101,7 +101,7 @@ var theInventorysV2Cuts = map[string]map[string]bool{
 	},
 	"GET /api/v2/issues/{key}/comments": {"limit": true, "offset": true, "artifact": true, "as_of": true},
 	"GET /api/v2/issues/{key}/events": {
-		"limit": true, "offset": true, "after": true, "before": true, "ids": true, "sort": true, "as_of": true,
+		"limit": true, "offset": true, "after": true, "before": true, "ids": true, "exclude_types": true, "sort": true, "as_of": true,
 	},
 	"GET /api/v2/issues/{key}/messages": {"limit": true, "offset": true, "as_of": true},
 	"GET /api/v2/messages/{id}": {
@@ -535,8 +535,6 @@ var theAbsentFieldsOntoV2 = map[string]absentOntoV2{
 		{"", ""}, {"/route_status", "/reach/route_status"}, {"/route_holder", "/reach/route_holder"},
 		{"/route_status_reason", "/reach/route_status_reason"}, {"/holder_state", "/reach/holder_state"},
 		{"/last_seen", "/reach/last_seen"}, {"/takeable_at", "/reach/takeable_at"},
-	}, gone: map[string]string{
-		"/pull_request": "GET /api/v2/issues/{key} answers no pull request",
 	}},
 	"GET /api/v1/issues/{key}/artifacts":                 absentAsItems,
 	"GET /api/v1/issues/{key}/artifacts/{slug}":          absentAsOneItem,

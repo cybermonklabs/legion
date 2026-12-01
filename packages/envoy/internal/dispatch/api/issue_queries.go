@@ -1431,9 +1431,8 @@ type issuePullRequest struct {
 
 // issueReadParts are the parts of an issue's read beyond its row, its progress, its external
 // links and its artifacts: GET /api/v1/issues/{key} reads every one of them
-// (everyIssueReadPart), and GET /api/v2/issues/{key} only those its include= names (the route
-// map's J3). pullRequest is GET /api/v1/issues/{key}'s: getIssueV2 does not name it, since
-// issueReadV2 carries no pull request (dispatch://INFRA-4071/spec R2).
+// (everyIssueReadPart), and GET /api/v2/issues/{key} reads pullRequest on every read and each
+// other part only as its include= names it (the route map's J3; R4 of dispatch://INFRA-4771/spec).
 type issueReadParts struct {
 	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
 }

@@ -58,12 +58,11 @@ for (const [button, word] of [
     const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord());
     // The page lists the viewer's machine logins beside the code form; no test here reads them.
     const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
-    // An approval answers the launcher credential it minted, and a denial the record as it left
-    // it: decided, with none.
-    const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue({
-      credential_id: "cred-9",
-      state: "approved",
-    });
+    // Both decisions answer the record as the broker left it: an approval with the launcher
+    // credential it minted, and a denial with none.
+    const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue(
+      machineRecord({ at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" })
+    );
     const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue(
       machineRecord({ at: "2026-09-27T00:05:00Z", credential_id: null, event: "denied" })
     );

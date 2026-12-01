@@ -2369,24 +2369,29 @@ export class DispatchApiClient {
     }
   }
 
-  /** Approve a machine login as the signed-in viewer with the code the viewer typed: Dispatch
-   *  names the viewer's own login as the approver, and the broker decides whether that login may.
-   *  A secret request is decided only on the secrets broker's own page, so the broker refuses it
-   *  here with 403 `DECIDE_ON_BROKER_PAGE`. A Dispatch sign-in's body carries the scopes the viewer
-   *  ticked, the empty list included; a machine login's body carries none. */
+  /** Approve a machine login or a Dispatch sign-in as the signed-in viewer with the code the
+   *  viewer typed (`PUT /api/v2/credential-requests/{id}/state` to `approved`): Dispatch names
+   *  the viewer's own login as the approver, and the broker decides whether that login may. A
+   *  secret request is decided only on the secrets broker's own page, so the broker refuses it
+   *  here with 403 `DECIDE_ON_BROKER_PAGE`. A Dispatch sign-in's body carries the scopes the
+   *  viewer ticked, the empty list included; a machine login's body carries none. The route's
+   *  other answer, a dismissal's, is `dismissCredentialRequest`'s: a decision answers the request
+   *  as the broker records it. */
   approveCredentialRecord(
     recordId: string,
-    body: V1Body<"/api/v1/credential-requests/{id}/approve", "post">,
+    body: { readonly code?: string; readonly scopes?: string[] },
     bounds: WriteBounds
   ) {
-    return this.send<V1Answer<"/api/v1/credential-requests/{id}/approve", "post">>(
+    return this.put(
+      "/api/v2/credential-requests/{id}/state",
+      { id: recordId },
       {
-        body,
-        method: "POST",
-        path: routeUrl("/api/v1/credential-requests/{id}/approve", { id: recordId }),
+        state: "approved",
+        ...(body.code === undefined ? {} : { code: body.code }),
+        ...(body.scopes === undefined ? {} : { scopes: body.scopes }),
       },
       bounds
-    );
+    ) as Promise<RecordResponse>;
   }
 
   /** Deny a machine login or a Dispatch sign-in as the signed-in viewer with the code the viewer

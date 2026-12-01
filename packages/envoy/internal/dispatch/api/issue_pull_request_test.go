@@ -276,3 +276,89 @@ func TestIssueDetailsPullRequest(t *testing.T) {
 		}
 	})
 }
+
+// GET /api/v2/issues/{key} answers the same pull_request as GET /api/v1/issues/{key} for an open
+// pull request, a merged one and none, whatever include names, holds to dispatch-openapi-v2.json,
+// and at a past-time cut leaves pull_request out and names it in Dispatch-As-Of-Absent (R4 of
+// dispatch://INFRA-4771/spec).
+func TestTheIssueReadsPullRequestIsTheSameOnBothVersions(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createReferenceAPIProject(t, handler, "PRV2")
+	contract := newTourContract(t)
+	v2Route := apiRoute{Method: http.MethodGet, Pattern: "/api/v2/issues/{key}"}
+	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	at := func(hours int) *time.Time { return new(base.Add(time.Duration(hours) * time.Hour)) }
+	address := func(repo string, number int) string {
+		return fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+	}
+
+	openKey := createOutcomeIssue(t, handler, "PRV2", "Open pull request")
+	mergedKey := createOutcomeIssue(t, handler, "PRV2", "Merged pull request")
+	noneKey := createOutcomeIssue(t, handler, "PRV2", "No pull request")
+
+	writePullRequestHeads(t, database,
+		pullRequestHead{repo: "acme/v2", number: 201, state: "open", issue: openKey, url: address("acme/v2", 201), eventAt: at(1)},
+		pullRequestHead{repo: "acme/v2", number: 202, state: "merged", issue: mergedKey, url: address("acme/v2", 202), eventAt: at(2), mergedAt: at(3)},
+	)
+
+	queries := []string{
+		"",
+		"?include=blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count",
+	}
+	for _, tc := range []struct {
+		name string
+		key  string
+		want bool
+	}{
+		{"open pull request", openKey, true},
+		{"merged pull request", mergedKey, true},
+		{"no pull request", noneKey, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v1 := readIssueAnswer(t, handler, tc.key)
+			v1PR, v1Held := v1["pull_request"]
+			if v1Held != tc.want {
+				t.Fatalf("GET /api/v1/issues/%s pull_request held = %t (%v), want %t", tc.key, v1Held, v1PR, tc.want)
+			}
+			for _, query := range queries {
+				target := "/api/v2/issues/" + tc.key + query
+				response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
+				}
+				contract.hold(t, v2Route, response)
+				v2 := decodeBody[map[string]any](t, response)
+				v2PR, v2Held := v2["pull_request"]
+				if v2Held != tc.want {
+					t.Errorf("GET %s: pull_request held = %t (%v), want %t", target, v2Held, v2PR, tc.want)
+				}
+				if tc.want && !reflect.DeepEqual(v2PR, v1PR) {
+					t.Errorf("GET %s: pull_request = %v, want /api/v1's %v", target, v2PR, v1PR)
+				}
+			}
+		})
+	}
+
+	t.Run("at a past time the /api/v2 read leaves pull_request out and names it in Dispatch-As-Of-Absent", func(t *testing.T) {
+		settleServed(t, served)
+		cut := databaseCut(t, database)
+		for _, query := range queries {
+			target := withAsOf(t, "/api/v2/issues/"+openKey+query, cut)
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
+			}
+			contract.hold(t, v2Route, response)
+			if got := response.Header().Get(contracts.DispatchAsOfHeader); got != cut.String() {
+				t.Errorf("GET %s: %s = %q, want %s", target, contracts.DispatchAsOfHeader, got, cut)
+			}
+			if got, held := decodeBody[map[string]any](t, response)["pull_request"]; held {
+				t.Errorf("GET %s: carries pull_request %v, want no field", target, got)
+			}
+			if absent := response.Header().Get(contracts.DispatchAsOfAbsentHeader); !slices.Contains(absentPointers(absent), "/pull_request") {
+				t.Errorf("GET %s: %s = %q, want it to name /pull_request", target, contracts.DispatchAsOfAbsentHeader, absent)
+			}
+		}
+	})
+}

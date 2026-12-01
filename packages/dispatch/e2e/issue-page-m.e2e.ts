@@ -1559,15 +1559,20 @@ test("the history leaves the comments of people out of its read of the log, so i
     // Each read of a page of the log that the page sends: 200 events long, as the history reads
     // them, so the read of the first event past the read mark (`after`) is none of them, and nor
     // is the read mark's read of the newest event (`isReadMarkRead`), which is no read of Details.
-    const logReads: string[] = [];
+    const logReads: { pathname: string; search: string; excludeTypes: string | null }[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (
-        url.pathname === `/api/v1/issues/${issue.key}/events` &&
+        (url.pathname === `/api/v2/issues/${issue.key}/events` ||
+          url.pathname === `/api/v1/issues/${issue.key}/events`) &&
         !url.searchParams.has("after") &&
         !isReadMarkRead(url, issue.key)
       ) {
-        logReads.push(url.search);
+        logReads.push({
+          excludeTypes: url.searchParams.get("exclude_types"),
+          pathname: url.pathname,
+          search: url.search,
+        });
       }
     });
     await gotoIssue(page, `/issues/${issue.key}/activity`);
@@ -1583,6 +1588,10 @@ test("the history leaves the comments of people out of its read of the log, so i
     ).toHaveCount(PAGE_SIZE);
     await expect(historyShowMore(page)).toHaveText(showMoreName(total - PAGE_SIZE));
     expect(logReads, "the first view sent more than one read of the log").toHaveLength(1);
+    expect(logReads[0]?.pathname, "the history read did not go to /api/v2").toBe(
+      `/api/v2/issues/${issue.key}/events`
+    );
+    expect(logReads[0]?.excludeTypes, "the history read did not send exclude_types").toBeTruthy();
 
     await readHistoryDown(page, issue.key, events.length, (control) => control.click(), "gone");
     await seededHistoryEntry(
@@ -6902,7 +6911,7 @@ test("the history says when the runs fail to read, with a Retry", async ({ brows
   await phase(browser, seedRecentRuns, async (page, seeded) => {
     const reads: number[] = [];
     let refusing = true;
-    await page.route(`**/api/v1/issues/${seeded.key}/steps`, (route) => {
+    await page.route(`**/api/v2/issues/${seeded.key}/step-tasks`, (route) => {
       reads.push(Date.now());
       if (!refusing) return route.fallback();
       return route.fulfill({

@@ -1,5 +1,4 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { DecisionResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -59,10 +58,12 @@ test("code -> lookup -> Approve posts the looked-up code", async () => {
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
   // The page lists the viewer's machine logins beside the code form; no test here reads them.
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
-  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
-    credential_id: "cred-9",
-    state: "approved",
-  });
+  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue(
+    machineRecord({
+      decided: { at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" },
+      state: "approved",
+    })
+  );
 
   try {
     renderPage();
@@ -97,10 +98,13 @@ test("a Dispatch sign-in shows its asked scopes and sends the ticked subset", as
   const record = machineRecord({ dispatch_scopes: ["person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
-  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
-    credential_id: "cred-9",
-    state: "approved",
-  });
+  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue(
+    machineRecord({
+      decided: { at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" },
+      dispatch_scopes: ["person"],
+      state: "approved",
+    })
+  );
 
   try {
     renderPage();
@@ -140,10 +144,13 @@ test("an approved Dispatch sign-in names the scopes Approve sent, not the ones i
   const record = machineRecord({ dispatch_scopes: ["person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
-  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
-    credential_id: "cred-9",
-    state: "approved",
-  });
+  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue(
+    machineRecord({
+      decided: { at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" },
+      dispatch_scopes: ["person"],
+      state: "approved",
+    })
+  );
 
   try {
     renderPage();
@@ -172,10 +179,14 @@ test("an approved Dispatch sign-in with a reason names it beside its host", asyn
   const record = machineRecord({ dispatch_scopes: ["person"], reason: "the release tool" });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
-  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
-    credential_id: "cred-9",
-    state: "approved",
-  });
+  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue(
+    machineRecord({
+      decided: { at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" },
+      dispatch_scopes: ["person"],
+      reason: "the release tool",
+      state: "approved",
+    })
+  );
 
   try {
     renderPage();
@@ -206,7 +217,7 @@ test("an approval still out keeps the scopes its press sent, whatever the boxes 
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   // Held, and given inside `act` after the press, as docs/testing.md ("The act rule of a Dispatch
   // unit test") says.
-  const decided = Promise.withResolvers<DecisionResponse>();
+  const decided = Promise.withResolvers<RecordResponse>();
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockReturnValue(
     decided.promise
   );
@@ -228,7 +239,13 @@ test("an approval still out keeps the scopes its press sent, whatever the boxes 
 
     await user.click(person);
     await act(async () => {
-      decided.resolve({ credential_id: "cred-9", state: "approved" });
+      decided.resolve(
+        machineRecord({
+          decided: { at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" },
+          dispatch_scopes: ["person"],
+          state: "approved",
+        })
+      );
     });
 
     expect(
@@ -253,10 +270,13 @@ test("a Dispatch sign-in's unknown scope shows as its word, unticked, and is sen
   const record = machineRecord({ dispatch_scopes: ["person", "triage"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
-  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
-    credential_id: "cred-9",
-    state: "approved",
-  });
+  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue(
+    machineRecord({
+      decided: { at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" },
+      dispatch_scopes: ["person", "triage"],
+      state: "approved",
+    })
+  );
 
   try {
     renderPage();
@@ -305,10 +325,13 @@ test("a Dispatch sign-in asking for p0 draws it unticked, and Approve without ti
   const record = machineRecord({ dispatch_scopes: ["p0", "person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
-  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
-    credential_id: "cred-9",
-    state: "approved",
-  });
+  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue(
+    machineRecord({
+      decided: { at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" },
+      dispatch_scopes: ["p0", "person"],
+      state: "approved",
+    })
+  );
 
   try {
     renderPage();
@@ -351,10 +374,13 @@ test("a Dispatch sign-in's p0, once its person ticks it, is sent with the approv
   const record = machineRecord({ dispatch_scopes: ["p0", "person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
-  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
-    credential_id: "cred-9",
-    state: "approved",
-  });
+  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue(
+    machineRecord({
+      decided: { at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" },
+      dispatch_scopes: ["p0", "person"],
+      state: "approved",
+    })
+  );
 
   try {
     renderPage();

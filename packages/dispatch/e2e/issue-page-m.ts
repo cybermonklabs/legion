@@ -159,22 +159,22 @@ export function expectShowMoreCounts(
 }
 
 /** Whether `url` is a read of a page of issue `key`'s log older than the first (`GET
- *  /api/v1/issues/<key>/events` with `before`), the read the history sends for entries it holds
+ *  /api/v2/issues/<key>/events` with `before`), the read the history sends for entries it holds
  *  too few of. */
 export function isOlderPageRead(url: URL, key: string): boolean {
-  return url.pathname === `/api/v1/issues/${key}/events` && url.searchParams.has("before");
+  return url.pathname === `/api/v2/issues/${key}/events` && url.searchParams.has("before");
 }
 
 /** Whether `url` is the read mark's read of issue `key`'s log (`IssueReadMark.tsx`, part L, on
- *  `main`): the issue's newest event, `limit=1&order=desc` and nothing else, which the new page
+ *  `main`): the issue's newest event, `limit=1&sort=-seq` and nothing else, which the new page
  *  sends to mark the issue read once the reader reaches the outline's end. It is no read of
  *  Details, so a row that counts Details' reads leaves it out. */
 export function isReadMarkRead(url: URL, key: string): boolean {
   return (
-    url.pathname === `/api/v1/issues/${key}/events` &&
-    [...url.searchParams.keys()].sort().join(",") === "limit,order" &&
+    url.pathname === `/api/v2/issues/${key}/events` &&
+    [...url.searchParams.keys()].sort().join(",") === "limit,sort" &&
     url.searchParams.get("limit") === "1" &&
-    url.searchParams.get("order") === "desc"
+    url.searchParams.get("sort") === "-seq"
   );
 }
 
