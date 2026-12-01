@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The worker image''s test Postgres (`legion-testpg`) allows 999 connections, up from 991, because a Dispatch server now opens up to 122 connections (one more for the search items fill''s lease) and a Dispatch test suite runs up to eight servers against one Postgres.'
+time: 2026-12-01T10:55:09Z
+custom:
+    Issue: testpg-connections-for-the-search-fill
