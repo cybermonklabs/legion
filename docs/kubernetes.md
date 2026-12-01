@@ -4800,10 +4800,14 @@ A broker-enabled daemon that supports publication queues the current controller 
 
 20261201022640_controller_publication_revision adds `controllers.publication_revision`, a non-null `bigint` that starts at 1 on existing rows.
 Capability mints and registrations advance the same revision, including session replacements within a capability generation.
-It touches none of the phase-entry block's six columns. Leave the revision column in place on rollback.
-When upgrading from the prerelease route, upgrade every Dispatch replica that serves it before sending versioned publications. Older replicas do not enforce the revision.
-Stop prerelease daemons for the project before enabling versioned publication. Their writes do not advance the revision.
-Do not start a publisher on a reset daemon database or an older checkpoint. Dispatch retains its highest accepted revision even after a clear.
+It touches none of the phase-entry block's six columns.
+Leave the revision column in place on rollback.
+When upgrading from the prerelease route, upgrade every Dispatch replica that serves it before sending versioned publications.
+Older replicas do not enforce the revision.
+Stop prerelease daemons for the project before enabling versioned publication.
+Their writes do not advance the revision.
+Do not start a publisher on a reset daemon database or an older checkpoint.
+Dispatch retains its highest accepted revision even after a clear.
 Do not advance a stale counter to catch up.
 If the binding is no longer trustworthy, stop publication and clear the binding as above.
 Recover offline from a controller record that preserves its revision history.
