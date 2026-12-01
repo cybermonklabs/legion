@@ -247,9 +247,10 @@ export function IssueHeader({
       keys: [],
       label: "Close issue",
       run: () => requestStatus("done"),
-      // Held while a status write is out, as the button below is (`heldPress`); `isClosed`
-      // decides whether that button is drawn at all. A row offered while a status write is in
-      // flight would submit a second one.
+      // A `when` that answers false removes the row (`features/shell/keymap.ts`). The button
+      // below is held, not disabled, while a status write is out (`heldPress`), and `isClosed`
+      // decides whether it is drawn at all. A row offered while a status write is in flight
+      // would submit a second one.
       when: () => !isClosed && !statusBusy,
     },
     {
@@ -553,12 +554,8 @@ export function IssueHeader({
           className={`mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg p-3 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
         >
           <span>This issue is closed.</span>
-          {/* Held, not disabled, while a status write of this header is out or the rule's
-              question is checking or asking about one (`heldPress`): the question closes while
-              a chosen change is out and gives the focus back to this button, and a button that
-              disables itself under the reader's press drops that focus onto the page's body.
-              The hold ends with the write, which the shell's Stop trying ends where Dispatch
-              does not answer. */}
+          {/* Held, not disabled, while a status write is out or the rule's question is checking
+              or asking about one (`heldPress`), so the question gives the focus back to it. */}
           <button
             aria-label="Reopen issue"
             className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
@@ -664,14 +661,16 @@ export function IssueHeader({
               {/* Held, not disabled, while a status write is out or the rule's question is
                   checking or asking about one: `aria-disabled`, and a pick that writes nothing
                   then. The select is controlled, so a pick made while it is held shows the
-                  status the page holds. It is held for the buttons' reason: the question closes
-                  while a chosen change is out and gives the focus back to the control it opened
-                  from, which a disabled one cannot take. A closed issue disables it outright -
-                  its one way back is Reopen, held the same way. */}
+                  status the page holds. It is held for the reason the Close issue and Reopen
+                  buttons are: the question closes while a chosen change is out and gives the
+                  focus back to the control it opened from, which a disabled one cannot take.
+                  The hold ends with the write, which the shell's Stop trying ends where
+                  Dispatch does not answer. A closed issue disables the select outright - its
+                  one way back is Reopen, held the same way. */}
               <select
                 aria-disabled={statusBusy || undefined}
                 aria-label="Status"
-                className={`min-w-0 appearance-none font-inherit outline-none aria-disabled:cursor-not-allowed aria-disabled:opacity-50 disabled:cursor-not-allowed disabled:opacity-50 ${bgTransparent} ${statusPill.text}`}
+                className={`min-w-0 appearance-none font-inherit outline-none refused:cursor-not-allowed refused:opacity-50 ${bgTransparent} ${statusPill.text}`}
                 disabled={isClosed}
                 onChange={(event) => {
                   if (!statusBusy) requestStatus(event.target.value);
@@ -795,11 +794,8 @@ export function IssueHeader({
           isClosed ? null : (
             <div className={headerGroup} data-testid="issue-actions">
               {/* Held, not disabled, while a status write is out or the rule's question is
-                  checking or asking about one (`heldPress`): the question closes while a chosen
-                  change is out and gives the focus back to this button, and a button that
-                  disables itself under the reader's press drops that focus onto the page's
-                  body. The hold ends with the write, which the shell's Stop trying ends where
-                  Dispatch does not answer. */}
+                  checking or asking about one (`heldPress`), so the question gives the focus
+                  back to it. */}
               <button
                 aria-label="Close issue"
                 className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}

@@ -119,9 +119,12 @@ const PRIORITY_SELECT = 'select[aria-label^="Priority of "]';
 const STATUS_SELECT = 'select[aria-label="Status"]';
 const TITLE_HEADING = 'h1[tabindex="0"]';
 
-/** The header control `selector` names, or `null` when it is absent or refuses input (a closed
- *  issue, a save in flight): the one fact both the key's `run` and the `when` that offers it read,
- *  so a shortcut is listed exactly while its control would take a click. */
+/** The header control `selector` names, or `null` where it is absent or `disabled`, as a closed
+ *  issue's are: the one fact both the key's `run` and the `when` that offers it read, so a
+ *  shortcut is listed exactly while its control would take a click. A held control
+ *  (`aria-disabled`, `heldPress`), as the status select is while a status write is out, is still
+ *  usable: it keeps its focus and its tab stop, so `s` still reaches it, and the press it takes
+ *  writes nothing. */
 function usableControl(selector: string): HTMLElement | null {
   const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector);
   if (node == null) {

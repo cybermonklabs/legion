@@ -156,10 +156,12 @@ async function expectQuestion(
 }
 
 /** The chosen change `holdChosenChange` holds at the route: let through to Dispatch (`land`), or
- *  answered with a refusal (`refuse`). */
+ *  answered with a refusal (`refuse`), and the hold taken off the route once that change has gone
+ *  through it (`release`), so no handler of a past change is left on the page. */
 interface HeldChange {
   readonly land: () => void;
   readonly refuse: (message: string) => void;
+  readonly release: () => Promise<void>;
 }
 
 /** Holds each status change of `key` the page makes that is no dry run - a chosen change - at the
@@ -167,17 +169,27 @@ interface HeldChange {
  *  message is `message` (`refuse`). */
 async function holdChosenChange(page: Page, key: string): Promise<HeldChange> {
   const answer = Promise.withResolvers<string | undefined>();
-  await page.route(`**/api/v1/issues/${key}/status-change`, async (route) => {
+  const gone = Promise.withResolvers<void>();
+  const url = `**/api/v1/issues/${key}/status-change`;
+  await page.route(url, async (route) => {
     const request = route.request();
     if (request.method() !== "POST" || (request.postDataJSON() as StatusChangeInput).dry_run) {
       return route.fallback();
     }
     const refusal = await answer.promise;
-    return refusal === undefined
+    await (refusal === undefined
       ? route.fallback()
-      : route.fulfill({ json: { error: refusal }, status: 403 });
+      : route.fulfill({ json: { error: refusal }, status: 403 }));
+    gone.resolve();
   });
-  return { land: () => answer.resolve(undefined), refuse: (message) => answer.resolve(message) };
+  return {
+    land: () => answer.resolve(undefined),
+    refuse: (message) => answer.resolve(message),
+    release: async () => {
+      await gone.promise;
+      await page.unroute(url);
+    },
+  };
 }
 
 /** Watches the PATCHes of `key` the page has out, and answers a wait for a quiet window of two
@@ -1047,8 +1059,15 @@ test("parent-status-choice: Close while the chosen change is out gives the focus
  *  choice, which write nothing, and the three that close it while the chosen change is out. */
 type FocusWayOut = "keep" | "cancel" | "escape" | "backdrop" | "close";
 
-/** Every way out of the question, in the order the rows below take them. */
+/** Every way out of the question. */
 const WAYS_OUT: readonly FocusWayOut[] = ["keep", "cancel", "escape", "backdrop", "close"];
+
+/** Whether `way` is taken after a choice, so it closes the question with that chosen change out
+ *  and leaves it going. The other two are taken before any choice: they write nothing and leave
+ *  the issue and the page as they were. */
+function leavesChangeOut(way: FocusWayOut): boolean {
+  return way !== "keep" && way !== "cancel";
+}
 
 /** What each way out is called in a row's message, so a failure says which one dropped the
  *  focus. */
@@ -1089,30 +1108,42 @@ async function leaveQuestion(
   }
 }
 
+/** Opens `issue`'s page, drawn far enough for the header's controls to be there. */
+async function openIssuePage(page: Page, issue: Issue): Promise<void> {
+  await page.goto(`/issues/${issue.key}`);
+  await expect(page.getByRole("heading", { level: 1, name: issue.title })).toBeVisible();
+}
+
+/** One focus row: the control the question is opened from, named as the row's title names it;
+ *  the choice a way out taken after a choice answers the question with; the ways out the row
+ *  takes; how it seeds an issue the question is asked of, named for `name`; how it opens that
+ *  question from the control, which it answers with both; and the row's budget, which holds its
+ *  whole run of the ways out. */
+interface FocusRow {
+  readonly choice: string;
+  readonly control: string;
+  readonly open: (page: Page, opened: Issue) => Promise<{ control: Locator; dialog: Locator }>;
+  readonly seed: (name: string) => Promise<Issue>;
+  readonly timeout: number;
+  readonly ways: readonly FocusWayOut[];
+}
+
 /**
- * One way out, end to end: `seed` makes the issue the question is asked of, its chosen change is
- * held at the route, its page is opened, `open` opens the question from the control it answers,
- * and `way` closes it. Asserts that the control keeps the focus, which is what each row below
- * proves, and lets the held change through. Each way out seeds an issue of its own, so a change
- * left out holds nothing back from the next.
+ * One way out, on a `page` already loaded on `opened`: `row.open` opens the question from the
+ * control it answers, and `way` closes it. Asserts that the control keeps the focus, which is
+ * what each row below proves.
  */
 async function focusAfterWayOut(
   page: Page,
+  row: FocusRow,
   way: FocusWayOut,
-  choice: string,
-  seed: () => Promise<Issue>,
-  open: (opened: Issue) => Promise<{ control: Locator; dialog: Locator }>
+  opened: Issue
 ): Promise<void> {
-  const opened = await seed();
-  const change = await holdChosenChange(page, opened.key);
-  await page.goto(`/issues/${opened.key}`);
-  await expect(page.getByRole("heading", { level: 1, name: opened.title })).toBeVisible();
-  const { control, dialog } = await open(opened);
+  const { control, dialog } = await row.open(page, opened);
   await expect(dialog).toBeVisible();
-  await leaveQuestion(page, dialog, way, choice);
+  await leaveQuestion(page, dialog, way, row.choice);
   await expect(dialog).toHaveCount(0);
   await expect(control, `${wayOutSaid[way]}: the focus dropped onto the page's body`).toBeFocused();
-  change.land();
 }
 
 /** A done child under a done parent: reopening the child is a move Dispatch's rule stops, since
@@ -1130,106 +1161,101 @@ async function seedClosedUnderDone(name: string): Promise<Issue> {
   return child;
 }
 
-// Close issue is held while the question is checking, asking and writing, never disabled
-// (`heldPress`, `features/issue/IssueHeader.tsx`), so it keeps the focus the reader's press left
-// on it and the question gives that focus back at every way out, not at Close alone: the two
-// that write nothing - Keep as it is and Cancel - and the two that close the question while the
-// chosen change is out - Escape and the backdrop. Close while the change is out is the row above.
-// The focus assertion, "the focus dropped onto the page's body", fails for each of the four
-// where Close issue disables itself under the press: Chromium takes the focus off a control that
-// turns disabled, and the question then has nothing to give the focus back to.
-// SLOW(>=2s): four seeded trees of four issues, each with the question's dry runs, and two
-// chosen changes held at the route.
-test("parent-status-choice: every way out of the question gives the focus back to Close issue", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  await createProject({ key: "CORE", name: "Core" });
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    for (const way of WAYS_OUT.filter((each) => each !== "close")) {
-      await focusAfterWayOut(
-        page,
-        way,
-        choiceLabel.include_children,
-        async () => (await seedTree(`Close ${way}`)).parent,
-        async (opened) => {
-          const control = page.getByRole("button", { exact: true, name: "Close issue" });
-          await control.click();
-          return { control, dialog: question(page, opened.key, "done") };
-        }
-      );
-    }
-  } finally {
-    await context.close();
-  }
-});
+const FOCUS_ROWS: readonly FocusRow[] = [
+  // Close issue is held while the question is checking, asking and writing, never disabled
+  // (`heldPress`, `features/issue/IssueHeader.tsx`), so it keeps the focus the reader's press
+  // left on it and the question gives that focus back at every way out, not at Close alone: the
+  // two that write nothing - Keep as it is and Cancel - and the two that close the question while
+  // the chosen change is out - Escape and the backdrop. Close while the change is out is the row
+  // "parent-status-choice: Close while the chosen change is out gives the focus back to Close
+  // issue", which this row leaves that way out to. The focus assertion, "the focus dropped onto
+  // the page's body", fails for each of the four where Close issue disables itself under the
+  // press: Chromium takes the focus off a control that turns disabled, and the question then has
+  // nothing to give the focus back to. The row seeds one tree of four issues for the two ways out
+  // that write nothing, and one for each of the other two, whose chosen change it holds.
+  {
+    choice: choiceLabel.include_children,
+    control: "Close issue",
+    open: async (page, opened) => {
+      const control = page.getByRole("button", { exact: true, name: "Close issue" });
+      await control.click();
+      return { control, dialog: question(page, opened.key, "done") };
+    },
+    seed: async (name) => (await seedTree(`Close ${name}`)).parent,
+    timeout: 90_000,
+    ways: WAYS_OUT.filter((way) => way !== "close"),
+  },
+  // The status select is held while the question is checking, asking and writing -
+  // `aria-disabled` and a pick that writes nothing - never disabled, so the question gives the
+  // focus back to it at every way out. The focus assertion fails for each way out where the
+  // select disables itself under the pick, which drops a keyboard reader's focus onto the page's
+  // body. The row seeds one tree of four issues for the two ways out that write nothing, and one
+  // for each of the other three, whose chosen change it holds.
+  {
+    choice: choiceLabel.include_children,
+    control: "the status select",
+    open: async (page, opened) => {
+      const control = page.getByRole("combobox", { exact: true, name: "Status" });
+      await control.focus();
+      await control.selectOption("backlog");
+      return { control, dialog: question(page, opened.key, "backlog") };
+    },
+    seed: async (name) => (await seedTree(`Pick ${name}`)).parent,
+    timeout: 120_000,
+    ways: WAYS_OUT,
+  },
+  // Reopen, the closed issue's one way back, is held the same way as Close issue, so the question
+  // a reopen asks - its parent is done, and would be left done over an open child - gives the
+  // focus back to Reopen at every way out. The focus assertion fails for each way out where
+  // Reopen disables itself under the press. The row seeds one pair for the two ways out that
+  // write nothing, and one for each of the other three, whose chosen change it holds.
+  {
+    choice: choiceLabel.include_parent,
+    control: "Reopen",
+    open: async (page, opened) => {
+      const control = page.getByRole("button", { exact: true, name: "Reopen issue" });
+      await control.click();
+      return { control, dialog: question(page, opened.key, "backlog") };
+    },
+    seed: (name) => seedClosedUnderDone(`Reopen ${name}`),
+    timeout: 120_000,
+    ways: WAYS_OUT,
+  },
+];
 
-// The status select is held while the question is checking, asking and writing - `aria-disabled`
-// and a pick that writes nothing - never disabled, so the question gives the focus back to it at
-// every way out. The focus assertion fails for each way out where the select disables itself
-// under the pick, which drops a keyboard reader's focus onto the page's body.
-// SLOW(>=2s): five seeded trees of four issues, each with the question's dry runs, and three
-// chosen changes held at the route.
-test("parent-status-choice: every way out of the question gives the focus back to the status select", async ({
-  browser,
-}) => {
-  test.setTimeout(150_000);
-  await createProject({ key: "CORE", name: "Core" });
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    for (const way of WAYS_OUT) {
-      await focusAfterWayOut(
-        page,
-        way,
-        choiceLabel.include_children,
-        async () => (await seedTree(`Pick ${way}`)).parent,
-        async (opened) => {
-          const control = page.getByRole("combobox", { exact: true, name: "Status" });
-          await control.focus();
-          await control.selectOption("backlog");
-          return { control, dialog: question(page, opened.key, "backlog") };
-        }
-      );
+for (const row of FOCUS_ROWS) {
+  // SLOW(>=2s): one seeded issue for the ways out that write nothing and one for each way out
+  // that leaves a change going - what each row seeds stands beside its entry above - each with
+  // the question's dry runs, and every held change's landing.
+  test(`parent-status-choice: every way out of the question gives the focus back to ${row.control}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(row.timeout);
+    await createProject({ key: "CORE", name: "Core" });
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await page.setViewportSize({ width: 1920, height: 900 });
+      // Keep as it is and Cancel close the question before any choice, so they leave the seeded
+      // issue and the page as they were: they share one seeding and one load, and the second of
+      // them opens the question again on that issue.
+      const kept = await row.seed("kept");
+      await openIssuePage(page, kept);
+      for (const way of row.ways.filter((each) => !leavesChangeOut(each))) {
+        await focusAfterWayOut(page, row, way, kept);
+      }
+      // Escape, the backdrop and Close leave the chosen change going, and it writes the issue, so
+      // each takes an issue of its own, that change held at the route, and a load of the page.
+      for (const way of row.ways.filter(leavesChangeOut)) {
+        const opened = await row.seed(way);
+        const change = await holdChosenChange(page, opened.key);
+        await openIssuePage(page, opened);
+        await focusAfterWayOut(page, row, way, opened);
+        change.land();
+        await change.release();
+      }
+    } finally {
+      await context.close();
     }
-  } finally {
-    await context.close();
-  }
-});
-
-// Reopen, the closed issue's one way back, is held the same way as Close issue, so the question
-// a reopen asks - its parent is done, and would be left done over an open child - gives the focus
-// back to Reopen at every way out. The focus assertion fails for each way out where Reopen
-// disables itself under the press.
-// SLOW(>=2s): five seeded pairs, each with the question's dry run, and three chosen changes held
-// at the route.
-test("parent-status-choice: every way out of the question gives the focus back to Reopen", async ({
-  browser,
-}) => {
-  test.setTimeout(150_000);
-  await createProject({ key: "CORE", name: "Core" });
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    for (const way of WAYS_OUT) {
-      await focusAfterWayOut(
-        page,
-        way,
-        choiceLabel.include_parent,
-        () => seedClosedUnderDone(`Reopen ${way}`),
-        async (opened) => {
-          const control = page.getByRole("button", { exact: true, name: "Reopen issue" });
-          await control.click();
-          return { control, dialog: question(page, opened.key, "backlog") };
-        }
-      );
-    }
-  } finally {
-    await context.close();
-  }
-});
+  });
+}
