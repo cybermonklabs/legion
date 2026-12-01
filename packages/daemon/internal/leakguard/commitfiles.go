@@ -31,7 +31,7 @@ import (
 // attribute, so a file .gitattributes marks -diff or binary is read as any other is, the pushed
 // commit's own .gitattributes included, but for one attribute: a file is binary as git's own diff
 // tells one, a zero byte in its first 8000 bytes (xdiff-interface.c's buffer_is_binary), unless
-// its path sets the diff attribute, as attrs answers (blobBatch.head). A binary file of the
+// its diff attribute or its driver's config makes it text (diffAttrs.textual). A binary file of the
 // commit's adds no line, and a binary file it is compared with holds none; either is passed over
 // unkept, whatever its size. A file diff makes text is read as any text file is, bound included.
 //
@@ -179,7 +179,7 @@ func (g *Guard) entryLines(batch *blobBatch, attrs *diffAttrs, commit string, en
 		}
 		return fmt.Errorf("%s file %s is %d bytes, more than the %d bytes a commit's file is read up to", whose, shownText(path), size, g.blobBound)
 	}
-	file, over, err := batch.text(entry.ours, g.blobBound, func() (bool, error) { return attrs.set(entry.path) })
+	file, over, err := batch.text(entry.ours, g.blobBound, func() (bool, error) { return attrs.textual(entry.path) })
 	if err != nil || over > 0 {
 		return unread("commit "+short(commit)+"'s", entry.path, over, err)
 	}
@@ -194,7 +194,7 @@ func (g *Guard) entryLines(batch *blobBatch, attrs *diffAttrs, commit string, en
 		}
 	}
 	if len(own) > 0 {
-		over, err := batch.eachLine(entry.theirs, g.blobBound, func() (bool, error) { return attrs.set(entry.from) }, func(line []byte) bool {
+		over, err := batch.eachLine(entry.theirs, g.blobBound, func() (bool, error) { return attrs.textual(entry.from) }, func(line []byte) bool {
 			// The lookup reads the line without a copy of it, which delete makes.
 			if own[string(line)] {
 				delete(own, string(line))

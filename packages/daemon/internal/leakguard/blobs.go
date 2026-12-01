@@ -10,6 +10,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 // binaryHead is how much of a file git's diff reads to tell whether it is binary
@@ -21,6 +23,8 @@ const binaryHead = 8000
 // question is written just before its answer is read, so git answers nothing the reader does not
 // ask, and the batch ends with close, which stops git where the reader stopped early.
 type gitBatch struct {
+	// program is the git command the batch runs, args[0] of startGit: cat-file or check-attr.
+	program string
 	// in is git's standard input, which each question is written to, and asks the reading end of
 	// it, which this process holds until git has ended (close): a write to in then never fails for
 	// a git that ended first, and the read of git's answer that follows meets git's own failure.
@@ -45,7 +49,7 @@ func (g *Guard) startGit(ctx context.Context, dir string, env []string, args ...
 	}
 	ctx, stop := context.WithCancel(ctx)
 	pipe, into := io.Pipe()
-	batch := &gitBatch{in: in, asks: asks, out: bufio.NewReader(pipe), pipe: pipe, stop: stop, ran: make(chan error, 1)}
+	batch := &gitBatch{program: args[0], in: in, asks: asks, out: bufio.NewReader(pipe), pipe: pipe, stop: stop, ran: make(chan error, 1)}
 	go func() {
 		_, err := g.gitFed(ctx, child{dir: dir, env: env, stdin: asks, stdout: into, stderr: &batch.stderr}, nil, args...)
 		// A read past the last thing git wrote meets git's own failure, where it failed.
@@ -55,12 +59,13 @@ func (g *Guard) startGit(ctx context.Context, dir string, env []string, args ...
 	return batch, nil
 }
 
-// close ends the batch and answers how it ended: with failed, the error the reader stopped at,
-// where it stopped at one, after it stops git, and what git wrote on its standard error on a line
-// after it (gitSaid) where git wrote any and failed is not git's own failure, which quotes it
-// already; and else with git's own failure, where git failed, once git, its standard input closed,
-// has ended and what it wrote after the last answer read is passed over. A batch never started,
-// nil, answers failed.
+// close ends the batch and answers how it ended. Where the reader stopped at an error, failed, it
+// stops git and answers failed, followed on a line by what git wrote on its standard error
+// (gitSaid) where failed is this batch's own wrong answer (answerError) and git wrote any. Else,
+// once git, its standard input closed, has ended and what it wrote after the last answer read is
+// passed over, it answers git's own failure where git failed, as its run answered it: an exit
+// quotes git's standard error (Guard.gitFed), and a stop by the context's end (stoppedError) names
+// the time and the bound alone. A batch never started, nil, answers failed.
 func (b *gitBatch) close(failed error) error {
 	if b == nil {
 		return failed
@@ -78,11 +83,22 @@ func (b *gitBatch) close(failed error) error {
 	if failed == nil {
 		return ran
 	}
-	if said := gitSaid(b.stderr.String()); said != "" && !errors.Is(failed, ran) {
-		return fmt.Errorf("%w\n%s", failed, said)
+	var own *answerError
+	if said := gitSaid(b.stderr.String()); said != "" && errors.As(failed, &own) && own.batch == b {
+		return fmt.Errorf("%w\ngit %s wrote on its standard error: %s", failed, b.program, said)
 	}
 	return failed
 }
+
+// answerError is an answer of batch's that is not what was asked of it, which close follows with
+// what git wrote on its standard error: a header of no blob (blobBatch.head), a blob cut short
+// (blobBatch.cut), and check-attr's answer of another path or attribute, or one cut short.
+type answerError struct {
+	batch *gitBatch
+	err   error
+}
+
+func (e *answerError) Error() string { return e.err.Error() }
 
 // blobBatch is one git cat-file --batch (gitBatch), read a blob at a time as git writes it, so that
 // what is held is the blob being read: one git answers a commit's hundreds of files, where a git
@@ -101,10 +117,10 @@ type blobBatch struct {
 
 // head asks for blob id and reads its header and its first binaryHead bytes, or all of it where it
 // is shorter, and answers how many bytes of it are left and whether it is binary as git's diff
-// tells one: a zero byte among those bytes, unless textual, asked only then, answers that
-// gitattributes(5)'s diff is set on the file's path (diffAttrs.set), which git's diff reads as
-// text; diff=<driver>, -diff and binary leave it binary. The bytes are the batch's own, good until
-// the next head. A header of no blob fails quoting what cat-file answered.
+// tells one: a zero byte among those bytes, unless textual, asked only then, answers that the
+// diff attribute of the file's path makes it text (diffAttrs.textual). The bytes are the batch's
+// own, good until the next head. A header of no blob fails quoting what cat-file answered
+// (answerError).
 func (b *blobBatch) head(id string, textual func() (bool, error)) (rest int64, head []byte, binary bool, err error) {
 	b.id = id
 	if _, err := io.WriteString(b.in, id+"\n"); err != nil {
@@ -121,7 +137,7 @@ func (b *blobBatch) head(id string, textual func() (bool, error)) (rest int64, h
 		size, err = strconv.ParseInt(fields[2], 10, 64)
 	}
 	if err != nil || size < 0 {
-		return 0, nil, false, fmt.Errorf("git cat-file answered %q for blob %s", strings.TrimSpace(string(header)), id)
+		return 0, nil, false, &answerError{b.gitBatch, fmt.Errorf("git cat-file answered %q for blob %s", strings.TrimSpace(string(header)), id)}
 	}
 	head = b.first[:min(size, binaryHead)]
 	if _, err := io.ReadFull(b.out, head); err != nil {
@@ -217,35 +233,45 @@ func (b *blobBatch) end() error {
 }
 
 // cut is the error of a blob whose content git did not write whole: git's own failure where git
-// failed, and else the blob cut short.
+// failed, and else the blob cut short (answerError).
 func (b *blobBatch) cut(err error) error {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return fmt.Errorf("git cat-file answered blob %s cut short", b.id)
+		return &answerError{b.gitBatch, fmt.Errorf("git cat-file answered blob %s cut short", b.id)}
 	}
 	return err
 }
 
-// diffAttrs answers for one push whether gitattributes(5)'s diff is set on a path (set), through
-// one git check-attr --stdin -z diff (gitBatch) in the push's repository, dir, started at the
-// first path asked and ended with the push's read (gitBatch.close). With no --source it reads the
-// work tree's .gitattributes, the index's and git's other attribute files, as git's own diff does.
-// GIT_FLUSH=1 has git answer each path as it reads it, as "<path>\0diff\0<value>\0".
+// diffAttrs answers for one push whether gitattributes(5)'s diff makes a path text (textual),
+// through one git check-attr --stdin -z diff (gitBatch) in the push's repository, dir, started at
+// the first path asked and ended with the push's read (gitBatch.close). With no --source it reads
+// the work tree's .gitattributes, the index's and git's other attribute files, as git's own diff
+// does. GIT_FLUSH=1 has git answer each path as it reads it, as "<path>\0diff\0<value>\0".
 type diffAttrs struct {
 	// gitBatch is the check-attr, nil until the first path is asked.
 	*gitBatch
 	g   *Guard
 	ctx context.Context
 	dir string
+	// drivers is textual's answer for each value it has looked up, made with the check-attr.
+	drivers map[string]bool
 }
 
-// set is whether diff is set on path: a value of set, where unset, unspecified and a driver's
-// name are not. An answer of another path or attribute, or one cut short, fails naming path.
-func (a *diffAttrs) set(path string) (bool, error) {
+// textual is whether diff makes a file with a zero byte at path text, as git's diff reads it: set
+// does, and any other value does where git config --type=bool --get diff.<value>.binary, run in
+// dir as every git of the push is and once a value (drivers), prints false; a key the config does
+// not hold leaves the file binary, and any other failure of git config, a bad bool among them,
+// fails naming the key and quoting git's standard error. check-attr answers a driver named set,
+// unset or unspecified as it answers diff, -diff and no attribute, so the first is read as text
+// with no lookup, and a file under -diff or no attribute as text where diff.unset.binary or
+// diff.unspecified.binary is false: more than git's diff reads, never less. An answer of another
+// path or attribute, or one cut short, fails naming path (answerError).
+func (a *diffAttrs) textual(path string) (bool, error) {
 	if a.gitBatch == nil {
 		var err error
 		if a.gitBatch, err = a.g.startGit(a.ctx, a.dir, []string{"GIT_FLUSH=1"}, "check-attr", "--stdin", "-z", "diff"); err != nil {
 			return false, err
 		}
+		a.drivers = map[string]bool{}
 	}
 	asked := path + "\x00"
 	if _, err := io.WriteString(a.in, asked); err != nil {
@@ -260,8 +286,25 @@ func (a *diffAttrs) set(path string) (bool, error) {
 		}
 		answer[i] = field
 	}
-	if answer[0] != asked || answer[1] != "diff\x00" || !strings.HasSuffix(answer[2], "\x00") {
-		return false, fmt.Errorf("git check-attr answered %q for the diff attribute of %s", strings.Join(answer[:], ""), shownText(path))
+	value, ended := strings.CutSuffix(answer[2], "\x00")
+	if answer[0] != asked || answer[1] != "diff\x00" || !ended {
+		return false, &answerError{a.gitBatch, fmt.Errorf("git check-attr answered %q for the diff attribute of %s", strings.Join(answer[:], ""), shownText(path))}
 	}
-	return answer[2] == "set\x00", nil
+	if value == "set" {
+		return true, nil
+	}
+	if text, ok := a.drivers[value]; ok {
+		return text, nil
+	}
+	key := "diff." + value + ".binary"
+	var stderr bytes.Buffer
+	status, out, err := a.g.run(a.ctx, child{argv: gitArgv("config", "--type=bool", "--get", key), dir: a.dir, stderr: &stderr})
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("git config --get %s: %w", shownText(key), procgroup.Said(err, gitSaid(stderr.String())))
+	case status > 1:
+		return false, fmt.Errorf("git config --get %s exited %d: %s", shownText(key), status, gitSaid(stderr.String()))
+	}
+	a.drivers[value] = status == 0 && strings.TrimSpace(out) == "false"
+	return a.drivers[value], nil
 }

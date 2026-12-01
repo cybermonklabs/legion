@@ -190,7 +190,8 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 // what the destination holds, as rev-list's exclusions (Guard.advertised). A commit reached by two
 // of the push's refs is read once. A deletion adds no commit, and a push of deletions alone reads
 // nothing of the repository. An error of emit stops the read and is the answer. One check-attr
-// answers for the whole push whether a path sets diff (diffAttrs), ended with the read.
+// answers for the whole push whether a path's diff attribute makes it text (diffAttrs), ended
+// with the read.
 func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, emit func(Record) error) (err error) {
 	attrs := &diffAttrs{g: g, ctx: ctx, dir: req.Dir}
 	defer func() { err = attrs.close(err) }()
