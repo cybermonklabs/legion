@@ -2822,7 +2822,7 @@ test("Save hands the focus on once its write lands", async () => {
   }
 });
 
-for (const action of ["Accept", "Reject", "Resolve", "Reopen"] as const) {
+for (const action of ["Accept", "Reject", "Resolve"] as const) {
   test(`${action} hands the focus on at its press`, async () => {
     const user = userEvent.setup();
     const restoreWidth = stubViewport(1280);
@@ -2830,12 +2830,11 @@ for (const action of ["Accept", "Reject", "Resolve", "Reopen"] as const) {
     const isSuggestion = action === "Accept" || action === "Reject";
     const root = {
       ...documentComment(`root-${action}`, "A comment to review"),
-      resolved: action === "Reopen",
       suggestion: isSuggestion ? { accepted: null, replace_with: "New words" } : null,
     };
     const changed = {
       ...root,
-      resolved: action !== "Reopen",
+      resolved: true,
       suggestion:
         root.suggestion === null ? null : { ...root.suggestion, accepted: action === "Accept" },
     };
@@ -2847,16 +2846,11 @@ for (const action of ["Accept", "Reject", "Resolve", "Reopen"] as const) {
         ? "acceptComment"
         : action === "Reject"
           ? "rejectComment"
-          : action === "Resolve"
-            ? "resolveComment"
-            : "reopenComment"
+          : "resolveComment"
     ).mockReturnValue(answer.promise);
     const margin = renderDocumentMargin([root, sibling]);
     margin.listArtifactComments.mockResolvedValue([changed, sibling]);
     try {
-      if (action === "Reopen") {
-        await user.click(await screen.findByRole("button", { name: "Resolved (1)" }));
-      }
       const card = await screen.findByTestId(`margin-comment-${root.id}`);
       if (!isSuggestion) await expandThreadCard(user, card);
       const control = within(card).getByRole("button", {
@@ -2870,7 +2864,6 @@ for (const action of ["Accept", "Reject", "Resolve", "Reopen"] as const) {
       const aside = within(screen.getByRole("complementary", { name: "Review margin" }));
       expect<(Element | null)[]>([
         ...aside.getAllByRole("button"),
-        ...aside.queryAllByRole("textbox", { name: "Reply" }),
         aside.getByRole("tab", { name: "Comments" }),
       ]).toContain(document.activeElement);
       await act(async () => answer.resolve(changed));

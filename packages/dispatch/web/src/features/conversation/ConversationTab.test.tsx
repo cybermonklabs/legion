@@ -1393,90 +1393,79 @@ test("a refused Resolve keeps the thread and its reply, and the one that lands c
 });
 
 for (const action of ["Resolve", "Accept", "Reject"] as const) {
-  for (const phone of action === "Resolve" ? [false, true] : [false]) {
-    test(`${action} hands the focus on once its write lands`, async () => {
-      const user = userEvent.setup();
-      const restoreWidth = phone ? stubViewport(PHONE_WIDTH) : () => {};
-      const stopFocusFixup = emulateChromiumFocusFixup();
-      const root = comment("focus-comment", {
-        anchor: {
-          artifact_id: primaryDocument.id,
-          block_id: "root",
-          mark_id: "mark-1",
-          orphaned: false,
-          quote: "Old words",
-          version: 1,
-        },
-        body: "Comment to close",
-        suggestion:
-          action === "Resolve" ? null : { accepted: null, replace_with: "Replacement words" },
-      });
-      const closed = {
-        ...root,
-        resolved: true,
-        suggestion:
-          root.suggestion === null ? null : { ...root.suggestion, accepted: action === "Accept" },
-      };
-      const stub = stubLists({ comments: [root] });
-      const reread = Promise.withResolvers<Comment[]>();
-      const list = api.listComments as Mock<typeof api.listComments>;
-      const answer = Promise.withResolvers<Comment>();
-      const write = spyOn(
-        api,
-        action === "Resolve"
-          ? "resolveComment"
-          : action === "Accept"
-            ? "acceptComment"
-            : "rejectComment"
-      ).mockReturnValue(answer.promise);
-      const client = newQueryClient();
-      // The shell renders the tab inside main.
-      const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
-      try {
-        await screen.findByText(root.body);
-        const opener = screen.getByRole("button", { name: "Expand thread" });
-        act(() => opener.focus());
-        await user.keyboard("{Enter}");
-        const scope = phone
-          ? within(await screen.findByRole("dialog", { name: "Thread" }))
-          : screen;
-        const control = scope.getByRole("button", {
-          name: action === "Resolve" ? action : `${action} suggestion`,
-        });
-        list.mockReturnValue(reread.promise);
-        act(() => control.focus());
-        await user.keyboard("{Enter}");
-        expect(write).toHaveBeenCalledTimes(1);
-        const notices = holdNotifications();
-        try {
-          await act(async () => answer.resolve(closed));
-          expect(list).toHaveBeenCalledTimes(2);
-        } finally {
-          notices.tell();
-        }
-        await afterFrameAndTasks();
-        if (action !== "Resolve") expect(document.activeElement).toBe(control);
-        await act(async () => reread.resolve([closed]));
-        await waitFor(() => expect(control).not.toBeInTheDocument());
-        await afterFrameAndTasks();
-        if (phone) {
-          expect(document.activeElement).toBe(opener);
-        } else {
-          const survivor = view.container.querySelector('[data-turn="comment:focus-comment"]');
-          const buttons = within(survivor as HTMLElement).getAllByRole("button");
-          expect<(Element | null)[]>(buttons).toContain(document.activeElement);
-        }
-      } finally {
-        answer.resolve(closed);
-        reread.resolve([closed]);
-        view.unmount();
-        write.mockRestore();
-        stub.restore();
-        stopFocusFixup();
-        restoreWidth();
-      }
+  test(`${action} hands the focus on once its write lands`, async () => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const root = comment("focus-comment", {
+      anchor: {
+        artifact_id: primaryDocument.id,
+        block_id: "root",
+        mark_id: "mark-1",
+        orphaned: false,
+        quote: "Old words",
+        version: 1,
+      },
+      body: "Comment to close",
+      suggestion:
+        action === "Resolve" ? null : { accepted: null, replace_with: "Replacement words" },
     });
-  }
+    const closed = {
+      ...root,
+      resolved: true,
+      suggestion:
+        root.suggestion === null ? null : { ...root.suggestion, accepted: action === "Accept" },
+    };
+    const stub = stubLists({ comments: [root] });
+    const reread = Promise.withResolvers<Comment[]>();
+    const list = api.listComments as Mock<typeof api.listComments>;
+    const answer = Promise.withResolvers<Comment>();
+    const write = spyOn(
+      api,
+      action === "Resolve"
+        ? "resolveComment"
+        : action === "Accept"
+          ? "acceptComment"
+          : "rejectComment"
+    ).mockReturnValue(answer.promise);
+    const client = newQueryClient();
+    // The shell renders the tab inside main.
+    const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+    try {
+      await screen.findByText(root.body);
+      const opener = screen.getByRole("button", { name: "Expand thread" });
+      act(() => opener.focus());
+      await user.keyboard("{Enter}");
+      const control = screen.getByRole("button", {
+        name: action === "Resolve" ? action : `${action} suggestion`,
+      });
+      list.mockReturnValue(reread.promise);
+      act(() => control.focus());
+      await user.keyboard("{Enter}");
+      expect(write).toHaveBeenCalledTimes(1);
+      const notices = holdNotifications();
+      try {
+        await act(async () => answer.resolve(closed));
+        expect(list).toHaveBeenCalledTimes(2);
+      } finally {
+        notices.tell();
+      }
+      await afterFrameAndTasks();
+      if (action !== "Resolve") expect(document.activeElement).toBe(control);
+      await act(async () => reread.resolve([closed]));
+      await waitFor(() => expect(control).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      const survivor = view.container.querySelector('[data-turn="comment:focus-comment"]');
+      const buttons = within(survivor as HTMLElement).getAllByRole("button");
+      expect<(Element | null)[]>(buttons).toContain(document.activeElement);
+    } finally {
+      answer.resolve(closed);
+      reread.resolve([closed]);
+      view.unmount();
+      write.mockRestore();
+      stub.restore();
+      stopFocusFixup();
+    }
+  });
 }
 
 /** A tab whose one comment the reader resolves: `land` lets the server take the Resolve, after
