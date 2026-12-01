@@ -214,8 +214,9 @@ func (s *server) updateAgentToken(w http.ResponseWriter, r *http.Request) {
 // updateAgentTokenScopesFrom replaces the named fields and answers the token after either
 // version decodes its PATCH body. A token of another person's, or none, is 404 NOT_FOUND;
 // the /api/v2 route has answered its own 404 for one already.
-// A personal token acting for its person must see every project the edited token lists
-// both before and after the update.
+// Before the update, tokenProjects validates any supplied list. For a personal token
+// acting for its person, checkStandingProjects locks the edited row and refuses an
+// unseen project in its current list without naming the key.
 func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input updateAgentTokenScopesInput) {
 	updateScopes, updateProjects := input.Scopes != nil, input.Projects != nil
 	if !updateScopes && !updateProjects {
@@ -320,13 +321,6 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	shown, hidden := visibleTokenProjects(viewer, token.Projects)
-	if actor.Act != nil && hidden {
-		// Rolling the update back prevents a credential from giving scopes to a token with
-		// a project it cannot see. The refusal does not name the hidden project.
-		writeError(w, r, apicode.TokenProjectsInput,
-			"this token lists a project this request's credential does not see")
-		return
-	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("update agent token: %w", err))
 		return

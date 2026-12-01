@@ -125,6 +125,8 @@ test("a full member creates a group and sees its members in Settings", async ({ 
 test("an admin can pre-register a limited member but cannot downgrade a project owner", async ({
   browser,
 }, testInfo) => {
+  // Building and starting a separate stack can exceed the default timeout in an issue pod.
+  test.setTimeout(240_000);
   test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "needs a local Postgres for its own server");
   const stackDatabase = stackValue(process.env, "DATABASE_URL");
   // The harness's Unix-socket URL can have no host, which WHATWG URL does not accept.

@@ -111,7 +111,7 @@ func TestMultiProjectAgentTokens(t *testing.T) {
 		{"clear", []string{}},
 	} {
 		t.Run(edit.name, func(t *testing.T) {
-			res := patch(oneCaller, both, map[string]any{"projects": edit.projects})
+			res := oneCaller(t, http.MethodPatch, mine+"/"+both.ID, map[string]any{"projects": edit.projects})
 			requireAccessTokenStatus(t, res, http.StatusBadRequest, apicode.TokenProjectsInput.V1Name())
 			body := res.Body.String()
 			if strings.Contains(body, rlsHush) || strings.Contains(body, rlsVeil) {

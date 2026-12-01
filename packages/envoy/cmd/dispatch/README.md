@@ -6807,7 +6807,10 @@ Each item below names a path with its method and identity, then its purpose.
   An omitted field stays the same, and `projects: []` clears the project list.
   If both fields are absent, the response is `400 TOKEN_SCOPES_INPUT`.
   A read-only token can change its projects but not its scopes, and a token that writes cannot add `read` (`400 TOKEN_SCOPES_INPUT`).
-  A token caller cannot edit a token whose project list, as it stands before the edit or as the edit leaves it, contains a project the caller cannot see (`400 TOKEN_PROJECTS_INPUT`, naming no project): a token that sees only some of another token's projects cannot replace or clear that list.
+  A personal token cannot edit a token whose current list includes a project the caller cannot see, even to replace or clear that list.
+  Dispatch refuses with `400 TOKEN_PROJECTS_INPUT` without naming any project in the current list.
+  A supplied key that the caller cannot see gets the same refusal as a nonexistent key.
+  Only a key supplied in the request can appear in a project refusal.
   A browser can edit its own token's scopes without naming hidden projects, and the response omits those keys and sets `projects_hidden: true`.
   DELETE revokes the token, a token that writes or a read-only one, and a repeat on the caller's already revoked token still returns `204`.
   An invalid token id is `400 TOKEN_ID_INPUT`.
