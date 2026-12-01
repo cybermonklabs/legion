@@ -8063,8 +8063,7 @@ Each item below names a path with its method and identity, then its purpose.
   `terms` is the list of terms of the root, sorted by term, each `{term, definition, document, version, issue}`.
   It is empty when no root holds the document.
   `unread` is each approved version under the root that Dispatch could not read as it made the list, also a version of this document (When Dispatch cannot read a version, above).
-  A version that the document does not have is `404 VERSION_NOT_FOUND`.
-  A `version` that is not a whole number of 1 or more is `400 INVALID_QUERY`.
+  A `version` that is not a whole number from 1 to 2147483647 is `400 INVALID_QUERY`, and a version in that range that the document does not have is `404 VERSION_NOT_FOUND`.
   Without `version`, a document with no settled version is `409 NO_VERSION`.
   Its `/api/v2` successor, `GET /api/v2/artifacts/{id}/spec-form?version=`, answers the same read from the same code (`readSpecForm`), with no envelope, and refuses as this route does, except an undeclared query key, which it answers `400 QUERY_KEY_UNKNOWN`.
 

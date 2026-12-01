@@ -350,7 +350,7 @@ var v2AskWriteOwnPriority = struct {
 	reason string
 	fields []string
 }{
-	reason: "the answer of a /api/v2 ask write (askWriteV2) carries its issue's own priority alone: R9 of dispatch://INFRA-6278/spec leaves it as it was, and its read-back makes no priority walk (writtenAskRowsV2)",
+	reason: "the answer of a /api/v2 ask write (askWriteV2) carries its issue's own priority alone: its read-back makes no priority walk (writtenAskRowsV2)",
 	fields: []string{},
 }
 
