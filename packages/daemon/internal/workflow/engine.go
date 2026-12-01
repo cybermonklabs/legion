@@ -658,7 +658,7 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 		return e.restartTask(ctx, tx, released, w, restartReason)
 	}
-	ended, err := e.retryPhase(ctx, tx, released, issue.Hold.From, releaseReason, false)
+	ended, err := e.retryPhase(ctx, tx, released, releaseReason, false)
 	if err != nil {
 		return err
 	}
@@ -2473,7 +2473,7 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	}
 	// The architect's own words where it named any, which the restarted role's task and the log
 	// line for the release both carry; a decision that names none keeps the daemon's.
-	_, err = e.retryPhase(ctx, tx, *issue, issue.Hold.From, cmp.Or(fact.Reason, "retry held phase"), false)
+	_, err = e.retryPhase(ctx, tx, *issue, cmp.Or(fact.Reason, "retry held phase"), false)
 	return intake.Result{}, err
 }
 
@@ -2511,12 +2511,13 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the operator's restart of the %s", fact.Role)), nil
 	}
-	_, err = e.retryPhase(ctx, tx, *issue, working, "the operator retried this phase's worker", fact.FreshSession)
+	_, err = e.retryPhase(ctx, tx, *issue, "the operator retried this phase's worker", fact.FreshSession)
 	return intake.Result{}, err
 }
 
-// retryPhase gives issue the phase from back — a held issue leaves its hold — and starts that
-// phase's worker, told why it runs again. It re-decides no CI
+// retryPhase gives issue back the phase it works (record.Issue.WorkingPhase) — a held issue leaves
+// its hold for the phase that hold is from — and starts that phase's worker, told why it runs
+// again. It re-decides no CI
 // result: a settlement that reached the issue while it was held moved nothing, as it would
 // have moved nothing had it arrived with the issue in its phase (dispatch://INFRA-714/spec
 // R1), so there is no standing red left for the retry to act on, and the restored worker reads
@@ -2558,24 +2559,21 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // where it stood.
 //
 // It answers the phase the issue ends in, which the caller that must write a status of its own
-// reads (releaseHeldRoot): from, where nothing moved, awaiting_children where a child holds the
-// start, and otherwise the phase the move took the issue to, read back from the record because the
-// move's own row chose that target (transition).
-func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, from phase.Phase, reason string, freshSession bool) (phase.Phase, error) {
+// reads (releaseHeldRoot): the phase it works, where nothing moved, awaiting_children where a
+// child holds the start, and otherwise the phase the move took the issue to, read back from the
+// record because the move's own row chose that target (transition).
+func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, reason string, freshSession bool) (phase.Phase, error) {
 	held := issue.Phase == phase.Held
-	// The role of the step the retry starts again, the one the hold keeps at from (heldStepRole),
-	// read while the hold still stands.
-	role, err := heldStepRole(ctx, e.store, tx, issue, from)
+	from := issue.WorkingPhase()
+	// The role of the step that works the issue at from (heldStepRole), read before any hold is
+	// cleared.
+	role, err := heldStepRole(ctx, e.store, tx, issue)
 	if err != nil {
 		return "", err
 	}
-	// The retry keeps the task's place (moveTask): it puts back Hold.From, the phase that place
-	// derives, so the task never moved. Its running steps are read again with the hold gone, so a
-	// reader of the issue after the release reads them as a fresh read gives, none of them held.
+	// The retry keeps the task's place (moveTask): it puts back the phase the issue works, the phase
+	// that place derives, so the task never moved.
 	issue.Phase, issue.Hold = from, nil
-	if issue.Running, err = e.store.RunningSteps(ctx, tx, issue); err != nil {
-		return "", err
-	}
 	// The daemon's own line for the release (R11), written whether or not a worker is started
 	// below: the hold is gone either way, and the reason is the one the restarted role's task
 	// carries. An issue no hold held writes the restart of its phase.

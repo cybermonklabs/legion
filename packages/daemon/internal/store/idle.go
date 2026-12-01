@@ -606,7 +606,7 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 var podKeepSQL = `select i.phase, coalesce(i.held_from, ''), ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i where i.key = $1 and lower(i.project) = $2`
 
-// PodKeepOf reads what an update round's keep of issue's pod reads (R7 of #5285, internal/daemon's
+// PodKeepOf reads what an update round's keep of issue's pod reads (internal/daemon's
 // keepPodForRound): where the issue stands (pods.StepStanding), whose steps that take work
 // (workflow.OpenStepsOf, of record.IssueStanding) name the role the keep tells where it runs in
 // the pod, and no phase where the store holds no such issue.
