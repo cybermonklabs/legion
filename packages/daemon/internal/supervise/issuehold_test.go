@@ -405,8 +405,8 @@ func TestAHoldOverTenMinutesTellsTheArchitectOnce(t *testing.T) {
 			// The issue's run moves on: the held task, of run 5, is dropped at the next sweep, and
 			// the task of run 6 is held in its place.
 			run := uint64(5)
-			r.m.deps.PhaseHolds = func(_ context.Context, _ string, _ phase.Phase, generation uint64) (bool, error) {
-				return generation == run, nil
+			r.m.deps.PhaseHolds = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				return d.Generation == run, nil
 			}
 			r.deliver()
 			r.waitAndSweep(8 * time.Minute)

@@ -64,8 +64,8 @@ func phaseOwnerOf(t *testing.T, run *uint64) *harness {
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
 	}
-	h.deps.PhaseHolds = func(_ context.Context, _ string, _ phase.Phase, generation uint64) (bool, error) {
-		return generation >= *run, nil
+	h.deps.PhaseHolds = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+		return d.Generation >= *run, nil
 	}
 	h.restart()
 	h.reach(StateReady)

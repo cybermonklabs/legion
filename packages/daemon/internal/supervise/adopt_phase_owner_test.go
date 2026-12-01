@@ -94,8 +94,8 @@ func TestATaskOfARoleOffItsPhaseLeavesTheWorkingCopysAuthor(t *testing.T) {
 			h.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
 				return appOf(role), nil
 			}
-			h.deps.PhaseHolds = func(_ context.Context, issue string, p phase.Phase, _ uint64) (bool, error) {
-				return issue == queuedClaim().Issue && p == phase.Implementing, nil
+			h.deps.PhaseHolds = func(_ context.Context, c Claim, d Delivery) (bool, error) {
+				return c.Issue == queuedClaim().Issue && d.Phase == phase.Implementing, nil
 			}
 			h.restart()
 			h.reach(StateReady)
