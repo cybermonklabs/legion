@@ -13,13 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// eventTypes are the event types the filler events take turns at, in the proportions a type that is
-// not read in bulk needs. Two of the measured statements read an event by its type, and each reads
-// only events whose type does not come from this list: the backlog move read the status moves,
-// which are written as `issue.updated` (planStatusMoves), and the agents' answers read a person's
-// words (model.PersonWordsEventTypesSQL), which in its window are the deliveries and the messages
-// of the seed's person on a project (fillerEvent). So what matters of the turns is that the column
-// holds types a reader knows rather than one made-up value.
+// eventTurns are the turns the filler events take: each turn's event type, in the proportions a
+// type that is not read in bulk needs, and who writes the turn's events. Two of the measured
+// statements read an event by its type, and each reads only events whose type does not come from
+// this list: the backlog move read the status moves, which are written as `issue.updated`
+// (planStatusMoves), and the agents' answers read a person's words
+// (model.PersonWordsEventTypesSQL), which in its window are the deliveries and the messages of the
+// seed's person on a project (fillerEvent). So what matters of the turns is that the column holds
+// types a reader knows rather than one made-up value.
 //
 // Each turn's type is one the keyword fill (textversions) passes over: a type of its
 // unchangingTypes, or `artifact.version.created`, which no Dispatch writer writes and no rule of
@@ -31,24 +32,78 @@ import (
 // names none (api.attachAskEventFields), so the only ask events the seed writes are the opening
 // events writeAsks writes with their asks and the answers and declines writeDeliveries writes,
 // each carrying its own ask.
-var eventTypes = []string{
-	"child.added", "child.status", "comment.resolved", "message.accepted",
-	"artifact.version.created",
+//
+// Three turns in five are a session's, which is what events_session_actor_created_at_idx is
+// partial on and what `agentLastActivity` groups; the other two are the seed's person's
+// (seedActor).
+var eventTurns = []eventTurn{
+	{eventType: "child.added", bySession: true},
+	{eventType: "child.status", bySession: true},
+	{eventType: "comment.resolved", bySession: true},
+	{eventType: "message.accepted"},
+	{eventType: "artifact.version.created"},
 }
 
-// The turns of eventTypes whose events fillerEvent can write as a type the keyword fill reads:
-// statusMoveTurn's are the events planStatusMoves draws the status moves from, and
-// personMessageTurn's, which the seed's person writes (writeEvents), are that person's messages
-// where the owner is a document or a project.
+// eventTurn is one turn of eventTurns: the type its filler events take, and whether a session
+// writes them (bySession) or the seed's person does.
+type eventTurn struct {
+	eventType string
+	bySession bool
+}
+
+// The turns of eventTurns whose events fillerEvent can write as a type the keyword fill reads:
+// statusMoveTurn's are the events planStatusMoves draws the status moves from, which a session
+// writes, and personMessageTurn's, which the seed's person writes, are that person's messages
+// where the owner is a document or a project. sessionTurnsPerCycle checks both actors against
+// eventTurns.
 const (
 	statusMoveTurn    = 1
 	personMessageTurn = 3
 )
 
-// fillerTurn is the turn of eventTypes the filler event at position in the event plan takes. The
+// sessionTurnsPerCycle is how many turns of eventTurns a session writes, and sessionTurnsBefore,
+// by turn, how many of those come before the turn in eventTurns: together they count the session
+// events that come before a filler event (fillerActor).
+var sessionTurnsPerCycle, sessionTurnsBefore = countSessionTurns()
+
+// countSessionTurns counts the session turns of eventTurns, and refuses a table whose turns
+// disagree with the actors statusMoveTurn and personMessageTurn are written by: a status move is
+// a session's update of its issue, and a person's message is the seed's person's.
+func countSessionTurns() (int, []int) {
+	if !eventTurns[statusMoveTurn].bySession {
+		panic("dispatch-seed: statusMoveTurn is a turn of eventTurns the seed's person writes, not a session")
+	}
+	if eventTurns[personMessageTurn].bySession {
+		panic("dispatch-seed: personMessageTurn is a turn of eventTurns a session writes, not the seed's person")
+	}
+	before := make([]int, len(eventTurns))
+	sessions := 0
+	for turn, each := range eventTurns {
+		before[turn] = sessions
+		if each.bySession {
+			sessions++
+		}
+	}
+	return sessions, before
+}
+
+// fillerTurn is the turn of eventTurns the filler event at position in the event plan takes. The
 // types take turns, so the events of each owner hold every type in about equal numbers.
 func fillerTurn(position int) int {
-	return position % len(eventTypes)
+	return position % len(eventTurns)
+}
+
+// fillerActor is the actor of the filler event at position: the seed's person on a turn the person
+// writes, and on a session's turn a session chosen by how many session events came before this
+// one, not by the event's own position, so every session is an actor rather than the ones the
+// position's step would reach.
+func fillerActor(position int, sessions []string) string {
+	turn := fillerTurn(position)
+	if !eventTurns[turn].bySession {
+		return seedActor
+	}
+	before := position/len(eventTurns)*sessionTurnsPerCycle + sessionTurnsBefore[turn]
+	return sessionActor(sessions[before%len(sessions)])
 }
 
 // eventColumns are the columns of `events` the seed writes, shared by the three writers of that
@@ -363,7 +418,7 @@ func statusMovePayload(payload model.IssueEventPayload, status string, event eve
 // gives one (statusMovePayload): the issue whole, whose key, title and primary document are what
 // the keyword fill reads of it. An event of the seed's person's message turn (personMessageTurn)
 // on a document or a project is a `message.created` carrying an id (fillerMessagePayload). Every
-// other event is of its turn's type (eventTypes), with a payload that only says it is seeded.
+// other event is of its turn's type (eventTurns), with a payload that only says it is seeded.
 func (r *seedRun) fillerEvent(position int, event eventRow, moves map[int]string,
 	movePayloads map[string]model.IssueEventPayload) (string, string, error) {
 	if status, move := moves[position]; move {
@@ -373,7 +428,7 @@ func (r *seedRun) fillerEvent(position int, event eventRow, moves map[int]string
 	if fillerTurn(position) == personMessageTurn && event.owner != "issue" {
 		return "message.created", fillerMessagePayload(position), nil
 	}
-	return eventTypes[fillerTurn(position)], `{"seeded":true}`, nil
+	return eventTurns[fillerTurn(position)].eventType, `{"seeded":true}`, nil
 }
 
 // fillerMessagePayload is the payload of the seed's person's message at position, on a document or
@@ -435,16 +490,7 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 				default:
 					projectKey = r.plan.projects[event.index].Key
 				}
-				// Three events in five carry a session actor, which is what
-				// events_session_actor_created_at_idx is partial on and what
-				// `agentLastActivity` groups. The session is chosen by how many session events
-				// came before this one, not by the event's own index, so every session is an
-				// actor rather than the three in five the index step would reach.
-				actor := seedActor
-				if index%5 < 3 {
-					before := index/5*3 + min(index%5, 3)
-					actor = sessionActor(sessions[before%len(sessions)])
-				}
+				actor := fillerActor(index, sessions)
 				eventType, payload, err := r.fillerEvent(index, event, moves, movePayloads)
 				if err != nil {
 					return err

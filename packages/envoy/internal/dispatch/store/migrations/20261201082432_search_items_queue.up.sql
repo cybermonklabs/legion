@@ -2,25 +2,24 @@
 -- search_items is owed a write, and the six triggers that fill it (INFRA-7142).
 --
 -- No person's write waits on search_items (INFRA-7142's RT2). So a write of an item does not
--- write that table: the trigger on the item's table writes at most one row here (two where an
--- update moves an issue's key, below), inside the person's transaction, and the worker
--- (store.DrainSearchItemsQueue, which the server runs every second) takes the rows in its own
--- transaction, reads each item's current row from the live tables, and writes the item's row of
--- search_items, or deletes it where the item is gone or no longer searched. The fill
--- (store.FillSearchItems) reads every item once; a write made while it runs is queued here like
--- any other, so the worker writes it after the fill has passed the item, and no write of the
--- fill's time is lost.
+-- write that table: the trigger on the item's table writes at most one row here, inside the
+-- person's transaction, and the worker (store.DrainSearchItemsQueue, which the server runs every
+-- second) takes the rows in its own transaction, reads each item's current row from the live
+-- tables, and writes the item's row of search_items, or deletes it where the item is gone or no
+-- longer searched. The fill (store.FillSearchItems) reads every item once; a write made while it
+-- runs is queued here like any other, so the worker writes it after the fill has passed the item,
+-- and no write of the fill's time is lost.
 --
--- Each trigger is at most one insert and reads no row: the item's kind and id are in the row the
--- trigger was handed. An update that moves an issue's key queues the old key and the new one in
--- that one insert, so the worker deletes the one row and writes the other. A message is an item
--- only on an issue (the message arm joins issues), so a message with no issue_key - a direct
--- message, or a broadcast's copy to each recipient, which api/broadcasts.go inserts one per
--- recipient in one transaction - queues nothing; a delete queues where the old row had an issue,
--- an insert where the new row has one, and an update where either has one, so a message moved
--- off its issue queues the row the worker deletes. No trigger notifies anyone: inside a person's
--- transaction the trigger writes at most its queue row and nothing else, and the worker finds the
--- row by its own poll.
+-- Each trigger is at most one insert of one row and reads no row: the item's kind and id are in
+-- the row the trigger was handed. An issue's update queues the key its row holds, which no update
+-- changes: no route moves an object (api/project_scope.go), and no statement sets issues.key. A
+-- message is an item only on an issue (the message arm joins issues), so a message with no
+-- issue_key - a direct message, or a broadcast's copy to each recipient, which api/broadcasts.go
+-- inserts one per recipient in one transaction - queues nothing; a delete queues where the old
+-- row had an issue, an insert where the new row has one, and an update where either has one, so a
+-- message moved off its issue queues the row the worker deletes. No trigger notifies anyone:
+-- inside a person's transaction the trigger writes at most its queue row and nothing else, and
+-- the worker finds the row by its own poll.
 --
 -- No foreign key, as 20261101182508's queue has none: a `references` makes the pre-deploy census
 -- size the table it points at (internal/pgmigrate/touched.go), and a key to an item would refuse
@@ -31,9 +30,9 @@
 -- the event broker's update of issues.last_seq and artifacts.last_seq on every event, an issue's
 -- status, and its updated_at queue nothing:
 --
---   - issues: key, title, search and project_key. search because a new version of an issue's
---     spec reaches the issue through artifact_versions_issues_search's `update issues set search
---     = ...` (20261124034909), which names search alone, and the spec is part of the issue's text.
+--   - issues: title, search and project_key. search because a new version of an issue's spec
+--     reaches the issue through artifact_versions_issues_search's `update issues set search =
+--     ...` (20261124034909), which names search alone, and the spec is part of the issue's text.
 --   - artifacts: name, slug, kind, project_key, issue_key, ref_key and created_by. kind because a
 --     document turned image is no longer searched, and its row has to go.
 --   - document_search: every write. 20261101182454's trigger upserts its row inside each version
@@ -99,8 +98,6 @@ create or replace function issues_search_items_queue() returns trigger language 
 begin
   if tg_op = 'DELETE' then
     insert into search_items_queue (kind, item_id) values ('issue', old.key);
-  elsif tg_op = 'UPDATE' and old.key <> new.key then
-    insert into search_items_queue (kind, item_id) values ('issue', old.key), ('issue', new.key);
   else
     insert into search_items_queue (kind, item_id) values ('issue', new.key);
   end if;
@@ -143,7 +140,7 @@ create trigger comments_search_items_queue
   after insert or delete or update of body, search, edited_at, issue_key, artifact_id, author on comments
   for each row execute function search_items_queue_by_id('comment');
 create trigger issues_search_items_queue
-  after insert or delete or update of key, title, search, project_key on issues
+  after insert or delete or update of title, search, project_key on issues
   for each row execute function issues_search_items_queue();
 create trigger messages_search_items_queue
   after insert or delete or update of body, search, edited_at, issue_key, author on messages

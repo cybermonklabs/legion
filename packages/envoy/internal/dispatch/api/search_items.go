@@ -78,7 +78,7 @@ var searchItemsFillRetry = 5 * time.Minute
 // trying for that lease until the fill's record reads done, whichever process finishes it. The boot
 // starts it in the background (cmd/dispatch/main.go); this is the lease around it.
 //
-// It is RunEmbeddingProjectKeyFill's loop (runLeasedFill), for the reasons that function gives:
+// Its loop is runLeasedFill's (api/leased_fill.go), for the reasons given there:
 // duty.Exclusive makes one attempt, so the process that skipped tries again every
 // searchItemsFillRetry, jittered; duty's loops tick for ever and gate on a period, and a pass made
 // once in the life of a release has no period. A failure is logged and the process serves on,
@@ -90,7 +90,7 @@ func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.
 		lease:          searchItemsFillLease,
 		fill:           database.FillSearchItems,
 		done:           database.SearchItemsFillDone,
-		retry:          &searchItemsFillRetry,
+		retry:          searchItemsFillRetry,
 		gone:           store.ErrSearchItemsFillGone,
 		table:          "search_items_fill",
 		failedLine:     "dispatch: the search items fill failed",
