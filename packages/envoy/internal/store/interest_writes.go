@@ -264,10 +264,11 @@ func (r *Registry) planInterest(ctx context.Context, sessionID string, requested
 		return InterestPlan{}, err
 	}
 	return InterestPlan{
-		Roles:    roles,
-		Topics:   MergedTopics(sessionID, roles, cur.Topics, requested),
-		Revision: revision,
-		read:     read,
+		Roles:      roles,
+		Topics:     MergedTopics(sessionID, roles, cur.Topics, requested),
+		Revision:   revision,
+		WasStopped: cur.Stopped,
+		read:       read,
 	}, nil
 }
 

@@ -171,6 +171,8 @@ type InterestPlan struct {
 	// for it (cmd/listener's recipientCounts).
 	LeftOut  []string
 	Revision uint64
+	// WasStopped reports whether the stored row this plan merged was stopped.
+	WasStopped bool
 	// read is where the row this plan was built over was read from (interestRead): readLeader for a
 	// plan PlanInterestAfterConflict made over the stream's leader, so UpsertPlanned reads the row it
 	// fences the write on the same way; readCache otherwise.
