@@ -15,6 +15,7 @@ const DispatchBoundary Boundary = "dispatch"
 
 const (
 	DispatchStatus         Op = "write_status"
+	DispatchStatusAt       Op = "write_status_at_reading"
 	DispatchMessage        Op = "post_message"
 	DispatchRelease        Op = "release_claim"
 	DispatchDesignGates    Op = "publish_design_gates"
@@ -139,6 +140,11 @@ func Dispatch(op Op, err error) *Error {
 	switch op {
 	case DispatchStatus, DispatchMessage, DispatchRelease, DispatchArtifact, DispatchReach:
 		class = dispatchWriteClass(status, code, message)
+	case DispatchStatusAt:
+		class = Permanent
+		if status == http.StatusConflict && code == DispatchIssueChanged {
+			class = CallerFault
+		}
 	case DispatchHandoff:
 		// Handoff completion calls both a coded final refusal and any 404
 		// a missing record. Other failures ask the worker to try again.
@@ -232,6 +238,7 @@ func dispatchOperations() []Operation {
 	record := []KnownError{{"missing issue, final 400, STEP_WRITER or record of another issue", Permanent}}
 	return []Operation{
 		{DispatchBoundary, DispatchStatus, Architect, write},
+		{DispatchBoundary, DispatchStatusAt, Log, []KnownError{{"409 ISSUE_CHANGED", CallerFault}, {"other Dispatch answer", Permanent}}},
 		{DispatchBoundary, DispatchMessage, Architect, write},
 		{DispatchBoundary, DispatchRelease, Architect, write},
 		{DispatchBoundary, DispatchArtifact, Architect, write},
