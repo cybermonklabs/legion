@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -61,52 +60,41 @@ func uploadAsTheAgent(t *testing.T, handler http.Handler, database *store.Store,
 	return written
 }
 
-// blockIndexEventCursor is the highest event id this build's block-index ticks have read or
-// passed (block_index_event_cursors), 0 before its first tick that read a proven horizon.
-func blockIndexEventCursor(t *testing.T, database *store.Store) int64 {
+// decisionsFormsOwed reports whether the live queue of the Decisions page's reading
+// (refs_decisions_forms_owed) owes the document artifactID.
+func decisionsFormsOwed(t *testing.T, database *store.Store, artifactID string) bool {
 	t.Helper()
-	var cursor int64
+	var owed bool
 	if err := database.Pool.QueryRow(context.Background(),
-		`select coalesce(max(event_id), 0) from block_index_event_cursors`).Scan(&cursor); err != nil {
-		t.Fatalf("read this build's block-index event cursor: %v", err)
+		`select exists (select 1 from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
+		t.Fatalf("read the decisions forms queue's row of %s: %v", artifactID, err)
 	}
-	return cursor
+	return owed
 }
 
-// documentMarked reports whether the document holds a block-index mark (store_owed_at).
-func documentMarked(t *testing.T, database *store.Store, artifactID string) bool {
-	t.Helper()
-	var marked bool
-	if err := database.Pool.QueryRow(context.Background(),
-		`select store_owed_at is not null from document_block_versions where artifact_id = $1`, artifactID).Scan(&marked); err != nil {
-		t.Fatalf("read the block-index mark of %s: %v", artifactID, err)
-	}
-	return marked
+// zeroFormsMemo is the zero memo of the forms drain's documents found live ahead, which a caller
+// outside the drain's loop passes (docs.Service.ReconcileRefsForms).
+func zeroFormsMemo[M any](func(context.Context, refs.OwedQueue, refs.Owed, M) (docs.RefsFormsTick, error)) M {
+	var memo M
+	return memo
 }
 
-// ticksUntil runs this build's block-index ticks (docs.Service.ReconcileBlockIndex), as its loop
-// runs them, until done holds, and answers how many documents those ticks marked.
-func ticksUntil(t *testing.T, documents *docs.Service, what string, done func() bool) int {
+// drainDecisionsForms runs passes of this build's drain of the live queue
+// (docs.Service.ReconcileRefsForms over refs.RefsDecisionsFormsOwed), as the forms duty runs
+// them, until the queue owes artifactID nothing, and answers how many documents those passes
+// indexed.
+func drainDecisionsForms(t *testing.T, database *store.Store, documents *docs.Service, artifactID string) int {
 	t.Helper()
-	marked := 0
-	testwait.UntilPolling(t, 20*time.Millisecond, what, func() (int, bool) {
-		tick, err := documents.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil)
+	indexed := 0
+	testwait.UntilPolling(t, 20*time.Millisecond, "the decisions forms drain to index the spec", func() (int, bool) {
+		tick, err := documents.ReconcileRefsForms(context.Background(), refs.RefsDecisionsFormsOwed, refs.Owed{}, zeroFormsMemo(documents.ReconcileRefsForms))
 		if err != nil {
-			t.Fatalf("one tick of the block-index reconciliation: %v", err)
+			t.Fatalf("one pass of the decisions forms drain: %v", err)
 		}
-		marked += tick.Marked
-		return marked, done()
+		indexed += tick.Documents
+		return indexed, !decisionsFormsOwed(t, database, artifactID)
 	})
-	return marked
-}
-
-// ticksPast runs ticks until one has read event and the document holds no mark, the tick's drain
-// having stated what its marking owed, and answers how many documents those ticks marked.
-func ticksPast(t *testing.T, database *store.Store, documents *docs.Service, artifactID string, event int64) int {
-	t.Helper()
-	return ticksUntil(t, documents, "a block-index tick to read the event of the version and drain what it marked", func() bool {
-		return blockIndexEventCursor(t, database) >= event && !documentMarked(t, database, artifactID)
-	})
+	return indexed
 }
 
 // withoutTheTypedNodePass rewrites by SQL what this build's write of the spec's version stated
@@ -174,6 +162,14 @@ func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec decisionD
 		spec.id, []string{"d2", "g2"}); err != nil {
 		t.Fatalf("drop the recorded authors of d2 and g2: %v", err)
 	}
+	// That build settles the document's row of refs_forms_owed in the transaction that indexes
+	// the version, which the relay of migration 20261126040100 turns into a row of the live queue.
+	if _, err := seed.Exec(ctx, `insert into refs_forms_owed (kind, id) values ('artifact', $1::uuid) on conflict do nothing`, spec.id); err != nil {
+		t.Fatalf("owe the spec's forms as that build's version does: %v", err)
+	}
+	if _, err := seed.Exec(ctx, `delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid`, spec.id); err != nil {
+		t.Fatalf("settle the spec's forms as that build's index does: %v", err)
+	}
 	if err := seed.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
 	}
@@ -181,23 +177,23 @@ func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec decisionD
 
 // A build without the typed-node pass, during a roll or after a rollback, accepts a decision, a
 // reading or an ask's shaped in a document that already holds that element, and states none of
-// its typed facts, while its index of the version moves store_version as this build's does. This
-// build's block-index tick states them: it marks the document whose blocks at the version the
-// store stands at lack them, and its drain's pass at that same version wins under the mark.
+// its typed facts, while its index of the version moves store_version as this build's does. It
+// settles the document's row of refs_forms_owed as it indexes the version, which the relay of
+// migration 20261126040100 turns into a row of the live queue of the Decisions page's reading,
+// refs_decisions_forms_owed. This build's drain of that queue indexes the document with this
+// build's own pass, which states them.
 //
 // The test writes, through an agent's session, a spec whose answered ask a1 gives shaped and
-// closes with the reading g3, and whose decision d1 settles a1 and holds the reading g1; the ticks
-// that read that version mark nothing, since this build's own write states every typed fact. The
+// closes with the reading g3, and whose decision d1 settles a1 and holds the reading g1. The
 // agent then adds the decision d2, the reading g2 in d1 and a2's shaped, and the test rewrites by
 // SQL what that write stated into what such a build leaves (withoutTheTypedNodePass), with the
-// version's store_version at its version and no mark. The ticks that read the version's event then
-// mark the spec once, and the store holds d2 as a decision node with its decided_by, its values,
-// its from_ask and its shaped, g2 as a reading node with its authored_by, one shaped into r2 from
-// a2's ask and none from a2's block node, with the row naming the ask's node, d1's decided_by and
-// from_ask standing again, and g3 under a1's ask. Each author is the agent's session, the one
-// writer of the version that first holds the block. A later write of this build is marked by no
-// tick.
-func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheTick(t *testing.T) {
+// version's store_version at its version, no mark, and the relayed row of the live queue. The
+// drain's passes then index the spec once, and the store holds d2 as a decision node with its
+// decided_by, its values, its from_ask and its shaped, g2 as a reading node with its authored_by,
+// one shaped into r2 from a2's ask and none from a2's block node, with the row naming the ask's
+// node, d1's decided_by and from_ask standing again, and g3 under a1's ask. Each author is the
+// agent's session, the one writer of the version that first holds the block.
+func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)
@@ -208,50 +204,41 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheTick(t *test
 	spec := readDecisionDocument(t, database, issue.Key, "spec")
 	transportAsk, storeAsk := blockAskID(t, handler, issue.Key, "a1"), blockAskID(t, handler, issue.Key, "a2")
 	answerDecisionBlock(t, handler, transportAsk, "bob", []string{"REST"}, "", nil)
-	// The cursor stands before the agent's writes, as a serving build's does: the issue's own
-	// events hold the log above zero, so a tick proves a horizon and starts the cursor there.
-	ticksUntil(t, documents, "this build's block-index event cursor to stand", func() bool {
-		return blockIndexEventCursor(t, database) > 0
-	})
 
-	own := uploadAsTheAgent(t, handler, database, issue.Key, spec.id, catchUpMarkdown(issue.Key, transportAsk, false))
-	if marked := ticksPast(t, database, documents, spec.id, versionEvent(t, database, spec.id, own)); marked != 0 {
-		t.Fatalf("the ticks that read this build's own versions of the spec marked %d document(s), want none: its write states every typed fact", marked)
-	}
-
+	uploadAsTheAgent(t, handler, database, issue.Key, spec.id, catchUpMarkdown(issue.Key, transportAsk, false))
 	written := uploadAsTheAgent(t, handler, database, issue.Key, spec.id, catchUpMarkdown(issue.Key, transportAsk, true))
 	event := versionEvent(t, database, spec.id, written)
 	withoutTheTypedNodePass(t, database, spec, storeAsk, transportAsk, event)
 	var stands bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select store_version = $2 and version = $2 and store_owed_at is null from document_block_versions where artifact_id = $1
-	`, spec.id, written).Scan(&stands); err != nil || !stands {
-		t.Fatalf("the spec's block index (%v) does not stand at version %d with no mark, as a build without the typed-node pass leaves it: this test proves nothing", err, written)
+	`, spec.id, written).Scan(&stands); err != nil || !stands || !decisionsFormsOwed(t, database, spec.id) {
+		t.Fatalf("the spec's block index (%v) does not stand at version %d with no mark and its row of the live queue, as a build without the typed-node pass leaves it: this test proves nothing", err, written)
 	}
 
-	marked := ticksPast(t, database, documents, spec.id, event)
+	indexed := drainDecisionsForms(t, database, documents, spec.id)
 	decision, reading := spec.address("d2"), spec.address("g2")
 	if node, held, err := graphstore.ReadNode(context.Background(), database.Pool, refs.BlockNodeKind, decision); err != nil || !held || node.Supertag != refs.DecisionSupertag {
-		t.Fatalf("the decision block %s that a build without the typed-node pass added is not a decision node after this build's tick: its supertag is %s (held %t, %v); the ticks marked %d document(s)",
-			decision, node.Supertag, held, err, marked)
+		t.Fatalf("the decision block %s that a build without the typed-node pass added is not a decision node after this build's drain: its supertag is %s (held %t, %v); the drain indexed %d document(s)",
+			decision, node.Supertag, held, err, indexed)
 	}
-	if marked != 1 {
-		t.Errorf("the ticks that read the version marked %d document(s), want the spec once", marked)
+	if indexed != 1 {
+		t.Errorf("the drain's passes indexed %d document(s), want the spec once", indexed)
 	}
-	requireDecidedByNode(t, database, "d2 after this build's tick", decision, graphstore.KindSession, decidingSession)
+	requireDecidedByNode(t, database, "d2 after this build's drain", decision, graphstore.KindSession, decidingSession)
 	requireValue(t, database, decision, refs.ValueUncertainty, "low")
 	requireValue(t, database, decision, refs.ValueUncertaintyReason, "A store that needs streams would change it.")
 	if held := currentTies(t, database, decision, refs.TupleFromAsk); len(held) != 1 || held[0].ToKind != graphstore.KindAsk || held[0].ToID != transportAsk {
-		t.Errorf("after this build's tick d2 states the from_ask %s, want one, to the ask %s", tuplesText(held), transportAsk)
+		t.Errorf("after this build's drain d2 states the from_ask %s, want one, to the ask %s", tuplesText(held), transportAsk)
 	}
 	requireSupertag(t, database, reading, refs.ReadingSupertag)
 	if held := currentTies(t, database, reading, graphstore.TupleAuthoredBy); len(held) != 1 || held[0].ToKind != graphstore.KindSession || held[0].ToID != decidingSession {
-		t.Errorf("after this build's tick g2 states the authored_by %s, want one, to the session %s", tuplesText(held), decidingSession)
+		t.Errorf("after this build's drain g2 states the authored_by %s, want one, to the session %s", tuplesText(held), decidingSession)
 	}
-	requireShapedFrom(t, database, "r2 after this build's tick", spec.address("r2"),
+	requireShapedFrom(t, database, "r2 after this build's drain", spec.address("r2"),
 		refs.BlockNodeKind+":"+decision, graphstore.KindAsk+":"+storeAsk)
 	if held := currentTies(t, database, spec.address("a2"), refs.TupleShaped); len(held) != 0 {
-		t.Errorf("after this build's tick a2's block node states the shaped %s, want none: the tie is the ask's", tuplesText(held))
+		t.Errorf("after this build's drain a2's block node states the shaped %s, want none: the tie is the ask's", tuplesText(held))
 	}
 	var nodeKind, nodeAddress string
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -261,20 +248,13 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheTick(t *test
 		t.Fatalf("read the block_refs row of a2's shaped: %v", err)
 	}
 	if nodeKind != graphstore.KindAsk || nodeAddress != storeAsk {
-		t.Errorf("after this build's tick the block_refs row of a2's shaped names the node (%s, %s), want the ask's node (%s, %s)", nodeKind, nodeAddress, graphstore.KindAsk, storeAsk)
+		t.Errorf("after this build's drain the block_refs row of a2's shaped names the node (%s, %s), want the ask's node (%s, %s)", nodeKind, nodeAddress, graphstore.KindAsk, storeAsk)
 	}
-	requireDecidedByNode(t, database, "d1 after this build's tick", spec.address("d1"), graphstore.KindSession, decidingSession)
+	requireDecidedByNode(t, database, "d1 after this build's drain", spec.address("d1"), graphstore.KindSession, decidingSession)
 	if held := currentTies(t, database, spec.address("d1"), refs.TupleFromAsk); len(held) != 1 || held[0].ToID != transportAsk {
-		t.Errorf("after this build's tick d1 states the from_ask %s, want one, to the ask %s", tuplesText(held), transportAsk)
+		t.Errorf("after this build's drain d1 states the from_ask %s, want one, to the ask %s", tuplesText(held), transportAsk)
 	}
 	if held := currentTies(t, database, spec.address("g3"), graphstore.TuplePartOf); len(held) != 1 || held[0].ToKind != graphstore.KindAsk || held[0].ToID != transportAsk {
-		t.Errorf("after this build's tick g3 states the part_of %s, want one, to the ask %s whose answer it reads", tuplesText(held), transportAsk)
-	}
-
-	// A later version this build writes holds every typed fact, so no tick marks it.
-	later := uploadAsTheAgent(t, handler, database, issue.Key, spec.id,
-		strings.Replace(catchUpMarkdown(issue.Key, transportAsk, true), "The spec opens with prose.", "The spec opens with words.", 1))
-	if marked := ticksPast(t, database, documents, spec.id, versionEvent(t, database, spec.id, later)); marked != 0 {
-		t.Errorf("the ticks that read this build's version %d after the catch-up marked %d document(s), want none", later, marked)
+		t.Errorf("after this build's drain g3 states the part_of %s, want one, to the ask %s whose answer it reads", tuplesText(held), transportAsk)
 	}
 }

@@ -125,35 +125,38 @@ func (r typedNodesReads) requireTies(what, kind, id, tuple string, want ...strin
 	}
 }
 
-// thisBuildsEventCursor is the highest event id this tree's block-index ticks have read or passed:
-// the event_id of its row of block_index_event_cursors, whose build_commit is the empty commit
-// cmdtest.Build leaves unstamped, 0 before its first tick that proves a horizon.
-func thisBuildsEventCursor(t *testing.T, builds *twoBuilds) int64 {
+// decisionsFormsOwed reports whether the live queue of the Decisions page's reading
+// (refs_decisions_forms_owed) owes the document artifactID, and whether the document holds a
+// block-index mark (store_owed_at) that a pass has still to clear.
+func decisionsFormsOwed(t *testing.T, builds *twoBuilds, artifactID string) (owed, marked bool) {
 	t.Helper()
-	var cursor int64
 	if err := builds.database.Pool.QueryRow(context.Background(), `
-		select coalesce((select event_id from block_index_event_cursors where build_commit = ''), 0)
-	`).Scan(&cursor); err != nil {
-		t.Fatalf("read this build's block-index event cursor: %v", err)
+		select exists (select 1 from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid),
+		       coalesce((select store_owed_at is not null from document_block_versions where artifact_id = $1::uuid), false)
+	`, artifactID).Scan(&owed, &marked); err != nil {
+		t.Fatalf("read what the live queue and the block index owe %s: %v", artifactID, err)
 	}
-	return cursor
+	return owed, marked
 }
 
 // A build without the typed-node pass - the release main runs, which reads decision, reading and
 // ask's shaped at block schema version 12 and creates none of them - accepts each of them in a
 // document that already holds that element, and its block index writes each block's node with
 // the supertag block and none of their typed facts, while it moves store_version to the version
-// as this build's index does. This build's block-index tick marks such a version and states them.
+// as this build's index does. It settles the document's row of refs_forms_owed as it indexes the
+// version, which the relay of migration 20261126040100 turns into a row of the live queue of the
+// Decisions page's reading, refs_decisions_forms_owed, and this build's drain of that queue
+// indexes the document with its own pass, which states them.
 //
 // Through this build, started alone, an agent writes a spec holding the decision d1 with the
-// reading g1 in it and the ask block a1 giving shaped. Once this build's block-index cursor stands,
-// the previous build starts, and through it the agent adds the decision d2, the reading g2 inside
+// reading g1 in it and the ask block a1 giving shaped. The previous build then starts, and through
+// it the agent adds the decision d2, the reading g2 inside
 // d1 and shaped on the ask block a2. The test reads the version that write made:
 // d2's node is tagged block, with no value of its attributes and no decided_by or from_ask; g2's
 // node is tagged block, with no authored_by; a2's block node holds the shaped tuple the previous
-// build's pointer pass writes, and a2's ask node none. It then stops the previous build, as the end
-// of a roll does, and waits for this build's block-index tick to read the version's event and
-// drain what it marked. d2's node is then tagged decision, with its decided_by, both values, its
+// build's pointer pass writes, and a2's ask node none; and the live queue owes the spec. It then
+// stops the previous build, as the end of a roll does, and waits for this build's drain of that
+// queue to index the spec. d2's node is then tagged decision, with its decided_by, both values, its
 // from_ask and its shaped; g2's node is tagged reading, with its authored_by; one shaped runs into
 // r2 from a2's ask node and none from a2's block node, and the row of that shaped names the ask's
 // node. d1's decided_by and from_ask stand, which the previous build's index of the version, whose
@@ -180,10 +183,8 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 			shortCommit(build.commit), manifest.Version)
 	}
 	builds := newTwoBuildsOf(t, build)
-	// This build starts alone and writes first, and its block-index cursor stands before the
-	// previous build writes (thisBuildsEventCursor): the cursor starts where its first tick that
-	// proves a horizon stands, and while both builds serve, the previous build's ticks may hold
-	// every period of the shared lease.
+	// This build starts alone and writes first, as a roll that brings the previous build back
+	// starts from a fleet of this build.
 	builds.startCurrent(t, nil)
 	current := builds.current()
 	ctx := context.Background()
@@ -211,10 +212,6 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 		t.Fatalf("bob answers a1: %s", answer)
 	}
 	uploadTypedSpec(t, current, issue.Key, typedNodesMarkdown(issue.Key, transportAsk, false))
-	testwait.UntilPolling(t, time.Second, "this build's block-index event cursor to stand", func() (int64, bool) {
-		cursor := thisBuildsEventCursor(t, builds)
-		return cursor, cursor > 0
-	})
 	builds.startPrevious(t, nil)
 	previous := builds.previous()
 	t.Logf("the %s, at block schema version %d, creates decision, reading and ask's shaped: %t", builds.previousName(), manifest.Version, creates)
@@ -257,20 +254,17 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 		read.requireTies("the previous build's write", refs.BlockNodeKind, reading, graphstore.TupleAuthoredBy)
 		read.requireTies("the previous build's write", refs.BlockNodeKind, store, refs.TupleShaped, refs.BlockNodeKind+":"+address("r2"))
 		read.requireTies("the previous build's write", graphstore.KindAsk, storeAsk, refs.TupleShaped)
+		if owed, _ := decisionsFormsOwed(t, builds, issue.PrimaryArtifactID); !owed {
+			t.Errorf("the %s's write of version %d left no row of the live queue for the spec, which its settle of refs_forms_owed relays: this row proves nothing", builds.previousName(), version)
+		}
 		if t.Failed() {
 			t.FailNow()
 		}
 
 		stop(t, previous)
-		testwait.UntilPolling(t, time.Second, fmt.Sprintf("this build's block-index tick to read event %d and drain what it marked", event), func() (string, bool) {
-			cursor := thisBuildsEventCursor(t, builds)
-			var marked bool
-			if err := builds.database.Pool.QueryRow(ctx, `
-				select store_owed_at is not null from document_block_versions where artifact_id = $1
-			`, issue.PrimaryArtifactID).Scan(&marked); err != nil {
-				t.Fatalf("read the spec's block-index mark: %v", err)
-			}
-			return fmt.Sprintf("cursor at %d, the spec marked %t", cursor, marked), cursor >= event && !marked
+		testwait.UntilPolling(t, time.Second, fmt.Sprintf("this build's drain of the live queue to index version %d of the spec", version), func() (string, bool) {
+			owed, marked := decisionsFormsOwed(t, builds, issue.PrimaryArtifactID)
+			return fmt.Sprintf("the live queue owes the spec %t, the spec marked %t", owed, marked), !owed && !marked
 		})
 	}
 

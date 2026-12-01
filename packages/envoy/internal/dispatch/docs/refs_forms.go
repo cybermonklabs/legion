@@ -58,6 +58,15 @@ type RefsFormsTick struct {
 // every text already stored when the seed ran. A row stays owed until a build that reads those
 // forms has indexed that text itself.
 //
+// The live queue's drain indexes each document with this build's own pass at the version it
+// stands at (drainFormsDocument), so it also states the typed facts of a version the release
+// before indexed and settled: that release accepts a decision, a reading or an ask's shaped in a
+// document already holding that element, tags each block's node block, states none of their values
+// or typed tuples, and deletes the rows of the decided_by and from_ask of every decision it
+// re-indexes. This build's pass gives those nodes their supertags, values and tuples, and moves an
+// ask's shaped to the ask's node (refs' BlockIndexing.rehome), whatever reading of the page the
+// text holds.
+//
 // A duty of its own, under its own lease (RefsFormsLease), rather than a batch of the block-index
 // pass (RunBlockIndexReconciliation), which drains refs_grammar_owed: during a rolling update a
 // period the older process served there would drain nothing of these queues. One tick at start,
