@@ -267,11 +267,11 @@ func newWindowTestReconcileWith(t *testing.T, ci CIRecords, repos []string, hold
 		mustEncode(t, w, []any{})
 	})
 	limits := githubapp.WithLimits(ratelimit.New(pool))
-	client := fake.newTestClient
+	newClient := fake.newTestClient
 	if holding {
-		client = fake.newHoldingClient
+		newClient = fake.newHoldingClient
 	}
-	r := NewWindowReconcile(pool, client(limits), ci, repos, nil)
+	r := NewWindowReconcile(pool, newClient(limits), ci, repos, nil)
 	r.clock = clocktest.New(windowTestStart)
 	return r, state
 }

@@ -155,9 +155,11 @@ type windowPace struct {
 	returned atomic.Bool
 }
 
-// windowPaceStep is one step of a paced call: a query the fake GitHub began to answer, or, with
-// returned set, the call's return and its error.
+// windowPaceStep is one step of a paced call: a query the fake GitHub began to answer, with at the
+// moment its time moved the fake to (query), or, with returned set, the call's return and its
+// error.
 type windowPaceStep struct {
+	at       time.Time
 	returned bool
 	err      error
 }
@@ -168,12 +170,12 @@ func newWindowPace(t *testing.T, took time.Duration) *windowPace {
 }
 
 // query is the fake GitHub's part of one query, made as it begins to answer it: it moves the fake
-// by the query's time and tells run that a query was asked, whose wait the pace arms once the
-// reconcile has its answer.
+// by the query's time and tells run, with the moment that move reached, that a query was asked,
+// whose wait the pace arms once the reconcile has its answer.
 func (p *windowPace) query() {
 	p.clock.Advance(p.took)
 	select {
-	case p.steps <- windowPaceStep{}:
+	case p.steps <- windowPaceStep{at: p.clock.Now()}:
 	case <-p.ended:
 	}
 }
@@ -212,8 +214,9 @@ func (p *windowPace) run(t *testing.T, call func() error) ([]time.Duration, time
 		// The wait and the deadline, or a change of the fake that comes before them only on a
 		// defect: a returning call marks its return on the fake before its step is sent, and a
 		// query that begins moves the fake (query), so the wait wakes on the fake's own change in
-		// both.
-		now := p.clock.Now()
+		// both. A change counts from the moment this step's query reached (step.at), so it includes
+		// a next query that moved the fake before this step was received.
+		now := step.at
 		changed := func() bool {
 			return p.returned.Load() || !p.clock.Now().Equal(now)
 		}

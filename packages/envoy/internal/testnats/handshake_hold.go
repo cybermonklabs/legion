@@ -347,7 +347,7 @@ func (h *HandshakeHold) TakeWriteLock(conn *natsgo.Conn) (release func(), err er
 //
 // The order is what keeps those bytes where they are. A freeze stops a reader only at the gate,
 // and a reader parked in a read of its socket comes to the gate only after that read. So, with the
-// proxy frozen, HoldStalledWrite reads the local address of conn's socket (connSocketAddrOf), which
+// proxy frozen, HoldStalledWrite reads the local address of conn's socket (Conn.LocalAddr), which
 // is the proxy's name for that connection's reader. It publishes one byte to conn, which ends such
 // a read. It waits until the proxy names that reader among those at the gate (gatedReaders). Only
 // then does it start the publishes that fill the socket (publishUntil).
@@ -372,11 +372,11 @@ func (h *HandshakeHold) TakeWriteLock(conn *natsgo.Conn) (release func(), err er
 // The func it returns thaws the proxy (Restore) and stops the publishes; the test's end calls it
 // too. Both of its waits go through the shared wait's helper form (testwait.InHelper). It fails the
 // test by name without ending its goroutine, which may be a hook's rather than the test's, and
-// returns that func, in each of these cases: conn has no socket whose address it can read, the
-// one-byte publish fails, the reader is not at the gate or no write is stalled for good by the time
-// the wait gives up, or the kernel does not report the socket's state. A row calls
-// RequireSocketQueues first, on its own goroutine, so that a kernel that reports no socket queues
-// skips it outside CI rather than failing it here.
+// returns that func, in each of these cases: conn is not connected, the one-byte publish fails,
+// the reader is not at the gate or no write is stalled for good by the time the wait gives up, or
+// the kernel does not report the socket's state. A row calls RequireSocketQueues first, on its own
+// goroutine, so that a kernel that reports no socket queues skips it outside CI rather than failing
+// it here.
 func (h *HandshakeHold) HoldStalledWrite(t *testing.T, conn *natsgo.Conn) (release func()) {
 	t.Helper()
 	h.Freeze()
@@ -391,15 +391,15 @@ func (h *HandshakeHold) HoldStalledWrite(t *testing.T, conn *natsgo.Conn) (relea
 		t.Errorf("testnats: %v", err)
 		return release
 	}
-	reader, err := connSocketAddrOf(conn, lock)
-	if err != nil {
-		t.Errorf("testnats: %v", err)
+	reader := conn.LocalAddr()
+	if reader == "" {
+		t.Errorf("testnats: conn is not connected, so its reader at the hold's proxy has no address to go by: HoldStalledWrite takes a connection that stays connected")
 		return release
 	}
-	// The subject is publishUntil's. nats.go buffers so small a publish and leaves the write to its
-	// flusher, so the byte reaches the socket after Publish returns: the wait below is what says the
-	// reader is at the gate, with that byte read or without it.
-	if err := conn.Publish("testnats.stalled-write", []byte{0}); err != nil {
+	// nats.go buffers so small a publish and leaves the write to its flusher, so the byte reaches
+	// the socket after Publish returns: the wait below is what says the reader is at the gate, with
+	// that byte read or without it.
+	if err := conn.Publish(stalledWriteSubject, []byte{0}); err != nil {
 		t.Errorf("testnats: publish one byte to wake the hold's proxy's reader of the client's socket at %s: %v", reader, err)
 		return release
 	}
@@ -487,6 +487,9 @@ func (h *HandshakeHold) stalledForGood(id uint64, returned *atomic.Int64) (bool,
 	return true, nil
 }
 
+// stalledWriteSubject is the subject of each publish HoldStalledWrite makes to conn.
+const stalledWriteSubject = "testnats.stalled-write"
+
 // publishUntil sends its own goroutine's id on id, then publishes 64 KiB at a time to conn, counting
 // each publish that returns in returned, until stop closes or a publish fails. Each publish of that
 // size flushes in place, under nats.go's connection lock (natsWriter.appendBufs, nats.go
@@ -501,7 +504,7 @@ func publishUntil(conn *natsgo.Conn, stop <-chan struct{}, id chan<- uint64, ret
 			return
 		default:
 		}
-		err := conn.Publish("testnats.stalled-write", payload)
+		err := conn.Publish(stalledWriteSubject, payload)
 		returned.Add(1)
 		if err != nil {
 			return
@@ -603,28 +606,6 @@ func connLockOf(conn *natsgo.Conn) (*sync.RWMutex, error) {
 		return nil, errors.New("nats.go's Conn holds no mu sync.RWMutex, the connection lock the handshake hold reads (nats.go v1.55.0 nats.go:659)")
 	}
 	return (*sync.RWMutex)(unsafe.Pointer(field.UnsafeAddr())), nil
-}
-
-// connSocketAddrOf is the local address of conn's socket, as net.Addr.String writes it: the address
-// the hold's proxy names that connection's reader by (gatedReaders). nats.go keeps the socket in
-// Conn.conn (nats.go v1.55.0 nats.go:667) and does not export it, so it is read through reflect,
-// as connLockOf reads the lock; a nats.go whose Conn holds no such field is its error. A reconnect
-// of nats.go's writes that field under the connection lock (processOpErr, createConn), so the
-// field is read with lock, that lock (connLockOf), taken for reading. A connection with no socket
-// then is its error too: a reconnecting connection has none from the loss of its socket until a
-// dial of its next attempt succeeds.
-func connSocketAddrOf(conn *natsgo.Conn, lock *sync.RWMutex) (string, error) {
-	field := reflect.ValueOf(conn).Elem().FieldByName("conn")
-	if !field.IsValid() || field.Type() != reflect.TypeFor[net.Conn]() {
-		return "", errors.New("nats.go's Conn holds no conn net.Conn, the socket whose address the hold's proxy names its reader by (nats.go v1.55.0 nats.go:667)")
-	}
-	lock.RLock()
-	defer lock.RUnlock()
-	socket := *(*net.Conn)(unsafe.Pointer(field.UnsafeAddr()))
-	if socket == nil {
-		return "", errors.New("nats.go's Conn has no socket now, as a reconnecting connection has none until a dial succeeds, so its reader at the hold's proxy has no address to go by: HoldStalledWrite takes a connection that stays connected")
-	}
-	return socket.LocalAddr().String(), nil
 }
 
 // Answers runs each call at once, each on a goroutine of its own, and returns their answers in
