@@ -103,7 +103,7 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
 	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
 	t.Cleanup(func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), documents); err != nil {
+		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
@@ -993,7 +993,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
 		Events:      broker,
 	})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
+	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
 		Identity: headerIdentity(database),
@@ -2339,7 +2339,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
 	})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
+	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
