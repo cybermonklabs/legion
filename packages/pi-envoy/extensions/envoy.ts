@@ -2329,7 +2329,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // or picture is read, and before any card, turn or side turn, so no path shows it to the
     // model. It is recorded in the delivery ledger and settled, so no redelivery shows it, and a
     // targeted Dispatch message is refused to its sender, so the attempt does not wait for an
-    // acceptance that never comes. A targeted message from a person must also match a stored
+    // acceptance that never comes. A targeted request from a person must also match a stored
     // Dispatch delivery. It reaches the project list before it reaches the session or a side turn.
     //
     // A daemon names watched workflows in its controller registration while its alert route has no
@@ -2374,8 +2374,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     const request = inbound?.kind === "person" ? inbound.request : undefined;
-    const direct = request !== undefined && rendered.delivery?.resource === "message";
-    if (request !== undefined && !direct && sessionOpen(session)) {
+    const targeted = request !== undefined ? rendered.delivery : undefined;
+    if (request !== undefined && targeted === undefined && sessionOpen(session)) {
       pi.appendEntry(CONTROLLER_REQUEST_ENTRY, request);
     }
     // A payload the card could not lay out is shown as the text its sender sent: said once, for
@@ -2482,8 +2482,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
     };
     try {
-      if (direct && request !== undefined && rendered.delivery?.resource === "message") {
-        const delivery = rendered.delivery;
+      if (targeted !== undefined && request !== undefined) {
+        const delivery = targeted;
         if (!addressedSessionOpen()) {
           handing = false;
           goBack();
@@ -2491,10 +2491,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         const client = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
         if (client === undefined) throw new Error("the controller cannot read the Dispatch request");
-        const thread = await client.getMessageThread(delivery.id, session);
-        const stored = [thread.message, ...(thread.replies ?? [])].find(
-          (message) => message.id === delivery.id
-        );
+        const stored = await (async () => {
+          if (delivery.resource === "message") {
+            const thread = await client.getMessageThread(delivery.id, session);
+            return [thread.message, ...(thread.replies ?? [])].find(
+              (message) => message.id === delivery.id
+            );
+          }
+          const thread = await client.getComment(delivery.id);
+          return [thread.comment, ...(thread.replies ?? [])].find(
+            (comment) => comment.id === delivery.id
+          );
+        })();
         if (
           stored === undefined ||
           stored.deleted_at != null ||
@@ -2505,7 +2513,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             (item) =>
               item.session_id === session &&
               item.attempt === delivery.attempt &&
-              item.delivery === delivery.mode
+              item.delivery === delivery.mode &&
+              (delivery.resource === "message" ||
+                ("target" in item && item.target === delivery.replyFields.target))
           )
         ) {
           offWorker(() => refuse(delivery, CONTROLLER_REFUSAL));
@@ -2518,10 +2528,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         const write = publishedInterface?.roleClaim.writeControllerRequest;
         const verified = capturedRequest({
-          key: `dispatch:message:${stored.id}`,
+          key: `dispatch:${delivery.resource}:${stored.id}`,
           link: stored.issue_key
-            ? `dispatch://${stored.issue_key}/message/${stored.id}`
-            : `Dispatch message ${stored.id}`,
+            ? `dispatch://${stored.issue_key}/${delivery.resource}/${stored.id}`
+            : `Dispatch ${delivery.resource} ${stored.id}`,
           origin: "dispatch",
           person: `user:${stored.author.id}`,
           at: request.at,

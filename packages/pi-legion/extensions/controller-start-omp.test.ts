@@ -2846,6 +2846,24 @@ test.skipIf(skip || !dispatchStackEnabled)(
     });
     const sideId = `R-${createHash("sha256").update(`dispatch:message:${side.id}`).digest("hex").slice(0, 8)}`;
     expect((await list(fresh)).open).toContain(sideId);
+
+    const issue = await live.createIssue(DISPATCH_PROJECT, "A controller comment request");
+    const commentWords = `REQUEST-COMMENT-${randomUUID().slice(0, 8)}: please read this issue.`;
+    const commentReply = `ACK-${randomUUID().slice(0, 8)}`;
+    const comment = await live.asPerson<{ readonly id: string }>(
+      "POST",
+      `/api/v1/issues/${issue.key}/comments`,
+      { body: commentWords, delivery: "btw", mentions: [{ target: `session:${fresh}` }] }
+    );
+    const commentTurn = await session.nextTurn("the person's comment side turn");
+    expect(conversation(commentTurn.request)).toContain(commentWords);
+    commentTurn.reply(commentReply);
+    await session.until("the comment reply to reach Dispatch", async () => {
+      const read = await live.asPerson<unknown>("GET", `/api/v1/comments/${comment.id}`);
+      return JSON.stringify(read).includes(commentReply) || undefined;
+    });
+    const commentId = `R-${createHash("sha256").update(`dispatch:comment:${comment.id}`).digest("hex").slice(0, 8)}`;
+    expect((await list(fresh)).open).toContain(commentId);
   },
   COLD_PANE_GUARD_MS
 );

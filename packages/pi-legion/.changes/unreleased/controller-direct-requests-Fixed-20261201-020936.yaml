@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The controller saves a direct Dispatch request in the project request list before delivery, including a request it answers in a side turn.
+  The controller saves targeted Dispatch messages and comments in its request list before delivery, including requests it answers in side turns.
 time: 2026-12-01T02:09:36Z
 custom:
     Issue: controller-direct-requests

@@ -107,8 +107,8 @@ export type LegionRoleClaimBridge = {
    *
    * - delivers daemon wakes, escalations and input from a person. For older daemons only,
    *   it also delivers runs on the watched topics named by the controller's registration.
-   * - records a person's request in the session's transcript. It also saves a verified direct
-   *   Dispatch message in the project list before delivery, including a side turn.
+   * - records a person's request in the session's transcript. It also saves verified targeted
+   *   Dispatch messages and comments in the project list before delivery, including side turns.
    * - restores a resumed session's registered interests after unregistering every GitHub topic
    *   among them, in the same removal as the Slack topics `slackRoleOwned` drops: an edge listener
    *   judges the GitHub topics of the session's stored row at each registration, so a restored one

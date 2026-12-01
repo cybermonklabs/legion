@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { customEntries } from "./custom-entry";
 
 /**
- * pi-envoy records each captured request in the controller transcript. It saves a verified direct
- * Dispatch request through pi-legion before delivery. The context hook reads the transcript and
+ * pi-envoy records captured requests in the controller transcript. It saves verified targeted
+ * Dispatch requests through pi-legion before delivery. The context hook reads the transcript and
  * synchronizes any items that are not yet in the project's `controller-requests-md`.
  */
 export const CONTROLLER_REQUEST_ENTRY = "legion-controller-request";
